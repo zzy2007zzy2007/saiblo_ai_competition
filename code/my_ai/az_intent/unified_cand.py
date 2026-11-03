@@ -219,7 +219,9 @@ class UnifiedCandidateGen:
                  decode_mode: str = "legacy",
                  mode: str = "unified",
                  verbose: bool = False,
-                 class_prior_fn=None) -> None:
+                 class_prior_fn=None,
+                 s1_mix: float = 0.0,
+                 class_prior_on: bool = False) -> None:
         # 2026-11-02（shape_pin）：候选生成模式。
         #   `unified`（默认）= 阶段 1 按 s1 取 top-k（现役统一候选，行为逐位不变）；
         #   `shape_pin` = 阶段 1 结束后**锁定 s1 第一名候选的有序类序列**，只在该序列内按
@@ -262,6 +264,12 @@ class UnifiedCandidateGen:
         #   `(state, player, classes) -> {class: float}`。`_reset_decision` 里用它把
         #   `Q[c]` 初始成 `[Q(s, a_c)]`（而不是空表=均匀），让 bandit 一开始偏向值钱类。
         self.class_prior_fn = class_prior_fn
+        # s1 持久 Q 网项（2026-11-02，`AZAI_QNET_S1_MIX=w1`；默认 0 ⇒ 零影响）：
+        #   在阶段 1 bandit 的利用项上**每次**加 `w1 × zscore(Q_net(s,a_c))`（持久偏置，
+        #   不像类先验那种"一次性 init 后让 rollout 覆盖"）。z-score 在当次决策的 legal 类上做。
+        #   `class_prior_on` = 是否还要把 Q[c] 初始化成该类先验（两者独立、可叠加）。
+        self.s1_mix = float(s1_mix)
+        self.class_prior_on = bool(class_prior_on)
         # 阶段 1 的 rollout 函数（由搜索器注入：`(state, player, bundles) -> np.ndarray`）
         self.rollout_fn = None
         # 缓存：规范化 bundle → [value]（同一 bundle 只算一次；也给阶段 2 复用；**跨形状共享**）
@@ -288,6 +296,7 @@ class UnifiedCandidateGen:
         self.dead: set = set()     # 该局面下位置组合已穷尽的形状（避免重复空转）
         self._rng = None           # 决策内类采样随机流（由状态指纹种子化）
         self.cache = {}
+        self.qnet_z: dict = {}     # 类 → zscore(Q_net(s, a_c))（s1_mix 持久项用）
 
     def _reset_decision(self, state, player: int, net_out: dict) -> None:
         from my_ai.decoder import make_class_mask, make_position_masks
@@ -328,6 +337,8 @@ class UnifiedCandidateGen:
         #   （跨 legal 类）再去当初始 Q[c]（保留"闪电>>其它"的相对排序，去掉量纲/偏移）。
         #   UCB 的 `n<=0 → +inf` 分支不动 ⇒ 先验只影响"已试过臂"的利用项（`_q_util`）。
         self.last_class_prior = {}
+        # Q 网值 z-score（跨 legal 类，决策内）。供**类先验**（一次性 seed Q[c]）与
+        # **s1_mix**（持久加权项）共用。两者独立、可叠加。
         if self.class_prior_fn is not None and self.legal:
             _priors = self.class_prior_fn(self.state, self.player, list(self.legal))
             if isinstance(_priors, dict):
@@ -343,7 +354,10 @@ class UnifiedCandidateGen:
                     _sd = _sd if _sd > 1e-9 else 1.0
                     for _c in self.legal:
                         if _c in _raw:
-                            self.Q[_c] = [float((_raw[_c] - _mu) / _sd)]
+                            _z = float((_raw[_c] - _mu) / _sd)
+                            self.qnet_z[_c] = _z
+                            if self.class_prior_on:
+                                self.Q[_c] = [_z]
                     self.last_class_prior = {
                         int(_c): {"raw": _raw[_c], "z": float((_raw[_c] - _mu) / _sd)}
                         for _c in self.legal if _c in _raw}
@@ -390,7 +404,13 @@ class UnifiedCandidateGen:
         if n <= 0:
             return math.inf                 # 未试过的臂优先（标准 UCB1 初始化）
         log_n = math.log(max(1, int(self.N_total)))
-        return self._q_util(ch) + self.ucb_c * math.sqrt(log_n / n)
+        _exploit = self._q_util(ch)
+        # 2026-11-02（`AZAI_QNET_S1_MIX=w1`，默认 0 ⇒ 零影响）：s1 持久 Q 网项。
+        #   每次给利用项加 `w1 × zscore(Q_net(s,a_c))`（跨 legal 类 z-score，已在决策内算好）。
+        #   这是**持久偏置**（不随 rollout 稀释），与类先验的"一次性 init"正交、可叠加。
+        if self.s1_mix != 0.0:
+            _exploit = _exploit + self.s1_mix * self.qnet_z.get(int(ch), 0.0)
+        return _exploit + self.ucb_c * math.sqrt(log_n / n)
 
     def _credit(self, shape: tuple, score: float) -> None:
         """回写 `Q[c]`：束分**完整**写给束内每个类（**不打 `1/|束长|` 折扣**）。
@@ -820,18 +840,24 @@ def make_unified_searcher_class():
             self.cand_gen.verbose = self.cand_verbose
             # 阶段 1 的 rollout 函数 = 本类的**确定性 idle** 实现（现役 idle 语义）
             self.cand_gen.rollout_fn = self.idle_rollout_values
-            # 2026-11-02（Q 网类先验，实验 A）：`AZAI_QNET_CLASS_PRIOR=1` + qnet_scorer 已注入时，
-            #   给 bandit 的 Q[c] 注入 Q(s, a_c) 先验（默认关 ⇒ 零影响）。
+            # 2026-11-02（Q 网类先验 + s1 持久项，默认关 ⇒ 零影响）：
+            #   · `AZAI_QNET_CLASS_PRIOR=1` ⇒ bandit 的 Q[c] 一次性初始化成 Q(s, a_c)。
+            #   · `AZAI_QNET_S1_MIX=w1` ⇒ 每次 UCB 利用项加 w1×zscore(Q(s,a_c))（持久偏置）。
+            #   两者独立、可叠加；共用一个 qnet_scorer（state_emb 只算一次）。
             self.qnet_class_prior = _env("AZAI_QNET_CLASS_PRIOR", "0") == "1"
-            if self.qnet_class_prior:
+            self.qnet_s1_mix = float(_env("AZAI_QNET_S1_MIX", "0"))
+            if self.qnet_class_prior or self.qnet_s1_mix != 0.0:
                 _qs = getattr(self, "qnet_scorer", None)
                 if _qs is not None:
                     self.cand_gen.class_prior_fn = self._make_class_prior_fn()
+                    self.cand_gen.class_prior_on = self.qnet_class_prior
+                    self.cand_gen.s1_mix = self.qnet_s1_mix
                     if self.cand_verbose:
-                        print(f"[qnet_prior] AZAI_QNET_CLASS_PRIOR=1 ⇒ Q[c] 用 Q(s,a_c) 初始化",
+                        print(f"[qnet_prior] class_prior={int(self.qnet_class_prior)} "
+                              f"s1_mix={self.qnet_s1_mix} ⇒ Q[c] 先验 / s1 持久项已启用",
                               file=sys.stderr, flush=True)
                 else:
-                    print("[qnet_prior] ⚠️ AZAI_QNET_CLASS_PRIOR=1 但 qnet_scorer 未加载 ⇒ 忽略",
+                    print("[qnet_prior] ⚠️ 需要 Q 网但 qnet_scorer 未加载 ⇒ 忽略",
                           file=sys.stderr, flush=True)
             self._p1_cache = None          # 阶段 1 的 {规范化 bundle: [value]}（给阶段 2 复用）
             self._phase2_cache = None      # 只在 P1/P2 估计器一致时非 None
