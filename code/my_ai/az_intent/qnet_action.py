@@ -133,11 +133,24 @@ class QActionNet(nn.Module):
     concat 后过一个 Q head → 单值。值网 encoder **冻结且 eval**（BN 用 running 统计，= 部署行为）。"""
 
     def __init__(self, value_model, action_dim: int = N_CLASS,
-                 action_emb: int = 64, head_dim: int = 128):
+                 action_emb: int = 64, head_dim: int = 128,
+                 train_encoder: bool = False):
         super().__init__()
         self.encoder = value_model
-        for p in self.encoder.parameters():
-            p.requires_grad = False
+        self.train_encoder = bool(train_encoder)
+        if not self.train_encoder:
+            for p in self.encoder.parameters():
+                p.requires_grad = False
+        else:
+            # 解冻 conv/linear 权重，冻结 BN（统计 + 参数）与 heads。
+            # state_emb 只依赖 initial_conv / resblocks 的 conv / stats_mlp；
+            # BN 保持 eval（统计不漂移），conv/linear 仍可训（Conv/Linear 无 train/eval 差异）。
+            for p in self.encoder.parameters():
+                p.requires_grad = False
+            for name, p in self.encoder.named_parameters():
+                if name.startswith("stats_mlp") or name.startswith("initial_conv.0") \
+                        or ".conv1." in name or ".conv2." in name:
+                    p.requires_grad = True
         self.encoder.eval()
         self.state_dim = int(value_model.LATENT_DIM) * (int(value_model.value_mult) + 1)
         self.action_mlp = nn.Sequential(nn.Linear(action_dim, action_emb), nn.ReLU())
@@ -147,13 +160,16 @@ class QActionNet(nn.Module):
         )
 
     def train(self, mode: bool = True):
-        """冻结 encoder：即使 `model.train()` 也把 encoder 强制拉回 eval，防止 BN running
-        统计量在训练时漂移（否则 reload 后 encoder 与训练时不一致，探针梯度失真）。"""
+        """即使 `model.train()` 也把 encoder 强制拉回 eval，防止 BN running 统计量在训练时漂移
+        （否则 reload 后 encoder 与训练时不一致，探针梯度失真）。conv/linear 无 train/eval 差异，
+        在 eval 下照常可训（只要 requires_grad=True）。"""
         super().train(mode)
         self.encoder.eval()
         return self
 
     def state_embed(self, board, stats) -> torch.Tensor:
+        if self.train_encoder:
+            return self.encoder(board, stats)["state_emb"]   # 梯度流回 encoder conv/linear
         with torch.no_grad():
             return self.encoder(board, stats)["state_emb"]
 
@@ -356,9 +372,11 @@ def train_main(args) -> None:
 
     from my_ai.az_intent.az_selfplay import load_three_models
     _, _, value_model = load_three_models(args.ckpt)
-    model = QActionNet(value_model).to(dev)
+    model = QActionNet(value_model, train_encoder=args.unfreeze_encoder).to(dev)
     n_tr = sum(p.numel() for p in model.trainable_params())
-    print(f"[qnet:train] 冻结值网 encoder；可训参数 {n_tr:,}（action_mlp + q_head）", flush=True)
+    n_enc = sum(p.numel() for n, p in model.encoder.named_parameters() if p.requires_grad)
+    print(f"[qnet:train] {'解冻 encoder conv/linear（BN 仍 eval 冻结）' if args.unfreeze_encoder else '冻结值网 encoder'}；"
+          f"可训参数 {n_tr:,}（其中 encoder conv/linear {n_enc:,}）", flush=True)
 
     rng = np.random.default_rng(args.seed)
     gi = rng.permutation(len(counts))
@@ -368,7 +386,16 @@ def train_main(args) -> None:
                              for g in range(len(counts)) if g not in val_g])
     print(f"[qnet:train] train {len(tr_idx)} / val {len(val_idx)}（{args.val_games} 局）", flush=True)
 
-    opt = torch.optim.Adam(model.trainable_params(), lr=args.lr)
+    if args.unfreeze_encoder:
+        enc_params = [p for n, p in model.encoder.named_parameters() if p.requires_grad]
+        head_params = list(model.action_mlp.parameters()) + list(model.q_head.parameters())
+        opt = torch.optim.Adam([{"params": enc_params, "lr": args.encoder_lr},
+                                {"params": head_params, "lr": args.lr}])
+        enc_init = {n: p.detach().clone() for n, p in model.encoder.named_parameters()
+                    if p.requires_grad}
+    else:
+        opt = torch.optim.Adam(model.trainable_params(), lr=args.lr)
+        enc_init = None
     base = evaluate(model, b, s, a, lab, val_idx, dev, args.batch_size)
     print("[qnet:train] **训练前** val MSE=%.5f (常数基线 %.5f) r=%+.3f"
           % (base["mse"], base["var"], base["corr"]), flush=True)
@@ -392,20 +419,28 @@ def train_main(args) -> None:
             opt.step()
             tot += float(loss.detach()); nb += 1
         r = evaluate(model, b, s, a, lab, val_idx, dev, args.batch_size)
+        enc_drift = ""
+        if enc_init is not None:
+            mx = max(float((p - enc_init[n]).abs().max().item())
+                     for n, p in model.encoder.named_parameters() if p.requires_grad)
+            mn = float(np.mean([float((p - enc_init[n]).abs().mean().item())
+                                for n, p in model.encoder.named_parameters() if p.requires_grad]))
+            enc_drift = f" encoderΔ max={mx:.4f} mean={mn:.4f}"
         flag = ""
         if r["mse"] < best[0]:
             best = (r["mse"], ep)
             if args.out:
                 torch.save({"action_mlp": model.action_mlp.state_dict(),
                             "q_head": model.q_head.state_dict(),
+                            "encoder_state": model.encoder.state_dict(),
                             "encoder_ckpt": args.ckpt, "state_dim": model.state_dim,
-                            "label_mode": args.label_mode,
+                            "label_mode": args.label_mode, "train_encoder": int(args.unfreeze_encoder),
                             "epoch": ep, "train_mse": tot / max(nb, 1), "val_mse": r["mse"],
                             "val_corr": r["corr"]}, args.out)
             flag = "  <- 保存"
-        print("[qnet:train] epoch %2d/%d  train MSE=%.5f | val MSE=%.5f (基线 %.5f) r=%+.3f  (%.0fs)%s"
+        print("[qnet:train] epoch %2d/%d  train MSE=%.5f | val MSE=%.5f (基线 %.5f) r=%+.3f  (%.0fs)%s%s"
               % (ep, args.epochs, tot / max(nb, 1), r["mse"], r["var"], r["corr"],
-                 time.time() - t0, flag), flush=True)
+                 time.time() - t0, flag, enc_drift), flush=True)
     print(f"[qnet:train] 最佳 val MSE=%.5f @epoch %d  ->  {args.out}" % (best[0], best[1]), flush=True)
 
 
@@ -414,10 +449,12 @@ def train_main(args) -> None:
 def _load_qnet(ckpt_path, model_path, dev):
     from my_ai.az_intent.az_selfplay import load_three_models
     _, _, value_model = load_three_models(ckpt_path)
-    model = QActionNet(value_model).to(dev)
     sd = torch.load(model_path, map_location="cpu", weights_only=False)
+    model = QActionNet(value_model, train_encoder=bool(sd.get("train_encoder", 0))).to(dev)
     model.action_mlp.load_state_dict(sd["action_mlp"])
     model.q_head.load_state_dict(sd["q_head"])
+    if "encoder_state" in sd:
+        model.encoder.load_state_dict(sd["encoder_state"])
     model.eval()
     return model
 
@@ -651,6 +688,9 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--batch-size", type=int, default=512)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--unfreeze-encoder", action="store_true",
+                    help="解冻 encoder 的 conv/linear 权重（BN 仍 eval 冻结），配 --encoder-lr")
+    ap.add_argument("--encoder-lr", type=float, default=1e-5)
     ap.add_argument("--val-games", type=int, default=20)
     ap.add_argument("--per-scene", type=int, default=120)
     ap.add_argument("--seed", type=int, default=0)

@@ -21,7 +21,7 @@ for _p in (_REPO / "Ant-Game", _REPO / "code"):
         sys.path.insert(0, str(_p))
 
 from my_ai.az_intent.az_selfplay import load_three_models
-from my_ai.az_intent.qnet_action import QActionNet, load_cache, N_CLASS, HOLD
+from my_ai.az_intent.qnet_action import QActionNet, _load_qnet, load_cache, N_CLASS, HOLD
 
 HP_SCALE = 20.0
 COIN_SCALE = 300.0
@@ -36,17 +36,17 @@ def _onehot(c):
 
 
 def main() -> int:
+    model_path = sys.argv[1] if len(sys.argv) > 1 else "training_history/qnet_action/qnet_terminal.pt"
+    tag = sys.argv[2] if len(sys.argv) > 2 else "terminal"
     dev = torch.device("cuda")
     b, s, a, player, coins, cd, meta = load_cache("training_history/qnet_action/cache")
     N = int(meta["counts"].sum())
     _, _, value_model = load_three_models("checkpoints/posnet_A_k5_m32.pt")
     value_model.to(dev).eval()
-    qnet = QActionNet(value_model).to(dev)
-    sd = torch.load("training_history/qnet_action/qnet_terminal.pt", map_location="cpu",
-                    weights_only=False)
-    qnet.action_mlp.load_state_dict(sd["action_mlp"])
-    qnet.q_head.load_state_dict(sd["q_head"])
+    qnet = _load_qnet("checkpoints/posnet_A_k5_m32.pt", model_path, dev)
     qnet.eval()
+    print(f"[hold] 加载 Q 网 {model_path}（tag={tag}，train_encoder={getattr(qnet, 'train_encoder', 0)}）",
+          flush=True)
     HOLD_VEC = _onehot(HOLD)
 
     rng = np.random.default_rng(0)
