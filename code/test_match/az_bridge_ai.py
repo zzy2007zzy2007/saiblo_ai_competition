@@ -489,6 +489,34 @@ def _placebo_bundle(facade, player: int, dec_n: int, flat_seed: int,
     return (legal[kind],), kind
 
 # ── 亚军候选注入（2026-10-26；**开关式，默认关**；见 docs/oracle_inject_design.md）─────────
+def _oracle_extra_env() -> dict:
+    """给 oracle 子进程的 env 覆盖（`RunnerUpOracle.start_ai` 会 `os.environ.copy()` 再 update 这个 dict）。
+
+    两个来源（可叠加）：
+      · `AZAI_ORACLE_EXTRA_ENV`：`KEY=VAL|KEY=VAL|...`（用 `|` 分隔，避开 FLAT_ENV 的 `;` 分隔符；
+        VAL 可为空 = 清掉该键）。
+      · `AZAI_ORACLE_MODE=<mode>`：专用快捷开关——oracle 跑我们自己的 bridge（exe=az_bridge_ai.py）时，
+        把它的 `AZAI_CAND_MODE` 切成 `<mode>`（如 pin），并清掉注入相关键，防止 oracle 递归注入。
+    默认都空 ⇒ 返回 {}。
+    """
+    out: dict = {}
+    for _part in _env("AZAI_ORACLE_EXTRA_ENV", "").split("|"):
+        _part = _part.strip()
+        if not _part or "=" not in _part:
+            continue
+        _k, _v = _part.split("=", 1)
+        out[_k.strip()] = _v.strip()
+    _mode = _env("AZAI_ORACLE_MODE", "").strip()
+    if _mode:
+        out["AZAI_CAND_MODE"] = _mode
+        out["AZAI_ORACLE_INJECT"] = ""
+        out["AZAI_ORACLE_INJECT_B"] = ""
+        out["AZAI_ORACLE_PLACEBO"] = "0"
+        out["AZAI_ONLY_EXTRA"] = "0"
+        out["AZAI_ONLY_EXTRA_RANDOM"] = "0"
+    return out
+
+
 # `AZAI_ORACLE_INJECT` 为空 ⇒ 每条分支第一行就返回：**不 import 查询器、不起子进程、
 # 不加任何耗时**（零影响由 `code/test_match/probe_oracle_inject_zero_impact.py` 的哈希比对验证）。
 # 启用 ⇒ 每局按 (seed, player) 建一个常驻亚军会话，**每回合**喂「当前局面 + 对手操作块」
@@ -497,6 +525,7 @@ _ORACLE: dict = {
     "off": True,          # True = 不启用（默认）
     "obj": None,          # RunnerUpOracle（作废后置 None）
     "seed": 0, "player": 0, "exe": "", "timeout": 2.5,
+    "extra_env": {},      # 传给 RunnerUpOracle 子进程的 env 覆盖（AZAI_ORACLE_EXTRA_ENV）
     "asks": 0,            # 实际 ask 的回合数
     "ok": 0,              # 成功拿到回包
     "checked": 0,         # 2026-10-27：注入通道**逐条 can_apply 复核过**的 op 数（都应合法）
@@ -947,7 +976,8 @@ def _oracle_rebuild_try(tag: str, st: dict, facade, why: str = "") -> bool:
             seed=int(st["seed"]), player=int(st["player"]), exe=str(st["exe"]),
             timeout=float(st["timeout"]),
             stderr_path=_oracle_stderr_path(tag, st, f"rebuild{kid}"),
-            verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))))
+            verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))),
+            extra_env=st.get("extra_env") or {})
         new._opp_ops.update(opp_ops)
         n, _dt = new.replay(hist, upto_round=rnd)
         st["obj"] = new
@@ -1000,7 +1030,8 @@ def _oracle_restart(tag: str, st: dict, facade) -> bool:
             seed=int(st["seed"]), player=int(st["player"]), exe=str(st["exe"]),
             timeout=float(st["timeout"]),
             stderr_path=_oracle_stderr_path(tag, st, f"restart{kid}"),
-            verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))))
+            verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))),
+            extra_env=st.get("extra_env") or {})
         st["obj"] = new
         st["restarts"] = kid
         st["relabel_off"] = int(facade.round_index)
@@ -1633,10 +1664,12 @@ def main() -> int:
             _mod = importlib.util.module_from_spec(_spec)
             assert _spec.loader is not None
             _spec.loader.exec_module(_mod)
+            _ORACLE["extra_env"] = _oracle_extra_env()
             _ORACLE["obj"] = _mod.RunnerUpOracle(
                 seed=int(seed), player=int(player), exe=str(_exe),
                 timeout=float(_ORACLE["timeout"]),
-                verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))))
+                verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))),
+                extra_env=_ORACLE["extra_env"])
             _ORACLE["mod"] = _mod            # 2026-10-29：重建时要再 `RunnerUpOracle(...)`
             _ORACLE["exe"] = str(_exe)
             _ORACLE["off"] = False
@@ -1930,10 +1963,12 @@ def main() -> int:
             # ⚠️ 显式给 stderr 路径：默认名只含 (seed, player, pid)，A/B 两会话会撞同一个文件
             _stderr = (Path(MVS.REPO_ROOT) / "match_results" / "oracle_logs"
                        / f"oracle_b_seed{int(seed)}_p{int(player)}_{os.getpid()}.stderr.log")
+            st["extra_env"] = _oracle_extra_env()
             st["obj"] = _mod.RunnerUpOracle(
                 seed=int(seed), player=int(player), exe=str(_exe),
                 timeout=float(st["timeout"]), stderr_path=_stderr,
-                verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))))
+                verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))),
+                extra_env=st["extra_env"])
             st["mod"] = _mod            # 2026-10-29：重建用
             st["exe"] = str(_exe)
             st["off"] = False
