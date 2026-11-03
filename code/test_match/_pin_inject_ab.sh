@@ -37,7 +37,7 @@ echo "[pininj] BASE 与 _us_vs_external.sh:68 逐字相同（${#BASE} 字符）"
 echo "[pininj] $(date '+%F %T')"
 echo "=============================================================="
 
-FLAT_ENV="$BASE;AZAI_CAND_MODE=unified;AZAI_CAND_VERBOSE=1;AZAI_ORACLE_INJECT=code/test_match/az_bridge_ai.py;AZAI_ORACLE_MODE=pin;AZAI_ORACLE_TIMEOUT=30"
+FLAT_ENV="$BASE;AZAI_CAND_MODE=unified;AZAI_CAND_VERBOSE=1;AZAI_ORACLE_INJECT=code/test_match/az_bridge_ai.py;AZAI_ORACLE_MODE=pin;AZAI_ORACLE_TIMEOUT=120"
 MCTS_ENV="$BASE;AZAI_CAND_MODE=pin;AZAI_CAND_VERBOSE=1"
 export MVS_STDERR_SUFFIX=1
 export AB_SEARCH_SUFFIX_TAG="_$TAG"
