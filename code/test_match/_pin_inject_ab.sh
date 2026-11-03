@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # 候选 vs 评估 注入诊断（2026-11-03）：A = 纯 unified + 注入 pin 动作，B = pin。
 #
-# A 臂 = `AZAI_CAND_MODE=unified`（纯 unified，不带任何 Q 网）+ 每个决策把 pin 会选的动作组
+# A 臂 = `AZAI_CAND_MODE=unified`（纯 unified，不带任何 Q 网）+ `AZAI_PIN_INJECT=1`：
+#   **同进程**再建一个 pin 搜索器（FlatRolloutGreedy），每决策先跑它拿"pin 会选的动作组"，
 #   作为**额外候选**注入 unified 候选集，让阶段2 flat rollout 一起打分（不替换候选）。
-#   pin 是确定性的（我们自己的 bridge）⇒ 用 `AZAI_ORACLE_INJECT=code/test_match/az_bridge_ai.py`
-#   起一个 pin oracle 实例，`AZAI_ORACLE_MODE=pin` 把 oracle 会话切到 pin 模式（并清掉注入键防递归）。
+#   （不用独立 oracle 进程：那套有"影子局面分叉"问题，pin 动作会基于错误状态。）
 # B 臂 = pin（现役）。
 # 判定：A 显著变强 ⇒ 弱在"候选生成"；A 还是 0-8 ⇒ 弱在"评估"。
 # 基线：纯 unified vs pin = 0-8（已有，不重跑）。
@@ -32,12 +32,12 @@ esac
 mkdir -p "$OUTDIR"
 echo "=============================================================="
 echo "[pininj] A(纯unified+注入pin动作) vs B(pin)   seeds=[$SEEDS] jobs=$JOBS"
-echo "[pininj] A: AZAI_CAND_MODE=unified + AZAI_ORACLE_INJECT=az_bridge_ai.py + AZAI_ORACLE_MODE=pin"
+echo "[pininj] A: AZAI_CAND_MODE=unified + AZAI_PIN_INJECT=1（同进程 pin 搜索器）"
 echo "[pininj] BASE 与 _us_vs_external.sh:68 逐字相同（${#BASE} 字符）"
 echo "[pininj] $(date '+%F %T')"
 echo "=============================================================="
 
-FLAT_ENV="$BASE;AZAI_CAND_MODE=unified;AZAI_CAND_VERBOSE=1;AZAI_ORACLE_INJECT=code/test_match/az_bridge_ai.py;AZAI_ORACLE_MODE=pin;AZAI_ORACLE_TIMEOUT=120"
+FLAT_ENV="$BASE;AZAI_CAND_MODE=unified;AZAI_CAND_VERBOSE=1;AZAI_PIN_INJECT=1"
 MCTS_ENV="$BASE;AZAI_CAND_MODE=pin;AZAI_CAND_VERBOSE=1"
 export MVS_STDERR_SUFFIX=1
 export AB_SEARCH_SUFFIX_TAG="_$TAG"

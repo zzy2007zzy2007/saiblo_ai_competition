@@ -1027,8 +1027,31 @@ def make_unified_searcher_class():
                    extra_bundles=None):
             import time as _time
             t0 = _time.perf_counter()
+            # 2026-11-03（pin 动作注入诊断，`AZAI_PIN_INJECT=1`）：同进程 pin 搜索器，
+            #   先跑它拿"pin 会选的动作组"，作为额外候选注入（set_extra_bundles 同一条通道）。
+            #   默认 pin_inject_searcher=None ⇒ 一步不执行、零影响。
+            _pin = getattr(self, "pin_inject_searcher", None)
+            _pin_bundle = None
+            if _pin is not None:
+                try:
+                    _pin_res = _pin.search(state, player, temperature=0.0)
+                    _pin_bundle = _pin_res.chosen_bundle
+                    self.set_extra_bundles([_pin_bundle])
+                except Exception as _exc:  # noqa: BLE001
+                    _pin_bundle = None
+                    self.set_extra_bundles(None)
+                    print(f"[pin-inject] ⚠️ pin 搜索失败 ⇒ 本决策不注入: "
+                          f"{type(_exc).__name__}: {_exc}", file=sys.stderr, flush=True)
             res = super().search(state, player, temperature=temperature,
                                  extra_bundles=extra_bundles)
+            if _pin_bundle is not None:
+                _chosen = res.chosen_bundle or ()
+                _hit = int(tuple(_chosen) == tuple(_pin_bundle))
+                _new = int(bool(getattr(self, "last_extra", 0)))
+                _hit_sel = int(bool(getattr(self, "last_chosen_is_extra", False)))
+                print(f"[pin-inject] round={int(state.round_index)} action={tuple(_pin_bundle)} "
+                      f"new={_new} dup={1 - _new} chosen={tuple(_chosen)} "
+                      f"hit={_hit} hit_sel={_hit_sel}", file=sys.stderr, flush=True)
             dt_ms = (_time.perf_counter() - t0) * 1000.0
             st = self.last_cand_stats
             n_cand = len(res.bundles)

@@ -1411,8 +1411,7 @@ def build_engine(seed: int, player: int):
         if _is_unified_cand:
             from my_ai.az_intent.unified_cand import make_unified_searcher_class
             _searcher_cls = make_unified_searcher_class()
-        mcts = _searcher_cls(
-            net_fn,
+        _flat_kw = dict(
             rollouts_per_candidate=int(_env("AZAI_FLAT_ROLLOUTS", "16")),
             horizon=int(_env("AZAI_FLAT_HORIZON", "64")),
             value_model=_value_model,
@@ -1432,10 +1431,22 @@ def build_engine(seed: int, player: int):
             rollout_decay_k=float(_env("AZAI_FLAT_DECAY_K", "3.0")),
             rollout_share_prefix=bool(int(_env("AZAI_FLAT_SHARE_PREFIX", "0"))),
             rollout_dedupe_weight=bool(int(_env("AZAI_FLAT_DEDUPE", "0"))),
-            **({} if not _is_unified_cand else {"cand_mode": _cand_mode}),
             qnet_scorer=_qnet_scorer,
+        )
+        mcts = _searcher_cls(
+            net_fn,
+            **_flat_kw,
+            **({} if not _is_unified_cand else {"cand_mode": _cand_mode}),
             **_kw,
         )
+        # 2026-11-03（pin 动作注入诊断，`AZAI_PIN_INJECT=1`）：同进程再建一个 pin 搜索器
+        #   （`FlatRolloutGreedy`，无 unified 候选生成），每个决策先跑它拿"pin 会选的动作组"，
+        #   作为额外候选注入 unified 的候选集（见 UnifiedCandFlatSearch.search 的钩子）。
+        #   同进程 ⇒ 直接用当前真实局面搜索，**没有独立 oracle 进程的影子分叉问题**。
+        if _is_unified_cand and _env("AZAI_PIN_INJECT", "0") == "1":
+            _pin = FlatRolloutGreedy(net_fn, **_flat_kw, **_kw)
+            mcts.pin_inject_searcher = _pin
+            _log("[pin-inject] 已构建同进程 pin 搜索器（每决策注入 pin 动作）")
         # ⚠️ pin 时这一行与改动前**逐字相同**（`cand_mode=` 只在 unified 下追加，免得日志也变）
         _log(f"engine=flat rollouts={_env('AZAI_FLAT_ROLLOUTS','16')} "
              f"horizon={_env('AZAI_FLAT_HORIZON','64')} "

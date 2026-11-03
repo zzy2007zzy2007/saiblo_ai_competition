@@ -85,10 +85,9 @@ def t_ci(xs, z=None):
     return (mean, se, mean - z * se, mean + z * se)
 
 
-# [oracle] inject round=0 action=((11,5,11),(11,4,2)) dup=0 new=1 chosen=((11,5,3),(11,5,11)) hit=0
-RE_INJECT = re.compile(r"\[oracle\] inject round=\d+ action=.*? dup=(?P<dup>\S+) "
-                       r"new=(?P<new>\S+) chosen=.*? hit=(?P<hit>\S+)")
-RE_HIT_SEL = re.compile(r"\[oracle\] 🎯 注入命中")
+# [pin-inject] round=0 action=((11,5,11),(11,4,2)) new=1 dup=0 chosen=((11,5,3),(11,5,11)) hit=0 hit_sel=0
+RE_INJECT = re.compile(r"\[pin-inject\] round=\d+ action=.*? new=(?P<new>\S+) "
+                       r"dup=(?P<dup>\S+) chosen=.*? hit=(?P<hit>\S+) hit_sel=(?P<hit_sel>\S+)")
 
 
 def _inject_stats(stderr_path: Path) -> dict:
@@ -107,9 +106,8 @@ def _inject_stats(stderr_path: Path) -> dict:
                 out["new"] += 1
             elif m.group("dup") == "1":
                 out["dup"] += 1
-            continue
-        if RE_HIT_SEL.search(ln):
-            out["hit_sel"] += 1
+            if m.group("hit_sel") == "1":
+                out["hit_sel"] += 1
     return out
 
 
