@@ -1200,6 +1200,7 @@ def build_engine(seed: int, player: int):
         _qnet_scorer = load_qnet_scorer(_qnet_ckpt, feat, device="cpu")
         _log(f"qnet bias: loaded {_qnet_ckpt} "
              f"(class_prior={_env('AZAI_QNET_CLASS_PRIOR', '0')} "
+             f"s1_mix={_env('AZAI_QNET_S1_MIX', '0')} "
              f"s2_mix={_env('AZAI_QNET_S2_MIX', '0')})")
     model, net_fn = make_net_fn_from_ckpt(
         ckpt, feat,
