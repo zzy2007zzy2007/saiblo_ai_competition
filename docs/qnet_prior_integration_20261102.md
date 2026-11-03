@@ -121,3 +121,16 @@
 6. **TIMEOUT 局说明**：16 局扩版期间的 timeout 局已确认是 **Windows 休眠误杀**
    （`time.monotonic()` 休眠期间也走 → 7200s deadline 醒来即过期 → `proc.kill()` 整局），
    非 Q 网代码问题、可重跑（见 docs/match_deadlock_diagnosis_20261102.md，commit f472df0）。
+
+## R4. s1_mix：阶段1 再加持久 Q 网权重（combo+s1mix vs combo，16 局）
+
+- 实现：`AZAI_QNET_S1_MIX=w1`（默认 0 零影响），在阶段1 bandit 的 `_ucb` 利用项上
+  **每次**加 `w1 × zscore(Q_net(s, a_c))`（跨 legal 类 z-score，决策内算好；state_emb 只算一次）。
+  持久偏置、与类先验（一次性 seed Q[c]）正交可叠加；`qnet bias` 启动日志补 s1_mix 读数。
+- A = combo + s1_mix=0.3（class_prior=1 + s1_mix=0.3 + s2_mix=0.3）；B = combo（class_prior=1 + s2_mix=0.3，无 s1_mix）。
+- 16 局（seeds 100-107 × 2，JOBS=8）：
+  - 胜率 **10W-6L（62.5%）**，Wilson 95% [0.39, 0.82]。
+  - 配对 Δhp（A−B）**+2.7**，t95 **[-6.6, +12.0]**（se=3.9）⇒ **不显著**（t≈0.7，CI 跨 0）。
+  - 行为：闪电 80 vs 78、攒到90 4.6% vs 4.2% ⇒ 基本无差。
+- **结论：s1 阶段再加 Q 网权重，没有在 combo 上再增益**（+2.7 HP 在噪声内，行为无差）。
+  即 combo 的增益主要来自"类先验 + s2 混合"，s1 的持久 Q 网项是冗余（或效应太小测不出）。
