@@ -33,6 +33,7 @@ from SDK.utils.constants import (  # noqa: E402
     TowerType,
 )
 from SDK.backend.model import Operation  # noqa: E402
+from freeze_guard import is_freeze_gap  # noqa: E402  休眠冻结检测
 
 CHAMPION_EXE = (REPO_ROOT / "其他版本ai" / "ant-war2-magica-v3" / "magica_v3_O0.exe")
 RUNNERUP_EXE = (REPO_ROOT / "其他版本ai" / "saiblo-30th-AI" / "Game1"
@@ -460,7 +461,13 @@ class ProcIO:
 
     def read(self, size: int, timeout: float = TIMEOUT_SECONDS) -> bytes:
         deadline = time.monotonic() + timeout
+        last = time.monotonic()
         while True:
+            now = time.monotonic()
+            if is_freeze_gap(last, now):
+                # 被休眠冻结过（Windows 上 monotonic=QPC 休眠期间也走）⇒ 不把冻结段算进超时
+                deadline = now + timeout
+            last = now
             with self._lock:
                 if len(self._buf) >= size:
                     out = bytes(self._buf[:size])
@@ -468,7 +475,7 @@ class ProcIO:
                     return out
                 have = len(self._buf)
                 head = bytes(self._buf[:64])
-            if time.monotonic() > deadline:
+            if now > deadline:
                 # dump 原始字节：用来分辨"AI 写包有 bug"还是"我们的分帧错位"
                 # （实测 seed11 第 84 回合：声明 50B、只到 12B）
                 raise TimeoutError(

@@ -69,6 +69,7 @@ PROGRESS_ROOT = REPO / "training_history" / "progress"
 #   顶层 import（不再在 run_one 里延迟 import），这样看门狗 `_progress_candidates` 也能用同一个解析。
 sys.path.insert(0, str(REPO / "code/test_match"))
 import progress as _pg  # noqa: E402
+from freeze_guard import is_freeze_gap  # noqa: E402  休眠冻结检测
 
 # 本脚本自己的 stdout/stderr 会被 run_logged 重定向进文件，此时 Python 用 **cp936** ⇒
 # 中文变乱码、emoji 直接 UnicodeEncodeError 崩掉（实测踩到：打印 "⚠️" 时异常退出，
@@ -456,8 +457,18 @@ def _watchdog_loop(tag: str, stall_min: float) -> None:
           f"不前进 ⇒ 判卡死）  每 {poll:.0f}s 检查一次", flush=True)
     print("[watchdog] 只按本进程 Popen 的**那一个 PID** 精确杀（taskkill /PID <pid> /T /F）；"
           "先停调度再杀，杀完用已死根 PID 复查后代闭包", flush=True)
+    prev_now = time.time()
     while not _WD_STOP.wait(poll):
         now = time.time()
+        if is_freeze_gap(prev_now, now):
+            # 被休眠冻结过 ⇒ 重置所有局 stall 基线，不把冻结段算进 idle（否则醒来第一刻
+            # idle=7h 会被误判成 stall 并误杀）。真死锁时不醒来迭代 ⇒ 该检测不触发。
+            with _WATCH_LOCK:
+                for _rec in _WATCH.values():
+                    _rec["last_advance"] = now
+            print(f"[watchdog] 检测到时钟跳变 {now - prev_now:.0f}s（疑似休眠）⇒ 重置 stall 基线",
+                  flush=True)
+        prev_now = now
         with _WATCH_LOCK:
             items = list(_WATCH.items())
         fired: list[tuple[str, dict, float]] = []
@@ -498,6 +509,27 @@ def _watchdog_loop(tag: str, stall_min: float) -> None:
 _STATE_LOCK_FOR_KILL = threading.Lock()
 
 
+def _wait_proc(proc: subprocess.Popen, timeout: float, poll_s: float = 0.5) -> int | None:
+    """带休眠冻结检测的 wait：返回退出码；到 timeout 仍未退出返回 None（调用方按超时处理）。
+
+    每轮 poll + 用 `is_freeze_gap` 检测相邻采样钟差：超过 FREEZE_GAP_SECONDS（= 被休眠冻结过）
+    就把 deadline 重置到当前，不把冻结段算进超时。真死锁时不醒来迭代 ⇒ 仍按时超时。
+    """
+    deadline = time.monotonic() + timeout
+    last = time.monotonic()
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            return rc
+        now = time.monotonic()
+        if is_freeze_gap(last, now):
+            deadline = now + timeout
+        last = now
+        if now > deadline:
+            return None
+        time.sleep(poll_s)
+
+
 def run_one(token: str, log_path: Path, fwd: list[str], sem: threading.Semaphore,
             results: dict, lock: threading.Lock, labels: tuple[str, ...] = ()) -> None:
     env = os.environ.copy()
@@ -524,18 +556,20 @@ def run_one(token: str, log_path: Path, fwd: list[str], sem: threading.Semaphore
                                         cwd=str(REPO))
                 _watch_register(token, proc, log_path)
                 try:
-                    rc = proc.wait(timeout=TIMEOUT)
-                except subprocess.TimeoutExpired:
-                    wd["hard"] = True
-                    try:
-                        proc.kill()
-                    except Exception:        # noqa: BLE001
-                        pass
-                    try:
-                        proc.wait(timeout=120)
-                    except subprocess.TimeoutExpired:
-                        pass
-                    rc = -2
+                    rc = _wait_proc(proc, TIMEOUT)
+                    if rc is None:
+                        # 2026-11-02：总时长超时（7200s）改走带休眠冻结检测的 _wait_proc；
+                        # 语义不变：到点 kill、rc=-2、verdict=timeout_hard。
+                        wd["hard"] = True
+                        try:
+                            proc.kill()
+                        except Exception:        # noqa: BLE001
+                            pass
+                        try:
+                            proc.wait(timeout=120)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        rc = -2
                 finally:
                     _watch_unregister(token)
             _archive_stderr(log_path, token, labels)
