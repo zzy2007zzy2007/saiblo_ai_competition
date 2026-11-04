@@ -2675,6 +2675,50 @@ def main() -> int:
                     return _ops
             except Exception as _exc:  # noqa: BLE001
                 _log(f"🧪 强制升级异常: {type(_exc).__name__}: {_exc}")
+        # 🧪 强制拆塔凑90放闪电（`AZAI_FORCE_SALVAGE_LIGHT=1`，2026-11-03，默认 0 = 关）：
+        #   当 cd==0 且 coins<90 时，强制降级(downgrade op13)拆塔直到 coins≥90，再放闪电（跳过搜索）。
+        #   拆塔顺序：按 tower_id 升序（先拆先建的塔）；每次降一级（level-1→Basic 满血退 ~54、
+        #   Basic→拆除退 ~13，见 docs/salvage_gold_stats_20261102.md §1.2）。
+        #   一回合最多 3 个 op（降级×2 + 闪电，与网络 3 头一致）；2 次降级仍 <90 就不放闪电（下回合继续拆）。
+        if _env("AZAI_FORCE_SALVAGE_LIGHT", "0") == "1":
+            try:
+                from SDK.utils.constants import SUPER_WEAPON_STATS, SuperWeaponType, HIGHLAND_CELLS
+                _sw = int(SuperWeaponType.LIGHTNING_STORM)
+                _cost = int(SUPER_WEAPON_STATS[SuperWeaponType.LIGHTNING_STORM].cost)
+                _cd = int(facade.weapon_cooldowns[player][_sw])
+                _coins = int(facade.coins[player])
+                if _cd == 0 and _coins < _cost:
+                    _tws = sorted(facade.towers_of(player), key=lambda t: int(t.tower_id))
+                    _salvage: list = []
+                    _sim = facade.clone()
+                    _sim_coins = _coins
+                    for _t in _tws:
+                        if _sim_coins >= _cost or len(_salvage) >= 2:
+                            break
+                        try:
+                            _before = int(_sim.coins[player])
+                            _sim.apply_operation_list(
+                                player, [Operation(OperationType(int(13)), int(_t.tower_id), -1)])
+                            _refund = int(_sim.coins[player]) - _before
+                        except Exception:  # noqa: BLE001
+                            _refund = 0
+                        if _refund <= 0:
+                            continue
+                        _salvage.append(Operation(OperationType(int(13)), int(_t.tower_id), -1))
+                        _sim_coins += _refund
+                    if _sim_coins >= _cost and _salvage:
+                        _cells = list(HIGHLAND_CELLS[player])
+                        if _cells:
+                            _x, _y = _cells[0]
+                            _salvage.append(Operation(OperationType(int(21)), int(_x), int(_y)))
+                            STATS["salvage_light"] = int(STATS.get("salvage_light", 0)) + 1
+                            STATS["salvage_downs"] = int(STATS.get("salvage_downs", 0)) + len(_salvage) - 1
+                            _log(f"[salvage] round={STATS['rounds']} downs={len(_salvage)-1} "
+                                 f"coins_before={_coins} coins_after={_sim_coins} lightning=1")
+                            return _salvage
+                        _log(f"[salvage] round={STATS['rounds']} 无合法闪电落点 ⇒ 放弃")
+            except Exception as _exc:  # noqa: BLE001
+                _log(f"🧪 拆塔凑90 异常: {type(_exc).__name__}: {_exc}")
         # ⬆️ 升级候选（`AZAI_UPG_BUNDLES=N`；**默认 0 ⇒ 这一行立刻返回、行为逐位不变**）：
         #    必须在 `mcts.search()` **之前**塞进通道（`search()` 才读 `self.extra_bundles`）。
         _upg_step()
