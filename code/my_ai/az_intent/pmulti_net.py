@@ -201,7 +201,10 @@ def train_main(args) -> None:
             out = model(bb, ss)
             if args.lightning_only:
                 # 只监督闪电通道（17），其余 23 通道不训（评估网络表达能力）
-                loss = nn.functional.mse_loss(out[:, 17], vv[:, 17])
+                if args.power == 2:
+                    loss = nn.functional.mse_loss(out[:, 17], vv[:, 17])
+                else:
+                    loss = ((out[:, 17] - vv[:, 17]).abs() ** args.power).mean()
             elif sample_w is None:
                 loss = nn.functional.mse_loss(out, vv)
             else:
@@ -397,6 +400,7 @@ def main() -> None:
     ap.add_argument("--weight-cap", type=float, default=100.0)
     ap.add_argument("--oversample", action="store_true", help="过采样（样本复制到类均衡，替代加权 loss）")
     ap.add_argument("--binary-balance", action="store_true", help="lightning-only 按正负类 50/50 均衡")
+    ap.add_argument("--power", type=float, default=2.0, help="lightning-only 损失的幂次（2=MSE，3/4=高阶难样本加权）")
     ap.add_argument("--lightning-only", action="store_true",
                     help="损失只看闪电通道(17)，评估网络表达能力能否学到 coins≥90&cd=0 门槛")
     ap.add_argument("--unfreeze-encoder", action="store_true", help="解冻 encoder conv/linear（BN 仍 eval 冻结）")
