@@ -1,0 +1,274 @@
+"""多重集输出网 P_multi(s)（行为克隆）+ 偏导探针 + 串成 V_chain(s)=Q(s, P_multi(s))。
+
+① P_multi：局面（42 stats + board）→ 24 维多重集向量（每维 = 该类动作在多重集里的数量，
+   与 Q 网动作编码同一套：0-15 塔 / 16 降级 / 17 闪电 / 18-20 超武 / 21-22 基地 / 23 HOLD）。
+   复用值网 encoder（冻结），输出过 softplus 保证非负；目标 = chosen 动作多重集（cache 的 action.npy），MSE。
+② 偏导：autograd ∂输出[c]/∂coins（stats[22]）、∂输出[c]/∂cd（stats[26]），按金币/cd 分层。
+③ V_chain(s) = Q_terminal(s, P_multi(s))：P_multi 输出当 Q 网（terminal，冻结）动作输入，
+   测 ∂V_chain/∂coins、条件斜率比、90 币折点。
+"""
+from __future__ import annotations
+import sys
+from pathlib import Path
+import numpy as np
+import torch
+import torch.nn as nn
+
+_REPO = Path(__file__).resolve().parents[3]
+for _p in (_REPO / "Ant-Game", _REPO / "code"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from my_ai.az_intent.az_selfplay import load_three_models
+from my_ai.az_intent.qnet_action import load_cache, _game_offsets, N_CLASS, HOLD, CD_IDX
+
+HP_SCALE = 20.0
+COIN_IDX = 22
+
+
+class PMultiNet(nn.Module):
+    """state → 24 维多重集（softplus 非负）。encoder 冻结。"""
+
+    def __init__(self, value_model, head_dim: int = 128):
+        super().__init__()
+        self.encoder = value_model
+        for p in self.encoder.parameters():
+            p.requires_grad = False
+        self.encoder.eval()
+        self.state_dim = int(value_model.LATENT_DIM) * (int(value_model.value_mult) + 1)
+        self.p_head = nn.Sequential(
+            nn.Linear(self.state_dim, head_dim), nn.ReLU(),
+            nn.Linear(head_dim, N_CLASS), nn.Softplus(),
+        )
+
+    def train(self, mode: bool = True):
+        super().train(mode)
+        self.encoder.eval()
+        return self
+
+    def forward(self, board, stats):
+        with torch.no_grad():
+            se = self.encoder(board, stats)["state_emb"]
+        return self.p_head(se)
+
+    def forward_grad(self, board, stats):
+        se = self.encoder(board, stats)["state_emb"]   # 梯度流回 stats
+        return self.p_head(se)
+
+
+class VChain(nn.Module):
+    """V_chain(s) = Q(s, P_multi(s))：P_multi 输出 → Q 网动作路径。两个 encoder 共享同一冻结 value_model。"""
+
+    def __init__(self, value_model, p_head, q_action_mlp, q_head):
+        super().__init__()
+        self.encoder = value_model
+        self.p_head = p_head
+        self.q_action_mlp = q_action_mlp
+        self.q_head = q_head
+        for p in self.encoder.parameters():
+            p.requires_grad = False
+
+    def forward(self, board, stats):
+        se = self.encoder(board, stats)["state_emb"]
+        p = self.p_head(se)                  # 24 维 soft multiset
+        a = self.q_action_mlp(p)
+        return self.q_head(torch.cat([se, a], dim=1)).squeeze(-1)
+
+
+def _load_value_model(ckpt_path, dev):
+    _, _, vm = load_three_models(ckpt_path)
+    vm.to(dev).eval()
+    return vm
+
+
+def train_main(args) -> None:
+    dev = torch.device("cuda")
+    torch.manual_seed(args.seed)
+    b, s, a, player, coins, cd, meta = load_cache(args.cache)
+    counts = meta["counts"]
+    offs = _game_offsets(counts)
+    N = int(counts.sum())
+    vm = _load_value_model(args.ckpt, dev)
+    model = PMultiNet(vm).to(dev)
+    n_tr = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"[pmulti:train] N={N} 可训参数 {n_tr:,}（p_head；encoder 冻结）", flush=True)
+
+    rng = np.random.default_rng(args.seed)
+    gi = rng.permutation(len(counts))
+    val_g = set(int(x) for x in gi[:args.val_games])
+    val_idx = np.concatenate([np.arange(offs[g], offs[g + 1]) for g in sorted(val_g)])
+    tr_idx = np.concatenate([np.arange(offs[g], offs[g + 1])
+                             for g in range(len(counts)) if g not in val_g])
+    print(f"[pmulti:train] train {len(tr_idx)} / val {len(val_idx)}", flush=True)
+
+    opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=args.lr)
+    tgt = np.asarray(a, dtype=np.float32)
+
+    def evaluate(idx):
+        model.eval()
+        pr = np.zeros((len(idx), N_CLASS), dtype=np.float32)
+        for i in range(0, len(idx), args.batch_size):
+            j = idx[i:i + args.batch_size]
+            bb = torch.from_numpy(np.asarray(b[j], np.float32)).to(dev)
+            ss = torch.from_numpy(np.asarray(s[j], np.float32)).to(dev)
+            with torch.no_grad():
+                pr[i:i + len(j)] = model(bb, ss).cpu().numpy()
+        tg = tgt[idx]
+        mse = float(((pr - tg) ** 2).mean())
+        # 命中率：argmax 通道 == 真实非零通道（HOLD 的多重集是 [23]=1）
+        pred_cls = pr.argmax(axis=1)
+        true_cls = np.where(tg.sum(axis=1) > 0, tg.argmax(axis=1), HOLD)
+        acc = float((pred_cls == true_cls).mean())
+        return {"mse": mse, "acc": acc}
+
+    for ep in range(1, args.epochs + 1):
+        model.train()
+        order = np.random.default_rng(args.seed + ep).permutation(len(tr_idx))
+        tot, nb = 0.0, 0
+        for i in range(0, len(order), args.batch_size):
+            j = tr_idx[order[i:i + args.batch_size]]
+            bb = torch.from_numpy(np.asarray(b[j], np.float32)).to(dev)
+            ss = torch.from_numpy(np.asarray(s[j], np.float32)).to(dev)
+            vv = torch.from_numpy(np.asarray(tgt[j], np.float32)).to(dev)
+            out = model(bb, ss)
+            loss = nn.functional.mse_loss(out, vv)
+            opt.zero_grad(); loss.backward(); opt.step()
+            tot += float(loss.detach()); nb += 1
+        r = evaluate(val_idx)
+        print(f"[pmulti:train] epoch {ep}/{args.epochs}  train MSE={tot/max(nb,1):.5f} | "
+              f"val MSE={r['mse']:.5f}  argmax命中率 {r['acc']*100:.1f}%", flush=True)
+    torch.save({"p_head": model.p_head.state_dict(), "encoder_ckpt": args.ckpt,
+                "state_dim": model.state_dim}, args.out)
+    print(f"[pmulti:train] 保存 → {args.out}", flush=True)
+
+
+def probe_main(args) -> None:
+    dev = torch.device("cuda")
+    b, s, a, player, coins, cd, meta = load_cache(args.cache)
+    N = int(meta["counts"].sum())
+    coins_np = np.asarray(coins); cd_np = np.asarray(cd)
+
+    vm = _load_value_model(args.ckpt, dev)
+    pm = PMultiNet(vm).to(dev)
+    psd = torch.load(args.model, map_location="cpu", weights_only=False)
+    pm.p_head.load_state_dict(psd["p_head"]); pm.eval()
+
+    # Q 网（terminal 冻结）
+    qsd = torch.load(args.qnet, map_location="cpu", weights_only=False)
+    qam = nn.Sequential(nn.Linear(N_CLASS, 64), nn.ReLU()).to(dev)
+    qam.load_state_dict(qsd["action_mlp"])
+    qh = nn.Sequential(nn.Linear(pm.state_dim + 64, 128), nn.ReLU(), nn.Linear(128, 1)).to(dev)
+    qh.load_state_dict(qsd["q_head"])
+    chain = VChain(vm, pm.p_head, qam, qh).to(dev)
+    chain.eval()
+
+    rng = np.random.default_rng(0)
+    idx = rng.choice(N, 400, replace=False)
+    board0 = np.asarray(b[idx], np.float32); stats0 = np.asarray(s[idx], np.float32)
+    print(f"[pmulti:probe] 采样 {len(idx)} 局面", flush=True)
+
+    # ── ② P_multi 偏导：∂输出[c]/∂coins、∂输出[c]/∂cd（autograd @真实局面）──
+    with torch.enable_grad():
+        st_t = torch.from_numpy(np.ascontiguousarray(stats0.copy())).to(dev).requires_grad_(True)
+        bd_t = torch.from_numpy(np.ascontiguousarray(board0.copy())).to(dev)
+        out = pm.forward_grad(bd_t, st_t)          # (400,24)
+        # 各通道对 coins 的偏导：out[:,c] 对 stats[22]
+        gs_c = {c: torch.autograd.grad(out[:, c].sum(), st_t, retain_graph=True)[0][:, COIN_IDX].cpu().numpy()
+                for c in (0, 16, 17)}
+        g_cd = {c: torch.autograd.grad(out[:, c].sum(), st_t, retain_graph=True)[0][:, CD_IDX].cpu().numpy()
+                for c in (0, 16, 17)}
+
+    def grp(vals, mask):
+        return float(vals[mask].mean()) if mask.any() else float("nan")
+
+    print("\n===== ② P_multi 输出通道的 ∂/∂coins 与 ∂/∂cd（按金币/cd 分层）=====", flush=True)
+    print("  [∂输出/∂(coins/300)]", flush=True)
+    for c, nm in ((0, "建塔"), (16, "降级"), (17, "闪电")):
+        g = gs_c[c]
+        print(f"    {nm}({c}): 全体 {g.mean():+.4f} | coins<90 {grp(g, coins_np[idx]<90):+.4f} "
+              f"| coins>=90 {grp(g, coins_np[idx]>=90):+.4f}", flush=True)
+    print("  [∂输出/∂(cd/35)]", flush=True)
+    for c, nm in ((0, "建塔"), (16, "降级"), (17, "闪电")):
+        g = g_cd[c]
+        print(f"    {nm}({c}): 全体 {g.mean():+.4f} | cd=0 {grp(g, cd_np[idx]==0):+.4f} "
+              f"| cd>0 {grp(g, cd_np[idx]>0):+.4f}", flush=True)
+
+    # ── ③ V_chain 金币/冷却敏感性 ──
+    xs = np.linspace(0.0, 1.0, 41)
+    cds = np.linspace(0.0, 1.0, 11)
+
+    def vchain_sweep(fix_cd=None):
+        n = len(idx)
+        st = np.repeat(stats0, len(xs), axis=0)
+        st[:, COIN_IDX] = np.tile(xs, n)
+        if fix_cd is not None:
+            st[:, CD_IDX] = fix_cd
+        bd = np.repeat(board0, len(xs), axis=0)
+        with torch.no_grad():
+            out = chain(torch.from_numpy(np.ascontiguousarray(bd)).to(dev),
+                        torch.from_numpy(np.ascontiguousarray(st)).to(dev))
+        return out.cpu().numpy().reshape(n, len(xs))
+
+    def slope(curve, x):
+        mean = curve.mean(axis=0)
+        coef = np.polyfit(x, mean, 1)[0]
+        per = np.polyfit(x, curve.T, 1)[0]
+        return float(coef), float(np.median(per)), float(per.mean())
+
+    print("\n===== ③ V_chain = Q(s, P_multi(s)) 金币/冷却敏感性 =====", flush=True)
+    curve = vchain_sweep()
+    s0 = slope(curve, xs)
+    print(f"  ∂V_chain/∂coins：曲线斜率 {s0[0]:+.6f}/x (=每100币 {(s0[0]/3)*HP_SCALE:+.4f} HP) "
+          f"| 逐局面 中位 {s0[1]:+.6f} 均值 {s0[2]:+.6f}", flush=True)
+
+    # autograd ∂V_chain/∂coins @真实金币
+    with torch.enable_grad():
+        st_t = torch.from_numpy(np.ascontiguousarray(stats0.copy())).to(dev).requires_grad_(True)
+        bd_t = torch.from_numpy(np.ascontiguousarray(board0.copy())).to(dev)
+        gv = torch.autograd.grad(chain(bd_t, st_t).sum(), st_t)[0][:, COIN_IDX].cpu().numpy()
+    print(f"  autograd @真实金币：中位 {np.median(gv):+.6f} 均值 {gv.mean():+.6f} 正占比 {(gv>0).mean():.0%}",
+          flush=True)
+
+    # 条件斜率比 cd=0 vs cd≥0.6 + 90 折点
+    S = np.zeros((len(cds), len(xs)), dtype=np.float64)
+    for i, cdv in enumerate(cds):
+        S[i] = vchain_sweep(fix_cd=float(cdv)).mean(axis=0)
+    s_cd0 = np.polyfit(xs, S[0], 1)[0]
+    late = [i for i, c in enumerate(cds) if c >= 0.6 - 1e-9]
+    s_late = float(np.mean([np.polyfit(xs, S[i], 1)[0] for i in late]))
+    i90 = int(np.argmin(np.abs(xs - 0.30)))
+    d1 = np.diff(S, axis=1) / np.diff(xs)
+    rat90 = abs(d1[0, i90 - 1]) / max(abs(d1[0, i90]), 1e-12)
+    dcd = [np.polyfit(cds, S[:, j], 1)[0] for j in (0, int(np.argmin(np.abs(xs - 0.15))), i90, len(xs) - 1)]
+    print(f"  条件斜率比：cd=0 {s_cd0:+.6f} vs cd≥0.6 {s_late:+.6f} ⇒ {s_cd0/max(abs(s_late),1e-12):.2f}×"
+          f"（{'cd=0 更值钱' if s_cd0 > s_late else '不分层/反'}）", flush=True)
+    print(f"  90 币折点：左/右斜率比 {rat90:.2f}（1.0=无折点）", flush=True)
+    print(f"  ∂V_chain/∂cd（coins=0/45/90/300）：" + " ".join(f"{d:+.6f}" for d in dcd), flush=True)
+
+
+def main() -> None:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--train", action="store_true")
+    ap.add_argument("--probe", action="store_true")
+    ap.add_argument("--cache", default="training_history/qnet_action/cache")
+    ap.add_argument("--ckpt", default="checkpoints/posnet_A_k5_m32.pt")
+    ap.add_argument("--model", default="training_history/qnet_action/pmulti.pt")
+    ap.add_argument("--qnet", default="training_history/qnet_action/qnet_terminal.pt")
+    ap.add_argument("--out", default="training_history/qnet_action/pmulti.pt")
+    ap.add_argument("--epochs", type=int, default=4)
+    ap.add_argument("--batch-size", type=int, default=512)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--val-games", type=int, default=20)
+    ap.add_argument("--seed", type=int, default=0)
+    args = ap.parse_args()
+    if args.train:
+        train_main(args)
+    elif args.probe:
+        probe_main(args)
+    else:
+        ap.print_help()
+
+
+if __name__ == "__main__":
+    main()
