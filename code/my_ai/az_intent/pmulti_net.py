@@ -130,6 +130,17 @@ def train_main(args) -> None:
         print(f"[pmulti:train] 过采样：{len(present)} 类 × {n_per} = {len(tr_idx)} 个训练样本（类均衡）",
               flush=True)
 
+    # 二进制均衡（lightning-only 专用）：按任务正负类（ch17>0 vs ==0）做 50/50 均衡，
+    # 而非 24 类 argmax（后者闪电只占 1/11≈9%）。这才匹配"放不放闪电"这个二进制任务。
+    if args.binary_balance and args.lightning_only:
+        pos = tr_idx[tgt[tr_idx, 17] > 0.5]
+        neg = tr_idx[tgt[tr_idx, 17] <= 0.5]
+        os_rng = np.random.default_rng(args.seed + 888)
+        pos_up = pos[os_rng.choice(len(pos), len(neg), replace=True)]
+        tr_idx = np.concatenate([pos_up, neg])
+        print(f"[pmulti:train] 二进制均衡：闪电 {len(pos_up)} + 非闪电 {len(neg)} = {len(tr_idx)}（50/50）",
+              flush=True)
+
     if args.unfreeze_encoder:
         enc_params = [p for n, p in model.encoder.named_parameters() if p.requires_grad]
         head_params = [p for p in model.p_head.parameters()]
@@ -385,6 +396,7 @@ def main() -> None:
     ap.add_argument("--weight", action="store_true", help="反频率加权（w=min(1/freq,cap)，按 argmax 类）")
     ap.add_argument("--weight-cap", type=float, default=100.0)
     ap.add_argument("--oversample", action="store_true", help="过采样（样本复制到类均衡，替代加权 loss）")
+    ap.add_argument("--binary-balance", action="store_true", help="lightning-only 按正负类 50/50 均衡")
     ap.add_argument("--lightning-only", action="store_true",
                     help="损失只看闪电通道(17)，评估网络表达能力能否学到 coins≥90&cd=0 门槛")
     ap.add_argument("--unfreeze-encoder", action="store_true", help="解冻 encoder conv/linear（BN 仍 eval 冻结）")
