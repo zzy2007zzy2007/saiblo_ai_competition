@@ -107,12 +107,46 @@ kgeo50（`V_chain_kgeo50 = Q_kgeo50(s, P_multi(s))`）后：总金币敏感度 *
 
 ---
 
+## §5 按"动作"的链式分解（V_chain = Q∘P_multi 的 ∂/∂coin）
+
+> 用户澄清：`opt` 指**动作**（P_multi 的 24 个输出通道），不是三个金币通道。即
+> `∂V_chain/∂coin = 直接(状态)路径 + Σ_动作_i (∂Q/∂a_i)·(∂P_multi_i/∂coin)`。
+
+V_chain_terminal（Q_terminal ∘ P_multi 未加权）：
+
+| 路径 | ∂/∂coin |
+|---|---|
+| **直接(状态)路径**（coin→state_emb→Q，动作脱钩） | **+0.001305** |
+| **动作路径** Σ_i ∂Q/∂a_i·∂P_multi_i/∂coin | **−0.000058**（只占 4%） |
+| 合计 | +0.001247（≈ autograd total） |
+
+逐动作贡献（前几）：
+
+| 动作 | ∂Q/∂a（边际价值） | ∂P_multi/∂coin | 贡献 |
+|---|---|---|---|
+| HOLD(23) | +0.0139 | −0.0027 | −0.000033 |
+| 建塔(0) | −0.0112 | +0.0016 | −0.000025 |
+| **闪电(17)** | **+0.0485** | **+0.00006** | **+0.000003** |
+
+**结论**：
+
+1. **闪电通道的动作贡献 ≈ 0**——不是因为 Q 网不认闪电（∂Q/∂闪电 = +0.0485，是最高的边际价值），
+   而是因为 **P_multi（未加权行为克隆）的闪电输出对 coin 几乎不响应**（∂P_multi_17/∂coin=+0.00006）：
+   闪电被 MSE 回归到均值 ≈0.006，coin 涨多少它都输出 ~0.006。
+2. 动作路径里真正动的是 **HOLD 与建塔**（coin↑ → 少 HOLD、多建塔），两者几乎抵消（−0.000058）。
+3. ⇒ **"coin → 放闪电 → 价值"这条链在 V_chain 里是断的，断在 P_multi 这一步**。V_chain 的价值变化几乎
+   全部来自直接状态路径（+0.0013，等价于 V_HOLD），动作环节贡献 = 0。这用链式法则把"V_chain 没用"的
+   原因钉死了：**P_multi 没学会"coin 够 → 输出闪电"，所以"先想动作再评估"在动作上没增益。**
+
+---
+
 ## 附录：复现
 
 ```powershell
 $env:PYTHONUTF8=1
 D:\anaconda3\envs\pytorch-gpu\python.exe code/my_ai/az_intent/coin_retest.py          # §2 全表
 D:\anaconda3\envs\pytorch-gpu\python.exe training_history/qnet_action/coin_chainrule.py  # §4 链式分解
+D:\anaconda3\envs\pytorch-gpu\python.exe training_history/qnet_action/coin_via_action.py # §5 按动作链式分解
 ```
 
 产物：`training_history/qnet_action/{coin_retest.log,coin_chainrule.log}`。
