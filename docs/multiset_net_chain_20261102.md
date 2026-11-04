@@ -165,3 +165,41 @@ D:\anaconda3\envs\pytorch-gpu\python.exe code/my_ai/az_intent/pmulti_net.py --pr
    表达不了"coins≥90 ∧ cd=0"这个分段门槛**，再多 epoch 也只是把平滑基线往上抬，抬不出尖峰。
 
 产物：`training_history/qnet_action/{pmulti_weighted_e15.pt,pmulti_weighted_e15_train.log,pmulti_weighted_e15_probe.log}`。
+
+### 5.5 关键追问：损失只看闪电通道，能学出来吗？（评估网络表达能力）
+
+> 目的：把损失改成**只监督闪电通道 17**（`loss = MSE(out[:,17], tgt[:,17])`，其余 23 通道不训），
+> 给一个"完美监督信号"，看网络到底能不能学会"该放闪电"。`tgt[:,17]` 本身就是 0/1（chosen 里闪电只出现一次）。
+
+| 配置 | val 闪电 MSE | 闪电预测均值（真/假） | 能否分离"放不放闪电" |
+|---|---|---|---|
+| **冻结 encoder**（其余不变） | 0.00903 | **0.018 / 0.0076** | 几乎不能（~2.4×，≈先验 0.01） |
+| **解冻 encoder**（conv/linear 解冻、BN 冻结，lr 3e-4） | **0.0074** | **0.183 / 0.0055** | **能（~35× 分离）** |
+
+**结论（回答"表达能力有没有问题"）**：
+
+1. **冻结 encoder 时，就算损失只看闪电、给它完美监督，也学不出来**——闪电输出停在 ~0.007（= 1% 先验），
+   真/假只差 2.4×（0.018 vs 0.0076）。⇒ 这推翻了 §5.4"是平滑 softplus 表达不了门槛"的单因解释：
+   **真正的瓶颈是"冻结值网 encoder"的 state_emb**——值网是为"平滑价值"训练的，它的 state_emb 已经把
+   "闪电时机（coins≥90 & cd=0 + 战术局面）"这个信息**抹平/丢失**了，后面再小的 head 也读不出来。
+2. **解冻 encoder 后能学出来**（真/假 0.183 vs 0.0055，35× 分离）⇒ head + 可训 encoder 的**表达能力是够的**，
+   问题只在"值网 encoder 被冻结、且它自己没保留这个信号"。
+3. ⚠️ 诚实附注：解冻后学到的"预测闪电"主要是靠**战术特征**（敌方蚁/塔等），不是靠干净的
+   "coins≥90 & cd=0"资源门槛——反事实只改 coins/cd 时（在 400 个随机局面上）闪电输出仍平（~0.007、无 90 跳变）。
+   即它学会了"什么时候战术上该放闪电"，但**没把"coins≥90 & cd=0"单独当门槛**。要干净分离这个资源门槛，
+   还得更针对性的监督（显式给 coins/cd 布尔特征或分段头）。
+
+**对整个诊断链的修正**：前面 §4/§5 说"病根在标签"是对的，但**不完整**——现在补上另一半：**病也在
+"冻结值网 encoder"**（它的 state_emb 把闪电时机信息抹掉了）。两条都得修：① 解冻/重训 encoder；
+② 给闪电时机专门的监督。任何只在冻结 encoder 上换 head/换标签的实验（V_HOLD、Q 网、P_multi）都会
+因为 state_emb 里没这个信号而失败。
+
+复现：
+```powershell
+# 冻结 encoder + 只看闪电
+python pmulti_net.py --train --lightning-only --epochs 8 --out pmulti_lightning_only.pt
+# 解冻 encoder + 只看闪电
+python pmulti_net.py --train --lightning-only --unfreeze-encoder --encoder-lr 3e-4 --lr 3e-4 \
+  --epochs 8 --out pmulti_lightning_only_unfreeze.pt
+```
+产物：`training_history/qnet_action/{pmulti_lightning_only.pt,pmulti_lightning_only_unfreeze.pt,*.log}`。

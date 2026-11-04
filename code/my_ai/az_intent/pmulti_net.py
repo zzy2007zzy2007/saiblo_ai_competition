@@ -29,11 +29,20 @@ COIN_IDX = 22
 class PMultiNet(nn.Module):
     """state → 24 维多重集（softplus 非负）。encoder 冻结。"""
 
-    def __init__(self, value_model, head_dim: int = 128):
+    def __init__(self, value_model, head_dim: int = 128, train_encoder: bool = False):
         super().__init__()
         self.encoder = value_model
-        for p in self.encoder.parameters():
-            p.requires_grad = False
+        self.train_encoder = bool(train_encoder)
+        if not self.train_encoder:
+            for p in self.encoder.parameters():
+                p.requires_grad = False
+        else:
+            for p in self.encoder.parameters():
+                p.requires_grad = False
+            for name, p in self.encoder.named_parameters():
+                if name.startswith("stats_mlp") or name.startswith("initial_conv.0") \
+                        or ".conv1." in name or ".conv2." in name:
+                    p.requires_grad = True
         self.encoder.eval()
         self.state_dim = int(value_model.LATENT_DIM) * (int(value_model.value_mult) + 1)
         self.p_head = nn.Sequential(
@@ -47,8 +56,11 @@ class PMultiNet(nn.Module):
         return self
 
     def forward(self, board, stats):
-        with torch.no_grad():
-            se = self.encoder(board, stats)["state_emb"]
+        if self.train_encoder:
+            se = self.encoder(board, stats)["state_emb"]   # 梯度流回 encoder conv/linear
+        else:
+            with torch.no_grad():
+                se = self.encoder(board, stats)["state_emb"]
         return self.p_head(se)
 
     def forward_grad(self, board, stats):
@@ -89,9 +101,10 @@ def train_main(args) -> None:
     offs = _game_offsets(counts)
     N = int(counts.sum())
     vm = _load_value_model(args.ckpt, dev)
-    model = PMultiNet(vm).to(dev)
+    model = PMultiNet(vm, train_encoder=args.unfreeze_encoder).to(dev)
     n_tr = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"[pmulti:train] N={N} 可训参数 {n_tr:,}（p_head；encoder 冻结）", flush=True)
+    print(f"[pmulti:train] N={N} 可训参数 {n_tr:,}（{'encoder 解冻 conv/linear + p_head' if args.unfreeze_encoder else 'p_head；encoder 冻结'}）",
+          flush=True)
 
     rng = np.random.default_rng(args.seed)
     gi = rng.permutation(len(counts))
@@ -101,7 +114,13 @@ def train_main(args) -> None:
                              for g in range(len(counts)) if g not in val_g])
     print(f"[pmulti:train] train {len(tr_idx)} / val {len(val_idx)}", flush=True)
 
-    opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=args.lr)
+    if args.unfreeze_encoder:
+        enc_params = [p for n, p in model.encoder.named_parameters() if p.requires_grad]
+        head_params = [p for p in model.p_head.parameters()]
+        opt = torch.optim.Adam([{"params": enc_params, "lr": args.encoder_lr},
+                                {"params": head_params, "lr": args.lr}])
+    else:
+        opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=args.lr)
     tgt = np.asarray(a, dtype=np.float32)
 
     # 反频率加权（稀有类如闪电 1% 不被 MSE 回归到均值 0）：w = min(1/freq, cap)，按 argmax 类。
@@ -131,11 +150,15 @@ def train_main(args) -> None:
                 pr[i:i + len(j)] = model(bb, ss).cpu().numpy()
         tg = tgt[idx]
         mse = float(((pr - tg) ** 2).mean())
-        # 命中率：argmax 通道 == 真实非零通道（HOLD 的多重集是 [23]=1）
         pred_cls = pr.argmax(axis=1)
         true_cls = np.where(tg.sum(axis=1) > 0, tg.argmax(axis=1), HOLD)
         acc = float((pred_cls == true_cls).mean())
-        return {"mse": mse, "acc": acc}
+        lig_true = tg[:, 17] > 0.5
+        r = {"mse": mse, "acc": acc,
+             "lig_mse": float(((pr[:, 17] - tg[:, 17]) ** 2).mean()),
+             "lig_mean_true": float(pr[lig_true, 17].mean()) if lig_true.any() else float("nan"),
+             "lig_mean_false": float(pr[~lig_true, 17].mean())}
+        return r
 
     for ep in range(1, args.epochs + 1):
         model.train()
@@ -147,7 +170,10 @@ def train_main(args) -> None:
             ss = torch.from_numpy(np.asarray(s[j], np.float32)).to(dev)
             vv = torch.from_numpy(np.asarray(tgt[j], np.float32)).to(dev)
             out = model(bb, ss)
-            if sample_w is None:
+            if args.lightning_only:
+                # 只监督闪电通道（17），其余 23 通道不训（评估网络表达能力）
+                loss = nn.functional.mse_loss(out[:, 17], vv[:, 17])
+            elif sample_w is None:
                 loss = nn.functional.mse_loss(out, vv)
             else:
                 ww = torch.from_numpy(sample_w[order[i:i + args.batch_size]]).to(dev)
@@ -155,10 +181,18 @@ def train_main(args) -> None:
             opt.zero_grad(); loss.backward(); opt.step()
             tot += float(loss.detach()); nb += 1
         r = evaluate(val_idx)
-        print(f"[pmulti:train] epoch {ep}/{args.epochs}  train MSE={tot/max(nb,1):.5f} | "
-              f"val MSE={r['mse']:.5f}  argmax命中率 {r['acc']*100:.1f}%", flush=True)
-    torch.save({"p_head": model.p_head.state_dict(), "encoder_ckpt": args.ckpt,
-                "state_dim": model.state_dim}, args.out)
+        if args.lightning_only:
+            print(f"[pmulti:train] epoch {ep}/{args.epochs}  train MSE={tot/max(nb,1):.5f} | "
+                  f"val 闪电MSE={r['lig_mse']:.5f}  闪电预测均值(真/假)="
+                  f"{r['lig_mean_true']:.4f}/{r['lig_mean_false']:.4f}", flush=True)
+        else:
+            print(f"[pmulti:train] epoch {ep}/{args.epochs}  train MSE={tot/max(nb,1):.5f} | "
+                  f"val MSE={r['mse']:.5f}  argmax命中率 {r['acc']*100:.1f}%", flush=True)
+    save = {"p_head": model.p_head.state_dict(), "encoder_ckpt": args.ckpt,
+            "state_dim": model.state_dim}
+    if args.unfreeze_encoder:
+        save["encoder_state"] = model.encoder.state_dict()
+    torch.save(save, args.out)
     print(f"[pmulti:train] 保存 → {args.out}", flush=True)
 
 
@@ -169,9 +203,12 @@ def probe_main(args) -> None:
     coins_np = np.asarray(coins); cd_np = np.asarray(cd)
 
     vm = _load_value_model(args.ckpt, dev)
-    pm = PMultiNet(vm).to(dev)
     psd = torch.load(args.model, map_location="cpu", weights_only=False)
-    pm.p_head.load_state_dict(psd["p_head"]); pm.eval()
+    pm = PMultiNet(vm, train_encoder=("encoder_state" in psd)).to(dev)
+    pm.p_head.load_state_dict(psd["p_head"])
+    if "encoder_state" in psd:
+        pm.encoder.load_state_dict(psd["encoder_state"])
+    pm.eval()
 
     # Q 网（terminal 冻结）
     qsd = torch.load(args.qnet, map_location="cpu", weights_only=False)
@@ -329,6 +366,10 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--weight", action="store_true", help="反频率加权（w=min(1/freq,cap)，按 argmax 类）")
     ap.add_argument("--weight-cap", type=float, default=100.0)
+    ap.add_argument("--lightning-only", action="store_true",
+                    help="损失只看闪电通道(17)，评估网络表达能力能否学到 coins≥90&cd=0 门槛")
+    ap.add_argument("--unfreeze-encoder", action="store_true", help="解冻 encoder conv/linear（BN 仍 eval 冻结）")
+    ap.add_argument("--encoder-lr", type=float, default=1e-5)
     ap.add_argument("--val-games", type=int, default=20)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
