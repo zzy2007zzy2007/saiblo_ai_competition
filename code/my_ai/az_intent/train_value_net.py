@@ -204,6 +204,10 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--batch-size", type=int, default=512)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--beta1", type=float, default=0.9,
+                    help="Adam β1（默认 0.9 = 历史行为）。β 塌缩审计见 docs/beta2_collapse_audit_20261102.md")
+    ap.add_argument("--beta2", type=float, default=0.999,
+                    help="Adam β2（默认 0.999 = 历史行为）。大模型解冻 + 弱信号时 0.999 会塌缩到先验，试 0.9")
     ap.add_argument("--val-games", type=int, default=20, help="留出的验证**局数**（按局切，防泄漏）")
     ap.add_argument("--label-mode", type=str, default="terminal",
                     choices=["terminal", "rel", "abs", "mix"])
@@ -306,7 +310,8 @@ def main() -> None:
     init_ref = None
     if args.anchor_lambda > 0:
         init_ref = [q.detach().clone() for q in value_model.parameters()]
-    opt = torch.optim.Adam([q for q in value_model.parameters() if q.requires_grad], lr=args.lr)
+    opt = torch.optim.Adam([q for q in value_model.parameters() if q.requires_grad], lr=args.lr,
+                           betas=(args.beta1, args.beta2))
     print(f"[vnet] freeze_bn={args.freeze_bn}（源 BN 统计量 var/mean 极值 %s）"
           % (str(_bn_stats_snapshot(value_model)),), flush=True)
 
