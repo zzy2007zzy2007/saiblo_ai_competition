@@ -114,6 +114,22 @@ def train_main(args) -> None:
                              for g in range(len(counts)) if g not in val_g])
     print(f"[pmulti:train] train {len(tr_idx)} / val {len(val_idx)}", flush=True)
 
+    # 过采样（样本复制）：把训练集按 argmax 类做"类均衡"——每类等量采样（有放回），
+    # 总规模 ≈ 原训练集。与 --weight（加权 loss）对比：梯度更匀、不靠大权重尖刺。
+    tgt = np.asarray(a, dtype=np.float32)
+    if args.oversample:
+        tr_cls = tgt[tr_idx].argmax(axis=1)
+        present = np.unique(tr_cls)
+        n_per = max(1, len(tr_idx) // len(present))
+        os_rng = np.random.default_rng(args.seed + 777)
+        bal = []
+        for c in present:
+            ci = tr_idx[tr_cls == c]
+            bal.append(ci[os_rng.choice(len(ci), n_per, replace=True)])
+        tr_idx = np.concatenate(bal)
+        print(f"[pmulti:train] 过采样：{len(present)} 类 × {n_per} = {len(tr_idx)} 个训练样本（类均衡）",
+              flush=True)
+
     if args.unfreeze_encoder:
         enc_params = [p for n, p in model.encoder.named_parameters() if p.requires_grad]
         head_params = [p for p in model.p_head.parameters()]
@@ -366,6 +382,7 @@ def main() -> None:
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--weight", action="store_true", help="反频率加权（w=min(1/freq,cap)，按 argmax 类）")
     ap.add_argument("--weight-cap", type=float, default=100.0)
+    ap.add_argument("--oversample", action="store_true", help="过采样（样本复制到类均衡，替代加权 loss）")
     ap.add_argument("--lightning-only", action="store_true",
                     help="损失只看闪电通道(17)，评估网络表达能力能否学到 coins≥90&cd=0 门槛")
     ap.add_argument("--unfreeze-encoder", action="store_true", help="解冻 encoder conv/linear（BN 仍 eval 冻结）")
