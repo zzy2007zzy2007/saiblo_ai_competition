@@ -206,7 +206,11 @@ def train_main(args) -> None:
                 else:
                     loss = ((out[:, 17] - vv[:, 17]).abs() ** args.power).mean()
             elif sample_w is None:
-                loss = nn.functional.mse_loss(out, vv)
+                # 全 24 类多重集：--power 2=MSE，>2=高阶（放大稀有类/大误差通道的梯度）
+                if args.power == 2:
+                    loss = nn.functional.mse_loss(out, vv)
+                else:
+                    loss = ((out - vv).abs() ** args.power).mean()
             else:
                 ww = torch.from_numpy(sample_w[order[i:i + args.batch_size]]).to(dev)
                 loss = ((out - vv) ** 2 * ww.unsqueeze(1)).mean()
