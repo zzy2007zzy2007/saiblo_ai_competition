@@ -148,3 +148,20 @@ D:\anaconda3\envs\pytorch-gpu\python.exe code/my_ai/az_intent/pmulti_net.py --pr
 
 复现（加权版）：`python pmulti_net.py --train ... --weight --out pmulti_weighted.pt`，再 `--probe --model pmulti_weighted.pt`。
 产物：`training_history/qnet_action/{pmulti_weighted.pt,pmulti_weighted_train.log,pmulti_weighted_probe.log}`。
+
+### 5.4 追问：加权版有没有连 Q 网测 V_chain？有没有过拟合？加 epoch 有用吗？
+
+1. **加权版 V_chain 测过**（探针 §③ 已含）：`V_chain = Q(s, P_multi_weighted(s))` 的 ∂/∂coins = **+0.0050**、
+   条件比 **0.95×（反）**、90 折点 **1.02** —— 和未加权（+0.0040/0.93×/1.05）、V_HOLD_terminal（+0.0046/0.93×）
+   **几乎一样，没带来新东西**（因为 P_multi 加权后闪电输出仍是平滑 ~0.05 基线，无"该放闪电"的尖峰）。
+
+2. **没有过拟合迹象**：15 epoch 里 train MSE 单调降（0.089 → 0.0407），val MSE 在 0.0365~0.0416 间震荡
+   **不升**（val < train 是加权口径不同——val 不乘权重、被 HOLD 主导），argmax 命中率震荡上行（15% → ~30%）。
+   ⇒ 训练稳定、无过拟合，于是加到 **15 epoch** 试了。
+
+3. **15 epoch 也没用**：加权 15 epoch 后闪电输出只从 0.054 涨到 0.063（@0币），**90 币门槛 Δ 仍 +0.0015
+   （0.0640@50 → 0.0655@120，无跳变）、cd 条件方向仍反（cd=0 0.0655 < cd=20 0.0700，Δ=−0.0045）**；
+   V_chain 仍 +0.0049/0.94×/1.03。⇒ **不是欠拟合/epoch 不够，是"平滑 softplus 回归 + 冻结 encoder"本来就
+   表达不了"coins≥90 ∧ cd=0"这个分段门槛**，再多 epoch 也只是把平滑基线往上抬，抬不出尖峰。
+
+产物：`training_history/qnet_action/{pmulti_weighted_e15.pt,pmulti_weighted_e15_train.log,pmulti_weighted_e15_probe.log}`。
