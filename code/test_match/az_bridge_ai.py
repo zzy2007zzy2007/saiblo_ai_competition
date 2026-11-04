@@ -2688,8 +2688,9 @@ def main() -> int:
                 _cd = int(facade.weapon_cooldowns[player][_sw])
                 _coins = int(facade.coins[player])
                 if _cd == 0 and _coins < _cost:
-                    # 拆塔顺序：按 (等级降序, tower_id 升序)——先拆价值最高的（level-1 满血退 ~54，
-                    # Basic 拆退 ~13），每座塔反复降级直到拆光，直到 coins≥90（不设 op 数上限）。
+                    # 拆塔顺序：按 (等级降序, tower_id 升序)——先拆价值最高的（level-1 满血退 ~54、
+                    # Basic 拆退 ~13）。⚠️ 游戏规则：**同一座塔一回合只能操作一次**
+                    # （`tower_already_used_in_round`），所以每座塔**只降一级**、逐个拆，直到 coins≥90。
                     _tws = sorted(facade.towers_of(player),
                                   key=lambda t: (-int(getattr(t, "level", 0)), int(t.tower_id)))
                     _salvage: list = []
@@ -2698,18 +2699,17 @@ def main() -> int:
                     for _t in _tws:
                         if _sim_coins >= _cost:
                             break
-                        while _sim_coins < _cost:
-                            try:
-                                _before = int(_sim.coins[player])
-                                _sim.apply_operation_list(
-                                    player, [Operation(OperationType(int(13)), int(_t.tower_id), -1)])
-                                _refund = int(_sim.coins[player]) - _before
-                            except Exception:  # noqa: BLE001
-                                _refund = 0
-                            if _refund <= 0:
-                                break
-                            _salvage.append(Operation(OperationType(int(13)), int(_t.tower_id), -1))
-                            _sim_coins += _refund
+                        try:
+                            _before = int(_sim.coins[player])
+                            _sim.apply_operation_list(
+                                player, [Operation(OperationType(int(13)), int(_t.tower_id), -1)])
+                            _refund = int(_sim.coins[player]) - _before
+                        except Exception:  # noqa: BLE001
+                            _refund = 0
+                        if _refund <= 0:
+                            continue
+                        _salvage.append(Operation(OperationType(int(13)), int(_t.tower_id), -1))
+                        _sim_coins += _refund
                     if _sim_coins >= _cost and _salvage:
                         _cells = list(HIGHLAND_CELLS[player])
                         if _cells:
