@@ -70,6 +70,11 @@ kgeo50（+0.00043）和 V(s) 相当。之前那个 4-8× 纯属只扫 coins/300 
 **量级对照**：正确口径下 V(s) 的总金币敏感度 ≈ +0.00044/金币 ≈ **0.88 HP/100 币**（= 0.00044×100×20），
 是之前 coins/300-only 读数（0.30 HP/100 币）的 ~3 倍。
 
+> ⚠️ 上面的"总金币联动"是**全程平均斜率**（coins 0→300）。用**链式法则局部梯度**（真实局面处 autograd，
+> 见 §4）得 V(s) ∂V/∂coins = **+0.001317/金币 ≈ 2.64 HP/100 币**，是全程平均的 ~3 倍——因为 V(coins) 非线性，
+> 低金币区（真实操作点 coin_ratio≈1.18）边际陡、高金币区饱和。**决策该看局部边际**，所以值网的金币定价
+> 没那么弱（2.64 HP/100 币 > 位置噪声 1.24 HP），之前"成本项比位置噪声小 9×"是被全程平均低估了。
+
 **V_chain 用 terminal 还是 kgeo50 的 Q**（补充）：上面 V_chain_terminal 用的是 terminal Q。把 Q 换成
 kgeo50（`V_chain_kgeo50 = Q_kgeo50(s, P_multi(s))`）后：总金币敏感度 **+0.00043**（略低于 terminal 的 +0.00057），
 但**冷却条件比整体转向正确方向**（coins/300 0.93×→1.09×、coin_ratio 1.02×→**1.31×**、safe_coin 1.05×→1.17×），
@@ -78,11 +83,36 @@ kgeo50（`V_chain_kgeo50 = Q_kgeo50(s, P_multi(s))`）后：总金币敏感度 *
 
 ---
 
+## §4 链式法则分解：∂V/∂coins = Σ_i (∂opt_i/∂coins)·(∂V/∂opt_i)
+
+> autograd 在真实局面处取**局部梯度** ∂V/∂opt_i，乘以解析链因子（coins/300→1/300、
+> safe_coin→coins>reserve 时 1 否则 0、coin_ratio→1/敌币），逐项 + 合计。
+
+| 模型 | coins/300 项 | safe_coin 项 | coin_ratio 项 | **合计 ∂V/∂coins** | 每100币 |
+|---|---|---|---|---|---|
+| V(s) | +0.000070（5%） | +0.000382（29%） | +0.000866（66%） | **+0.001317** | 2.64 HP |
+| V_HOLD_terminal | +0.000023 | +0.000285 | +0.000547 | **+0.000856** | 1.71 HP |
+| V_HOLD_kgeo50 | +0.000042 | +0.000179 | +0.000439 | **+0.000660** | 1.32 HP |
+| V_chain_terminal | +0.000022 | +0.000283 | +0.000520 | **+0.000825** | 1.65 HP |
+| V_chain_kgeo50 | +0.000041 | +0.000174 | +0.000450 | **+0.000666** | 1.33 HP |
+
+**读法**：
+
+1. **`coin_ratio` 是最大项（占 ~55-66%）**，`safe_coin` 次之（~25-30%），**`coins/300` 最小（~3-5%）**。
+   ⇒ 之前只扫 `coins/300` 的"金币敏感度"只测到了总量的 3-5%，**漏了 95%+**。
+2. **局部边际（此表）比全程平均（§2 的"总金币联动"）大 ~1.5-3×**：V(s) 局部 +0.0013 vs 全程 +0.00044。
+   因为 V(coins) 非线性（低金币区陡、高金币区饱和），全程平均把陡段和饱和段平均掉了。
+3. 决策时该看**局部边际**：V(s) ≈ 2.64 HP/100币 > 位置噪声 1.24 HP ⇒ 值网的金币定价其实**不算弱**，
+   之前的"成本项比位置噪声小 9×"是"全程平均 + 只扫 coins/300"双重低估造成的。
+
+---
+
 ## 附录：复现
 
 ```powershell
 $env:PYTHONUTF8=1
-D:\anaconda3\envs\pytorch-gpu\python.exe code/my_ai/az_intent/coin_retest.py
+D:\anaconda3\envs\pytorch-gpu\python.exe code/my_ai/az_intent/coin_retest.py          # §2 全表
+D:\anaconda3\envs\pytorch-gpu\python.exe training_history/qnet_action/coin_chainrule.py  # §4 链式分解
 ```
 
-产物：`training_history/qnet_action/coin_retest.log`。
+产物：`training_history/qnet_action/{coin_retest.log,coin_chainrule.log}`。
