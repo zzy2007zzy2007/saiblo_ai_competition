@@ -390,11 +390,12 @@ def train_main(args) -> None:
         enc_params = [p for n, p in model.encoder.named_parameters() if p.requires_grad]
         head_params = list(model.action_mlp.parameters()) + list(model.q_head.parameters())
         opt = torch.optim.Adam([{"params": enc_params, "lr": args.encoder_lr},
-                                {"params": head_params, "lr": args.lr}])
+                                {"params": head_params, "lr": args.lr}],
+                               betas=(args.beta1, args.beta2))
         enc_init = {n: p.detach().clone() for n, p in model.encoder.named_parameters()
                     if p.requires_grad}
     else:
-        opt = torch.optim.Adam(model.trainable_params(), lr=args.lr)
+        opt = torch.optim.Adam(model.trainable_params(), lr=args.lr, betas=(args.beta1, args.beta2))
         enc_init = None
     base = evaluate(model, b, s, a, lab, val_idx, dev, args.batch_size)
     print("[qnet:train] **训练前** val MSE=%.5f (常数基线 %.5f) r=%+.3f"
@@ -691,6 +692,8 @@ def main() -> None:
     ap.add_argument("--unfreeze-encoder", action="store_true",
                     help="解冻 encoder 的 conv/linear 权重（BN 仍 eval 冻结），配 --encoder-lr")
     ap.add_argument("--encoder-lr", type=float, default=1e-5)
+    ap.add_argument("--beta1", type=float, default=0.9)
+    ap.add_argument("--beta2", type=float, default=0.999)
     ap.add_argument("--val-games", type=int, default=20)
     ap.add_argument("--per-scene", type=int, default=120)
     ap.add_argument("--seed", type=int, default=0)

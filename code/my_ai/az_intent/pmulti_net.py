@@ -134,9 +134,11 @@ def train_main(args) -> None:
         enc_params = [p for n, p in model.encoder.named_parameters() if p.requires_grad]
         head_params = [p for p in model.p_head.parameters()]
         opt = torch.optim.Adam([{"params": enc_params, "lr": args.encoder_lr},
-                                {"params": head_params, "lr": args.lr}])
+                                {"params": head_params, "lr": args.lr}],
+                               betas=(args.beta1, args.beta2))
     else:
-        opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=args.lr)
+        opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=args.lr,
+                               betas=(args.beta1, args.beta2))
     tgt = np.asarray(a, dtype=np.float32)
 
     # 反频率加权（稀有类如闪电 1% 不被 MSE 回归到均值 0）：w = min(1/freq, cap)，按 argmax 类。
@@ -387,6 +389,8 @@ def main() -> None:
                     help="损失只看闪电通道(17)，评估网络表达能力能否学到 coins≥90&cd=0 门槛")
     ap.add_argument("--unfreeze-encoder", action="store_true", help="解冻 encoder conv/linear（BN 仍 eval 冻结）")
     ap.add_argument("--encoder-lr", type=float, default=1e-5)
+    ap.add_argument("--beta1", type=float, default=0.9)
+    ap.add_argument("--beta2", type=float, default=0.999)
     ap.add_argument("--val-games", type=int, default=20)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
