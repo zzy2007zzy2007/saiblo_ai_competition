@@ -201,16 +201,26 @@ def train_main(args) -> None:
             out = model(bb, ss)
             if args.lightning_only:
                 # 只监督闪电通道（17），其余 23 通道不训（评估网络表达能力）
-                if args.power == 2:
-                    loss = nn.functional.mse_loss(out[:, 17], vv[:, 17])
+                d = out[:, 17] - vv[:, 17]
+                if args.cosh:
+                    loss = (torch.cosh(args.cosh_scale * d) - 1).mean()   # Σ偶次幂的解析闭式
+                elif args.l4_weight > 0:
+                    loss = (d ** 2 + args.l4_weight * d ** 4).mean()   # L2+λL4 = 加权L2
+                elif args.power == 2:
+                    loss = (d ** 2).mean()
                 else:
-                    loss = ((out[:, 17] - vv[:, 17]).abs() ** args.power).mean()
+                    loss = (d.abs() ** args.power).mean()
             elif sample_w is None:
-                # 全 24 类多重集：--power 2=MSE，>2=高阶（放大稀有类/大误差通道的梯度）
-                if args.power == 2:
-                    loss = nn.functional.mse_loss(out, vv)
+                # 全 24 类多重集：--power 2=MSE，>2=高阶，--l4-weight>0=L2+λL4，--cosh=Σ偶次幂
+                d = out - vv
+                if args.cosh:
+                    loss = (torch.cosh(args.cosh_scale * d) - 1).mean()
+                elif args.l4_weight > 0:
+                    loss = (d ** 2 + args.l4_weight * d ** 4).mean()
+                elif args.power == 2:
+                    loss = (d ** 2).mean()
                 else:
-                    loss = ((out - vv).abs() ** args.power).mean()
+                    loss = (d.abs() ** args.power).mean()
             else:
                 ww = torch.from_numpy(sample_w[order[i:i + args.batch_size]]).to(dev)
                 loss = ((out - vv) ** 2 * ww.unsqueeze(1)).mean()
@@ -405,6 +415,9 @@ def main() -> None:
     ap.add_argument("--oversample", action="store_true", help="过采样（样本复制到类均衡，替代加权 loss）")
     ap.add_argument("--binary-balance", action="store_true", help="lightning-only 按正负类 50/50 均衡")
     ap.add_argument("--power", type=float, default=2.0, help="lightning-only 损失的幂次（2=MSE，3/4=高阶难样本加权）")
+    ap.add_argument("--l4-weight", type=float, default=0.0, help="L2+λL4 混合损失（λ>0：误差²+λ·误差⁴，L2管小误差、L4管大误差）")
+    ap.add_argument("--cosh", action="store_true", help="cosh 损失（cosh(c·误差)-1 = 所有偶次幂的自然叠加）")
+    ap.add_argument("--cosh-scale", type=float, default=1.0, help="cosh 损失的缩放 c")
     ap.add_argument("--lightning-only", action="store_true",
                     help="损失只看闪电通道(17)，评估网络表达能力能否学到 coins≥90&cd=0 门槛")
     ap.add_argument("--unfreeze-encoder", action="store_true", help="解冻 encoder conv/linear（BN 仍 eval 冻结）")
