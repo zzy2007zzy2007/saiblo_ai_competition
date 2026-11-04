@@ -53,11 +53,17 @@ def main() -> int:
     psd = torch.load("training_history/qnet_action/pmulti.pt", map_location="cpu", weights_only=False)
     pm = PMultiNet(vm, train_encoder=False).to(dev)
     pm.p_head.load_state_dict(psd["p_head"]); pm.eval()
-    qsd = torch.load("training_history/qnet_action/qnet_terminal.pt", map_location="cpu", weights_only=False)
-    qam = nn.Sequential(nn.Linear(N_CLASS, 64), nn.ReLU()).to(dev)
-    qam.load_state_dict(qsd["action_mlp"])
-    qh = nn.Sequential(nn.Linear(pm.state_dim + 64, 128), nn.ReLU(), nn.Linear(128, 1)).to(dev)
-    qh.load_state_dict(qsd["q_head"])
+
+    def make_q_parts(path):
+        sd = torch.load(path, map_location="cpu", weights_only=False)
+        qam = nn.Sequential(nn.Linear(N_CLASS, 64), nn.ReLU()).to(dev)
+        qam.load_state_dict(sd["action_mlp"])
+        qh = nn.Sequential(nn.Linear(pm.state_dim + 64, 128), nn.ReLU(), nn.Linear(128, 1)).to(dev)
+        qh.load_state_dict(sd["q_head"])
+        return qam, qh
+
+    qam_t, qh_t = make_q_parts("training_history/qnet_action/qnet_terminal.pt")
+    qam_k, qh_k = make_q_parts("training_history/qnet_action/qnet_kgeo50.pt")
 
     def f_v(bd, st):
         with torch.no_grad():
@@ -70,15 +76,17 @@ def main() -> int:
                          torch.from_numpy(np.tile(HOLD_VEC, (st.shape[0], 1)).astype(np.float32)).to(dev)).cpu().numpy()
         return f
 
-    def f_chain(bd, st):
-        with torch.no_grad():
-            se = pm.encoder(torch.from_numpy(bd).to(dev), torch.from_numpy(st).to(dev))["state_emb"]
-            p = pm.p_head(se)
-            a = qam(p)
-            return qh(torch.cat([se, a], dim=1)).squeeze(-1).cpu().numpy()
+    def f_chain(qam, qh):
+        def f(bd, st):
+            with torch.no_grad():
+                se = pm.encoder(torch.from_numpy(bd).to(dev), torch.from_numpy(st).to(dev))["state_emb"]
+                p = pm.p_head(se)
+                a = qam(p)
+                return qh(torch.cat([se, a], dim=1)).squeeze(-1).cpu().numpy()
+        return f
 
     models = {"V(s)": f_v, "V_HOLD_terminal": f_hold(q_term), "V_HOLD_kgeo50": f_hold(q_kgeo),
-              "V_chain": f_chain}
+              "V_chain_terminal": f_chain(qam_t, qh_t), "V_chain_kgeo50": f_chain(qam_k, qh_k)}
 
     def run(fn, st, bd):
         total = st.shape[0]
