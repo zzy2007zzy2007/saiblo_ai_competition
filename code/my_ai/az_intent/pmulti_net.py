@@ -104,6 +104,22 @@ def train_main(args) -> None:
     opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=args.lr)
     tgt = np.asarray(a, dtype=np.float32)
 
+    # 反频率加权（稀有类如闪电 1% 不被 MSE 回归到均值 0）：w = min(1/freq, cap)，按 argmax 类。
+    # 只对 freq>0 的类加权，并归一化到"训练样本平均权重 = 1"（保持 loss 尺度稳定）。
+    sample_w = None
+    if args.weight:
+        tr_cls = tgt[tr_idx].argmax(axis=1)
+        freq = np.bincount(tr_cls, minlength=N_CLASS).astype(np.float64) / len(tr_cls)
+        cap = args.weight_cap
+        w_cls = np.zeros(N_CLASS, dtype=np.float64)
+        for c in range(N_CLASS):
+            if freq[c] > 0:
+                w_cls[c] = min(1.0 / freq[c], cap)
+        w_cls = w_cls * (len(tr_cls) / max(float(w_cls[tr_cls].sum()), 1e-9))
+        sample_w = w_cls[tr_cls].astype(np.float32)
+        print(f"[pmulti:train] 反频率加权：w_cls = " +
+              " ".join(f"{c}:{w_cls[c]:.2f}" for c in (0, 16, 17, 23)) + f"（cap={cap}）", flush=True)
+
     def evaluate(idx):
         model.eval()
         pr = np.zeros((len(idx), N_CLASS), dtype=np.float32)
@@ -131,7 +147,11 @@ def train_main(args) -> None:
             ss = torch.from_numpy(np.asarray(s[j], np.float32)).to(dev)
             vv = torch.from_numpy(np.asarray(tgt[j], np.float32)).to(dev)
             out = model(bb, ss)
-            loss = nn.functional.mse_loss(out, vv)
+            if sample_w is None:
+                loss = nn.functional.mse_loss(out, vv)
+            else:
+                ww = torch.from_numpy(sample_w[order[i:i + args.batch_size]]).to(dev)
+                loss = ((out - vv) ** 2 * ww.unsqueeze(1)).mean()
             opt.zero_grad(); loss.backward(); opt.step()
             tot += float(loss.detach()); nb += 1
         r = evaluate(val_idx)
@@ -193,9 +213,57 @@ def probe_main(args) -> None:
         print(f"    {nm}({c}): 全体 {g.mean():+.4f} | cd=0 {grp(g, cd_np[idx]==0):+.4f} "
               f"| cd>0 {grp(g, cd_np[idx]>0):+.4f}", flush=True)
 
-    # ── ③ V_chain 金币/冷却敏感性 ──
+    # ── ②b 直接输出（非偏导）：P_multi 各通道 vs coins/cd 反事实 ──
     xs = np.linspace(0.0, 1.0, 41)
     cds = np.linspace(0.0, 1.0, 11)
+
+    def out_coin_sweep(fix_cd=0.0):
+        n = len(idx)
+        st = np.repeat(stats0, len(xs), axis=0)
+        st[:, COIN_IDX] = np.tile(xs, n)
+        st[:, CD_IDX] = fix_cd
+        bd = np.repeat(board0, len(xs), axis=0)
+        with torch.no_grad():
+            out = pm(torch.from_numpy(np.ascontiguousarray(bd)).to(dev),
+                     torch.from_numpy(np.ascontiguousarray(st)).to(dev))
+        return out.cpu().numpy().reshape(n, len(xs), N_CLASS)
+
+    def out_cd_sweep(fix_coin=0.4):
+        n = len(idx)
+        st = np.repeat(stats0, len(cds), axis=0)
+        st[:, CD_IDX] = np.tile(cds, n)
+        st[:, COIN_IDX] = fix_coin
+        bd = np.repeat(board0, len(cds), axis=0)
+        with torch.no_grad():
+            out = pm(torch.from_numpy(np.ascontiguousarray(bd)).to(dev),
+                     torch.from_numpy(np.ascontiguousarray(st)).to(dev))
+        return out.cpu().numpy().reshape(n, len(cds), N_CLASS)
+
+    print("\n===== ②b 直接输出（反事实扫 coins/cd，非偏导）=====", flush=True)
+    oc = out_coin_sweep(0.0)                       # cd=0，扫 coins
+    key_coins = [0, 45, 89, 90, 120, 300]
+    print("  [输出通道 vs coins（cd 钉 0）] 列=通道 建塔0/降级16/闪电17", flush=True)
+    hdr = "coins".rjust(6) + "".join(f"{c:>8}" for c in ("建塔", "降级", "闪电"))
+    print("   " + hdr, flush=True)
+    for cval in key_coins:
+        j = int(np.argmin(np.abs(xs - cval / 300.0)))
+        print(f"   {cval:>5} " + "".join(f"{oc[:, j, ch].mean():>8.4f}" for ch in (0, 16, 17)), flush=True)
+    od = out_cd_sweep(0.4)                         # coins=120（≥90），扫 cd
+    print("  [输出通道 vs cd（coins 钉 120）]", flush=True)
+    for cval in (0, 5, 20, 35):
+        j = int(np.argmin(np.abs(cds - cval / 35.0)))
+        print(f"   cd={cval:>2} " + "".join(f"{od[:, j, ch].mean():>8.4f}" for ch in (0, 16, 17)), flush=True)
+    # 关键反事实差：闪电通道 @(coins=120,cd=0) vs @(coins=50,cd=0) vs @(coins=120,cd=20)
+    j120 = int(np.argmin(np.abs(xs - 0.4))); j50 = int(np.argmin(np.abs(xs - 50 / 300.0)))
+    jcd0 = 0; jcd20 = int(np.argmin(np.abs(cds - 20 / 35.0)))
+    l_rich0 = oc[:, j120, 17].mean(); l_poor0 = oc[:, j50, 17].mean()
+    l_rich_cd20 = od[:, jcd20, 17].mean(); l_rich_cd0 = od[:, jcd0, 17].mean()
+    print(f"  闪电通道：coins=120&cd=0 → {l_rich0:.4f} | coins=50&cd=0 → {l_poor0:.4f} "
+          f"（90 币门槛 Δ={l_rich0 - l_poor0:+.4f}）", flush=True)
+    print(f"  闪电通道：coins=120&cd=0 → {l_rich_cd0:.4f} | coins=120&cd=20 → {l_rich_cd20:.4f} "
+          f"（cd 条件 Δ={l_rich_cd0 - l_rich_cd20:+.4f}）", flush=True)
+
+    # ── ③ V_chain 金币/冷却敏感性 ──
 
     def vchain_sweep(fix_cd=None):
         n = len(idx)
@@ -259,6 +327,8 @@ def main() -> None:
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--batch-size", type=int, default=512)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--weight", action="store_true", help="反频率加权（w=min(1/freq,cap)，按 argmax 类）")
+    ap.add_argument("--weight-cap", type=float, default=100.0)
     ap.add_argument("--val-games", type=int, default=20)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
