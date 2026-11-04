@@ -158,6 +158,36 @@ V_chain_terminal（Q_terminal ∘ P_multi 未加权）：
 
 ---
 
+## §5.2 Q 网自身金币敏感度 + stats-only MLP 接 Q 网的 V_chain（2026-11-02 续）
+
+> 用户追问：Q 网本身对金币敏感吗？以及 stats-only MLP（能检出闪电、真 0.30-0.40）接 Q 网的 V_chain
+> 金币敏感度如何。脚本 `training_history/qnet_action/coin_sens_statsmlp.py`，200 真实局面，三特征联动 sweep
+> + autograd 局部梯度。
+
+**联动 sweep（coins 0→300）输出**：
+
+| coins | 0 | 60 | 90 | 120 | 200 | 300 |
+|---|---|---|---|---|---|---|
+| Q(s,HOLD) | −0.022 | +0.046 | +0.068 | +0.086 | +0.130 | +0.173 |
+| V_chain=Q∘statsMLP | −0.026 | +0.033 | +0.066 | +0.102 | +0.160 | +0.204 |
+
+**∂/∂coins**：
+
+| 模型 | 全程平均斜率 | 局部梯度（autograd） | HP/100 币 |
+|---|---|---|---|
+| Q(s,HOLD) | +0.00065 | +0.00106 | ≈2.1 |
+| V_chain=Q∘statsMLP | +0.00077 | +0.00094 | ≈1.9 |
+
+**结论**：
+
+1. **Q 网自己读金币清晰、平滑、单调、无 90 折点**（局部 ~2.1 HP/100 币），与 V(s)（2.64）、V_HOLD（1.71）同量级。
+2. **V_chain ≈ Q(s,HOLD)**（局部 0.00094 vs 0.00106），**动作路径 ≈ −11%（负）**——即使 stats-only MLP 能检出闪电
+   （真 0.30-0.40），"coin → 动作 → 价值"这条链**仍是小幅负贡献**，没变成正向增益。
+3. ⇒ **换更准的闪电检测器也救不了 V_chain 的动作环节**：价值几乎全来自"直接读金币"（状态路径），"先想动作再评估"
+   在金币维度上仍无价值。这与 §5 用 P_multi 的结论一致。
+
+---
+
 ## 附录：复现
 
 ```powershell
@@ -165,6 +195,7 @@ $env:PYTHONUTF8=1
 D:\anaconda3\envs\pytorch-gpu\python.exe code/my_ai/az_intent/coin_retest.py          # §2 全表
 D:\anaconda3\envs\pytorch-gpu\python.exe training_history/qnet_action/coin_chainrule.py  # §4 链式分解
 D:\anaconda3\envs\pytorch-gpu\python.exe training_history/qnet_action/coin_via_action.py # §5 按动作链式分解
+D:\anaconda3\envs\pytorch-gpu\python.exe training_history/qnet_action/coin_sens_statsmlp.py  # §5.2
 ```
 
-产物：`training_history/qnet_action/{coin_retest.log,coin_chainrule.log}`。
+产物：`training_history/qnet_action/{coin_retest.log,coin_chainrule.log,coin_sens_statsmlp.log}`。
