@@ -135,6 +135,7 @@ def main() -> int:
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--stderr-tag", required=True)
     ap.add_argument("--label-a", default="A(unified+Qnet)")
+    ap.add_argument("--label-b", default="pin+random")
     ap.add_argument("--json", default="")
     args = ap.parse_args()
 
@@ -190,7 +191,7 @@ def main() -> int:
     for r in rows:
         by_seat[r["side"]].append(r["dhp"])
 
-    print(f"=== {args.label_a} vs pin+random：{n_valid} 局 A/B（seeds "
+    print(f"=== {args.label_a} vs {args.label_b}：{n_valid} 局 A/B（seeds "
           f"{seeds[0]}..{seeds[-1]} × 2 座位）===")
     print(f"有日志 {n_valid + len(invalid) + len(missing)} 有效 {n_valid} 无效 {len(invalid)} 缺 {len(missing)}")
     if missing:

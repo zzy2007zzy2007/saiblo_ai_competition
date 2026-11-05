@@ -46,6 +46,9 @@ if ($Mode -eq 'classprior') {
 } elseif ($Mode -eq 'fsalv') {
     $name = if ($Tag) { $Tag } else { 'force_salvage_ab' }
     & $Bash code/run_logged.sh $name bash code/test_match/_force_salvage_ab.sh *>> $marker
+} elseif ($Mode -eq 'usingle') {
+    $name = if ($Tag) { $Tag } else { 'unified_single_ab' }
+    & $Bash code/run_logged.sh $name bash code/test_match/_unified_single_ab.sh *>> $marker
 } else {
     $env:W = $W
     $name = if ($Tag) { $Tag } else { 'qnet_s2mix_ab_small' }
