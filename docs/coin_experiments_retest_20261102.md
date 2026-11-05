@@ -258,6 +258,21 @@ V(s) > V_chain，110 币以上 V_chain > V(s)。⇒ "金币影响更大还是更
 **封装标准测试**：`code/my_ai/az_intent/coin_sens_test.py` 的 `coin_sens_report(value_fn, name)` 一键跑
 cd 分层 sweep + 局部梯度 + 条件比 + 全程斜率。以后只改 value_fn（鸭子类型 `(board,stats)->value` 可微 callable）。
 
+**Q 网对动作局部线性 + Boltzmann 组合（用户追问）**：实测 Q(s,a) 对动作局部线性——线性近似相关系数 0.9998，
+可加性 `Q(s,a)≈ΣᵢQ(s,aᵢeᵢ)−23·Q(s,0)` 相关系数 1.0000（Q(s,0)=+0.029 非零，常数修正必需）。⇒ 当前 V_chain
+≈ 用行为权重 aᵢ 对 Q(s,eᵢ) 线性加权。改 Boltzmann 加权（价值自身 softmax）：
+
+| 模型 | cd=0 ∂/∂coins | 条件比 |
+|---|---|---|
+| V(s) | +0.001428 | 1.14× |
+| Q(s,HOLD) | +0.000660 | 0.96× |
+| V_chain raw(statsMLP) | +0.000542 | 1.09× |
+| Boltzmann T=0.05~5 | +0.000724~0.000753 | ~1.04× |
+
+⇒ **Boltzmann 把金币敏感度抬到 ~0.00072（≈Q(s,HOLD)）**，去掉了 statsMLP 行为权重的负贡献；**但温度几乎不影响**
+（T=0.05~5 都 ~0.00072），因为 **Q 网对金币的敏感度全在 state_emb（动作无关）**。⇒ 无论线性/softmax/Boltzmann
+组合动作，都改变不了"值来自直接读金币、动作环节无贡献、无 cd 分层"。
+
 ---
 
 ## 附录：复现
