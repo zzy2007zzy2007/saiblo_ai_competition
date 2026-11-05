@@ -227,7 +227,9 @@ class UnifiedCandidateGen:
         #   `shape_pin` = 阶段 1 结束后**锁定 s1 第一名候选的有序类序列**，只在该序列内按
         #     位置游标顺序（网络先验 argmax→rank k+1）取前 k 个位置进阶段 2（介于 pin 与
         #     unified 之间）。默认关 ⇒ 不影响现役 unified/pin。见 docs/shape_pin_mode_20261102.md。
-        assert mode in ("unified", "shape_pin"), mode
+        #   `unified_single`（2026-11-04）= 类 bandit **只采 1 个类**（UCB argmax），3 个头都钉这个类
+        #     （≈ pin 的 `pinned=[_ccls]*3`）⇒ 单类束，位置游标给这个类选位置；其余与 unified 逐字一致。
+        assert mode in ("unified", "shape_pin", "unified_single"), mode
         self.mode = str(mode)
         self.k = max(1, int(k))
         self.beta = float(beta)
@@ -464,13 +466,19 @@ class UnifiedCandidateGen:
         `[build,build]` 与 `[build]` 是两个不同形状；`[build,lightning] == [lightning,build]`。
         头 0 = UCB argmax（exploit 主导）；头 1..n-1 = `softmax(UCB/τ)` 采样 ⇒ 同束既能出
         `[build,lightning]`（互异）也能出 `[build,build]`（重复）。
+        `unified_single`（2026-11-04）：只采 1 个类（UCB argmax），3 个头都钉这个类 ⇒ 单类束。
         """
         picked: list = []
-        for h in range(self.n_heads):
-            c = self._ucb_pick() if h == 0 else self._sample_ucb(rng)
-            if c is None:
-                break
-            picked.append(int(c))
+        if self.mode == "unified_single":
+            c = self._ucb_pick()
+            if c is not None:
+                picked = [int(c)] * self.n_heads
+        else:
+            for h in range(self.n_heads):
+                c = self._ucb_pick() if h == 0 else self._sample_ucb(rng)
+                if c is None:
+                    break
+                picked.append(int(c))
         for c in picked:                       # N 记账：被选中就算（含 HOLD 当"填充位"）
             self.N[c] = int(self.N.get(c, 0)) + 1
             self.N_total += 1
@@ -865,7 +873,7 @@ def make_unified_searcher_class():
             #   阶段 2 仍是父类 FlatRolloutGreedy.search()。这里**无条件**打一行，证明阶段 2
             #   参数 = 部署 BASE 的 flat 参数（rollouts/horizon/batch/mode/side/prob/rounds/seed/
             #   share_prefix/eval/k 全原样从 self 读），便于与 pin/unified 的 stderr 对表。
-            if self.cand_mode in ("unified", "shape_pin", "unified_noupg"):
+            if self.cand_mode in ("unified", "shape_pin", "unified_noupg", "unified_single"):
                 # 2026-11-02：unified 也打这一行（原来只 shape_pin 打），证明阶段 2 的
                 #   flat 参数（rollout_mode 等）确实 = 部署 BASE / 本实验的 lightning 臂。
                 #   ⚠️ lightning 模式忽略 rollout_random_side、固定随机侧=我方 ⇒ 侧这里
