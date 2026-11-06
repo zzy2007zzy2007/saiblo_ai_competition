@@ -332,9 +332,13 @@ class UnifiedCandidateGen:
         self.legal = [c for c in range(min(N_CHANNELS, int(self.cmask.shape[0])))
                       if bool(self.cmask[c])]
         # 2026-11-05（AZAI_CAND_LIGHT_HOLD_ONLY=1）：只允许闪电(17) + HOLD(23)，
-        #   供"强制拆塔 + 不许建塔"诊断用（拆完塔后不让搜索又建回去锁钱）。
+        #   但**只在 cd==0（闪电可放）时**限制——cd>0（冷却中）放不了闪电，就允许正常建塔/升级。
         if _env("AZAI_CAND_LIGHT_HOLD_ONLY", "0") == "1":
-            self.legal = [c for c in self.legal if c in (17, HOLD)]
+            from SDK.utils.constants import SuperWeaponType
+            _sw = int(SuperWeaponType.LIGHTNING_STORM)
+            _cd = int(state.weapon_cooldowns[self.player, _sw])
+            if _cd == 0:
+                self.legal = [c for c in self.legal if c in (17, HOLD)]
         self.Q = {c: [] for c in self.legal}
         # 2026-11-02（Q 网类先验，默认 class_prior_fn=None ⇒ 跳过、零影响）：
         #   初始 Q[c] = [Q(s, a_c)]，a_c = 第 c 类=1 的 one-hot 多重集向量。
