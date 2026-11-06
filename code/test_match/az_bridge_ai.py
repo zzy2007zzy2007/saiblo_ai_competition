@@ -2675,12 +2675,14 @@ def main() -> int:
                     return _ops
             except Exception as _exc:  # noqa: BLE001
                 _log(f"🧪 强制升级异常: {type(_exc).__name__}: {_exc}")
-        # 🧪 强制拆塔凑90放闪电（`AZAI_FORCE_SALVAGE_LIGHT=1`，2026-11-03，默认 0 = 关）：
-        #   当 cd==0 且 coins<90 时，强制降级(downgrade op13)拆塔直到 coins≥90，再放闪电（跳过搜索）。
-        #   拆塔顺序：按 tower_id 升序（先拆先建的塔）；每次降一级（level-1→Basic 满血退 ~54、
+        # 🧪 强制拆塔凑90放闪电（`AZAI_FORCE_SALVAGE_LIGHT`，2026-11-03，默认 0 = 关）：
+        #   =1（旧）：当 cd==0 且 coins<90 时，强制降级(downgrade op13)拆塔直到 coins≥90，
+        #            再在**第一个高地格**放闪电（跳过搜索）——⚠️ 闪电位置是任意的，不是搜索选的。
+        #   =2（新）：只强制拆塔、**不放闪电**——下一回合金币够了，搜索自然决策放闪电（位置由搜索选）。
+        #   拆塔顺序：按 (等级降序, tower_id 升序)；每次降一级（level-1→Basic 满血退 ~54、
         #   Basic→拆除退 ~13，见 docs/salvage_gold_stats_20261102.md §1.2）。
         #   一回合最多 3 个 op（降级×2 + 闪电，与网络 3 头一致）；2 次降级仍 <90 就不放闪电（下回合继续拆）。
-        if _env("AZAI_FORCE_SALVAGE_LIGHT", "0") == "1":
+        if _env("AZAI_FORCE_SALVAGE_LIGHT", "0") in ("1", "2"):
             try:
                 from SDK.utils.constants import SUPER_WEAPON_STATS, SuperWeaponType, HIGHLAND_CELLS
                 _sw = int(SuperWeaponType.LIGHTNING_STORM)
@@ -2711,6 +2713,12 @@ def main() -> int:
                         _salvage.append(Operation(OperationType(int(13)), int(_t.tower_id), -1))
                         _sim_coins += _refund
                     if _sim_coins >= _cost and _salvage:
+                        if _env("AZAI_FORCE_SALVAGE_LIGHT", "0") == "2":
+                            # 模式 2：只强制拆塔、不放闪电——下一回合金币够了，搜索自然决策放闪电
+                            STATS["salvage_downs"] = int(STATS.get("salvage_downs", 0)) + len(_salvage)
+                            _log(f"[salvage] round={STATS['rounds']} downs={len(_salvage)} "
+                                 f"coins_before={_coins} coins_after={_sim_coins} lightning=0(mode2)")
+                            return _salvage
                         _cells = list(HIGHLAND_CELLS[player])
                         if _cells:
                             _x, _y = _cells[0]
