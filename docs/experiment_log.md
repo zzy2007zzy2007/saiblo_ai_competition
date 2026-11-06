@@ -14222,3 +14222,267 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   **③ 漂移单调但走不到头**——λ↑ 时与共现相关 0.030→0.109→0.232→0.375、HOLD 边际 −0.14→−0.25→−0.63→−0.80，
   λ=10（已付 MSE +9.3%）也只到 0.65/0.44 ⇒ **"动作值多少 HP"没有唯一答案，由"允许模型看多少局面"决定；
   能跨口径引用的只有符号与粗排序**。文档 `docs/qnet_action_only_20261105.md` §5。
+
+## 2026-11-06 19:08:57 — qnet_rollout_build
+
+- **commit**: `53e1759` (dirty: 2 files)
+- **exit**: 0，用时 40s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --build
+  ```
+- **output**: `training_history/runs/20261106_190857_qnet_rollout_build/output.log`
+- **result**: 建缓存成功（40 s）：`state_emb(172752,128)` + 逐候选样本 **2,143,202** 条（12.41/决策点）；对齐自检 chosen 动作向量 **0/172,752 不一致** ✅；state_emb 重算 max|Δ|=2.7e-4（cuDNN 归约噪声）
+
+## 2026-11-06 19:09:57 — qnet_rollout_train_s1
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 76s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s1
+  ```
+- **output**: `training_history/runs/20261106_190957_qnet_rollout_train_s1/output.log`
+- **result**: 首跑（rr_s1，未含决策内指标）：val MSE=0.01215 @ep4 R²=+0.9063。被 19:14:47 的复跑取代
+
+## 2026-11-06 19:11:35 — qnet_rollout_train_rr_s1
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 1，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s1
+  ```
+- **output**: `training_history/runs/20261106_191135_qnet_rollout_train_rr_s1/output.log`
+- **result**: 失败：`_within_metrics` 段索引与样本长度不匹配（ValueError，已修）
+
+## 2026-11-06 19:11:46 — qnet_rollout_train_rr_s2
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 1，用时 7s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s2
+  ```
+- **output**: `training_history/runs/20261106_191146_qnet_rollout_train_rr_s2/output.log`
+- **result**: 失败：同上（_within_metrics 段索引 bug）
+
+## 2026-11-06 19:11:54 — qnet_rollout_train_term_multi
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 1，用时 8s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm term_multi
+  ```
+- **output**: `training_history/runs/20261106_191154_qnet_rollout_train_term_multi/output.log`
+- **result**: 失败：同上（_within_metrics 段索引 bug）
+
+## 2026-11-06 19:12:02 — qnet_rollout_train_rr_s1_chosen
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 13s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s1_chosen
+  ```
+- **output**: `training_history/runs/20261106_191202_qnet_rollout_train_rr_s1_chosen/output.log`
+- **result**: 成功但决策内指标为 nan（1 样本/决策点，被 min_cand 过滤）⇒ 被 19:18:29 复跑取代
+
+## 2026-11-06 19:12:16 — qnet_rollout_train_rr_s2_chosen
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 13s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s2_chosen
+  ```
+- **output**: `training_history/runs/20261106_191216_qnet_rollout_train_rr_s2_chosen/output.log`
+- **result**: 成功但决策内指标为 nan（1 样本/决策点）⇒ 被 19:18:42 复跑取代
+
+## 2026-11-06 19:12:40 — qnet_rollout_train_rr_s1
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 75s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s1
+  ```
+- **output**: `training_history/runs/20261106_191240_qnet_rollout_train_rr_s1/output.log`
+- **result**: 跑通但 `决策内 R²c` 出现 −4e7：近零方差决策点未过滤（已加 min_spread=1e-3）。被 19:14:47 取代
+
+## 2026-11-06 19:14:47 — qnet_rollout_train_rr_s1
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 74s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s1
+  ```
+- **output**: `training_history/runs/20261106_191447_qnet_rollout_train_rr_s1/output.log`
+- **result**: **主臂 rr_s1**：val R²=+0.9063（ep4）；决策内 corr_pool **+0.415**、R² **+0.171**、top1 49.5%、regret **0.647 HP** → `qnet_rr_s1.pt`
+
+## 2026-11-06 19:16:02 — qnet_rollout_train_rr_s2
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 73s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s2
+  ```
+- **output**: `training_history/runs/20261106_191602_qnet_rollout_train_rr_s2/output.log`
+- **result**: rr_s2：val R²(s2)=+0.9409；决策内 corr_pool **+0.407**、R² +0.165、regret 0.640 HP
+
+## 2026-11-06 19:17:16 — qnet_rollout_train_term_multi
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 72s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm term_multi
+  ```
+- **output**: `training_history/runs/20261106_191716_qnet_rollout_train_term_multi/output.log`
+- **result**: 控制臂 term_multi（terminal 标签 + 全候选）：决策内 corr_pool **+0.006**、R² −0.027、regret 1.754 HP ⇒ 同数据量下 terminal 标签学不到动作排序
+
+## 2026-11-06 19:18:29 — qnet_rollout_train_rr_s1_chosen
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 12s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s1_chosen
+  ```
+- **output**: `training_history/runs/20261106_191829_qnet_rollout_train_rr_s1_chosen/output.log`
+- **result**: 消融臂 rr_s1_chosen（rollout 标签、1 条/决策点）：决策内 corr_pool +0.280 ≈ kind-only 基线 0.278 ⇒ 反事实信号来自「同局面多候选」而非标签本身
+
+## 2026-11-06 19:18:42 — qnet_rollout_train_rr_s2_chosen
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 13s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s2_chosen
+  ```
+- **output**: `training_history/runs/20261106_191842_qnet_rollout_train_rr_s2_chosen/output.log`
+- **result**: 消融臂 rr_s2_chosen：决策内 corr_pool +0.262，同上
+
+## 2026-11-06 19:19:09 — qnet_rollout_analyze
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 1，用时 15s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze
+  ```
+- **output**: `training_history/runs/20261106_191909_qnet_rollout_analyze/output.log`
+- **result**: 失败：json.dump 遇到 `res['arms'][arm]['dq_mean']` 是 ndarray（已改 tolist）
+
+## 2026-11-06 19:19:36 — qnet_rollout_analyze
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 15s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze
+  ```
+- **output**: `training_history/runs/20261106_191936_qnet_rollout_analyze/output.log`
+- **result**: 跑通（首版完整表）。发现 §3c 配对差的列名 key 不匹配（全 `—`）⇒ 后续版本修
+
+## 2026-11-06 19:21:28 — qnet_rollout_analyze
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 16s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze
+  ```
+- **output**: `training_history/runs/20261106_192128_qnet_rollout_analyze/output.log`
+- **result**: 加入 kind-only 基线 / 幅度比 / 分层表。**关键新读数**：编码天花板 s1 **51.9%**、s2 62.0%；kind-only 基线决策内 corr +0.278；label argmax 是 HOLD 的决策点 48.4%、无脑选 HOLD regret 0.698 HP
+
+## 2026-11-06 19:22:16 — qnet_rollout_train_rr_s1_center
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 76s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s1_center
+  ```
+- **output**: `training_history/runs/20261106_192216_qnet_rollout_train_rr_s1_center/output.log`
+- **result**: 中心化标签臂 rr_s1_center（标签 = s1 − 决策内均值）：对去均值 s1 R²=+0.162（= ρ²），决策内 corr_pool +0.423、幅度比 0.40 ⇒ 压扁不是 MSE 稀释造成的
+
+## 2026-11-06 19:23:33 — qnet_rollout_train_rr_s2_center
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 73s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s2_center
+  ```
+- **output**: `training_history/runs/20261106_192333_qnet_rollout_train_rr_s2_center/output.log`
+- **result**: 中心化标签臂 rr_s2_center：决策内 corr_pool +0.419、R² +0.175
+
+## 2026-11-06 19:25:16 — qnet_rollout_analyze
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 39s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze
+  ```
+- **output**: `training_history/runs/20261106_192516_qnet_rollout_analyze/output.log`
+- **result**: 加入中心化臂。§2 全表 + §3a 方差分解（rr_s1 within 0.64 HP / term_ref 0.32 HP / label 1.42 HP）
+
+## 2026-11-06 19:26:40 — qnet_rollout_analyze
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 33s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze
+  ```
+- **output**: `training_history/runs/20261106_192640_qnet_rollout_analyze/output.log`
+- **result**: 加入「可放性」分层与 §3d 形状相关。**关键**：建塔 ΔQ 随金币形状 vs 数据侧配对差 r=+0.96（rr_s1）vs **−0.94（term_ref）**；闪电候选只在 coins≥90&cd==0 出现 ⇒ 该维度不可识别
+
+## 2026-11-06 19:27:47 — qnet_rollout_analyze
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 35s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze
+  ```
+- **output**: `training_history/runs/20261106_192747_qnet_rollout_analyze/output.log`
+- **result**: **最终分析**（本文档引用全部数字）：决策内 corr_pool rr_s1 +0.415 / term_ref +0.082 / kind 基线 +0.278；ΔQ 与数据侧决策内配对差 4 类相关 +0.914 vs +0.749、RMSE 0.49 vs 1.03 HP
+
+## 2026-11-06 19:28:37 — qnet_rollout_train_rr_s1_seed1
+
+- **commit**: `53e1759` (dirty: 3 files)
+- **exit**: 0，用时 75s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s1 --seed 1 --model training_history/qnet_rollout_label/qnet_rr_s1_s1.pt --hist-out training_history/qnet_rollout_label/hist_rr_s1_seed1.json
+  ```
+- **output**: `training_history/runs/20261106_192837_qnet_rollout_train_rr_s1_seed1/output.log`
+- **result**: rr_s1 seed1 复现：决策内 corr_pool +0.411、R² +0.169、top1 50.2%、regret 0.634 HP （与 seed0 差 <0.01）⇒ 决策内指标稳；但 ∂Q/∂a 表逐类 seed 相关只 +0.70（小类翻符号）
+
+## 2026-11-06 19:29:54 — qnet_rollout_train_rr_s2_seed1
+
+- **commit**: `53e1759` (dirty: 4 files)
+- **exit**: 0，用时 65s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train --arm rr_s2 --seed 1 --model training_history/qnet_rollout_label/qnet_rr_s2_s1.pt --hist-out training_history/qnet_rollout_label/hist_rr_s2_seed1.json
+  ```
+- **output**: `training_history/runs/20261106_192954_qnet_rollout_train_rr_s2_seed1/output.log`
+- **result**: rr_s2 seed1 复现：corr_pool +0.408（seed0 +0.407）
+
+## 2026-11-06 19:31:02 — qnet_rollout_analyze_seed1
+
+- **commit**: `b4ee132` (dirty: 3 files)
+- **exit**: 0，用时 31s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze --arms rr_s1_s1,rr_s2_s1 --out training_history/qnet_rollout_label/analysis_seed1.npz
+  ```
+- **output**: `training_history/runs/20261106_193102_qnet_rollout_analyze_seed1/output.log`
+- **result**: seed1 臂分析：corr_pool 0.4106/0.4081、R² 0.169/0.166 ⇒ 全文主表结论对种子不敏感

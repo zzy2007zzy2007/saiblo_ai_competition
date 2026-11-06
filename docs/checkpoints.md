@@ -338,3 +338,25 @@ ddeedc3d5f6db8fd19953f7b36d77125f1bd9121d5798106d1d672d4ef965b04  small32_3/lowq
 0b723f776a4d63915cd10da16236fb527efaa155d348f9548f61434ffe7ac524  qnet_action_only_terminal.pt
 ```
 
+
+### 2.9 `checkpoints/qnet_rollout_s1.pt`（**rollout 标签版条件 Q 网** `Q(s,a)`，2026-11-06）
+
+| 文件 | 大小 | 是什么 |
+|---|---|---|
+| `checkpoints/qnet_rollout_s1.pt` | **109,177 B** | **条件 Q(s,a)**：`state_emb(冻结 posnet_A_k5_m32 encoder, 128)` ⊕ `action_mlp(24→64)` → `q_head(192→128→1)`（26,433 参数）。**标签 = 每条候选自己的 `s1`（idle rollout 分）**，样本 = (决策点 × 候选) 共 2,143,202 条，Adam lr 3e-4、10 epoch、按局留出 20 局（取 val MSE 最优 @epoch 4） |
+
+- 训练 + 全部分析：`code/test_match/train_qnet_rollout_label.py --build/--train/--analyze`
+  （run `training_history/runs/20261106_190857_qnet_rollout_build/` 起、
+  结果 `training_history/qnet_rollout_label/analysis.{json,npz}`）
+- 读法：**不是部署件，是"rollout 分能不能当动作标签"的探针**。它和 `qnet_terminal.pt` 唯一的差别是标签
+  （+ 214 万 vs 17 万的样本量）：
+  **决策内（同局面换动作）相关 corr_pool=+0.415 vs terminal 的 +0.082，决策内 R² +17.1% vs ≈0
+  （编码天花板 51.9%）**；argmax 仍有 95% 落在 HOLD（标签 52%）⇒ 排序学到了、幅度与决策层没学到。
+  见 `docs/qnet_rollout_label_20261105.md`
+- 同族（**不入库**，各 ≈75 s 可复现）：`training_history/qnet_rollout_label/qnet_{rr_s2,rr_s1_center,
+  rr_s2_center,term_multi,rr_s1_chosen,rr_s2_chosen}.pt`（s2 标签 / 中心化标签 / terminal 控制臂 / 单样本消融臂）。
+
+校验（2026-11-06 实测）：
+```
+b42aee3aed55bd9b4e469dce4f20f53f28f068a092cfc14fb6b5d7fee2f24fb2  qnet_rollout_s1.pt
+```
