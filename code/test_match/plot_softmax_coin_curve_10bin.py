@@ -28,8 +28,15 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 NPZ = ROOT / "training_history" / "rollout_softmax_s1_20261105" / "decisions.npz"
 FIGDIR = ROOT / "docs" / "figures"
-PNG = FIGDIR / "rollout_softmax_vs_coins_10bin.png"
-JSON = FIGDIR / "rollout_softmax_vs_coins_10bin.json"
+
+# 可选：--xmax N 只画 coins < N 的部分（单独截出一张图）
+XMAX = None
+if "--xmax" in sys.argv:
+    XMAX = int(sys.argv[sys.argv.index("--xmax") + 1])
+
+_suffix = f"_x{XMAX}" if XMAX is not None else ""
+PNG = FIGDIR / f"rollout_softmax_vs_coins_10bin{_suffix}.png"
+JSON = FIGDIR / f"rollout_softmax_vs_coins_10bin{_suffix}.json"
 
 BIN = 10  # 10 币一组
 # 每箱要平均的字段（V 单位；HP = V × 20）
@@ -44,7 +51,7 @@ COLS = [
 SPARSE_N = 50
 
 
-def main() -> None:
+def main(xmax: int | None = None) -> None:
     if not NPZ.exists():
         sys.exit(f"[ERROR] 找不到 {NPZ}，先跑 code/test_match/extract_softmax_s1.py")
     d = np.load(NPZ)
@@ -67,6 +74,9 @@ def main() -> None:
         rows.append(r)
     print(f"[bin] 非空箱 {len(rows)} 个：{rows[0]['lo']}-{rows[0]['hi']} .. {rows[-1]['lo']}-{rows[-1]['hi']}")
     assert sum(r["n"] for r in rows) == n_all, "分箱丢样本"
+    if xmax is not None:
+        rows = [r for r in rows if r["lo"] < xmax]
+        print(f"[zoom] 截取 coins < {xmax}：剩 {len(rows)} 个箱（n={sum(r['n'] for r in rows)}）")
     centers = np.array([r["lo"] + BIN / 2 for r in rows])
 
     # ---- markdown 表 ----
@@ -195,7 +205,10 @@ def main() -> None:
     axn.grid(True, axis="y", which="major", color="#e5e5e5", lw=0.7)
     axn.set_axisbelow(True)
     axn.xaxis.set_major_locator(MultipleLocator(20))
-    axn.set_xlim(-4, rows[-1]["hi"] + 2)
+    if xmax is not None:
+        axn.set_xlim(-4, xmax + 2)
+    else:
+        axn.set_xlim(-4, rows[-1]["hi"] + 2)
 
     for a in (ax, axn):
         for s in a.spines.values():
@@ -207,4 +220,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
-    main()
+    main(XMAX)
