@@ -78,6 +78,8 @@ def main(xmax: int | None = None) -> None:
         rows = [r for r in rows if r["lo"] < xmax]
         print(f"[zoom] 截取 coins < {xmax}：剩 {len(rows)} 个箱（n={sum(r['n'] for r in rows)}）")
     centers = np.array([r["lo"] + BIN / 2 for r in rows])
+    ymax = max(r[key] for r in rows for key, _ in COLS)
+    ytop = min(1.08, max(0.12, ymax * 1.25 + 0.02))
 
     # ---- markdown 表 ----
     print("\n[md table]")
@@ -177,7 +179,7 @@ def main(xmax: int | None = None) -> None:
     # 闪电价 90
     ax.axvline(90, color="#e08a00", ls="--", lw=1.8, zorder=1)
     ax.annotate(
-        "闪电价 90", xy=(90, 0.87), xytext=(97, 0.93),
+        "闪电价 90", xy=(90, ytop * 0.82), xytext=(97, ytop * 0.90),
         color="#b87200", fontsize=11.5, ha="left", va="center",
         arrowprops=dict(arrowstyle="->", color="#b87200", lw=1.2,
                         shrinkA=2, shrinkB=2),
@@ -185,7 +187,7 @@ def main(xmax: int | None = None) -> None:
     axn.axvline(90, color="#e08a00", ls="--", lw=1.8, zorder=1)
 
     ax.set_ylabel("值  （V 单位）", fontsize=12.5)
-    ax.set_ylim(-0.06, 1.05)
+    ax.set_ylim(-0.06, ytop)
     sec = ax.secondary_yaxis("right", functions=(lambda v: v * 20, lambda h: h / 20))
     sec.set_ylabel("值  （HP = V × 20）", fontsize=12.5)
     ax.yaxis.set_major_locator(MultipleLocator(0.05))
