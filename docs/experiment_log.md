@@ -14027,3 +14027,198 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261102_133041_leaf_coin_hinge90_scan/output.log`
 - **result**: _待填_
+
+## 2026-11-02 20:18:00 — qnet_prioronly_ab_small
+
+- **commit**: `540118b` (dirty: 4 files)
+- **exit**: 0，用时 9081s
+- **cmd**:
+  ```bash
+  bash code/test_match/_qnet_prioronly_ab.sh
+  ```
+- **output**: `training_history/runs/20261102_201800_qnet_prioronly_ab_small/output.log`
+- **result**: _待填_
+
+## 2026-11-02 13:10:57 — qnet_s2mix_ab_small
+
+- **commit**: `0c6c906` (dirty: 3 files)
+- **exit**: 0，用时 37321s
+- **cmd**:
+  ```bash
+  bash code/test_match/_qnet_s2mix_ab.sh
+  ```
+- **output**: `training_history/runs/20261102_131056_qnet_s2mix_ab_small/output.log`
+- **result**: _待填_
+
+## 2026-11-02 22:58:20 — qnet_prioronly_16
+
+- **commit**: `be5dbd9` (dirty: 3 files)
+- **exit**: 0，用时 50725s
+- **cmd**:
+  ```bash
+  bash code/test_match/_qnet_prioronly_ab.sh
+  ```
+- **output**: `training_history/runs/20261102_225820_qnet_prioronly_16/output.log`
+- **result**: _待填_
+
+## 2026-11-02 20:07:44 — leaf_coin_a030_rerun
+
+- **commit**: `e03c39c` (dirty: 3 files)
+- **exit**: 0，用时 61737s
+- **cmd**:
+  ```bash
+  bash code/test_match/_leaf_coin_alpha_scan.sh
+  ```
+- **output**: `training_history/runs/20261102_200744_leaf_coin_a030_rerun/output.log`
+- **result**: _待填_
+
+## 2026-11-02 22:58:20 — qnet_combo_16
+
+- **commit**: `be5dbd9` (dirty: 3 files)
+- **exit**: 0，用时 52204s
+- **cmd**:
+  ```bash
+  bash code/test_match/_qnet_combo_ab.sh
+  ```
+- **output**: `training_history/runs/20261102_225820_qnet_combo_16/output.log`
+- **result**: _待填_
+
+## 2026-11-02 20:01:26 — qnet_combo_ab_small
+
+- **commit**: `e03c39c` (dirty: 3 files)
+- **exit**: 0，用时 66576s
+- **cmd**:
+  ```bash
+  bash code/test_match/_qnet_combo_ab.sh
+  ```
+- **output**: `training_history/runs/20261102_200126_qnet_combo_ab_small/output.log`
+- **result**: _待填_
+
+## 2026-11-03 15:38:34 — qnet_s1mix_ab
+
+- **commit**: `1b17f31` (dirty: 3 files)
+- **exit**: 0，用时 9709s
+- **cmd**:
+  ```bash
+  bash code/test_match/_qnet_s1mix_ab.sh
+  ```
+- **output**: `training_history/runs/20261103_153834_qnet_s1mix_ab/output.log`
+- **result**: _待填_
+
+## 2026-11-03 18:52:32 — pin_inject_ab
+
+- **commit**: `1c49a3e` (dirty: 3 files)
+- **exit**: 0，用时 8887s
+- **cmd**:
+  ```bash
+  bash code/test_match/_pin_inject_ab.sh
+  ```
+- **output**: `training_history/runs/20261103_185232_pin_inject_ab/output.log`
+- **result**: _待填_
+
+## 2026-11-03 22:18:39 — pin_inject_ab
+
+- **commit**: `ec26097` (dirty: 3 files)
+- **exit**: 0，用时 41964s
+- **cmd**:
+  ```bash
+  bash code/test_match/_pin_inject_ab.sh
+  ```
+- **output**: `training_history/runs/20261103_221839_pin_inject_ab/output.log`
+- **result**: _待填_
+
+## 2026-11-04 10:02:39 — force_salvage_ab
+
+- **commit**: `28b1234` (dirty: 3 files)
+- **exit**: 0，用时 4120s
+- **cmd**:
+  ```bash
+  bash code/test_match/_force_salvage_ab.sh
+  ```
+- **output**: `training_history/runs/20261104_100239_force_salvage_ab/output.log`
+- **result**: _待填_
+
+## 2026-11-04 11:11:30 — force_salvage_ab
+
+- **commit**: `50d2cf5` (dirty: 4 files)
+- **exit**: 0，用时 7222s
+- **cmd**:
+  ```bash
+  bash code/test_match/_force_salvage_ab.sh
+  ```
+- **output**: `training_history/runs/20261104_111130_force_salvage_ab/output.log`
+- **result**: _待填_
+
+## 2026-11-05 10:06:19 — unified_single_ab
+
+- **commit**: `510d0a8` (dirty: 3 files)
+- **exit**: 0，用时 17485s
+- **cmd**:
+  ```bash
+  bash code/test_match/_unified_single_ab.sh
+  ```
+- **output**: `training_history/runs/20261105_100619_unified_single_ab/output.log`
+- **result**: _待填_
+
+## 2026-11-05 15:06:56 — unified_single_combo_ab
+
+- **commit**: `2b88b07` (dirty: 3 files)
+- **exit**: 0，用时 9193s
+- **cmd**:
+  ```bash
+  bash code/test_match/_unified_single_combo_ab.sh
+  ```
+- **output**: `training_history/runs/20261105_150656_unified_single_combo_ab/output.log`
+- **result**: _待填_
+
+## 2026-11-05 17:41:06 — unified_single_decomp_ab
+
+- **commit**: `ec33771` (dirty: 3 files)
+- **exit**: 0，用时 17668s
+- **cmd**:
+  ```bash
+  bash code/test_match/_unified_single_decomp_ab.sh
+  ```
+- **output**: `training_history/runs/20261105_174106_unified_single_decomp_ab/output.log`
+- **result**: _待填_
+
+## 2026-11-06 18:09:36 — qnet_action_only
+
+- **commit**: `70befbd` (dirty: 3 files)
+- **exit**: 0，用时 96s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_action_only.py --all
+  ```
+- **output**: `training_history/runs/20261106_181132_qnet_action_only/output.log`
+- **result**: 动作-only 静态 Q 网 Q(a)（24→64→128→1，10,049 参数，terminal 标签，40 epoch，留出 20 局）：
+  **留出局 R²=+0.0117（MSE 0.34395 vs 常数 0.34801）**，线性基线 +0.0102、样本内"按精确 bundle 分组取均值"上限 +0.0059
+  ⇒ **动作多重集最多只能解释 ~1% 的终局方差，MLP 已吃到上限**；Q(a) 在 172,752 帧实际动作上 std 仅 **0.87 HP**（标签 std 10.66 HP）。
+  静态动作价值表（HP vs HOLD）：**闪电 +2.48 / 偏转 +2.98 / 急避 +3.19 / 升级(13) +2.68 / HOLD +0.49 / 降级 −1.14 / 建塔 −1.66**
+  （无训练信号的 13 个类散布在 −0.42…+1.32 HP ⇒ 这就是外推噪声带）。组合：闪电×2 +4.54、降级×2+闪电 +0.39、建塔+闪电 **−1.31**、建塔×3 −2.90。
+  与条件 Q(s,a) 对比：静态ΔQ 与"共现优势"r=**+0.953**、与条件ΔQ r=**+0.035**（条件ΔQ 与共现 r=+0.002）⇒ **静态表基本是共现优势的复读机**；
+  平均 |污染| **1.81 HP** vs 平均 |条件ΔQ| **0.51 HP**（3.5×）。金币分桶：纯 HOLD 帧真实 E[label] 从 −0.53 HP（0-19 币）升到 **+9.72 HP**（120+ 币），
+  静态 Q(HOLD) 恒为 +0.49 ⇒ 桶级相关 真实label vs 静态Q(实际动作) **r=−0.038**、vs 条件ΔQ **r=+0.737**。
+  按局×玩家（512 组）：**HOLD 比例在赢局更高**（68.3% vs 65.0%，r=+0.354），建塔比例在输局更高（13.9% vs 17.4%，r=−0.453）
+  ⇒ 纠正"hold 在输局"的先验假设。文档 `docs/qnet_action_only_20261105.md`。
+## 2026-11-06 18:24:42 — qnet_gp_sweep
+
+- **commit**: `70befbd` (dirty: 4 files)
+- **exit**: 0，用时 300s（训练 4 臂）/ 90s（分析）
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_action_only.py --train-gp --gp-lam 0,0.1,1,10
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_action_only.py --analyze-gp --gp-lam 0,0.1,1,10
+  ```
+- **output**: `training_history/runs/20261106_182442_qnet_gp_sweep/output.log`（分析部分 `output_analyze.log`）
+- **result**: 软去局面化（`Q(s,a) + λ‖∂Q/∂state_emb‖²`，λ=0/0.1/1/10，4 epoch、同配方同 seed，只训 action_mlp+q_head）
+  vs 硬（动作-only 静态网）：
+  **① 惩罚压不动局面依赖**——局部雅可比 λ=10 时 ↓245×（0.2595→0.00106），但 Q(s,HOLD) 跨帧 std 只 6.88→5.71 HP（−17%），
+  代价 val R² 0.4124→0.3577（MSE +9.3%）⇒ 局面是这份数据里拟合标签的唯一信息来源。
+  **② 软硬"排序同向、量级差 2–13 倍"**（分口径）——同口径（∂Q/∂a 边际）：与硬-边际相关 +0.521(λ=0) → +0.524 → +0.547 → **+0.648**(λ=10)
+  （Spearman +0.436→+0.727）；但与硬-ΔQ（离散 one-hot）只有 +0.065→**+0.440**。
+  闪电边际全程 **+0.78 / +0.91 / +0.94 / +0.80 HP**（硬-边际 +0.37、硬-ΔQ +2.48），建塔 −0.11→−0.47（硬-边际 −1.26、硬-ΔQ −1.66），
+  降级 −0.09→−0.15（硬-边际 −1.19）。臂间相关 λ0–λ0.1 = **0.978** ⇒ 条件读数不靠局面残留硬撑。
+  **③ 漂移单调但走不到头**——λ↑ 时与共现相关 0.030→0.109→0.232→0.375、HOLD 边际 −0.14→−0.25→−0.63→−0.80，
+  λ=10（已付 MSE +9.3%）也只到 0.65/0.44 ⇒ **"动作值多少 HP"没有唯一答案，由"允许模型看多少局面"决定；
+  能跨口径引用的只有符号与粗排序**。文档 `docs/qnet_action_only_20261105.md` §5。

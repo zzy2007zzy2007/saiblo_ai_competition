@@ -314,3 +314,27 @@ ddeedc3d5f6db8fd19953f7b36d77125f1bd9121d5798106d1d672d4ef965b04  small32_3/lowq
 ```
 76dfa446ac16704ef85e4a5d71c28775438ee3a3bba7116883d33ce92f7ef315  small32_3/v_32_3_folded.pt
 ```
+
+### 2.8 `checkpoints/qnet_action_only_terminal.pt`（**动作-only 静态 Q 网** Q(a)，2026-11-06）
+
+| 文件 | 大小 | 是什么 |
+|---|---|---|
+| `checkpoints/qnet_action_only_terminal.pt` | **43,885 B** | **静态 Q(a)**：`24 → 64 → ReLU → 128 → ReLU → 1`（= `QActionNet` 去掉 `state_embed`，10,049 参数），**只吃 24 维动作多重集、不吃局面**。MSE 对 `label_terminal` 训（256 局 / 172,752 帧，Adam lr 1e-3，40 epoch，按局留出 20 局） |
+
+- 训练 + 全部分析：`code/test_match/train_qnet_action_only.py --train` / `--analyze`
+  （日志 `training_history/qnet_action/train_and_analyze.log`，
+  分析结果 `training_history/qnet_action/action_only_analysis.npz`，
+  run `training_history/runs/20261106_181132_qnet_action_only/`）
+- 读法：**这不是部署件**，是"把动作从局面里剥出来后 Q 还剩什么"的探针。留出局
+  R²=+0.0117（MSE 0.34395 vs 常数 0.34801）⇒ 动作多重集最多解释 ~1% 的终局方差；
+  它的 per-class 读数 ≈ E[terminal | 动作出现]（共现统计），与条件 `Q(s,a)` 的
+  ∂Q/∂a 相关性 r=+0.035、与"共现优势" r=+0.953 ⇒ **共线污染的度量尺**。
+  见 `docs/qnet_action_only_20261105.md`
+- 同一份脚本还有一个"软去局面化"对照臂（`Q(s,a)+λ‖∂Q/∂state_emb‖²`，λ=0/0.1/1/10），
+  ckpt 留在 `training_history/qnet_action/qnet_gp_lam{λ}.pt`、**不入库**（4 臂 ≈5 min 可复现，非部署件）。
+
+校验（2026-11-06 实测）：
+```
+0b723f776a4d63915cd10da16236fb527efaa155d348f9548f61434ffe7ac524  qnet_action_only_terminal.pt
+```
+
