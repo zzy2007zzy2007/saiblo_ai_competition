@@ -87,7 +87,34 @@ def load_split_models(ckpt_path: str):
     return policy_model, value_model
 
 
-def load_three_models(ckpt_path: str):
+def infer_stats_dim(ckpt_path: str) -> int | None:
+    """读 checkpoint 里**实际存的** stats 宽度（42 = 原版，66 = 带 fireable 块）。
+
+    为什么需要它（2026-11-07）：`model_kwargs_from_ckpt` 对老 ckpt 返回 `stats_dim=None`
+    ⇒ `create_model` 退回 `stats_dim_from_env()`，即**按当前进程的 `AZAI_FEAT_FIREABLE`**
+    定宽度。这在"主网也换 66 维 ckpt"时是对的，但对**旁挂的第二个网**（Q 网的冻结
+    encoder，见 `qnet_action.load_qnet_scorer`）就是错的 —— 那个网永远还是 42 维的
+    `posnet_A_k5_m32.pt`，在 `AZAI_FEAT_FIREABLE=1` 的进程里会被建成 66 维 ⇒
+    `load_state_dict` size mismatch 直接崩（首次 66 维端到端部署实测踩到）。
+
+    优先读 `ckpt["stats_dim"]`（新 ckpt 有），否则从 `stats_mlp.0.weight` 的第二维反推。
+    都没有（结构不认识）⇒ None（让调用方沿用旧行为）。
+    """
+    from my_ai.network import model_kwargs_from_ckpt
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    _d = model_kwargs_from_ckpt(ckpt).get("stats_dim")
+    if _d:
+        return int(_d)
+    for key in ("value_state", "pos_state", "class_state", "model_state"):
+        state = ckpt.get(key)
+        if isinstance(state, dict):
+            w = state.get("stats_mlp.0.weight")
+            if w is not None and getattr(w, "ndim", 0) == 2:
+                return int(w.shape[1])
+    return None
+
+
+def load_three_models(ckpt_path: str, stats_dim: int | None = None):
     """Load a 3-net checkpoint into (class_model, pos_model, value_model).
 
     Class net  -> ``head_logits`` (the class distribution; the frozen/anchored half)
@@ -97,12 +124,17 @@ def load_three_models(ckpt_path: str):
     All three are plain ``AntWarNetwork`` instances (which always build every head);
     only the head each one is responsible for is read.  Slimming them is a later step
     (docs/az_three_net_split_plan.md §3).
+
+    ``stats_dim``: 显式指定 stats 宽度（覆盖 ckpt/env）。默认 None ⇒ 旧行为（老 ckpt 按
+    `AZAI_FEAT_FIREABLE` 现读的环境宽度）。给 Q 网的 42 维 encoder 用（见 `infer_stats_dim`）。
     """
     from my_ai.network import create_model, model_kwargs_from_ckpt
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     if "class_state" not in ckpt or "pos_state" not in ckpt:
         raise ValueError("load_three_models: checkpoint lacks class_state/pos_state")
     _kw = model_kwargs_from_ckpt(ckpt)
+    if stats_dim is not None:
+        _kw["stats_dim"] = int(stats_dim)
     _vkw = dict(_kw)
     if "value_no_bn" in ckpt or "value_gn" in ckpt:
         _vkw["no_bn"] = bool(ckpt.get("value_no_bn", False))

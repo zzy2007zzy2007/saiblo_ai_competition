@@ -195,13 +195,19 @@ class QNetScorer:
         self.feat = feature_extractor
         self.device = torch.device(device)
         self._zeros = np.zeros(96)
+        # 2026-11-07：Q 网的冻结 encoder 是**训练时那个**值网（默认 42 维
+        # `posnet_A_k5_m32.pt`）。部署进程可能开着 `AZAI_FEAT_FIREABLE=1`（stats=66），
+        # 但 Q 网从没吃过 fireable 块 ⇒ 只喂**前 STATS_DIM 维**（fireable 24 维是 append
+        # 在末尾的，前 42 维与训练时**逐位相同**）。宽度相等时这行是恒等切片。
+        self.stats_dim = int(getattr(model.encoder, "STATS_DIM", 42))
 
     @torch.no_grad()
     def score_actions(self, state, player: int, action_vecs) -> np.ndarray:
         """`action_vecs`: (N, 24) float32/float64 → (N,) float64 Q(s,a)。"""
         obs = self.feat.encode_observation(state, int(player), self._zeros)
         board = torch.from_numpy(obs["board"]).unsqueeze(0).float().to(self.device)
-        stats = torch.from_numpy(obs["stats"]).unsqueeze(0).float().to(self.device)
+        _stats = np.asarray(obs["stats"])
+        stats = torch.from_numpy(_stats[:self.stats_dim]).unsqueeze(0).float().to(self.device)
         se = self.model.state_embed(board, stats)          # (1, state_dim)
         a = torch.from_numpy(np.asarray(action_vecs, dtype=np.float32)).to(self.device)
         act_emb = self.model.action_mlp(a)                 # (N, action_emb)
@@ -224,12 +230,20 @@ def load_qnet_scorer(model_path: str, feature_extractor, device: str = "cpu") ->
     if not _ec.is_absolute():
         _ec = (_REPO / _ec).resolve()
         encoder_ckpt = str(_ec)
-    from my_ai.az_intent.az_selfplay import load_three_models
-    _, _, value_model = load_three_models(encoder_ckpt)
+    from my_ai.az_intent.az_selfplay import infer_stats_dim, load_three_models
+    # 2026-11-07：**按 encoder ckpt 自己的宽度建网**，不看进程的 `AZAI_FEAT_FIREABLE`。
+    #   否则 `AZAI_FEAT_FIREABLE=1` 的部署里这个 42 维 encoder 会被建成 66 维 ⇒
+    #   load_state_dict size mismatch 直接崩（首次 66 维端到端部署实测踩到，见
+    #   docs/fireable_vs_hardcode_ab_20261107.md §1）。
+    _enc_stats_dim = infer_stats_dim(encoder_ckpt)
+    _, _, value_model = load_three_models(encoder_ckpt, stats_dim=_enc_stats_dim)
     model = QActionNet(value_model).to(dev)
     model.action_mlp.load_state_dict(sd["action_mlp"])
     model.q_head.load_state_dict(sd["q_head"])
     model.eval()
+    print(f"[qnet] scorer 就绪: encoder={encoder_ckpt} stats_dim={_enc_stats_dim} "
+          f"（部署进程的 stats 若是 66 维，只喂前 {_enc_stats_dim} 维；fireable 块不参与 Q 网）",
+          flush=True)
     return QNetScorer(model, feature_extractor, dev)
 
 
