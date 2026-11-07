@@ -752,6 +752,8 @@ class FlatRolloutGreedy(BundleMCTS):
             self.last_sparse = None
             self.last_sparse_times = None
         _sparse_cfg = None
+        _dump_ok = False
+        _dump_ctx = None
         if _sparse_on:
             from my_ai.az_intent.sparse_ucb import config_from_env as _sp_cfg_from_env
             _sparse_cfg = _sp_cfg_from_env(horizon=int(self.horizon),
@@ -762,6 +764,33 @@ class FlatRolloutGreedy(BundleMCTS):
                       "tail）⇒ AZAI_FLAT_RNG_PERTURB 在本臂被忽略", flush=True)
             self.last_sparse = []
             self.last_sparse_times = []
+            # ── 诊断 dump 的"这个决策点记不记"（2026-11-07；默认关 ⇒ 下面整块不执行）──────
+            if _sparse_cfg.dump:
+                from my_ai.az_intent.sparse_ucb import class_legal_mask as _clm
+                self._dump_seen = int(getattr(self, "_dump_seen", 0)) + 1
+                _can_light = bool(_clm(state, int(player), "fireable")[17])
+                if (self._dump_seen % max(1, _sparse_cfg.dump_every) == 0
+                        and int(getattr(state, "round_index", 0)) >= _sparse_cfg.dump_min_round
+                        and (not _sparse_cfg.dump_cd0 or _can_light)
+                        and (_sparse_cfg.dump_max <= 0
+                             or int(getattr(self, "_dump_written", 0)) < _sparse_cfg.dump_max)):
+                    _dump_ok = True
+                    _dump_ctx = {
+                        "decision_idx": int(self._decision_idx),
+                        "round": int(getattr(state, "round_index", -1)),
+                        "player": int(player),
+                        "root_state": {
+                            "round_index": int(getattr(state, "round_index", -1)),
+                            "coins": [int(x) for x in state.coins],
+                            "cd_light": [int(state.weapon_cooldowns[p][1]) for p in (0, 1)],
+                            "n_towers": [len(state.towers_of(p)) for p in (0, 1)],
+                            "n_ants": [len(state.ants_of(p)) for p in (0, 1)],
+                            "can_light": bool(_can_light),
+                            "base_hp": [int(b.hp) for b in state.bases],
+                            "terminal": bool(state.terminal),
+                        },
+                    }
+        _dump_outs: list = []      # 与 `children`/`bundles` 对齐；只在 `_dump_ok` 时填
 
         # 候选的子节点（与 BundleMCTS._expand 的约定一致：P1 的父节点要推进一回合）
         children = []
@@ -801,6 +830,13 @@ class FlatRolloutGreedy(BundleMCTS):
                 _ts0 = _time.perf_counter()
                 _out = self._sparse_ucb_value(child, player, _sparse_cfg, index, n_rollouts)
                 self.last_sparse_times.append(_time.perf_counter() - _ts0)
+                if _dump_ok:
+                    # dump 打开时 `run()` 会多带一份 `tree`（树结构）；拿出来存到 `_dump_outs`，
+                    # 不留在 `last_sparse` 里（否则诊断读数变胖、且多占内存）
+                    _dump_outs.append({"tree": _out.pop("tree", None),
+                                       "tree_p": _out.pop("tree_p", None)})
+                else:
+                    _dump_outs.append(None)
                 self.last_sparse.append(_out)
                 scores[index] = float(_out["value"])
                 total_rounds += int(_out["n_advances"])
@@ -930,6 +966,24 @@ class FlatRolloutGreedy(BundleMCTS):
         policy = np.zeros(n_cand, dtype=np.float32)
         policy[best] = 1.0
         self.last_chosen_is_extra = bool(best >= n_net)
+        # ── 诊断 dump（2026-11-07；`AZAI_SPARSE_UCB_DUMP=1`；默认关 ⇒ 下面不执行）──────
+        #   只写文件，不改任何决策量（`best`/`scores`/返回值都不动）。
+        if _dump_ok and _sparse_cfg is not None and _dump_ctx is not None:
+            try:
+                from my_ai.az_intent.sparse_ucb import dump_decision as _dump_decision
+                _idx = [int(best)]
+                if _sparse_cfg.dump_cands in ("chosen+hold", "all"):
+                    _idx += [j for j, b in enumerate(bundles) if len(b or ()) == 0]
+                if _sparse_cfg.dump_cands == "all":
+                    _idx = list(range(n_cand))
+                _idx = sorted({j for j in _idx if 0 <= j < n_cand})
+                _dump_decision(cfg=_sparse_cfg, ctx=_dump_ctx, chosen_index=int(best),
+                               bundles=bundles, scores=scores, outs=self.last_sparse or [],
+                               trees=_dump_outs, n_iters=int(n_rollouts), dump_indices=_idx)
+                self._dump_written = int(getattr(self, "_dump_written", 0)) + 1
+            except Exception as _exc:  # noqa: BLE001 —— dump 绝不能影响对局
+                print(f"[sparse] ⚠️ dump 异常（已忽略）: {type(_exc).__name__}: {_exc}",
+                      flush=True)
         _ic = [] if _only_extra else list(root.intent_counts)
         if self.last_extra:
             # 长度必须与 `bundles` 对齐（额外候选没有网络 intent 计数 ⇒ 补空字典）

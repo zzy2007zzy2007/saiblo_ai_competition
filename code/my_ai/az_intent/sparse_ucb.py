@@ -110,6 +110,8 @@ DEFAULT_PRIOR_CKPT = "training_history/qnet_action/stats_mlp_bce_e30.pt"
 LEAF_CKPT_42 = "checkpoints/posnet_A_k5_m32.pt"
 LEAF_CKPT_66 = "checkpoints/posnet_A_k5_m32_fireable_m1.pt"
 STATS_BASE_DIM = 42          # 先验 MLP 的输入宽度（SDK encode_stats；fireable 是追加在后面）
+DUMP_PATH_ENV_DEFAULT = "match_results/sparse_ucb_dump"
+DUMP_VERSION = 1             # dump 格式版本（JSONL header 里带；改字段就 +1）
 
 _WARNED: set[str] = set()
 
@@ -161,11 +163,15 @@ class SparseUcbConfig:
 
     __slots__ = ("rounds", "horizon", "c_puct", "prior_mode", "prior_ckpt", "leaf_ckpt",
                  "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
-                 "keep_hold", "_leaf_model", "_leaf_feat", "_leaf_src")
+                 "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
+                 "dump_max", "dump_min_round", "dump_cd0",
+                 "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
                  prior_ckpt=DEFAULT_PRIOR_CKPT, leaf_ckpt="", mask_mode="fireable",
-                 opp_minimax=True, seed=0, op_tries=8, topk=0, keep_hold=True):
+                 opp_minimax=True, seed=0, op_tries=8, topk=0, keep_hold=True,
+                 dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
+                 dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -193,6 +199,17 @@ class SparseUcbConfig:
         self.op_tries = max(1, int(op_tries))
         self.topk = max(0, int(topk))
         self.keep_hold = bool(keep_hold)
+        # ── 诊断 dump（2026-11-07；`AZAI_SPARSE_UCB_DUMP=1`；**默认关 ⇒ 搜索行为逐位不变**）──
+        #   只读记录：把树结构/每条边/每个叶子的 V 写进 JSONL（见 `docs/sparse_ucb_dump_format_20261107.md`）。
+        #   dump 关时**不产生任何额外工作**（`payload()` 不会被调用，`_root` 也不留）。
+        self.dump = bool(dump)
+        self.dump_path = str(dump_path or DUMP_PATH_ENV_DEFAULT)
+        assert dump_cands in ("chosen", "chosen+hold", "all"), dump_cands
+        self.dump_cands = str(dump_cands)
+        self.dump_every = max(1, int(dump_every))
+        self.dump_max = max(0, int(dump_max))
+        self.dump_min_round = max(0, int(dump_min_round))
+        self.dump_cd0 = bool(dump_cd0)
         self.max_ply = 2 * len(rounds)      # 每回合两层 ply（P0 先、P1 后）
         self._leaf_model = None
         self._leaf_feat = None
@@ -231,6 +248,13 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         op_tries=_env_int("AZAI_SPARSE_UCB_OP_TRIES", 8),
         topk=_env_int("AZAI_SPARSE_UCB_TOPK", 0),
         keep_hold=_env_int("AZAI_SPARSE_UCB_KEEP_HOLD", 1) != 0,
+        dump=os.environ.get("AZAI_SPARSE_UCB_DUMP", "0").strip() == "1",
+        dump_path=os.environ.get("AZAI_SPARSE_UCB_DUMP_PATH", "").strip() or DUMP_PATH_ENV_DEFAULT,
+        dump_cands=os.environ.get("AZAI_SPARSE_UCB_DUMP_CANDS", "chosen").strip() or "chosen",
+        dump_every=_env_int("AZAI_SPARSE_UCB_DUMP_EVERY", 1),
+        dump_max=_env_int("AZAI_SPARSE_UCB_DUMP_MAX", 0),
+        dump_min_round=_env_int("AZAI_SPARSE_UCB_DUMP_MIN_ROUND", 0),
+        dump_cd0=_env_int("AZAI_SPARSE_UCB_DUMP_CD0", 0) != 0,
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -557,6 +581,7 @@ class SparseUcbTree:
         # 分项耗时（秒；`perf_counter` 每次 ~0.1 µs，迭代量级 1e2 ⇒ 可忽略）
         self.t = {"select": 0.0, "expand": 0.0, "tail_advance": 0.0, "leaf_net": 0.0}
         self.t_begin = time.perf_counter()
+        self._root: _Node | None = None     # 只在 `cfg.dump` 时保留（给 `payload()` 用）
 
     # ── 选路 ────────────────────────────────────────────────────────────────
     def _prepare(self, node: _Node) -> None:
@@ -700,9 +725,55 @@ class SparseUcbTree:
         self.last_leaf_values.append(v)
         return v
 
+    # ── dump（只读；`cfg.dump` 关时这些方法一个都不会被调用）────────────────
+    def payload(self) -> dict:
+        """把整棵树序列化成 `{nodes, edges, leaves}`（DFS，id 0 = 根）。
+
+        · `nodes[i]`：`ply` / `rounds_done` / `mover` / `n` / `w` / `q=W/N` / `leaf_v`（
+          该节点**被当作叶子评估过**时的 V 网值；None = 没当叶子过）；
+        · `edges`：`parent` / `cls` / `op` / `n` / `w` / `q` / `child`；
+        · `leaves`：当叶子评估过的节点（含 `ply`/`rounds_done`/`leaf_v`）。
+        """
+        if self._root is None:
+            return {"nodes": [], "edges": [], "leaves": []}
+        nodes, edges, leaves = [], [], []
+        stack: list[tuple[_Node, int, int, int | None]] = [(self._root, 0, -1, None)]
+        nid_next = 1
+        while stack:
+            node, nid, parent, in_cls = stack.pop()
+            q = (node.w / node.n) if node.n else None
+            nodes.append({"id": nid, "parent": parent, "in_cls": in_cls,
+                          "ply": int(node.ply), "rounds_done": int(node.rounds_done),
+                          "mover": int(node.mover),
+                          "n": int(node.n), "w": round(float(node.w), 6),
+                          "q": None if q is None else round(float(q), 6),
+                          "leaf_v": (None if node.leaf_v is None
+                                     else round(float(node.leaf_v), 6))})
+            if node.leaf_v is not None:
+                leaves.append({"node": nid, "ply": int(node.ply),
+                               "rounds_done": int(node.rounds_done),
+                               "leaf_v": round(float(node.leaf_v), 6)})
+            for cls, e in node.edges.items():
+                qe = (e.w / e.n) if e.n else None
+                rec = {"parent": nid, "cls": int(cls),
+                       "op": [list(x) for x in e.op],
+                       "n": int(e.n), "w": round(float(e.w), 6),
+                       "q": None if qe is None else round(float(qe), 6),
+                       "child": None}
+                if e.child is not None:
+                    rec["child"] = nid_next
+                    stack.append((e.child, nid_next, nid, int(cls)))
+                    nid_next += 1
+                edges.append(rec)
+        nodes.sort(key=lambda d: d["id"])
+        edges.sort(key=lambda d: (d["parent"], d["cls"]))
+        leaves.sort(key=lambda d: d["node"])
+        return {"nodes": nodes, "edges": edges, "leaves": leaves}
+
     # ── 主循环 ──────────────────────────────────────────────────────────────
     def run(self, n_iters: int) -> dict:
         root = _Node(self.root_state, 0, 0, 0)
+        self._root = root if self.cfg.dump else None
         iters = max(0, int(n_iters))
         for _ in range(iters):
             node = root
@@ -745,7 +816,7 @@ class SparseUcbTree:
                     "q": 0.0 if e is None else float(e.q),
                     "op": None if e is None else [list(x) for x in e.op],
                 })
-        return {
+        out = {
             "value": (root.w / root.n) if root.n else 0.0,
             "iters": iters,
             "root_n": int(root.n),
@@ -759,3 +830,120 @@ class SparseUcbTree:
             "t": {k: float(v) for k, v in self.t.items()},
             "t_total": float(time.perf_counter() - self.t_begin),
         }
+        if self.cfg.dump:
+            # 只在 dump 打开时才序列化（默认关 ⇒ 这一段不执行 ⇒ 零开销/零影响）
+            out["tree"] = self.payload()
+            out["tree_p"] = ({"p": [float(x) for x in root.priors]}
+                             if root.priors is not None else None)
+        return out
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# dump：把"每个决策点的树"写成 JSONL（**只读诊断**，默认关）
+# ══════════════════════════════════════════════════════════════════════════
+
+_DUMP_WRITERS: dict[str, "_DumpWriter"] = {}
+
+
+class _DumpWriter:
+    """单进程单文件 JSONL 追加写（bridge 是单线程 ⇒ 不需要锁）。"""
+
+    def __init__(self, path: Path, header: dict):
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.n_lines = 0
+        self.fh = open(path, "a", encoding="utf-8")
+        self.write(header)
+
+    def write(self, obj: dict) -> None:
+        import json as _json
+        self.fh.write(_json.dumps(obj, ensure_ascii=False) + "\n")
+        self.fh.flush()
+        self.n_lines += 1
+
+
+def dump_target_path(raw: str) -> Path:
+    """`AZAI_SPARSE_UCB_DUMP_PATH` → 落盘文件。
+
+    · 结尾是 `.jsonl` ⇒ 当**文件**用；
+    · 否则当**目录**用，文件名 `sparse_ucb_dump_p<pid>.jsonl`（一进程一文件，
+      16 局并发/8 jobs 不会互相踩）。
+    """
+    p = Path(raw)
+    p = p if p.is_absolute() else (_REPO / p)
+    if p.suffix.lower() == ".jsonl":
+        return p
+    return p / f"sparse_ucb_dump_p{os.getpid()}.jsonl"
+
+
+def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
+    path = dump_target_path(cfg.dump_path)
+    key = str(path.resolve())
+    w = _DUMP_WRITERS.get(key)
+    if w is None:
+        w = _DumpWriter(path, {
+            "kind": "header", "v": DUMP_VERSION,
+            "pid": os.getpid(), "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "path": key,
+            "cfg": {"rounds": list(cfg.rounds), "horizon": cfg.horizon,
+                    "c_puct": cfg.c_puct, "prior_mode": cfg.prior_mode,
+                    "prior_ckpt": cfg.prior_ckpt, "mask_mode": cfg.mask_mode,
+                    "opp_minimax": cfg.opp_minimax, "topk": cfg.topk,
+                    "leaf": cfg._leaf_src, "dump_cands": cfg.dump_cands,
+                    "dump_every": cfg.dump_every, "dump_max": cfg.dump_max,
+                    "dump_min_round": cfg.dump_min_round, "dump_cd0": cfg.dump_cd0},
+            "note": "每个 kind=decision 的行 = 一个决策点下的若干候选树；nodes/edges/leaves 见 "
+                    "docs/sparse_ucb_dump_format_20261107.md",
+        })
+        _DUMP_WRITERS[key] = w
+    return w
+
+
+def dump_decision(*, cfg: SparseUcbConfig, ctx: dict, chosen_index: int, bundles: list,
+                  scores, outs: list, trees: list | None = None,
+                  n_iters: int = 0, dump_indices: list[int] | None = None) -> None:
+    """写一行 `kind=decision`（一个决策点 + 若干候选树）。
+
+    `outs[i]` = 第 i 个候选 `SparseUcbTree.run()` 的返回（不含树本体，只有读数）；
+    `trees[i]` = `{"tree": payload, "tree_p": ...}` 或 None（树本体，另存以免污染 `last_sparse`）。
+    `dump_indices` = 这次要落的候选下标（默认只落被选中的那个）。
+    """
+    try:
+        w = get_dump_writer(cfg)
+        idxs = list(dump_indices) if dump_indices is not None else [int(chosen_index)]
+        sc = np.asarray(scores)
+        cands = []
+        for i in idxs:
+            out = outs[i] if (i < len(outs) and outs[i] is not None) else None
+            tr = (trees[i] if (trees is not None and i < len(trees) and trees[i] is not None)
+                  else None)
+            b = bundles[i] if i < len(bundles) else ()
+            rec = {
+                "cand_index": int(i),
+                "chosen": bool(int(i) == int(chosen_index)),
+                "bundle": [[int(t), int(a0), int(a1)] for (t, a0, a1) in (b or ())],
+                "classes": [int(x[0]) for x in (b or ())],
+                "score": (float(sc[i]) if i < sc.shape[0] else None),
+                "root_value": (None if out is None else float(out["value"])),
+                "root_n": (None if out is None else int(out["root_n"])),
+                "root_classes": (None if out is None else list(out["root_classes"])),
+                "root_children": (None if out is None else out["root_children"]),
+                "n_nodes": (None if out is None else int(out["n_nodes"])),
+                "n_leaves": (None if out is None else int(out["n_leaf_evals"])),
+                "n_advances": (None if out is None else int(out["n_advances"])),
+                "n_illegal": (None if out is None else int(out["n_illegal"])),
+                "tree": (None if tr is None else tr.get("tree")),
+                "prior_vec": (None if tr is None else tr.get("tree_p")),
+            }
+            cands.append(rec)
+        w.write({"kind": "decision", "v": DUMP_VERSION,
+                 "decision": int(ctx.get("decision_idx", 0)),
+                 "round": int(ctx.get("round", -1)),
+                 "player": int(ctx.get("player", -1)),
+                 "n_iters": int(n_iters),
+                 "chosen_index": int(chosen_index),
+                 "root_state": ctx.get("root_state"),
+                 "cands": cands})
+    except Exception as exc:  # noqa: BLE001 —— dump 绝不能影响对局
+        _warn_once("dump_fail", f"[sparse] ⚠️ dump 写失败（不影响搜索）: "
+                                f"{type(exc).__name__}: {exc}")
