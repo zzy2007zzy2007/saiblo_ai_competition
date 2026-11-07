@@ -65,7 +65,7 @@ fireable ckpt）和 Q 网（`AZAI_QNET_S2_MIX=0.3` 需要 `AZAI_QNET_CKPT`）。
 4. `QNetScorer.score_actions`：只喂 `obs["stats"][:STATS_DIM]`。fireable 24 维是 **append 在 42 维之后**的
    ⇒ 前 42 维与训练时**逐位相同**，所以 Q 网的输入语义一字未变（宽度相等时这行是恒等切片）。
 
-**独立验证（不是推理，是实测）**：同一局面下开/关 `AZAI_FEAT_FIREABLE`，Q 网给出的 `Q(s,a)` **逐位相同**：
+**独立验证（不是推理，是实测；脚本 `code/test_match/verify_qnet_fireable_slice.py`）**：同一局面下开/关 `AZAI_FEAT_FIREABLE`，Q 网给出的 `Q(s,a)` **逐位相同**：
 
 ```
 AZAI_FEAT_FIREABLE=0: encode stats dim=42, qnet stats_dim=42, Q[0..3]=[-0.07997273 -0.02581106 -0.02879349 -0.04691681]
