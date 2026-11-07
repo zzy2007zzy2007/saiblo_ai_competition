@@ -21,6 +21,18 @@
 - 共 5 档 × 16 局 = 80 局。**L0 就是当前已在跑的裸对照**（`sparse_ucb_vs_unified_ab_20261107`），
   只需补 L1–L4（4 档）。
 
+### 1.1 两个独立实验（打 pin，终极标尺）
+
+| 实验 | A 臂（稀疏 UCB + 优化） | B 臂 | 回答什么 |
+|---|---|---|---|
+| **P1 最强优化版打 pin** | L4（`unified_single` + 强制拆塔 + cd==0 只许闪电/HOLD + Q 网评分）+ `AZAI_FLAT_SPARSE_UCB=1` | pin（BASE，`AZAI_CAND_MODE=pin`） | 优化拉满的 UCB 树能不能打赢 pin（对照 flat 版的 75%） |
+| **P2 换 fireable 价值网** | P1 + `AZAI_FEAT_FIREABLE=1` + `AZAI_CKPT=checkpoints/posnet_A_k5_m32_fireable_m1.pt` | pin（BASE） | fireable 价值网在优化拉满后还有没有增益 |
+
+- 两实验各 16 局（seeds 100-107 × 2），A 臂开 `AZAI_SPARSE_UCB_DUMP=1`。
+- **P2 注意**：Q 网 encoder 是 42 维，fireable 开着也只喂 `stats[:42]`（已有 `QNetScorer` 处理）；
+  值网是 66 维（fireable），已有 `infer_stats_dim` 修复（`docs/fireable_vs_hardcode_ab_20261107.md` §1）。
+- 输出目录：`match_results/sparse_ucb_p1_vs_pin_20261107`、`match_results/sparse_ucb_p2_fireable_vs_pin_20261107`。
+
 ## 2. Q 网评分加权（L4）——**不需要改代码**（subagent 已核实）
 
 - 现役 `AZAI_QNET_S2_MIX=w` 语义（`flat_rollout_greedy.py` L943-953）：
