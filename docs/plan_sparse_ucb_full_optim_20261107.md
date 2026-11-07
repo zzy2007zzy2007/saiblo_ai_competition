@@ -21,13 +21,19 @@
 - 共 5 档 × 16 局 = 80 局。**L0 就是当前已在跑的裸对照**（`sparse_ucb_vs_unified_ab_20261107`），
   只需补 L1–L4（4 档）。
 
-## 2. Q 网评分加权（L4）怎么套到稀疏 UCB（需要改代码）
+## 2. Q 网评分加权（L4）——**不需要改代码**（subagent 已核实）
 
-- flat rollout 的 stage-2 分 = 64 条叶子 V 均值；`AZAI_QNET_S2_MIX=w` 把 Q 网分混进去。
-- 稀疏 UCB 的 stage-2 分 = 树根 Q = W/N。要等价套 S2_MIX，得在 `sparse_ucb.py` 加
-  "**根 Q 混 Q 网**"钩子：`root_Q_final = (1−w)·root_Q + w·Q(s,bundle)`。
-  - Q 网只喂 `stats[:42]`（encoder 是 42 维）。
-  - 先读 `flat_rollout_greedy.py`/`qnet_action.py` 确认现役 S2_MIX 的确切语义，稀疏侧照同一语义实现，保证可比。
+- 现役 `AZAI_QNET_S2_MIX=w` 语义（`flat_rollout_greedy.py` L943-953）：
+  ```
+  s2' = zscore_{候选集内}(s2) + w · zscore_{候选集内}(Q(s,a_candidate))
+  ```
+  这段混分在 `search()` 里"候选打分循环**之后**"，只吃 `scores` 向量。
+- flat 臂 `scores` = 64 条叶子 V 均值；稀疏臂 `scores` = 树根 `W/N`（`_sparse_ucb_value` 填的就是它）。
+  ⇒ **同一段代码、同一 z-score 口径，稀疏臂天然拿到等价的 S2_MIX**；`Q(s,a)` 已是
+  `QNetScorer.score_actions`（内部 `stats_dim=42`，fireable 的 24 维被切掉）。
+- ⇒ **不能再加 `(1−w)` 版钩子**（那会二次混分、两臂不可比）。前置验证
+  `code/test_match/smoke_sparse_ucb_qnetmix.py` 会在 L4 前自动跑：同局面同候选下，flat 臂和稀疏臂在
+  `AZAI_QNET_S2_MIX=0.3` 下都必须 `last_qnet_mix != None` 且 `mixed != s2z`（混分真的动了），失败即停。
 
 ## 3. 运行计划
 
