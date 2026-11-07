@@ -360,3 +360,19 @@ ddeedc3d5f6db8fd19953f7b36d77125f1bd9121d5798106d1d672d4ef965b04  small32_3/lowq
 ```
 b42aee3aed55bd9b4e469dce4f20f53f28f068a092cfc14fb6b5d7fee2f24fb2  qnet_rollout_s1.pt
 ```
+
+
+### 2.10 `checkpoints/qnet_terminal.pt`（**terminal 标签条件 Q 网 `Q(s,a)`，部署件**，2026-11-06）
+
+| 文件 | 大小 | 是什么 |
+|---|---|---|
+| `checkpoints/qnet_terminal.pt` | **109,085 B** | **terminal 标签的条件 Q 网**：`state_emb(冻结 posnet_A_k5_m32 encoder, 128)` ⊕ `action_mlp(24→64)` → `q_head(192→128→1)`。与 `qnet_rollout_s1.pt` **同架构**，唯一差别是标签（terminal `value_target` clip ±1 vs rollout 分）。**这是 s2 混合 / 类先验实验实际用的部署 Q 网**（`AZAI_QNET_CKPT=training_history/qnet_action/qnet_terminal.pt`，本文件是它的入库拷贝） |
+
+- 训练：`code/my_ai/az_intent/qnet_action.py --train --label-mode terminal`（256 局 / 172,752 帧，冻结值网 encoder，val MSE 0.20318 / r=+0.648）
+- 用途：`AZAI_QNET_S2_MIX=w`（阶段2 排序分混 Q 网值）+ `AZAI_QNET_CLASS_PRIOR=1`（bandit 类先验）。combo（类先验+s2混合）打 unified **14W-2L(87.5%)**；"经济平衡修复+Q网"（`AZAI_FORCE_SALVAGE_LIGHT=2` + `AZAI_CAND_LIGHT_HOLD_ONLY=1` + `AZAI_QNET_S2_MIX=0.3`）vs unified **93.8%**、vs mode2+lh 无 Q 网 **75.0%**（Q 网净效应 +7.81 HP）。见 `docs/qnet_prior_integration_20261102.md`、本轮经济平衡实验
+- 同族（不入库）：`training_history/qnet_action/qnet_kgeo50.pt` / `qnet_abs50.pt` / `qnet_relk50.pt`（其它标签臂）、`qnet_terminal_unfreeze.pt`（解冻 encoder 版）
+
+校验（2026-11-07 实测）：
+```
+ace2fc3b07816e32ec178c0acf41fd2a4f70920ab39eebc729276bd7aae3298c  qnet_terminal.pt
+```
