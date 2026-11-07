@@ -106,16 +106,25 @@ def _parse_seeds(spec: str) -> list[int]:
 
 
 # ─────────────────────────────────────────────────────────────── 重放
-def find_trace(prog_dir: Path, seed: int, a_seat: int, tag: str) -> Path | None:
-    """`az_progress_seed<seed>_<tag>_p<a_seat>.txt`（tag 为空则匹配无 tag 版）。"""
+def find_trace(prog_dirs: list[Path], seed: int, a_seat: int, tag: str) -> Path | None:
+    """在**多个**候选 progress 目录里找 `az_progress_seed<seed>_<tag>_p<a_seat>.txt`。
+
+    为什么要多个：`progress._ensure_dir` 的目录名带**批次时间戳**，而 `--resume` 续跑会开一个新目录
+    ⇒ 一批实验的 trace 可能分散在 `progress/<tag>_<stamp1>/` 和 `progress/<tag>_<stamp2>/` 两处
+    （本批就踩到了：前 5 局在 161846 目录、重跑的 11 局在 190334 目录）。
+    `prog_dirs` 按**新→旧**排，先命中先用。
+    """
     mid = f"_{tag}" if tag else ""
-    p = prog_dir / f"az_progress_seed{seed}{mid}_p{a_seat}.txt"
-    if p.is_file():
-        return p
-    # 容错：tag 里可能带/不带前缀下划线
-    cand = sorted(prog_dir.glob(f"az_progress_seed{seed}*_p{a_seat}.txt"))
-    cand = [c for c in cand if tag in c.name] or cand
-    return cand[0] if cand else None
+    for d in prog_dirs:
+        p = d / f"az_progress_seed{seed}{mid}_p{a_seat}.txt"
+        if p.is_file():
+            return p
+    for d in prog_dirs:                  # 容错：tag 前后下划线写法不同
+        cand = sorted(d.glob(f"az_progress_seed{seed}*_p{a_seat}.txt"))
+        cand = [c for c in cand if tag in c.name] or cand
+        if cand:
+            return cand[0]
+    return None
 
 
 def replay_trace(path: Path) -> dict:
@@ -185,7 +194,10 @@ def new_acc() -> dict:
                 cdpos=0, cdpos_build=0, cdpos_optbuild=0)
 
 
-def feed(acc: dict, r: dict) -> None:
+def feed(acc: dict, r: dict, min_round: int = 0) -> None:
+    """把一局里的一个决策点喂进累加器。`min_round` > 0 时只看后期（§2.4 的"开局不算"口径）。"""
+    if r["round"] < min_round:
+        return
     acc["dec"] += 1
     acc["coins"].append(r["coins"])
     if r["coins"] >= 90:
@@ -266,6 +278,9 @@ def main() -> int:
     ap.add_argument("--label-a", default="A(fireable, 无 HOLD_ONLY)")
     ap.add_argument("--label-b", default="B(HOLD_ONLY=1)")
     ap.add_argument("--prog-dir", default="")
+    ap.add_argument("--min-round", type=int, default=0,
+                    help="行为统计只看 round >= N 的决策（0 = 全部）。开局塔少、cd 默认好，"
+                         "看【后期经济平衡】用 100。")
     ap.add_argument("--json", default="")
     args = ap.parse_args()
 
@@ -274,18 +289,21 @@ def main() -> int:
     if not out_dir.is_absolute():
         out_dir = REPO / out_dir
 
-    # trace 目录：`training_history/progress/<out_dir.name>_<stamp>/`，取最新
+    # trace 目录：`training_history/progress/<out_dir.name>_<stamp>/`，**全部**候选（新→旧）。
+    #   续跑会开一个新 stamp 目录 ⇒ 必须都能找到（见 find_trace 的注释）。
     if args.prog_dir:
-        prog_dir = REPO / args.prog_dir
+        prog_dirs = [REPO / args.prog_dir]
     else:
-        cands = sorted((REPO / "training_history" / "progress").glob(f"{out_dir.name}_*"))
-        cands = [c for c in cands if c.is_dir()] or \
-                [c for c in [(REPO / "training_history" / "progress" / out_dir.name)] if c.is_dir()]
+        cands = [c for c in (REPO / "training_history" / "progress").glob(f"{out_dir.name}_*")
+                 if c.is_dir()]
+        _plain = REPO / "training_history" / "progress" / out_dir.name
+        if _plain.is_dir():
+            cands.append(_plain)
         if not cands:
             print(f"!! 找不到 trace 目录 training_history/progress/{out_dir.name}_*", file=sys.stderr)
             return 2
-        prog_dir = cands[-1]
-    print(f"trace 目录: {prog_dir.relative_to(REPO).as_posix()}")
+        prog_dirs = sorted(cands, reverse=True)          # 目录名含时间戳 ⇒ 逆序 = 新→旧
+    print("trace 目录（新→旧）: " + ", ".join(d.name for d in prog_dirs))
 
     # ── ① 胜负 / Δhp（驱动日志是唯一权威）
     rows: list[dict] = []
@@ -351,14 +369,14 @@ def main() -> int:
     rep_lines = []
     per_game = []
     for r in rows:
-        trace = find_trace(prog_dir, r["seed"], r["side"], args.stderr_tag)
+        trace = find_trace(prog_dirs, r["seed"], r["side"], args.stderr_tag)
         if trace is None:
             rep_lines.append(f"   ⚠️ 缺 trace: seed{r['seed']}_p{r['side']}")
             continue
         rep = replay_trace(trace)
         a_seat = rep["a_seat"]
         for row in rep["rows"]:
-            feed(accA if row["is_a"] else accB, row)
+            feed(accA if row["is_a"] else accB, row, args.min_round)
         per_game.append(dict(token=f"seed{r['seed']}_p{r['side']}", seed=r["seed"],
                              a_seat=a_seat, rounds=rep["rounds"], diverge=rep["diverge"],
                              bad_lines=rep["bad_lines"],
@@ -381,7 +399,7 @@ def main() -> int:
     if tot_div:
         print("   ⚠️ 有 divergence ⇒ 引擎重放与驱动不一致，下面的行为读数**降级为参考**")
 
-    print("\n⑤ 行为（重放得到的逐决策读数）")
+    print(f"\n⑤ 行为（重放得到的逐决策读数；只看 round>={args.min_round} 的决策）")
     print_acc(args.label_a, accA)
     print()
     print_acc(args.label_b, accB)
@@ -396,7 +414,7 @@ def main() -> int:
 
     if args.json:
         out = dict(label_a=args.label_a, label_b=args.label_b, seeds=seeds, out_dir=str(out_dir),
-                   prog_dir=str(prog_dir), n_valid=n, wins=wins, losses=n - wins,
+                   prog_dirs=[str(d) for d in prog_dirs], n_valid=n, wins=wins, losses=n - wins,
                    rate=(wins / n if n else None), wilson=[w_lo, w_hi],
                    paired_dhp=paired, dhp_mean=dhp_m, dhp_t95=[dhp_lo, dhp_hi],
                    missing=missing, invalid=invalid, redeem_divergence=tot_div,

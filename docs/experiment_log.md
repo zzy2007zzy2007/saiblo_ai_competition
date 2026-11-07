@@ -14651,3 +14651,15 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261107_100852_qnet_rollout_rank_analyze4/output.log`
 - **result**: **最终版分析**（12 臂含 seed1，62s）→ `analysis_rank.{json,npz}`；本文档全部数字出自这一轮
+
+## 2026-11-07 19:03:33 — fireable_vs_hardcode_ab
+
+- **commit**: `79cff44` (dirty: 3 files)
+- **exit**: 0，wall 251 min（含 `--resume`：5 局采纳 + 11 局重跑；另有一次自己造成的并发翻车，见结果文档 §2.2）
+- **cmd**:
+  ```powershell
+  ./code/test_match/_fireable_vs_hardcode_ab.ps1 -Jobs 6
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/analyze_fireable_vs_hardcode_ab.py --out-dir match_results/fireable_vs_hardcode_ab_20261107 --stderr-tag fvh --seeds 100-107 --label-a "A(fireable 66维, 无 HOLD_ONLY)" --label-b "B(硬编码 HOLD_ONLY=1)" --json match_results/fireable_vs_hardcode_ab_20261107/summary.json
+  ```
+- **output**: `match_results/fireable_vs_hardcode_ab_20261107/_console2.log`、`_analysis.txt`、`summary.json`
+- **result**: 拆掉 `AZAI_CAND_LIGHT_HOLD_ONLY=1` 只靠 fireable 66 维值网 ⇒ **3W-13L = 18.8%**、配对 Δhp **−13.06 HP** [−17.87, −8.25]（16 局配对，重放 divergence=0）。行为铁证：A 的 `cd==0` 建塔率 11.1% vs `cd>0` 11.7%（条件比 0.95×），B 是 0.0% vs 13.2%（0×）⇒ **fireable 不能替代硬编码 HOLD_ONLY**。附带修掉首次 66 维部署的 Q 网 encoder 宽度冲突（42 vs 66）。见 `docs/fireable_vs_hardcode_ab_20261107.md`

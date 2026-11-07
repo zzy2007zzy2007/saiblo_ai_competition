@@ -1487,15 +1487,22 @@ def build_engine(seed: int, player: int):
              f"maxlight={_env('AZAI_UNI_MAXLIGHT','32')}")
     else:
         mcts = BundleMCTS(net_fn, **_kw)
+    # 2026-11-07：66 维（stats=42+24 fireable）端到端部署时**必须能一眼看出编码器宽度**，
+    #   否则"开了 AZAI_FEAT_FIREABLE 但 ckpt 还是 42 维"这类组合会静默跑成另一个实验。
+    #   ⚠️ 宽度只能从 `stats_dim_from_env()` 取：`model` 在 3 网 ckpt 时是 `ThreeNetPolicy`
+    #   门面（没有 `STATS_DIM`），`getattr(model,'STATS_DIM',42)` 会**永远打印 42**（第一版
+    #   就踩了这个坑，见 docs/fireable_vs_hardcode_ab_20261107.md §1.5）。
+    _stats_dim = 42
+    try:
+        from my_ai.network import stats_dim_from_env as _sdims
+        _stats_dim = int(_sdims())
+    except Exception:                         # noqa: BLE001  日志绝不能影响对局
+        pass
     _log(f"engine built: ckpt={ckpt} iters={_env('AZAI_ITERS','256')} "
          f"depth={_env('AZAI_DEPTH','4')} mode={_env('AZAI_MODE','joint')} "
          f"pospin={_env('AZAI_POSPIN','argmax')} t_class={_env('AZAI_TCLASS','0.5')} "
          f"t_pos={_env('AZAI_TPOS','1.0')} temp={_env('AZAI_TEMP','1e-6')} "
-         # 2026-11-07：66 维（stats=42+24 fireable）端到端部署时**必须能一眼看出**
-         #   编码器宽度，否则"开了 AZAI_FEAT_FIREABLE 但 ckpt 还是 42 维"这类
-         #   组合会静默跑成另一个实验（宽度不符时 forward 会崩，但日志上先留下证据更好）。
-         f"stats_dim={getattr(model, 'STATS_DIM', 42)} "
-         f"fireable={_env('AZAI_FEAT_FIREABLE','0')}")
+         f"stats_dim={_stats_dim} fireable={_env('AZAI_FEAT_FIREABLE','0')}")
     return mcts, model, feat
 
 
