@@ -38,19 +38,28 @@ declare -A RUNG=(
     [l2]="AZAI_CAND_MODE=unified_single;AZAI_FORCE_SALVAGE_LIGHT=2"
     [l3]="AZAI_CAND_MODE=unified_single;AZAI_FORCE_SALVAGE_LIGHT=2;AZAI_CAND_LIGHT_HOLD_ONLY=1"
     [l4]="AZAI_CAND_MODE=unified_single;AZAI_FORCE_SALVAGE_LIGHT=2;AZAI_CAND_LIGHT_HOLD_ONLY=1;AZAI_QNET_CKPT=checkpoints/qnet_terminal.pt;AZAI_QNET_S2_MIX=0.3"
+    # P1/P2 = 打 pin 的**绝对强度标尺**（B 臂 = BASE 默认 pin，不是"只差 sparse"的对照）
+    [p1]="AZAI_CAND_MODE=unified_single;AZAI_FORCE_SALVAGE_LIGHT=2;AZAI_CAND_LIGHT_HOLD_ONLY=1;AZAI_QNET_CKPT=checkpoints/qnet_terminal.pt;AZAI_QNET_S2_MIX=0.3"
+    [p2]="AZAI_CAND_MODE=unified_single;AZAI_FORCE_SALVAGE_LIGHT=2;AZAI_CAND_LIGHT_HOLD_ONLY=1;AZAI_QNET_CKPT=checkpoints/qnet_terminal.pt;AZAI_QNET_S2_MIX=0.3;AZAI_FEAT_FIREABLE=1;AZAI_CKPT=checkpoints/posnet_A_k5_m32_fireable_m1.pt"
 )
 declare -A OUTDIR=(
     [l1]="match_results/sparse_ucb_ladder_l1_vs_flat_20261107"
     [l2]="match_results/sparse_ucb_ladder_l2_vs_flat_20261107"
     [l3]="match_results/sparse_ucb_ladder_l3_vs_flat_20261107"
     [l4]="match_results/sparse_ucb_ladder_l4_vs_flat_20261107"
+    [p1]="match_results/sparse_ucb_p1_vs_pin_20261107"
+    [p2]="match_results/sparse_ucb_p2_fireable_vs_pin_20261107"
 )
 
-for R in l1 l2 l3 l4; do
+for R in l1 l2 l3 l4 p1 p2; do
     OUT="${OUTDIR[$R]}"
     COMMON="$BASE;${RUNG[$R]};AZAI_CAND_VERBOSE=1"
     A_ENV="$COMMON;AZAI_FLAT_SPARSE_UCB=1;AZAI_SPARSE_UCB_DUMP=1;AZAI_SPARSE_UCB_DUMP_PATH=$OUT/dump;AZAI_SPARSE_UCB_DUMP_CANDS=chosen+hold"
-    B_ENV="$COMMON"
+    # P1/P2 的 B 臂 = 部署 pin（BASE 默认，无优化/无 sparse）；L1-L4 的 B 臂 = 同档 env
+    case "$R" in
+        p1|p2) B_ENV="$BASE;AZAI_CAND_VERBOSE=1" ;;
+        *)     B_ENV="$COMMON" ;;
+    esac
     mkdir -p "$OUT"
     export MVS_STDERR_SUFFIX=1
     export AB_SEARCH_SUFFIX_TAG="_$R"
@@ -64,9 +73,10 @@ for R in l1 l2 l3 l4; do
         2>&1 | tee "$OUT/_run.log"
     rc=${PIPESTATUS[0]}
     echo "[ladder] $R 结束 rc=$rc  $(date '+%F %T')"
+    case "$R" in p1|p2) LB="B(pin)" ;; *) LB="B(flat,$R)" ;; esac
     "$P" -u code/test_match/analyze_fireable_vs_hardcode_ab.py \
         --out-dir "$OUT" --stderr-tag "$R" --seeds "$(echo $SEEDS | tr ' ' ',')" \
-        --label-a "A(sparse-UCB,$R)" --label-b "B(flat,$R)" \
+        --label-a "A(sparse-UCB,$R)" --label-b "$LB" \
         --json "$OUT/summary.json" > "$OUT/summary.log" 2>&1
     echo "[ladder] $R 分析 → $OUT/summary.log"
 done
