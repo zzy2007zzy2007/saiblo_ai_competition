@@ -121,7 +121,7 @@ def main() -> int:
                                            / "pin_menu_census.jsonl"))
     args = ap.parse_args()
 
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt
     from my_ai.decoder import make_class_mask, make_position_masks
 

@@ -17,7 +17,7 @@ _REPO = Path(r"D:\2026智能体大赛_新2_distill")
 for p in [_REPO / "code", _REPO / "code" / "cpp_engine", _REPO / "Ant-Game", _REPO / "Ant-Game" / "SDK"]:
     sys.path.insert(0, str(p))
 
-from SDK.utils.features import FeatureExtractor  # noqa: E402
+from my_ai.fireable_features import FeatureExtractor  # noqa: E402
 from my_ai.az_intent.az_selfplay import load_three_models, make_net_fn_from_ckpt  # noqa: E402
 from my_ai.az_intent.bundle_mcts import BundleMCTS  # noqa: E402
 from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy  # noqa: E402

@@ -21,7 +21,7 @@ import numpy as np
 from SDK.backend.engine import GameState
 from SDK.utils.constants import MAX_ROUND
 from SDK.utils.actions import ActionCatalog
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 from my_ai.decoder import (
     CHANNEL_TO_TOWER_TYPE, upgrade_step,
     make_position_masks, NUM_CLASSES,

@@ -25,7 +25,7 @@ import torch
 from my_ai.az_intent.az_selfplay import load_three_models
 from my_ai.az_intent.game_state_facade import GameStateFacade
 from my_ai.decoder import make_position_masks
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 from SDK.backend.model import Operation
 from SDK.utils.constants import OperationType
 

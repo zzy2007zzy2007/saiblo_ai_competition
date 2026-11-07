@@ -49,7 +49,7 @@ def main():
     import torch
     torch_mod = torch
     from my_ai.network import create_model, model_kwargs_from_ckpt
-    from SDK.utils.features import FeatureExtractor as _FE
+    from my_ai.fireable_features import FeatureExtractor as _FE
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ckpt_path = _REPO / "checkpoints/grafted_sdk_A.pt"

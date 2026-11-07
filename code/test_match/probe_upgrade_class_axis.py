@@ -155,7 +155,7 @@ def main() -> int:
 
     import torch
     torch.set_num_threads(4)
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt
 
     feat = FeatureExtractor(max_actions=96)

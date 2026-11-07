@@ -66,7 +66,7 @@ def main() -> int:
           f"cd={int(st.weapon_cooldowns[player, 1])}(期望{cd})")
 
     import torch
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import load_three_models
     from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy
 

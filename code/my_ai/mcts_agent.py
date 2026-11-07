@@ -37,7 +37,7 @@ import torch
 
 from AI.common import BaseAgent
 from SDK.backend.state import BackendState
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 
 from my_ai.value_network import ValueNetwork
 from my_ai.network import AntWarNetwork

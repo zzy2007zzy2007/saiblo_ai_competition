@@ -335,7 +335,7 @@ def _example_legal_bundle(state, player, feat):
     正是"含建塔/升级/降级的混合局面"。
     """
     from SDK.utils.actions import ActionCatalog
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     cat = ActionCatalog(max_actions=96, feature_extractor=feat or FeatureExtractor(max_actions=96))
     b = cat.build(state, player)
     if not b:
@@ -361,7 +361,7 @@ def _lightning_ops(state, player: int, feat) -> list[tuple] | None:
     from SDK.backend.model import Operation
     from SDK.utils.actions import ActionCatalog
     from SDK.utils.constants import OperationType, SUPER_WEAPON_STATS, SuperWeaponType
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from SDK.utils.geometry import hex_distance
 
     cat = ActionCatalog(max_actions=96, feature_extractor=feat or FeatureExtractor(max_actions=96))
@@ -695,7 +695,7 @@ def _collect_and_save(seed: int, out_dir: str, ckpt_path: str, iterations: int,
                     mc_horizon: int = 100, mc_every: int = 1,
                     mc_root_only: int = 0, mc_bidir: int = 0) -> dict:
     torch.set_num_threads(1)  # avoid thread thrash across parallel workers
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.bundle_mcts import BundleMCTS
 
     feat = FeatureExtractor(max_actions=96)

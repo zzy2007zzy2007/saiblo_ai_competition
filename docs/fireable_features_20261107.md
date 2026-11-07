@@ -12,9 +12,9 @@
 
 | 输入位 | 含义 | 出处 |
 |---|---|---|
-| `stats[22]` | 我方金币 `/300`（⇒ 90 币 = 0.30） | [features.py:429](../Ant-Game/SDK/utils/features.py) |
-| `stats[26]` | 我方闪电剩余冷却 `/35`（0 = 已好） | [features.py:433](../Ant-Game/SDK/utils/features.py) |
-| `stats[31]` | 敌方 EMP 剩余冷却 `/45`（敌方四个超武冷却在 30-33） | [features.py:441-448](../Ant-Game/SDK/utils/features.py) |
+| `stats[22]` | 我方金币 `/300`（⇒ 90 币 = 0.30） | [features.py:227](../Ant-Game/SDK/utils/features.py) |
+| `stats[26]` | 我方闪电剩余冷却 `/35`（0 = 已好） | [features.py:231](../Ant-Game/SDK/utils/features.py) |
+| `stats[31]` | 敌方 EMP 剩余冷却 `/45`（敌方四个超武冷却在 30-33） | [features.py:239-246](../Ant-Game/SDK/utils/features.py) |
 
 病在**表征**：让 64 个隐单元从"单一终局血量差标量"里学出 `(coins ≥ 90) ∧ (cd == 0)` 这种**又稀又尖的非线性合取**，等于让网络先学会算一个只有人类才知道该算的折点。金币于是退化成一个弱线性斜率（实测 `∂V/∂coins ≈ +0.037/币`，见 [value_net_coin_pricing_hypothesis_20261030.md](value_net_coin_pricing_hypothesis_20261030.md)、[resource_economy_rl_survey_20261102.md](resource_economy_rl_survey_20261102.md) §3）。
 
@@ -142,30 +142,37 @@ fireable[c] = 1 if 类 c 现在存在一个"结构可用 ∧ 买得起"的实例
 
 ### §2.4 开销
 
-实测（CPU，一个有 4 塔的中局，`encode_stats` × 300 次取最优）：
+实测（CPU，一个有 4 塔的中局，`encode_stats` × 300 次取最优，包装版）：
 
 | 模式 | `encode_stats` | 维度 |
 |---|---|---|
-| 0（关） | **39.6 µs** | 42 |
-| 1 | **59.1 µs** | 66 |
-| 2 | **61.0 µs** | 66 |
+| 0（关） | **34.6 µs** | 42 |
+| 1 | **53.4 µs** | 66 |
+| 2 | **53.9 µs** | 66 |
 
-`encode_board` 同局 ≈ **1110 µs** ⇒ fireable 只占 `encode_observation` 的 **+1.5%**。值网搜索的热路径是 board 卷积/前向，这点开销可忽略。
+`encode_board` 同局 ≈ **1110 µs** ⇒ fireable 只占 `encode_observation` 的 **+1.8%**。值网搜索的热路径是 board 卷积/前向，这点开销可忽略。
 
 ---
 
 ## §3 实现位置与开关
 
-### §3.1 改动清单
+### §3.1 改动清单（**不改 Ant-Game 子模块**）
 
 | 文件 | 改了什么 |
 |---|---|
-| [`Ant-Game/SDK/utils/features.py`](../Ant-Game/SDK/utils/features.py) | 新增 `FIREABLE_DIM=24`、`FIREABLE_CHANNEL_TO_TOWER`（类→目标塔，与 decoder 表一致）、`fireable_mode()`、`fireable_extra_dim()`、`_fireable_class_costs()`、`fireable_features()`；`encode_stats` 末尾按开关追加 |
-| [`code/my_ai/network.py`](../code/my_ai/network.py) | `stats_dim_from_env()`（42 / 66）；`AntWarNetwork(..., stats_dim=None)`、`create_model(..., stats_dim=None)`、`create_zero_model(..., stats_dim=None)`；`model_kwargs_from_ckpt` 带上 `stats_dim` |
+| [`code/my_ai/fireable_features.py`](../code/my_ai/fireable_features.py) | **新增**：24 类条件 + 费用表 + 两种模式；`FeatureExtractor` 子类（drop-in，只在 `encode_stats` 里 append）；显式包装 `encode_stats_with_fireable` / `encode_observation_with_fireable`（给手里是 SDK 原版 extractor 的调用点）；`append_fireable` 幂等 |
+| `code/**` 共 **107 个文件** | `from SDK.utils.features import FeatureExtractor` → `from my_ai.fireable_features import FeatureExtractor`（一行替换，别名/注释原样保留）。这样"造 extractor 的地方"统一走包装类，任何脚本开开关都得到 66 维 |
+| [`code/my_ai/network.py`](../code/my_ai/network.py) | `stats_dim_from_env()`（42 / 66，读我们自己的 `fireable_extra_dim`）；`AntWarNetwork(..., stats_dim=None)`、`create_model(..., stats_dim=None)`、`create_zero_model(..., stats_dim=None)`；`model_kwargs_from_ckpt` 带上 `stats_dim` |
 | [`code/tools/expand_stats_dim.py`](../code/tools/expand_stats_dim.py) | 把现役 ckpt 的 `stats_mlp.0.weight` 从 `(64,42)` 无损扩宽到 `(64,66)`（新列零初始化），用于**热启动**重训；内建等价性验证 |
-| [`code/test_match/smoke_fireable_features.py`](../code/test_match/smoke_fireable_features.py) | 冒烟自检（关=逐位不变 / 开=forward / 语义探针 / 口径核对 / 表不漂移） |
+| [`code/test_match/smoke_fireable_features.py`](../code/test_match/smoke_fireable_features.py) | 冒烟自检：子模块干净 / 关=逐位不变 / 开=forward / 语义探针 / 口径核对 / 表不漂移 |
 
-**为什么改在官方子模块**：值网的数据采集（`collect_value_*`、`az_selfplay`、`az_bridge_ai`）**全部**通过 `SDK.utils.features.FeatureExtractor.encode_observation` 拿 stats，这是唯一咽喉；在别处追加就得改十几处调用点，且部署时容易漏。改动全部在 env 开关后、默认关 ⇒ 对现有行为零影响。
+**为什么不改子模块**：`Ant-Game` 是官方子模块（主仓库只存 gitlink），改它会把实现留在**嵌套仓库**里（clone/推送都带不走，还会把 gitlink 指到本地 sha）。第一版确实那样做过（子模块提交 `dd73b2b`），按用户要求已 **revert 回 `ef9e653`**，实现全部搬到我们自己的 `code/my_ai/fireable_features.py`。
+
+**为什么换 107 处 import 而不是只改几个调用点**：值网的 stats 来自 `FeatureExtractor.encode_observation`，而"造 extractor"的位置散布在部署（`az_bridge_ai`）、搜索（`az_selfplay` 的 `make_net_fn` / `flat_rollout_greedy` / `value_batch`）、采集（`collect_value_*`）、评估（`eval.py`）、诊断（`probe_*`）里。只改其中几个，开开关时其余路径仍产 42 维 → 喂 66 维网直接报 shape 错（好在是**响亮失败**而不是静默错）。统一换成包装类后：默认关时与 SDK 原版**逐位相同**（冒烟 1106 局面验证），开时所有路径一致变 66。
+
+例外（故意不换）：
+- `code/test_match/eval_official_az.py` —— 评估**官方 AZ scaffold 自己的 numpy 网**，必须保持 42 维；
+- `code/test_match/rv4_pkg/common.py` —— 规则 AI（rule_v4）的 obs 构造，不喂我们的网，且该包不保证 `code/` 在 sys.path 上。
 
 ### §3.2 开关
 
@@ -182,9 +189,10 @@ $env:AZAI_FEAT_FIREABLE = "2"   # 24 维带裕度 [0,2]
 ### §3.3 冒烟结果（`python code/test_match/smoke_fireable_features.py`）
 
 ```
+[0] Ant-Game 干净（HEAD=ef9e653c），SDK.utils.features 无 fireable 名字   ← 子模块零改动
 [4] 24 类映射表与 decoder 相等；类 1-15 的目标都在 TOWER_UPGRADE_TREE 里
-[1] 1106 个状态 × 42 维，逐位不同 0 个            ← 关 = 与改动前逐位一致
-[2b] 模式 1/2：60 个状态 × (encode_stats + encode_observation) 通过，42→66
+[1] 1106 个状态 × 42 维，逐位不同 0 个            ← 关 = 与 SDK 原版逐位一致
+[2b] 模式 1/2：60 个状态 × (子类 + 显式包装 + 幂等) 通过，42→66
 [2] mode2∈[0,2] 且 (mode2>=1)==mode1：全部 1106 个状态通过（最大偏差 0.0）
 [3] fireable ⊆ make_class_mask；9655 处差异全部可解释（EMP 16 / 升级真实费用 171 / 掩码更宽 9468 / 其他 0）
 [5] 42 维：stats_mlp.in_features=42，forward value 有限
@@ -225,13 +233,11 @@ ALL CHECKS PASSED ✔
 | | | 21/22 基地 | 17.4% |
 | | | 23 HOLD | 100% |
 
-### §3.4 子模块的 git 说明（重要）
+### §3.4 子模块状态（已 revert 干净）
 
-`features.py` 在 **Ant-Game 官方子模块**里（主仓库只存 gitlink）。本次在子模块 `ef9e653` 之上提交了 **`dd73b2b`**（detached HEAD，`git -C Ant-Game log -1` 可查），并把主仓库的 gitlink 指向它。后果：
-
-- 主仓库 `git status` 里 `Ant-Game` 从 "detached at ef9e653" 变成 "detached at <新 sha>"；
-- 该 commit **只存在于本地**（`origin/main` 上没有），如果以后把主仓库推到 GitHub，别人 `git submodule update` 会找不到这个 sha —— 推之前要么把子模块 push 到自己的 fork，要么接受"子模块只是本地实验分支"。
-- 回退方法：`git -C Ant-Game checkout ef9e653` 然后主仓库 `git add Ant-Game`。
+- `Ant-Game` 子模块 **HEAD = `ef9e653` = 主仓库 gitlink**，`git -C Ant-Game status` 无任何改动；
+- 第一版曾在子模块提交 `dd73b2b`（改 `SDK/utils/features.py`），按用户要求已 **revert**：`git -C Ant-Game checkout ef9e653` + 主仓库 `git add Ant-Game`。`dd73b2b` 现在只是本地 dangling commit，**不再被任何 gitlink 引用**（`git gc` 后会被回收），不影响 clone/推送；
+- 结论：**fireable 的实现完全在主仓库 `code/` 里**，子模块保持官方原样，不再有"推主仓库时子模块 sha 找不到"的问题。
 
 ---
 
@@ -240,7 +246,7 @@ ALL CHECKS PASSED ✔
 ### §4.1 数据（好消息：npz 路线不用改格式）
 
 - `collect_value_data.py` / `collect_value_prior.py` / `pkl_to_value_npz.py` / `collect_value_seq.py` 都是**直接 stack `obs["stats"]`**（宽度无关），开关一开就自动产出 66 列。
-- **例外**：bridge/self-play 的**二进制 dump**（`az_selfplay` / `ingest_bridge_dump` / `postprocess_*`）把一条记录写死成 `board(f16)+stats(42 f16)+…=20328 B`，`RESHAPE(42)` 的地方要一起加宽（或先用 npz 路线绕开）。
+- **例外**：bridge/self-play 的**二进制 dump**（`az_selfplay` / `ingest_bridge_dump` / `postprocess_*`）把一条记录写死成 `board(f16)+stats(42 f16)+…=20328 B`，`RESHAPE(42)` 的地方要一起加宽（或先用 npz 路线绕开）。**已加守卫**：`az_bridge_ai._record_obs` 与 `match_via_sdk._dump_raw` 在写盘前检查宽度，开 fireable（66 维）时直接抛错，避免把定长记录写错位、静默产出垃圾训练数据。
 - **另一条例外**：`code/my_ai/train_value_net.py` 用的是**独立旧小网** `ValueNetwork`（`value_network.py`，`STATS_DIM=42` 写死），不在本方案覆盖内；posnet 值网重训走 `az_intent` 那套（`build_model` → `network.create_model`，自动 42/66）。
 
 ### §4.2 三个训练臂（同一份终局标签、同一超参）
@@ -286,13 +292,13 @@ python code/tools/expand_stats_dim.py `
 ## §5 复现
 
 ```powershell
-# 冒烟（需要仓库里有 Ant-Game 子模块历史；--ref-rev 默认 ef9e653 = 改动前的官方 features.py）
+# 冒烟（不依赖 GPU；会自动断言 Ant-Game 子模块干净、HEAD == 主仓库 gitlink）
 python code/test_match/smoke_fireable_features.py
 python code/test_match/smoke_fireable_features.py --verbose
 
 # 手工看 24 维（模式 2）
 $env:AZAI_FEAT_FIREABLE = "2"
-python -c "from SDK.utils.features import fireable_features; ..."   # 见冒烟脚本里的 probe_basic
+python -c "from my_ai.fireable_features import fireable_features; ..."   # 见冒烟脚本里的 probe_basic
 ```
 
 冒烟**不依赖 GPU**（CPU torch 即可，实测约 **7 s**）。
@@ -303,4 +309,4 @@ python -c "from SDK.utils.features import fireable_features; ..."   # 见冒烟�
 
 1. **fireable 条件表**：0=有空格且不在 EMP（建造价 15/30/45/90…）；1-15=场上存在**直接父级**的塔（1/5/9←BASIC、2/3/4←HEAVY、6/7/8←QUICK、10/11/12←MORTAR、13/14/15←PRODUCER，费用按目标 60/200）；16=有我方塔；17-20=冷却为 0（+费用 90/135/60/60）；21/22=基地未满级（200/250）；23=恒真。
 2. **特征设计**：24 维、与动作类轴对齐、追加在 42 维之后（66 维）；模式 1 = 0/1 掩码，模式 2 = `1+clip((coins-cost)/cost, -1, 1) ∈ [0,2]`（`0` 结构不可用 / `(0,1)` 差钱 / `1` 刚好够 / `>1` 富余），两种模式严格自洽 `mode1 == (mode2>=1)`；推荐先跑模式 1 的干净 A/B、重训用模式 2。
-3. **实现 + 冒烟**：改 `Ant-Game/SDK/utils/features.py` 的 `encode_stats`（`AZAI_FEAT_FIREABLE` 默认 0，关=42 维**逐位不变**）+ `code/my_ai/network.py`（`stats_dim` 自动 42/66）+ 冒烟脚本；1106 个局面关开关逐位相同、开 forward/backward 正常、定向探针与 "`fireable ⊆ decoder 掩码`" 核对全过；子模块有独立 commit（本地 sha，推 GitHub 前需注意 §3.4）。
+3. **实现 + 冒烟**：**不改子模块** —— 新增 `code/my_ai/fireable_features.py`（24 类条件 + 两种模式 + `FeatureExtractor` 子类/显式包装），并把 `code/**` 里 **107 处** `FeatureExtractor` import 统一换成这个包装类；`code/my_ai/network.py` 的 `stats_dim` 自动 42/66；`AZAI_FEAT_FIREABLE` 默认 0 ⇒ 1106 个局面与 SDK 原版**逐位相同**，开时 forward/backward 正常、定向探针与 "`fireable ⊆ decoder 掩码`" 核对全过（差异全部可解释）；Ant-Game 子模块已 revert 干净（HEAD=gitlink=ef9e653）。

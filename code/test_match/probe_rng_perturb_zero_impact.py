@@ -113,7 +113,7 @@ def main() -> int:
 
     # ── 模型（两边共用同一份实例，杜绝"两次加载权重不同"的伪差异）──
     from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt, load_three_models
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     feat = FeatureExtractor(max_actions=96)
     ckpt = str(REPO / os.environ.get("AZAI_CKPT", "checkpoints/posnet_A_k5_m32.pt"))
     _, net_fn = make_net_fn_from_ckpt(ckpt, feat, value_tanh=True, value_rel_to_abs=0.0)

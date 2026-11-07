@@ -9,7 +9,7 @@ import numpy as np
 from my_ai.network import create_model
 from my_ai.decoder import decode_network_output
 from SDK.backend.engine import GameState
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 from SDK.utils.constants import MAX_ROUND
 
 SEED = 7

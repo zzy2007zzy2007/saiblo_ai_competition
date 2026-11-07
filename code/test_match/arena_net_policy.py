@@ -32,7 +32,7 @@ class NetPolicy:
     def __init__(self, ckpt: str, max_actions: int = 96):
         import numpy as np
         import torch
-        from SDK.utils.features import FeatureExtractor
+        from my_ai.fireable_features import FeatureExtractor
         from my_ai.az_intent.az_selfplay import (ThreeNetPolicy, load_model_from_ckpt,
                                                  load_split_models, load_three_models)
         torch.set_num_threads(1)

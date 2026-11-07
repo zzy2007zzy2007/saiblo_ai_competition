@@ -25,7 +25,7 @@ def main() -> int:
     os.environ.setdefault("AZAI_BAN_CLASSES", "17")
     os.environ.setdefault("AZAI_BAN_OPS", "21")
 
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
 
     from my_ai.az_intent.az_selfplay import make_initial_state, load_three_models
     from my_ai.decoder import decode_head, make_class_mask, make_position_masks
@@ -39,7 +39,7 @@ def main() -> int:
     print(f"  合法类数={int(cmask.sum())}；类 0 合法格数={int(pmask[0].sum())}；类 16 合法格数={int(pmask[16].sum())}")
 
     import torch
-    from SDK.utils.features import FeatureExtractor as _FE
+    from my_ai.fireable_features import FeatureExtractor as _FE
     obs = _FE(max_actions=96).encode_observation(st, 0, np.zeros(96))
     bb = torch.from_numpy(np.asarray(obs["board"], dtype=np.float32)).unsqueeze(0)
     ss = torch.from_numpy(np.asarray(obs["stats"], dtype=np.float32)).unsqueeze(0)

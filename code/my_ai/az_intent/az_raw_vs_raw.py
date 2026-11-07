@@ -28,7 +28,7 @@ def _worker(args: tuple) -> dict:
     a_path, b_path, seed, native_engine = args
     import torch
     torch.set_num_threads(1)
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import load_model_from_ckpt, make_initial_state
     from my_ai.decoder import decode_network_output
 

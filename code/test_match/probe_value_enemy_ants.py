@@ -56,7 +56,7 @@ from SDK.backend.state import PythonBackendState                        # noqa: 
 from SDK.backend.model import Tower                                     # noqa: E402
 from SDK.utils.constants import (PLAYER_BASES, SuperWeaponType,          # noqa: E402
                                  TowerType)
-from SDK.utils.features import FeatureExtractor                         # noqa: E402
+from my_ai.fireable_features import FeatureExtractor                         # noqa: E402
 from SDK.utils.geometry import hex_distance                             # noqa: E402
 from my_ai.az_intent.az_selfplay import load_three_models               # noqa: E402
 

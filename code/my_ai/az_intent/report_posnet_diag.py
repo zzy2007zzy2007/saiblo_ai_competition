@@ -68,7 +68,7 @@ def main() -> None:
     ap.add_argument("--num-heads", type=int, default=3)
     args = ap.parse_args()
 
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import load_three_models
     from my_ai.az_intent.az_train import _marginalize
 

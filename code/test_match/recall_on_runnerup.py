@@ -25,7 +25,7 @@ import torch
 from my_ai.az_intent.az_selfplay import load_three_models
 from my_ai.az_intent.game_state_facade import GameStateFacade
 from my_ai.decoder import make_position_masks
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 
 CKPT = str(REPO / "checkpoints/prior_distill_f10.pt")
 OP2CH = {11: list(range(16)), 13: [16], 21: [17], 22: [18], 23: [19], 24: [20], 31: [21], 32: [22]}

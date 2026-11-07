@@ -25,7 +25,7 @@ for p in [ROOT / "code", ROOT / "code" / "test_match", ROOT / "code" / "cpp_engi
 
 import dump_rollout_tree as d                                          # noqa: E402
 from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy      # noqa: E402
-from SDK.utils.features import FeatureExtractor                        # noqa: E402
+from my_ai.fireable_features import FeatureExtractor                        # noqa: E402
 from my_ai.az_intent.az_selfplay import load_three_models              # noqa: E402
 
 DATA = ROOT / "training_history" / "collect_v2_s1"

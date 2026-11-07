@@ -116,15 +116,15 @@ class ResBlock(nn.Module):
 def stats_dim_from_env() -> int:
     """Stats-vector width implied by the encoder switches.
 
-    Base = 42 (``SDK.utils.features.encode_stats``'s historical width).  When
-    ``AZAI_FEAT_FIREABLE`` is on the encoder appends 24 fireable dims
-    (``docs/fireable_features_20261107.md``) ⇒ 66.  Off = 42, bit-identical to
-    the incumbent nets.
+    Base = 42 (the SDK's ``encode_stats`` width).  When ``AZAI_FEAT_FIREABLE`` is
+    on, our wrapper ``my_ai.fireable_features.FeatureExtractor`` appends 24
+    fireable dims ⇒ 66 (``docs/fireable_features_20261107.md``).  Off = 42,
+    bit-identical to the incumbent nets.
     """
     try:
-        from SDK.utils.features import fireable_extra_dim
+        from my_ai.fireable_features import fireable_extra_dim
         return 42 + int(fireable_extra_dim())
-    except Exception:  # pragma: no cover — SDK not importable / older SDK
+    except Exception:  # pragma: no cover — my_ai/SDK not importable
         return 42
 
 

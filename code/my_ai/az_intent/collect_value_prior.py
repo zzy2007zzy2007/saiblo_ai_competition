@@ -77,7 +77,7 @@ def _worker(job) -> dict:
      K, M, lam, max_class) = job
     import torch
     torch.set_num_threads(1)
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import (load_three_models, make_initial_state,
                                              make_net_fn_from_ckpt)
     from my_ai.decoder import (decode_head, decode_network_output, make_class_mask,

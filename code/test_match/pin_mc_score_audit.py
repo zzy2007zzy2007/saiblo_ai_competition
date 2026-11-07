@@ -159,7 +159,7 @@ def main() -> int:
                                          / "pin_mc_score_audit.txt"))
     args = ap.parse_args()
 
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import load_three_models, make_net_fn_from_ckpt
     from my_ai.az_intent.bundle_mcts import BundleMCTS
     from my_ai.az_intent.mc_quiet import _decode_class_op, _decode_class_op_at_cell

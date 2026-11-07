@@ -48,7 +48,7 @@ def main() -> int:
     os.environ.setdefault("AZAI_BAN_CLASSES", "17")   # 制度卫生（见日志 86r/86y）
     os.environ.setdefault("AZAI_BAN_OPS", "21")
 
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
 
     from my_ai.az_intent.az_selfplay import make_initial_state, make_net_fn_from_ckpt
     from my_ai.az_intent.bundle_mcts import BundleMCTS

@@ -728,7 +728,7 @@ def build_engine(seed: int, player: int):
         _q = str(_qp if _qp.is_absolute() else (Path(MVS.REPO_ROOT) / _qp).resolve())
         os.environ["AZAI_Q_CKPT"] = _q
 
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt
     from my_ai.az_intent.bundle_mcts import BundleMCTS
     from my_ai.az_intent.menu3_candidates import make_menu3_fn as _menu3_fn

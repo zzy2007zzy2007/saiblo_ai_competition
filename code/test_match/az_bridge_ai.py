@@ -1211,7 +1211,7 @@ def build_engine(seed: int, player: int):
         _q = str(_qp if _qp.is_absolute() else (Path(MVS.REPO_ROOT) / _qp).resolve())
         os.environ["AZAI_Q_CKPT"] = _q
 
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt
     from my_ai.az_intent.bundle_mcts import BundleMCTS
     from my_ai.az_intent.menu3_candidates import make_menu3_fn as _menu3_fn
@@ -1546,6 +1546,16 @@ def main() -> int:
         import numpy as np
         from my_ai.decoder import make_class_mask, make_position_masks
         obs = feat.encode_observation(facade, player, np.zeros(96))
+        # 2026-11-07：dump 记录是定长 `board(f16)+stats(42 f16)+...`（REC=20328B）。
+        # 打开 AZAI_FEAT_FIREABLE 后 stats 变 66 维 ⇒ 写进去会让所有记录错位
+        # （ingest 仍按 42 解析，静默产出垃圾训练数据）。**先拒绝，别静默损坏**。
+        n_stats = int(np.asarray(obs["stats"]).shape[0])
+        if n_stats != 42:
+            raise RuntimeError(
+                f"raw dump 记录格式写死 stats(42)，当前 obs['stats'] 是 {n_stats} 维"
+                "（AZAI_FEAT_FIREABLE 打开）。见 docs/fireable_features_20261107.md §4.1："
+                "先加宽 dump 格式/ingest，或关掉 AZAI_FEAT_FIREABLE 走 npz 路线采集。"
+            )
         pm = make_position_masks(facade, player, intent_decoding=True)
         cm = make_class_mask(facade, player, position_mask=pm, intent_decoding=True)
         chosen = [255, 255, 255]

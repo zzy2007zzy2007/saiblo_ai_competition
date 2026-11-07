@@ -1,22 +1,26 @@
 """冒烟：fireable（"现在能不能执行"）特征脚手架 —— docs/fireable_features_20261107.md
 
-验证 5 件事（任何一条失败 ⇒ 非零退出）：
+实现方式：**不碰 Ant-Game 子模块**，`my_ai.fireable_features` 在 SDK 原版
+`FeatureExtractor` 之上包一层（子类 + 显式包装函数），追加 24 维 fireable。
 
-1. **关开关逐位不变**：``AZAI_FEAT_FIREABLE`` 关时 ``encode_stats`` 与**改动前**的
-   官方 ``features.py``（从 git 取 ``--ref-rev`` 指定的提交，默认 ef9e653）**逐位
-   相同**，且仍是 42 维。
+验证 6 件事（任何一条失败 ⇒ 非零退出）：
+
+0. **子模块干净**：`Ant-Game` 子模块 `git status` 无改动，且
+   `SDK.utils.features` 里**没有** fireable 相关名字（证明我们没改它）。
+1. **关开关逐位不变**：`AZAI_FEAT_FIREABLE` 关时，我们的包装 `encode_stats`
+   与 SDK 原版 `FeatureExtractor.encode_stats` **逐位相同**，且仍是 42 维。
 2. **开=1/2 语义正确**：42→66 维；24 维 fireable 在定向局面（金币 89/90、冷却
-   0/45、1 级塔升 3 级目标、EMP 区域）上取到预期值。
+   0/45、1 级塔升 3 级目标、EMP 区域）上取到预期值；显式包装函数与子类结果一致；
+   `append_fireable` 幂等（重复包装不会变 90 维）。
 3. **口径核对**：模式 1（0/1）与 ``decoder.make_class_mask(intent_decoding=False)``
    的差异**只允许"我们更严"**（引擎真实费用 / EMP），不允许我们比掩码更宽。
-4. **表/函数不漂移**：``FIREABLE_CHANNEL_TO_TOWER`` 与 ``decoder.CHANNEL_TO_TOWER_TYPE``
-   相等；``_fireable_upgrade_step`` 与 ``decoder.upgrade_step`` 全组合相等。
+4. **表不漂移**：`FIREABLE_CHANNEL_TO_TOWER` 与 `decoder.CHANNEL_TO_TOWER_TYPE` 相等。
 5. **网络 forward/backward 不崩**：42 维旧模型照常；66 维新模型 forward 有限、
    反向梯度有限（fireable 那 24 列有梯度通路）。
 
 用法：
     python code/test_match/smoke_fireable_features.py
-    python code/test_match/smoke_fireable_features.py --ref-rev e416321 --verbose
+    python code/test_match/smoke_fireable_features.py --verbose
 """
 from __future__ import annotations
 
@@ -24,7 +28,6 @@ import argparse
 import os
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 import numpy as np
@@ -47,12 +50,20 @@ from SDK.utils.constants import (  # noqa: E402
     SuperWeaponType,
     TowerType,
 )
-from SDK.utils import features as feat_mod  # noqa: E402
-from SDK.utils.features import FeatureExtractor, fireable_features  # noqa: E402
+from SDK.utils import features as sdk_features  # noqa: E402
+from SDK.utils.features import FeatureExtractor as BaseFeatureExtractor  # noqa: E402
 
 import torch  # noqa: E402
 
 from my_ai import decoder  # noqa: E402
+from my_ai import fireable_features as ff  # noqa: E402
+from my_ai.fireable_features import (  # noqa: E402
+    FeatureExtractor,
+    append_fireable,
+    encode_observation_with_fireable,
+    encode_stats_with_fireable,
+    fireable_features,
+)
 from my_ai.network import AntWarNetwork  # noqa: E402
 
 MAX_ACTIONS = 96
@@ -68,27 +79,30 @@ def _env(mode: str | None) -> None:
         os.environ["AZAI_FEAT_FIREABLE"] = mode
 
 
-def _ref_extractor(ref_rev: str) -> FeatureExtractor:
-    """Load the pre-change ``features.py`` straight out of git and exec it."""
+def check_submodule_clean() -> None:
+    """[0] 子模块必须完全干净，且 SDK 里不能出现 fireable 的实现。"""
+    print("\n[0] 子模块干净性：Ant-Game 无改动，SDK 不含 fireable 实现")
     proc = subprocess.run(
-        ["git", "-C", str(_REPO / "Ant-Game"), "show", f"{ref_rev}:SDK/utils/features.py"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
+        ["git", "-C", str(_REPO / "Ant-Game"), "status", "--porcelain"],
+        capture_output=True, text=True, encoding="utf-8",
     )
     if proc.returncode != 0:
-        raise SystemExit(
-            f"[smoke] 取不到参照版本 {ref_rev}:SDK/utils/features.py\n{proc.stderr}"
-        )
-    mod = types.ModuleType("_features_ref")
-    mod.__dict__["__file__"] = f"<git {ref_rev}:SDK/utils/features.py>"
-    # dataclass(slots=True) 需要模块已在 sys.modules 里，否则 dataclasses 内部
-    # `sys.modules[cls.__module__].__dict__` 会拿到 None
-    sys.modules[mod.__name__] = mod
-    exec(compile(proc.stdout, mod.__dict__["__file__"], "exec"), mod.__dict__)
-    print(f"[smoke] 参照编码器 = git {ref_rev}:SDK/utils/features.py "
-          f"（{len(proc.stdout.splitlines())} 行，fireable 未加入）")
-    return mod.FeatureExtractor(max_actions=MAX_ACTIONS)  # type: ignore[attr-defined]
+        raise SystemExit(f"[smoke] 读不到 Ant-Game 子模块状态：{proc.stderr}")
+    dirty = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    assert not dirty, f"Ant-Game 子模块有未提交改动：{dirty[:5]}"
+    head = subprocess.run(
+        ["git", "-C", str(_REPO / "Ant-Game"), "rev-parse", "HEAD"],
+        capture_output=True, text=True, encoding="utf-8",
+    ).stdout.strip()
+    link = subprocess.run(
+        ["git", "-C", str(_REPO), "ls-files", "-s", "Ant-Game"],
+        capture_output=True, text=True, encoding="utf-8",
+    ).stdout.split()
+    link_sha = link[1] if len(link) >= 2 else "?"
+    assert head == link_sha, f"子模块 HEAD {head} != 主仓库 index 里的 gitlink {link_sha}（先 git add Ant-Game）"
+    for name in ("fireable_features", "fireable_mode", "FIREABLE_DIM"):
+        assert not hasattr(sdk_features, name), f"子模块 SDK 里出现了 {name}（不该改子模块）"
+    print(f"    Ant-Game 干净（HEAD={head[:8]}），SDK.utils.features 无 fireable 名字")
 
 
 # ─── 局面生成 ────────────────────────────────────────────────────────────────
@@ -402,7 +416,7 @@ def compare_with_decoder_mask(states: list[tuple]) -> None:
 
 def consistency_and_stats(states: list[tuple]) -> None:
     print("\n[2] 语义一致性 & 逐类点亮频率（模式1 vs 模式2）")
-    assert feat_mod.FIREABLE_DIM == 24
+    assert ff.FIREABLE_DIM == 24
     worst = 0.0
     for st, player, _tag in states:
         f1 = fireable_features(st, player, 1)
@@ -418,31 +432,31 @@ def consistency_and_stats(states: list[tuple]) -> None:
     names = {17: "闪电", 18: "EMP", 19: "偏转", 20: "急避", 16: "降级",
              21: "升产速", 22: "升产蚁", 23: "HOLD"}
     for ch in range(16):
-        names[ch] = ("建塔→" if ch == 0 else "升级→") + feat_mod.FIREABLE_CHANNEL_TO_TOWER[ch].name
+        names[ch] = ("建塔→" if ch == 0 else "升级→") + ff.FIREABLE_CHANNEL_TO_TOWER[ch].name
     print("    class: 点亮率")
     for ch in range(24):
         print(f"      {ch:>2} {names[ch]:<18} {counts[ch] / len(states):6.1%}")
 
 
 def check_tables() -> None:
-    print("\n[4] 表/函数不漂移")
-    assert feat_mod.FIREABLE_CHANNEL_TO_TOWER == decoder.CHANNEL_TO_TOWER_TYPE, \
+    print("\n[4] 表不漂移")
+    assert ff.FIREABLE_CHANNEL_TO_TOWER == decoder.CHANNEL_TO_TOWER_TYPE, \
         "FIREABLE_CHANNEL_TO_TOWER 与 decoder.CHANNEL_TO_TOWER_TYPE 不一致"
     reachable = {child for children in TOWER_UPGRADE_TREE.values() for child in children}
     for ch in range(1, 16):
-        target = feat_mod.FIREABLE_CHANNEL_TO_TOWER[ch]
+        target = ff.FIREABLE_CHANNEL_TO_TOWER[ch]
         assert target in reachable, f"类 {ch} 的目标 {target} 不是任何塔的直接子节点"
     print("    24 类映射表与 decoder 相等；类 1-15 的目标都在 TOWER_UPGRADE_TREE 里")
 
 
-def check_bit_identical(states: list[tuple], ref: FeatureExtractor) -> None:
-    print("\n[1] 关开关：encode_stats 与改动前逐位相同")
+def check_bit_identical(states: list[tuple], base: BaseFeatureExtractor) -> None:
+    print("\n[1] 关开关：包装后的 encode_stats 与 SDK 原版逐位相同")
     _env(None)
     feat = FeatureExtractor(max_actions=MAX_ACTIONS)
     n_bad = 0
     for st, player, tag in states:
         new = feat.encode_stats(st, player)
-        old = ref.encode_stats(st, player)  # type: ignore[attr-defined]
+        old = base.encode_stats(st, player)
         assert new.dtype == np.float32 and old.dtype == np.float32
         if new.shape != (42,) or old.shape != (42,):
             raise AssertionError(f"{tag}: shape {new.shape} / {old.shape} != (42,)")
@@ -456,11 +470,11 @@ def check_bit_identical(states: list[tuple], ref: FeatureExtractor) -> None:
 
 
 def check_encoder_on(states: list[tuple]) -> None:
-    print("\n[2b] 开开关：42 → 66（24 维追加在末尾）")
+    print("\n[2b] 开开关：42 → 66（24 维追加在末尾）+ 显式包装/幂等")
     feat = FeatureExtractor(max_actions=MAX_ACTIONS)
+    base = BaseFeatureExtractor(max_actions=MAX_ACTIONS)
     _env("1")
     for st, player, tag in states[:60]:
-        base = float(st.coins[player])
         stats = feat.encode_stats(st, player)
         assert stats.shape == (66,), f"{tag}: {stats.shape}"
         fire = fireable_features(st, player, 1)
@@ -469,14 +483,19 @@ def check_encoder_on(states: list[tuple]) -> None:
         assert obs["board"].shape == (28, 19, 19)
         assert obs["stats"].shape == (66,)
         assert np.array_equal(obs["stats"][42:], fire)
-        _ = base
+        # 显式包装（给"手里是 SDK 原版 extractor"的调用点）必须与子类结果一致
+        assert np.array_equal(encode_stats_with_fireable(base, st, player), stats), tag
+        obs2 = encode_observation_with_fireable(base, st, player, np.zeros(MAX_ACTIONS))
+        assert np.array_equal(obs2["stats"], obs["stats"]), tag
+        # 幂等：对已经 66 维的结果再包一次不应该变 90 维
+        assert np.array_equal(append_fireable(stats, st, player), stats), tag
     _env("2")
     for st, player, tag in states[:60]:
         stats = feat.encode_stats(st, player)
         assert stats.shape == (66,)
         assert np.all(stats[42:] >= 0.0) and np.all(stats[42:] <= 2.0), tag
     _env(None)
-    print(f"    模式 1/2：{min(60, len(states))} 个状态 × (encode_stats + encode_observation) 通过")
+    print(f"    模式 1/2：{min(60, len(states))} 个状态 × (子类 + 显式包装 + 幂等) 通过")
 
 
 def check_network(states: list[tuple]) -> None:
@@ -520,8 +539,6 @@ def check_network(states: list[tuple]) -> None:
 def main() -> None:
     global VERBOSE
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ref-rev", default="ef9e653",
-                    help="改动前 Ant-Game 子模块提交（默认 ef9e653，features.py 未含 fireable）")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
     VERBOSE = args.verbose
@@ -534,9 +551,10 @@ def main() -> None:
     print(f"[smoke] 生成 {len(states)} 个局面（3 seeds × 70 回合 × 金币/冷却变异）")
 
     checks: list[str] = []
-    ref = _ref_extractor(args.ref_rev)
+    base = BaseFeatureExtractor(max_actions=MAX_ACTIONS)
+    check_submodule_clean()
     check_tables()
-    check_bit_identical(states, ref)
+    check_bit_identical(states, base)
     check_encoder_on(states)
     consistency_and_stats(states)
     probe_basic(states, checks)

@@ -371,7 +371,7 @@ def build_model(ckpt_path: str | None, keep_bn: bool = False,
 
 
 def main() -> None:
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.mcts import IntentMCTS
     from my_ai.az_intent.selfplay import run_game
 

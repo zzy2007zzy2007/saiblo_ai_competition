@@ -60,7 +60,7 @@ def _worker(args: tuple) -> dict:
 
     from SDK.backend.model import Operation
     from SDK.utils.constants import OperationType
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt, make_initial_state
     from my_ai.az_intent.bundle_mcts import BundleMCTS
 

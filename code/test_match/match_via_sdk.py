@@ -615,12 +615,21 @@ def _dump_raw_state(fh, state, seed: int, round_idx: int, ents_fh=None) -> None:
     """
     try:
         import numpy as np
-        from SDK.utils.features import FeatureExtractor
+        from my_ai.fireable_features import FeatureExtractor
         from my_ai.distill_top2.lure_value_eval import evaluate_terminal
 
         fe = FeatureExtractor()
         for p in (0, 1):
             obs = fe.encode_observation(state, p, np.zeros(MAX_ACTIONS, dtype=np.int8))
+            # dump 记录定长：board(f16)+stats(42 f16)+...（见本函数 docstring）。
+            # AZAI_FEAT_FIREABLE 打开后 stats=66 ⇒ 先拒绝，别写坏格式。
+            n_stats = int(np.asarray(obs["stats"]).shape[0])
+            if n_stats != 42:
+                raise RuntimeError(
+                    f"raw dump 记录格式写死 stats(42)，当前是 {n_stats} 维"
+                    "（AZAI_FEAT_FIREABLE 打开）；先加宽 dump/ingest，见 "
+                    "docs/fireable_features_20261107.md §4.1"
+                )
             value = float(evaluate_terminal(state, p))
             fh.write(np.asarray(obs["board"], dtype=np.float16).tobytes())
             fh.write(np.asarray(obs["stats"], dtype=np.float16).tobytes())

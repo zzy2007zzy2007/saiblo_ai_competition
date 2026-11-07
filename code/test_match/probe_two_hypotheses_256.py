@@ -58,7 +58,7 @@ for _s in (sys.stdout, sys.stderr):
 
 from SDK.utils.constants import (HIGHLAND_CELLS, MAP_PROPERTY,        # noqa: E402
                                  PLAYER_BASES, Terrain)
-from SDK.utils.features import FeatureExtractor                       # noqa: E402
+from my_ai.fireable_features import FeatureExtractor                       # noqa: E402
 from SDK.utils.geometry import hex_distance                           # noqa: E402
 from my_ai.az_intent.az_selfplay import load_three_models              # noqa: E402
 
