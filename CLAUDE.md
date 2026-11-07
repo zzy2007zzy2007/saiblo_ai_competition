@@ -15,7 +15,7 @@ docs\ 目录下写文档
 写程序的时候可以尽量多打印日志，还有日志原始输出最好输出到文件里
 code\my_ai 这里放主要的ai实现和训练代码
 code\test_match 这里放测试用的代码，比如测试ai的性能
-把关键的 checkpoint 拷进checkpoints/，并且在 docs\checkpoints.md 记录相关信息
+把关键的 checkpoint 拷进checkpoints/，并且在 docs\checkpoints.md 记录相关信息(checkpoints/ 不是用来存训练中间的checkpoint的，是存那些重要的checkpoint的)
 时间很充裕，小时级甚至更长的十小时级的测试或者训练是可以接受的
 项目里可能有一些文档比如下一步计划看起来像近期的，但实际可能并不是，是历史中遗留的，用文档中信息的时候最好确认一下时间和来源，避免使用过期的信息
 F:\2026智能体大赛_新2 这里是用来备份的，短期用不上的东西可以放这里面相同的路径下节省D盘空间
