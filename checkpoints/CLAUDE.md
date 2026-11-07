@@ -1,0 +1,2 @@
+这里用来存关键的checkpoint，但训练中间的checkpoint存training_history里不要存在这里。
+在 docs\checkpoints.md 记录这里存的checkpoints的相关信息
