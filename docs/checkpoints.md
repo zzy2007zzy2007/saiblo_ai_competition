@@ -26,6 +26,7 @@
 | `posnet_A1_km1_m32.pt` | `training_history/vprior/posnet_A1_km1_m32.pt` | 6.4 MB | **位置轴单变量臂①**（与 A **只差 `pos_state`**，`class_state`/`value_state` 逐张量相同）；按 `memory/project_az_posnet_v2_two_stage.md`，它的**非闪电通道是随机初始化**的对照臂 ⇒ "位置先验 vs 近似无先验"的现成材料 |
 | `posnet_B_km1.pt` | `training_history/vprior/posnet_B_km1.pt` | 6.4 MB | **位置轴单变量臂②**（同样只差 `pos_state`）⇒ 与 A / A1 构成**三臂单变量对照**（当年"判据待跑"，见同一份 memory）|
 | `posnet_r1.pt` | `training_history/vprior/posnet_r1.pt` | 6.4 MB | **位置先验线的"第一次可复现提升"**（打 `rule_v4` **21.1% → 35.2%**、复现 oracle 收益的 **86%**，见 `experiment_log.md` 的 `vprior_r1_eval`）——**A/A1/B 的祖先**，血统不可无 |
+| `posnet_A_k5_m32_fireable_m1.pt` | `training_history/fireable_v1/ckpt/S_m1.pt` | 6.8 MB | **66 维 stats（42+24 fireable）值网**：A 的零初始化扩宽 + 只训 stats 支路；值网自己长出了"cd==0 时 90 币台阶"（7.83×，cd==0 组 21.26×）。**必须配 `AZAI_FEAT_FIREABLE=1`**。见 §2.12 / `docs/fireable_retrain_20261107.md` |
 
 > 上面"是什么"是按**文件名 + 预注册命名 + 用法**写的简要定位；细节看各自的 `docs/prereg_*.md`。
 >
@@ -52,6 +53,7 @@ ea9d1964e9f33bd54ab2f7fe8b3cdf7be6d218b928fa19bcf96c1b293f1072a1  gen_0120_model
 a790dad06d211c971aa0cd6d39babbc12f74cf6ee83b0eff216d744582772aa5  posnet_A1_km1_m32.pt
 4ec27094a23d52d6a5469d707490d5d3b133fb3661ad0c085f87cea15352dc8d  posnet_B_km1.pt
 fb2553e558fe6b201d2232680291b791505388655caf894e21991bbfd6c4c265  posnet_r1.pt
+c5d059c5cfacc9582ed15c1aef946c62cc85dcf27e4e37493d17501f8fd4984d  posnet_A_k5_m32_fireable_m1.pt
 EOF
 ```
 
@@ -399,5 +401,26 @@ ace2fc3b07816e32ec178c0acf41fd2a4f70920ab39eebc729276bd7aae3298c  qnet_terminal.
 校验（2026-11-07 实测）：
 ```
 0e37fd361ba357872fbfb7732808ee7ca047f099c7fe14f3d149069690b91ece  qnet_rollout_rank_t1.pt
+```
+
+
+### 2.12 `checkpoints/posnet_A_k5_m32_fireable_m1.pt`（**66 维 stats（42+24 fireable）值网**，2026-11-07）
+
+| 文件 | 大小 | 是什么 |
+|---|---|---|
+| `checkpoints/posnet_A_k5_m32_fireable_m1.pt` | **6.76 MB** | `posnet_A_k5_m32` 的**零初始化扩宽 + 只训 stats 支路**版：三网 ckpt，`class_state`/`pos_state` 的 `stats_mlp.0.weight` 从 (64,42) 无损扩到 **(64,66)**（新 24 列**恒为 0** ⇒ 功能上与该两网原版**逐位等价**），`value_state` 用 `AZAI_FEAT_FIREABLE=1` 的 66 维输入重训过 |
+
+- 训练：`code/tools/train_value_stats_branch.py --mode 1 --epochs 60 --lr 3e-3`
+  （冻结 board 主干，只训 `stats_mlp + value_head` = 12,609 参数；256 局 terminal 标签，按局切 224/32；
+  最佳 epoch 5，val MAE **0.35129** vs 热启动 0.38587 vs 常数 0 基线 0.50232）
+- **用法硬约束**：必须同时 `AZAI_FEAT_FIREABLE=1`（编码端 66 维）才能喂这个网；开 0 会 shape mismatch（响亮失败）
+- 为什么留：**它是"值网自己学会 cd==0 时攒到 90 币"的证据** —— 90 币台阶 7.83×（cd==0 组 21.26× / 98% 局面，
+  cd>0 组 0.00×），ΔV(能放闪电) = +1.09 HP，`fireable[17]` 是 stats_mlp 里权范数最大的一列（2.30）。
+  见 `docs/fireable_retrain_20261107.md`。**不是部署件**（胜负 A/B 还没做，见该文 §7）
+- 同族（**不入库**，可复现）：`training_history/fireable_v1/ckpt/{A42,B66m1,C66m2,S_m0,S_m2}.pt`（对照臂 + 模式 2）
+
+校验（2026-11-07 实测）：
+```
+c5d059c5cfacc9582ed15c1aef946c62cc85dcf27e4e37493d17501f8fd4984d  posnet_A_k5_m32_fireable_m1.pt
 ```
 

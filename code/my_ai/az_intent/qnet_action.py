@@ -316,16 +316,36 @@ def build_cache(data_dir: str, cache: str) -> None:
           flush=True)
 
 
-def load_cache(cache: str):
+def load_cache(cache: str, fireable_mode: int = 0, fire_dir: str = "training_history/fireable_v1"):
+    """读 cache 的 7 个数组。
+
+    `fireable_mode=1|2` 时把 `stats` 从 42 维拼成 66 维（42 + 24 fireable），
+    fireable 从 `<fire_dir>/<stem>.npz` 的 `fire1`/`fire2` 读 —— 行序按 `meta['names']`
+    （= build 时的 sorted(stem) 顺序），与 stats.npy 逐行对齐。
+    （`docs/fireable_retrain_20261107.md`；不重建 cache，board.npy 那 3.3 GB 不搬家。）
+    """
     out = Path(cache)
+    meta = np.load(out / "meta.npz", allow_pickle=True)
+    stats = np.load(out / "stats.npy", mmap_mode="r")
+    if fireable_mode:
+        key = "fire1" if int(fireable_mode) == 1 else "fire2"
+        blocks = []
+        for nm in meta["names"]:
+            z = np.load(Path(fire_dir) / f"{nm}.npz")
+            blocks.append(np.asarray(z[key], dtype=np.float16))
+        fire = np.concatenate(blocks, axis=0)
+        if fire.shape[0] != stats.shape[0]:
+            raise SystemExit(f"fireable 行数 {fire.shape[0]} != stats {stats.shape[0]}")
+        stats = np.concatenate([np.asarray(stats, dtype=np.float16), fire], axis=1)
+        print(f"[qnet:cache] stats 42 → {stats.shape[1]}（fireable mode {fireable_mode}）", flush=True)
     return (
         np.load(out / "board.npy", mmap_mode="r"),
-        np.load(out / "stats.npy", mmap_mode="r"),
+        stats,
         np.load(out / "action.npy", mmap_mode="r"),
         np.load(out / "player.npy", mmap_mode="r"),
         np.load(out / "coins.npy", mmap_mode="r"),
         np.load(out / "cd_lightning.npy", mmap_mode="r"),
-        np.load(out / "meta.npz", allow_pickle=True),
+        meta,
     )
 
 
@@ -362,7 +382,7 @@ def train_main(args) -> None:
     dev = torch.device(args.device if args.device != "auto"
                        else ("cuda" if torch.cuda.is_available() else "cpu"))
     torch.manual_seed(args.seed)
-    b, s, a, player, coins, cd, meta = load_cache(args.cache)
+    b, s, a, player, coins, cd, meta = load_cache(args.cache, args.fireable_mode, args.fire_dir)
     counts = meta["counts"]
     offs = _game_offsets(counts)
     N = int(counts.sum())
@@ -489,7 +509,7 @@ def _mixed_deriv_batch(model, bb, ss, aa):
 def probe_main(args) -> None:
     dev = torch.device(args.device if args.device != "auto"
                        else ("cuda" if torch.cuda.is_available() else "cpu"))
-    b, s, a, player, coins, cd, meta = load_cache(args.cache)
+    b, s, a, player, coins, cd, meta = load_cache(args.cache, args.fireable_mode, args.fire_dir)
     counts = meta["counts"]
     N = int(counts.sum())
     model = _load_qnet(args.ckpt, args.model, dev)
@@ -698,6 +718,11 @@ def main() -> None:
     ap.add_argument("--per-scene", type=int, default=120)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", type=str, default="auto")
+    ap.add_argument("--fireable-mode", type=int, default=0, choices=[0, 1, 2],
+                    help="0 = 42 维 stats（默认，逐位不变）；1/2 = 拼上 24 维 fireable → 66 维。"
+                         "此时 --ckpt 必须是 66 维的值网（如 training_history/fireable_v1/ckpt/S_m1.pt）")
+    ap.add_argument("--fire-dir", default="training_history/fireable_v1",
+                    help="fireable sidecar 目录（build_fireable_value_data.py 的产物）")
     args = ap.parse_args()
 
     if args.build:

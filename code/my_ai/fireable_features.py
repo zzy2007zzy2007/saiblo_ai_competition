@@ -42,10 +42,12 @@ __all__ = [
     "FIREABLE_CHANNEL_TO_TOWER",
     "FeatureExtractor",
     "append_fireable",
+    "cost_vector",
     "encode_observation_with_fireable",
     "encode_stats_with_fireable",
     "fireable_extra_dim",
     "fireable_features",
+    "fireable_from_cost_vector",
     "fireable_mode",
     "stats_base_dim",
 ]
@@ -179,29 +181,54 @@ def _class_costs(state: BackendState, player: int) -> dict[int, int]:
     return costs
 
 
-def fireable_features(state: BackendState, player: int, mode: int | None = None) -> np.ndarray:
-    """24 维"每个动作类现在能不能执行"向量（见模块 docstring）。"""
-    if mode is None:
-        mode = fireable_mode()
+def cost_vector(state: BackendState, player: int) -> np.ndarray:
+    """24 维费用向量：`-1` = 结构不可用，`0` = 免费，`>0` = 最便宜实例的费用。
+
+    这是 fireable 的**充分统计量**：给定 `(cost, coins)` 两个量，任意模式的
+    fireable 都能逐位重算（`fireable_from_cost_vector`）。落盘它就能在**任意金币**
+    下重建 66 维输入的 fireable 块（探针的一致 sweep 靠这个，见
+    `docs/fireable_retrain_plan_20261107.md` §2）。
+    """
+    out = np.full(FIREABLE_DIM, -1, dtype=np.float32)
+    for ch, cost in _class_costs(state, player).items():
+        out[ch] = float(cost)
+    return out
+
+
+def fireable_from_cost_vector(costs: np.ndarray, coins: int, mode: int) -> np.ndarray:
+    """由 `cost_vector` 的产物 + 金币重算 24 维 fireable（**与 `fireable_features` 逐位一致**）。
+
+    `costs[c] < 0` ⇒ 结构不可用 ⇒ 0（攒钱也没用）；`== 0` ⇒ 免费类 ⇒ 1.0；
+    否则模式 1 = `coins >= cost`，模式 2 = `1 + clip((coins-cost)/cost, -1, 1)`。
+    """
+    costs = np.asarray(costs, dtype=np.float32).reshape(-1)
+    if costs.shape[0] != FIREABLE_DIM:
+        raise ValueError(f"cost 向量宽度 {costs.shape[0]} != {FIREABLE_DIM}")
     out = np.zeros(FIREABLE_DIM, dtype=np.float32)
     if mode <= 0:
         return out
     if mode not in (1, 2):
         raise ValueError(f"fireable mode must be 0/1/2, got {mode!r}")
-
-    coins = int(state.coins[player])
-    costs = _class_costs(state, player)
+    usable = costs >= 0
     if mode == 1:
-        for ch, cost in costs.items():
-            out[ch] = 1.0 if coins >= cost else 0.0
-    else:
-        for ch, cost in costs.items():
-            if cost <= 0:
-                out[ch] = 1.0
-            else:
-                margin = (coins - cost) / float(cost)
-                out[ch] = 1.0 + float(min(1.0, max(-1.0, margin)))
+        out[usable] = (float(coins) >= costs[usable]).astype(np.float32)
+        return out
+    free = usable & (costs <= 0)
+    paid = usable & (costs > 0)
+    out[free] = 1.0
+    if paid.any():
+        margin = (float(coins) - costs[paid]) / costs[paid]
+        out[paid] = 1.0 + np.clip(margin, -1.0, 1.0)
     return out
+
+
+def fireable_features(state: BackendState, player: int, mode: int | None = None) -> np.ndarray:
+    """24 维"每个动作类现在能不能执行"向量（见模块 docstring）。"""
+    if mode is None:
+        mode = fireable_mode()
+    if mode <= 0:
+        return np.zeros(FIREABLE_DIM, dtype=np.float32)
+    return fireable_from_cost_vector(cost_vector(state, player), int(state.coins[player]), mode)
 
 
 def append_fireable(
