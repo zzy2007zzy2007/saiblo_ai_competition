@@ -11,13 +11,28 @@
 ⇒ 这是"同局面换动作"的 counterfactual 信号。本脚本用它当标签重训同一个 Q 网，
 看动作价值能不能从局面价值里分离出来。
 
-## 三个子命令
+## 子命令
 
     PY=D:/anaconda3/envs/pytorch-gpu/python.exe
     S=code/test_match/train_qnet_rollout_label.py
     $PY -u $S --build                  # state_emb(172752,128) 预计算 + 逐候选样本缓存（214 万条）
-    $PY -u $S --train --arm rr_s1      # 训练（臂见 ARM_LABELS）
-    $PY -u $S --analyze                # 决策内指标 + ∂Q/∂a 表 + 共线检验
+    $PY -u $S --train --arm rr_s1      # MSE 训练（臂见 ARM_LABELS）
+    $PY -u $S --train-rank --rank-mode listwise --tau 1.0   # ranking loss 训练（2026-11-07 新增）
+    $PY -u $S --train-rank --rank-mode pairwise --margin 0.1
+    $PY -u $S --analyze                # 决策内指标 + ∂Q/∂a 表 + 共线检验 + §2e 尺度诊断 + §2f regret 配对检验
+
+## 两个训练模式的差别（`--train` 是 MSE 版，**逐字未改**）
+
+| | `--train`（MSE） | `--train-rank`（ranking，新增） |
+|---|---|---|
+| 标签 | `s1`/`s2`/`terminal`（见 `ARM_LABELS`） | **`s1 − 决策内均值`**（只留反事实部分） |
+| 损失 | `mse_loss` | **listwise**：`CE(softmax(y/τ), softmax(Q/τ))` ／ **pairwise**：`max(0, margin−ΔQ)` |
+| batch | 512 **样本**（样本级打散） | 128 **决策点**（决策点级打散，同组候选一起算） |
+| 选 epoch | val MSE 最小 | **val 成对排序准确率最大**（尺度无关） |
+
+> ranking 损失对"Q 整体缩放"不敏感到一阶 ⇒ **它给不出标定好的 HP 值**，`σQ/σy`/`R²c_agg` 也跨臂不可比。
+> 分析里为此加了 `R²c*`（=corr_pool²，允许一次全局重标定）、`成对acc`、`CE(k*)−H` 与 `k*`（尺度诊断）。
+> 结论见 `docs/qnet_rollout_ranking_loss_20261105.md`：**幅度是目标的自由规范，ranking loss 买不到它。**
 
 ## 关键设计
 
@@ -299,7 +314,11 @@ class QNetEmb(nn.Module):
 
 def load_emb_ckpt(path: str, dev, state_dim: int = 128) -> QNetEmb:
     sd = torch.load(path, map_location="cpu", weights_only=False)
-    m = QNetEmb(state_dim, N_CLASS).to(dev)
+    # 从 state_dict 形状反推维度（容量对照臂的 action_emb / head_dim 与默认不同）
+    a_emb = int(sd["action_mlp"]["0.weight"].shape[0])
+    h_dim = int(sd["q_head"]["0.weight"].shape[0])
+    state_dim = int(sd["q_head"]["0.weight"].shape[1]) - a_emb
+    m = QNetEmb(state_dim, N_CLASS, action_emb=a_emb, head_dim=h_dim).to(dev)
     m.action_mlp.load_state_dict(sd["action_mlp"])
     m.q_head.load_state_dict(sd["q_head"])
     m.eval()
@@ -440,6 +459,273 @@ def cmd_train(args) -> None:
               open(args.hist_out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
 
+# ============================================================ ranking loss 训练（2026-11-06 新增）
+
+_PAIR_CACHE: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _pair_local(n: int):
+    """决策内所有 `i<j` 的位置对（按 n 缓存）。"""
+    if n not in _PAIR_CACHE:
+        _PAIR_CACHE[int(n)] = np.triu_indices(int(n), 1)
+    return _PAIR_CACHE[int(n)]
+
+
+def _batch_rows(decs: np.ndarray, off: np.ndarray, n_cand: np.ndarray):
+    """把一批决策点展开成 (flat 样本下标 / 段号 / 段长 / 段在 flat 里的起点)。"""
+    decs = np.asarray(decs, dtype=np.int64)
+    lens = n_cand[decs]
+    tot = int(lens.sum())
+    cut = np.concatenate([[0], np.cumsum(lens)]).astype(np.int64)
+    if tot == 0:
+        z = np.zeros(0, dtype=np.int64)
+        return z, z, lens, cut[:-1]
+    rows = np.arange(tot, dtype=np.int64) + np.repeat(off[decs] - cut[:-1], lens)
+    seg = np.repeat(np.arange(len(decs), dtype=np.int64), lens)
+    return rows, seg, lens, cut[:-1]
+
+
+def _pairs_flat(lens: np.ndarray, base: np.ndarray):
+    """批内所有 `(i<j)` 的位置对（相对 flat 坐标）。vectorised：一次 nonzero 搞定 (B,L,L) 上三角。"""
+    L = int(lens.max()) if len(lens) else 0
+    if L < 2:
+        return None
+    ii = np.arange(L, dtype=np.int64)
+    m = (ii[:, None] < ii[None, :])[None, :, :] \
+        & (ii[None, :, None] < lens[:, None, None]) \
+        & (ii[None, None, :] < lens[:, None, None])
+    bi, i, j = np.nonzero(m)
+    bl = base[bi]
+    return bl + i, bl + j
+
+
+def _seg_softmax(x: torch.Tensor, seg: torch.Tensor, B: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """按段做 softmax → (概率, log 概率)。段内至少 1 个元素。"""
+    m = torch.full((B,), float("-inf"), device=x.device, dtype=x.dtype)
+    m = m.scatter_reduce(0, seg, x, reduce="amax", include_self=True)
+    e = torch.exp(x - m[seg])
+    s = torch.zeros(B, device=x.device, dtype=x.dtype).index_add(0, seg, e)
+    logp = (x - m[seg]) - torch.log(s)[seg]
+    return torch.exp(logp), logp
+
+
+def cmd_train_rank(args) -> None:
+    """ranking loss 版：标签 = `s1 − 决策内均值`，损失 = listwise softmax CE 或 pairwise hinge。"""
+    dev = torch.device(args.device if args.device != "auto"
+                       else ("cuda" if torch.cuda.is_available() else "cpu"))
+    torch.manual_seed(args.seed)
+    D = load_rr_cache(args.out_cache)
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    arm = args.rank_arm
+    frame, off = D["frame"], D["off"]
+    N = D["n_frame"]
+    n_cand = np.diff(off).astype(np.int64)
+    assert len(n_cand) == N, (len(n_cand), N)
+    assert int(n_cand.min()) >= 1, int(n_cand.min())
+
+    # ---------- 标签：s1 减决策内均值（只剩反事实部分） ----------
+    s1 = D["s1"].astype(np.float64)
+    dec_n = np.bincount(frame, minlength=N).astype(np.float64)
+    dec_sum = np.bincount(frame, weights=s1, minlength=N)
+    assert np.array_equal(dec_n.astype(np.int64), n_cand), "缓存不一致：决策点样本数"
+    dec_mean = dec_sum / dec_n
+    lab = (s1 - dec_mean[frame]).astype(np.float32)
+    chk = np.abs(np.bincount(frame, weights=lab.astype(np.float64), minlength=N)
+                 / dec_n).max()
+    print(f"[rk:{arm}] label=s1−决策内均值  样本={D['n_sample']:,}  决策点={N:,}  "
+          f"std={lab.std():.5f} ({hp(lab.std()):.2f} HP)  决策内均值自检 max|mean|={chk:.1e}",
+          flush=True)
+    print(f"[rk:{arm}] loss={args.rank_mode}  "
+          + (f"tau={args.tau}  目标=softmax(s1c/tau) vs softmax(Q/tau) 的 CE" if args.rank_mode == "listwise"
+             else f"margin={args.margin}  loss=mean(max(0, m−(Q_i−Q_j))) on s1_i>s1_j"),
+          flush=True)
+
+    # ---------- 按局留出（与 MSE 版同一排列） ----------
+    counts = D["counts"]
+    offs_g = np.concatenate([[0], np.cumsum(counts)])
+    rng = np.random.default_rng(0)
+    gi = rng.permutation(len(counts))
+    val_g = set(int(x) for x in gi[:args.val_games])
+    game_of = np.searchsorted(offs_g, np.arange(N), side="right") - 1
+    is_val = np.isin(game_of, np.fromiter(val_g, dtype=np.int64))
+    tr_dec = np.nonzero(~is_val)[0]
+    va_dec = np.nonzero(is_val)[0]
+    print(f"[rk:{arm}] train {len(tr_dec):,} 决策点 / val {len(va_dec):,} 决策点"
+          f"（{len(val_g)} 局留出，同 MSE 版 seed0 排列）", flush=True)
+
+    emb = D["emb"]
+    act = D["action"]
+    model = QNetEmb(action_emb=args.action_emb, head_dim=args.head_dim).to(dev)
+    print(f"[rk:{arm}] 可训参数 {sum(p.numel() for p in model.parameters()):,}"
+          f"（action_emb={args.action_emb} head_dim={args.head_dim}；encoder 冻结、state_emb 预计算）",
+          flush=True)
+    opt = torch.optim.Adam(model.parameters(), lr=args.lr, betas=(args.beta1, args.beta2))
+
+    # ---------- val 集预展开（决策点级，供成对准确率用） ----------
+    va_rows, va_seg, va_lens, va_cut = _batch_rows(va_dec, off, n_cand)
+    va_frame = frame[va_rows]
+    v_bounds = _seg_bounds(va_frame)
+    va_y = s1[va_rows]          # 原始 s1（决策内中心化不影响段内指标）
+
+    def _acc_chunks(qv: np.ndarray, chunk: int = 512) -> tuple[float, int]:
+        cor = tot = 0
+        for i in range(0, len(va_dec), chunk):
+            lens = va_lens[i:i + chunk]
+            base = va_cut[i:i + chunk] - va_cut[i]
+            pr = _pairs_flat(lens, base)
+            if pr is None:
+                continue
+            pi, pj = pr
+            yb = va_y[va_cut[i] + np.arange(int(lens.sum()))]
+            d = yb[pi] - yb[pj]
+            keep = d != 0
+            if not keep.any():
+                continue
+            pi, pj, d = pi[keep], pj[keep], d[keep]
+            off0 = va_cut[i]
+            diff = qv[off0 + pi] - qv[off0 + pj]
+            cor += int((np.sign(diff) == np.sign(d)).sum())
+            tot += int(len(d))
+        return (cor / tot if tot else float("nan")), tot
+
+    def predict_rows(rows: np.ndarray, bs: int = 16384) -> np.ndarray:
+        model.eval()
+        o = np.empty(len(rows), dtype=np.float32)
+        with torch.no_grad():
+            for i in range(0, len(rows), bs):
+                j = rows[i:i + bs]
+                se = torch.from_numpy(np.asarray(emb[frame[j]], dtype=np.float32)).to(dev)
+                aa = torch.from_numpy(np.asarray(act[j], dtype=np.float32)).to(dev)
+                o[i:i + len(j)] = model(se, aa).detach().cpu().numpy()
+        return o
+
+    def val_report() -> dict:
+        p = predict_rows(va_rows).astype(np.float64)
+        w = _within_metrics(p, va_y.astype(np.float64), v_bounds)
+        acc, n_pair = _acc_chunks(p)
+        return {"pair_acc": acc, "n_pair": n_pair,
+                "corr_pool": w.get("corr_pool", float("nan")),
+                "r2c_agg": w.get("r2c_agg", float("nan")),
+                "amp_pool": w.get("amp_pool", float("nan")),
+                "spearman": w.get("spearman", float("nan")),
+                "top1": w.get("top1", float("nan")),
+                "top1_nonhold": w.get("top1_nonhold", float("nan")),
+                "regret_hp": w.get("regret_hp", float("nan")),
+                "regret_hold_hp": w.get("regret_hold_hp", float("nan"))}
+
+    def val_loss() -> float:
+        """val 上同口径损失（listwise CE / pairwise hinge），仅作参考读数。"""
+        model.eval()
+        tot, nb = 0.0, 0
+        with torch.no_grad():
+            for i in range(0, len(va_dec), args.batch_dec):
+                decs = va_dec[i:i + args.batch_dec]
+                rows, seg, lens, base = _batch_rows(decs, off, n_cand)
+                se = torch.from_numpy(np.asarray(emb[frame[rows]], dtype=np.float32)).to(dev)
+                aa = torch.from_numpy(np.asarray(act[rows], dtype=np.float32)).to(dev)
+                q = model(se, aa)
+                if args.rank_mode == "listwise":
+                    t_ = len(decs)
+                    lp = _seg_softmax(q / args.tau, torch.from_numpy(seg).to(dev), t_)[1]
+                    tt = _seg_softmax(torch.from_numpy(lab[rows] / np.float32(args.tau)).to(dev),
+                                      torch.from_numpy(seg).to(dev), t_)[0]
+                    tot += float(-(tt * lp).sum() / t_)
+                else:
+                    pr = _pairs_flat(lens, base)
+                    if pr is None:
+                        continue
+                    pi, pj = pr
+                    d = lab[rows][pi] - lab[rows][pj]
+                    keep = d != 0
+                    if not keep.any():
+                        continue
+                    pi, pj, d = pi[keep], pj[keep], d[keep]
+                    sw = d < 0
+                    pi, pj = np.where(sw, pj, pi), np.where(sw, pi, pj)
+                    dq = q[torch.from_numpy(pi).to(dev)] - q[torch.from_numpy(pj).to(dev)]
+                    tot += float(torch.clamp(args.margin - dq, min=0).mean())
+                nb += 1
+        return tot / max(nb, 1)
+
+    r0 = val_report()
+    print("[rk:%s] **训练前** val 成对准确率=%.4f  corr_pool=%+.4f  R²c=%+.3f  幅度=%.2f"
+          % (arm, r0["pair_acc"], r0["corr_pool"], r0["r2c_agg"], r0["amp_pool"]), flush=True)
+
+    hist, best = [], (-1.0, -1)
+    t_all = time.time()
+    for ep in range(1, args.epochs + 1):
+        t0 = time.time()
+        model.train()
+        perm = np.random.default_rng(args.seed * 1000 + ep).permutation(len(tr_dec))
+        tot, nb = 0.0, 0
+        for i in range(0, len(perm), args.batch_dec):
+            decs = tr_dec[perm[i:i + args.batch_dec]]
+            rows, seg, lens, base = _batch_rows(decs, off, n_cand)
+            se = torch.from_numpy(np.asarray(emb[frame[rows]], dtype=np.float32)).to(dev)
+            aa = torch.from_numpy(np.asarray(act[rows], dtype=np.float32)).to(dev)
+            q = model(se, aa)
+            if args.rank_mode == "listwise":
+                B = len(decs)
+                segt = torch.from_numpy(seg).to(dev)
+                yq = torch.from_numpy(lab[rows] / np.float32(args.tau)).to(dev)
+                tgt, _ = _seg_softmax(yq, segt, B)
+                _, lp = _seg_softmax(q / args.tau, segt, B)
+                loss = -(tgt * lp).sum() / B
+            else:
+                pr = _pairs_flat(lens, base)
+                if pr is None:
+                    continue
+                pi, pj = pr
+                d = lab[rows][pi] - lab[rows][pj]
+                keep = d != 0
+                if not keep.any():
+                    continue
+                pi, pj, d = pi[keep], pj[keep], d[keep]
+                sw = d < 0
+                pi, pj = np.where(sw, pj, pi), np.where(sw, pi, pj)
+                qi = q[torch.from_numpy(pi).to(dev)]
+                qj = q[torch.from_numpy(pj).to(dev)]
+                loss = torch.clamp(args.margin - (qi - qj), min=0).mean()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            tot += float(loss.detach())
+            nb += 1
+        r = val_report()
+        vl = val_loss()
+        hist.append({"epoch": ep, "train_loss": tot / max(nb, 1), "val_loss": vl, **r})
+        flag = ""
+        if r["pair_acc"] > best[0]:
+            best = (r["pair_acc"], ep)
+            if args.model:
+                torch.save({"action_mlp": model.action_mlp.state_dict(),
+                            "q_head": model.q_head.state_dict(),
+                            "encoder_ckpt": args.encoder_ckpt,
+                            "state_dim": model.state_dim,
+                            "label_mode": "rollout_s1_center",
+                            "arm": arm, "loss_mode": args.rank_mode,
+                            "tau": float(args.tau), "margin": float(args.margin),
+                            "epoch": ep, "train_loss": tot / max(nb, 1),
+                            "val_pair_acc": r["pair_acc"], "val_corr_pool": r["corr_pool"],
+                            "val_r2c": r["r2c_agg"], "val_amp": r["amp_pool"]},
+                           args.model)
+            flag = "  <- 保存"
+        print("[rk:%s] epoch %2d/%d train loss=%.5f val loss=%.5f | 成对acc=%.4f "
+              "corr_pool=%+.4f R²c=%+.4f 幅度=%.2f Spearman=%+.3f top1=%.1f%% regret=%+.2fHP (%.0fs)%s"
+              % (arm, ep, args.epochs, tot / max(nb, 1), vl, r["pair_acc"],
+                 r["corr_pool"], r["r2c_agg"], r["amp_pool"], r["spearman"],
+                 100 * r["top1"], r["regret_hp"], time.time() - t0, flag), flush=True)
+    print("[rk:%s] 最佳 val 成对准确率=%.4f @epoch %d -> %s（总 %.0fs）"
+          % (arm, best[0], best[1], args.model, time.time() - t_all), flush=True)
+    json.dump({"arm": arm, "label": "s1_center", "loss_mode": args.rank_mode,
+               "tau": float(args.tau), "margin": float(args.margin),
+               "n_dec_train": int(len(tr_dec)), "n_dec_val": int(len(va_dec)),
+               "hist": hist, "best": {"pair_acc": best[0], "epoch": best[1]},
+               "val_games": sorted(val_g)},
+              open(args.hist_out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+
 # ============================================================ 指标工具
 
 def _metrics(pred, tgt) -> dict:
@@ -457,6 +743,84 @@ def _seg_bounds(dec_of_sample: np.ndarray) -> np.ndarray:
         return np.zeros(1, dtype=np.int64)
     change = np.nonzero(np.diff(dec_of_sample) != 0)[0] + 1
     return np.concatenate([[0], change, [len(dec_of_sample)]]).astype(np.int64)
+
+
+def _pair_acc(pred, tgt, bounds: np.ndarray, chunk: int = 2048) -> tuple[float, int]:
+    """决策内**成对排序准确率**（尺度无关）：`sign(Q_i−Q_j)` 与 `sign(y_i−y_j)` 一致的比例。
+
+    只统计 `y_i ≠ y_j` 的对（`y_i == y_j` 没有排序信息）。因为尺度无关，可以直接比较
+    "幅度自由"的 ranking loss 臂与 MSE 臂。
+    """
+    pred = np.asarray(pred, dtype=np.float64)
+    tgt = np.asarray(tgt, dtype=np.float64)
+    lens = np.diff(bounds).astype(np.int64)
+    cor = tot = 0
+    for i in range(0, len(lens), chunk):
+        pr = _pairs_flat(lens[i:i + chunk], bounds[i:i + chunk])
+        if pr is None:
+            continue
+        pi, pj = pr
+        d = tgt[pi] - tgt[pj]
+        keep = d != 0
+        if not keep.any():
+            continue
+        pi, pj, d = pi[keep], pj[keep], d[keep]
+        cor += int((np.sign(pred[pi] - pred[pj]) == np.sign(d)).sum())
+        tot += int(len(d))
+    return (cor / tot if tot else float("nan")), tot
+
+
+def _ce_grid(q, y, bounds: np.ndarray, tau: float, ks: np.ndarray):
+    """把 Q 乘 k 后，在 listwise CE（`target = softmax(y/τ)`）下的逐决策点平均 CE。
+
+    返回 `(ks, CE(k), H)`；`H` = target 的平均熵 = **完美模型的 CE 下限**。
+    `CE(k*) − H` 是"尺度最优时还剩多少 CE"，`k*` 是 CE 最优的缩放系数
+    （`k* ≈ 1` ⇒ 该网给出的幅度已经是这个目标的尺度最优）。
+    段必须连续且非空（`bounds` 严格递增）。
+    """
+    q = np.asarray(q, dtype=np.float64)
+    y = np.asarray(y, dtype=np.float64)
+    b0 = bounds[:-1].astype(np.int64)
+    dec = np.repeat(np.arange(len(b0), dtype=np.int64), np.diff(bounds))
+    z = y / tau
+    mz = np.maximum.reduceat(z, b0)
+    e = np.exp(z - mz[dec])
+    t = e / np.add.reduceat(e, b0)[dec]                    # target 概率
+    tl = np.where(t > 0, t * np.log(np.maximum(t, 1e-300)), 0.0)
+    H = float(-np.add.reduceat(tl, b0).mean())
+    inv = q / tau
+    out = np.empty(len(ks), dtype=np.float64)
+    for i, k in enumerate(np.asarray(ks, dtype=np.float64)):
+        li = k * inv
+        ml = np.maximum.reduceat(li, b0)
+        el = np.exp(li - ml[dec])
+        lse = ml + np.log(np.add.reduceat(el, b0))
+        out[i] = float((lse - np.add.reduceat(t * li, b0)).mean())
+    return np.asarray(ks, dtype=np.float64), out, H
+
+
+def _dec_regret(pred, tgt, bounds: np.ndarray, min_cand: int = 3,
+                min_spread: float = 1e-3):
+    """逐决策点 regret（HP 之前的标签单位），过滤口径与 `_within_metrics` 完全一致。
+
+    过滤只依赖 `tgt`/候选数（与 `pred` 无关）⇒ 不同臂的 regret 向量是**同一批决策点、同序**
+    ⇒ 可以直接做配对比较。
+    """
+    lens = np.diff(bounds).astype(np.int64)
+    pred = np.asarray(pred, dtype=np.float64)
+    tgt = np.asarray(tgt, dtype=np.float64)
+    idx = np.arange(len(tgt))
+    pred, tgt, nb, idx, _ = _compact(pred, tgt, bounds, lens >= min_cand, idx, None)
+    _, _, var = _seg_quantities(tgt, nb)
+    pred, tgt, nb, idx, _ = _compact(pred, tgt, nb, var > float(min_spread) ** 2, idx, None)
+    b0, b1 = nb[:-1], nb[1:]
+    seg_id = np.repeat(np.arange(len(b0)), b1 - b0)
+
+    def amax(v):
+        o = np.lexsort((-v, seg_id))
+        return o[np.searchsorted(seg_id[o], np.arange(len(b0)))]
+
+    return tgt[amax(tgt)] - tgt[amax(pred)]
 
 
 def _compact(pred, tgt, bounds, keep, idx=None, kind=None):
@@ -817,9 +1181,10 @@ def cmd_analyze(args) -> None:
     ktypes = [LIGHTNING, BUILD, DOWNGRADE, UPG_TAG, HOLD]
     print("\n===== §2 预测精度（留出局 20 局 / 13,096 决策点 / 163,747 候选）=====", flush=True)
     print(f"{'臂':>14} {'整体R²s1':>9} {'整体R²s2':>9} | {'决策内corr_pool':>15} "
-          f"{'R²c_agg':>8} {'幅度比':>7} {'Spearman':>8} {'top1':>6} {'非HOLD top1':>11} "
-          f"{'regret':>7} {'HOLD基线':>8}", flush=True)
-    print(f"{'':>14} {'':>9} {'':>9} | {'(s1 去决策均值后)':>15} {'':>8} {'σQ/σy':>7} {'':>8} "
+          f"{'R²c_agg':>8} {'R²c*':>6} {'幅度比':>7} {'成对acc':>8} {'Spearman':>8} "
+          f"{'top1':>6} {'非HOLD top1':>11} {'regret':>7} {'HOLD基线':>8}", flush=True)
+    print(f"{'':>14} {'':>9} {'':>9} | {'(s1 去决策均值后)':>15} {'':>8} {'(重标定)':>6} "
+          f"{'σQ/σy':>7} {'(尺度无关)':>8} {'':>8} "
           f"{'(基线)':>6} {'':>11} {'(HP)':>7} {'(HP)':>8}", flush=True)
     preds = {}
     for arm, model in arms.items():
@@ -828,6 +1193,7 @@ def cmd_analyze(args) -> None:
         m1, m2, mt = _metrics(p, vt1), _metrics(p, vt2), _metrics(p, vterm)
         w1 = _within_metrics(p, vt1, bounds, kind=kind)
         w2 = _within_metrics(p, vt2, bounds, kind=kind)
+        pa1, _npa = _pair_acc(p, vt1, bounds)
         seg_mean = np.asarray([p[a:b].mean() for a, b in zip(bounds[:-1], bounds[1:])])
         q_within = p - np.repeat(seg_mean, np.diff(bounds))
         between_std = float(np.sqrt(np.average((seg_mean - p.mean()) ** 2, weights=np.diff(bounds))))
@@ -835,11 +1201,13 @@ def cmd_analyze(args) -> None:
             "r2_s1": m1["r2"], "mse_s1": m1["mse"], "corr_s1": m1["corr"],
             "r2_s2": m2["r2"], "corr_s2": m2["corr"], "r2_term": mt["r2"], "corr_term": mt["corr"],
             "within_s1": w1, "within_s2": w2,
+            "pair_acc_s1": pa1, "r2c_scaled": w1["corr_pool"] ** 2,
             "q_within_std": float(q_within.std()), "q_between_std": between_std,
             "q_within_frac": float(q_within.var() / p.var()) if p.var() > 0 else 0.0,
         }
         print(f"{arm:>14} {m1['r2']:+9.4f} {m2['r2']:+9.4f} | {w1['corr_pool']:+15.4f} "
-              f"{w1['r2c_agg']:+8.3f} {w1['amp_pool']:+7.2f} {w1['spearman']:+8.3f} "
+              f"{w1['r2c_agg']:+8.3f} {w1['corr_pool']**2:+6.3f} {w1['amp_pool']:+7.2f} "
+              f"{pa1*100:7.2f}% {w1['spearman']:+8.3f} "
               f"{w1['top1']*100:5.1f}% {w1.get('top1_nonhold', float('nan'))*100:10.1f}% "
               f"{w1['regret_hp']:+7.3f} {w1.get('regret_hold_hp', float('nan')):+8.3f}", flush=True)
     wref = _within_metrics(vt1, vt1, bounds, kind=kind)
@@ -850,8 +1218,10 @@ def cmd_analyze(args) -> None:
     km[-1] = 0.0
     p_kind = np.fromiter((km[int(t)] for t in kind), dtype=np.float64, count=len(kind))
     wk = _within_metrics(p_kind, vt1, bounds, kind=kind)
+    pa_kind, _ = _pair_acc(p_kind, vt1, bounds)
     print(f"{'kind-only基线':>14} {'—':>9} {'—':>9} | {wk['corr_pool']:+15.4f} "
-          f"{wk['r2c_agg']:+8.3f} {wk['amp_pool']:+7.2f} {wk['spearman']:+8.3f} "
+          f"{wk['r2c_agg']:+8.3f} {wk['corr_pool']**2:+6.3f} {wk['amp_pool']:+7.2f} "
+          f"{pa_kind*100:7.2f}% {wk['spearman']:+8.3f} "
           f"{wk['top1']*100:5.1f}% {wk.get('top1_nonhold', float('nan'))*100:10.1f}% "
           f"{wk['regret_hp']:+7.3f} {wk.get('regret_hold_hp', float('nan')):+8.3f}", flush=True)
     print(f"  （kind-only 基线：只按 5 类动作类型（闪电/建塔/降级/升级/HOLD）给常数，不看局面 ⇒ "
@@ -868,6 +1238,90 @@ def cmd_analyze(args) -> None:
     res["label_spread_hp"] = wref["spread_hp"]
     res["baselines"] = {k: wref[k] for k in ("top1_base", "top1_num_hold", "regret_hold_hp",
                                             "regret_mean_hp", "top1_base_nonhold")}
+
+    # ---------- §2e 尺度诊断：Q×k 在同一个 listwise CE 下的最优缩放 k* ----------
+    # 为什么需要：ranking loss 的 Q 尺度是**自由**的（softmax/hinge 对 Q 整体缩放不敏感到一阶），
+    # 所以"幅度比 σQ/σy"和"R²c_agg"跨臂不可比。这里对**每个**臂（含 MSE 臂）都问同一个问题：
+    # 把 Q 乘 k 后，同一条 listwise CE（τ=0.1）在哪个 k 最小？k*≈1 ⇒ 该网的幅度已经是尺度最优。
+    print("\n===== §2e 尺度诊断：Q×k 在同一个 listwise CE（τ=0.1, target=softmax(s1c/0.1)）下 =====",
+          flush=True)
+    KGRID = np.round(np.concatenate([np.arange(0.10, 1.001, 0.05),
+                                     np.arange(1.10, 5.01, 0.10)]), 4)
+    tau_ce = 0.1
+    print(f"  网格 k∈[{KGRID[0]:.2f},{KGRID[-1]:.2f}]（{len(KGRID)} 点）；"
+          f"**CE−H** = CE 超出目标熵（0 = 完美排序，越大越差；尺度最优时取最小值）；"
+          f"**k\\*** = CE 最优缩放；**幅度×k\\*** = 重标定后的 σQ/σy（跨臂可比的幅度）", flush=True)
+    print(f"{'臂':>14} {'k*':>6} {'CE(k*)-H':>9} {'CE(1)-H':>9} {'幅度×k*':>9} {'ΔCE(1→k*)':>10}",
+          flush=True)
+    res["ce_scale"] = {"tau": tau_ce, "ks": KGRID.tolist(), "arms": {}}
+    ce_rows = {}
+    for arm in arms:
+        ks_, ce_, H_ = _ce_grid(preds[arm], vt1, bounds, tau_ce, KGRID)
+        i1 = int(np.argmin(np.abs(ks_ - 1.0)))
+        kst = float(ks_[int(np.argmin(ce_))])
+        amp = float(res["arms"][arm]["within_s1"]["amp_pool"])
+        ce_rows[arm] = (kst, float(ce_.min() - H_), float(ce_[i1] - H_), amp * kst)
+        res["ce_scale"]["arms"][arm] = {"k_star": kst, "ce_best_minus_H": float(ce_.min() - H_),
+                                        "ce_at_1_minus_H": float(ce_[i1] - H_),
+                                        "H": H_, "ce_curve": ce_.tolist()}
+        print(f"{arm:>14} {kst:6.2f} {ce_.min()-H_:9.4f} {ce_[i1]-H_:9.4f} {amp*kst:9.2f} "
+              f"{ce_[i1]-ce_.min():+10.5f}", flush=True)
+    ks_, ce_, H_lab = _ce_grid(vt1, vt1, bounds, tau_ce, KGRID)
+    i1 = int(np.argmin(np.abs(ks_ - 1.0)))
+    print(f"{'label s1(完美)':>14} {1.0:6.2f} {ce_[i1]-H_lab:9.4f} {ce_[i1]-H_lab:9.4f} {1.0:9.2f} "
+          f"{0.0:+10.5f}", flush=True)
+    ks_, ce_, H_ = _ce_grid(p_kind, vt1, bounds, tau_ce, KGRID)
+    i1 = int(np.argmin(np.abs(ks_ - 1.0)))
+    print(f"{'kind-only':>14} {ks_[int(np.argmin(ce_))]:6.2f} {ce_.min()-H_:9.4f} "
+          f"{ce_[i1]-H_:9.4f} {wk['amp_pool']*ks_[int(np.argmin(ce_))]:9.2f} "
+          f"{ce_[i1]-ce_.min():+10.5f}", flush=True)
+    print(f"  （目标熵 H={H_lab:.4f} nats/决策点；均匀分布的熵约 ln(n̄)≈{np.log(np.diff(bounds).mean()):.3f}"
+          f" ⇒ CE−H 的可压缩范围 ≈ {np.log(np.diff(bounds).mean())-H_lab:.3f} nats）", flush=True)
+    res["ce_scale"]["H_label"] = H_lab
+
+    # 多 τ 复核：CE(k*)-H 对 τ 敏感吗？（τ 越小 target 越锐、越看重 argmax）
+    taus_ce = [float(x) for x in str(args.ce_taus).split(",") if x.strip()]
+    if len(taus_ce) > 1:
+        print("\n  ---- 各 τ 下的 CE(k*)-H（尺度最优后的排序质量；nats/决策点，越小越好）----",
+              flush=True)
+        print(f"{'臂':>16}" + "".join(f"{'τ=' + format(t, 'g'):>12}" for t in taus_ce)
+              + f"{'τ=' + format(taus_ce[0], 'g') + ' 的 k*':>12}", flush=True)
+        res["ce_scale"]["multi_tau"] = {}
+        for arm in list(arms) + ["kind-only"]:
+            qq = p_kind if arm == "kind-only" else preds[arm]
+            vals, k1 = [], None
+            for t_ in taus_ce:
+                ks_, ce_, H_ = _ce_grid(qq, vt1, bounds, t_, KGRID)
+                vals.append(float(ce_.min() - H_))
+                if k1 is None:
+                    k1 = float(ks_[int(np.argmin(ce_))])
+            res["ce_scale"]["multi_tau"][arm] = dict(zip([str(t) for t in taus_ce], vals))
+            print(f"{arm:>16}" + "".join(f"{v:12.4f}" for v in vals) + f"{k1:12.2f}", flush=True)
+
+    # ---------- §2f regret 的配对检验（同一批决策点，配对差的正态近似 CI） ----------
+    print("\n===== §2f regret 配对检验（参考臂 %s；同一批决策点做配对差）=====" % args.ref_arm,
+          flush=True)
+    reg = {a: _dec_regret(preds[a], vt1, bounds) for a in arms}
+    n_d = len(reg[next(iter(reg))])
+    if args.ref_arm in reg:
+        r0 = reg[args.ref_arm]
+        print(f"  n_dec={n_d:,}；参考臂 {args.ref_arm} 平均 regret={hp(r0.mean()):.4f} HP；"
+              f"列 = 本臂−参考臂 的配对差（负 = 本臂更好）", flush=True)
+        print(f"{'臂':>16} {'Δregret(HP)':>12} {'±95%CI':>8} {'胜/平/负':>14} {'配对t':>8}", flush=True)
+        res["regret_paired"] = {"ref": args.ref_arm, "n_dec": int(n_d), "arms": {}}
+        for arm in arms:
+            d = reg[arm] - r0
+            se = float(d.std(ddof=1) / np.sqrt(len(d))) if len(d) > 1 else float("nan")
+            w = int((d < -1e-12).sum())
+            l = int((d > 1e-12).sum())
+            t = float(d.mean() / se) if se > 0 else float("nan")
+            res["regret_paired"]["arms"][arm] = {
+                "delta_hp": hp(float(d.mean())), "ci95_hp": hp(1.96 * se),
+                "win": w, "tie": int(len(d) - w - l), "loss": l, "t": t}
+            print(f"{arm:>16} {hp(float(d.mean())):+12.4f} {hp(1.96*se):8.4f} "
+                  f"{w:>6,}/{int(len(d)-w-l):>5,}/{l:>5,} {t:+8.2f}", flush=True)
+    else:
+        print(f"  （参考臂 {args.ref_arm} 不在本批 arms 里，跳过）", flush=True)
 
     # ---------- §3a Q 的 within/between ----------
     print("\n===== §3a Q 的「动作价值 / 局面价值」方差分解（留出样本）=====", flush=True)
@@ -1048,6 +1502,29 @@ def cmd_analyze(args) -> None:
             line += f"{hp(v):+15.2f}"
         print(line, flush=True)
 
+    # 4 类动作价值表 vs 决策内配对真值：r 与 RMSE（HP）
+    t4 = (LIGHTNING, BUILD, DOWNGRADE, UPG_TAG)
+    truth4 = np.asarray([hp(pairdiff[KIND_NAME[t]]["s1"]) for t in t4])
+    print(f"\n  ---- 4 类（闪电/建塔/降级/升级）ΔQ vs 决策内配对真值 s1：r / RMSE(HP) ----", flush=True)
+    d4 = {}
+    for arm in arms:
+        v4 = []
+        for t in t4:
+            if t == UPG_TAG:
+                v4.append(hp(float(np.mean([tabs[arm]["dq"].mean(axis=0)[c]
+                                            for c in UPGRADE_SEEN_CLASSES]))))
+            else:
+                v4.append(hp(float(tabs[arm]["dq"].mean(axis=0)[t])))
+        v4 = np.asarray(v4)
+        d4[arm] = {"dq4": v4.tolist(), "r": float(np.corrcoef(truth4, v4)[0, 1]),
+                   "rmse": float(np.sqrt(((truth4 - v4) ** 2).mean()))}
+        print(f"  {arm:>16}: r={d4[arm]['r']:+.3f}  RMSE={d4[arm]['rmse']:.2f} HP  "
+              f"[{v4[0]:+.2f} {v4[1]:+.2f} {v4[2]:+.2f} {v4[3]:+.2f}]", flush=True)
+    print(f"  {'数据真值':>16}: [{truth4[0]:+.2f} {truth4[1]:+.2f} {truth4[2]:+.2f} {truth4[3]:+.2f}]",
+          flush=True)
+    res["dq4_vs_truth"] = d4
+    res["dq4_truth"] = truth4.tolist()
+
     print("\n  ---- 决策内配对差随金币分桶（数据侧真值，s1 / s2，HP）----", flush=True)
     print(f"{'配对':>14}" + "".join(f"{nm:>12}" for nm, _l, _h in COIN_BUCKETS), flush=True)
     for t in (LIGHTNING, BUILD, DOWNGRADE, UPG_TAG):
@@ -1183,7 +1660,16 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", action="store_true")
     ap.add_argument("--train", action="store_true")
+    ap.add_argument("--train-rank", action="store_true",
+                    help="ranking loss 训练（标签 = s1−决策内均值；见 --rank-mode/--tau/--margin）")
     ap.add_argument("--analyze", action="store_true")
+    ap.add_argument("--rank-mode", default="listwise", choices=["listwise", "pairwise"])
+    ap.add_argument("--tau", type=float, default=0.1, help="listwise softmax 温度")
+    ap.add_argument("--margin", type=float, default=0.1, help="pairwise hinge 的 margin")
+    ap.add_argument("--batch-dec", type=int, default=128, help="每个 batch 的决策点数")
+    ap.add_argument("--rank-arm", default="", help="ranking 臂名（空 = 按 mode/超参自动命名）")
+    ap.add_argument("--action-emb", type=int, default=64, help="QNetEmb 的 action_emb 宽度（容量对照用）")
+    ap.add_argument("--head-dim", type=int, default=128, help="QNetEmb 的 q_head 隐层宽度（容量对照用）")
     ap.add_argument("--data", default="training_history/collect_v2_s1")
     ap.add_argument("--cache", default="training_history/qnet_action/cache")
     ap.add_argument("--out-cache", default="training_history/qnet_rollout_label/cache")
@@ -1203,10 +1689,22 @@ def main() -> int:
     ap.add_argument("--beta1", type=float, default=0.9)
     ap.add_argument("--beta2", type=float, default=0.999)
     ap.add_argument("--val-games", type=int, default=20)
+    ap.add_argument("--ref-arm", default="rr_s1", help="§2f regret 配对检验的参考臂")
+    ap.add_argument("--ce-taus", default="0.1,1.0", help="§2e 尺度诊断用的 listwise CE 温度列表")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="auto")
     args = ap.parse_args()
 
+    if args.train_rank:
+        if not args.rank_arm:
+            tag = f"{args.tau:g}".replace(".", "p")
+            mtag = f"{args.margin:g}".replace(".", "p")
+            args.rank_arm = (f"rk_list_t{tag}" if args.rank_mode == "listwise"
+                             else f"rk_pair_m{mtag}")
+        if not args.model:
+            args.model = str(Path(args.out_dir) / f"qnet_{args.rank_arm}.pt")
+        if not args.hist_out:
+            args.hist_out = str(Path(args.out_dir) / f"hist_{args.rank_arm}_seed{args.seed}.json")
     if not args.model:
         args.model = str(Path(args.out_dir) / f"qnet_{args.arm}.pt")
     if not args.hist_out:
@@ -1217,6 +1715,8 @@ def main() -> int:
         cmd_build(args)
     elif args.train:
         cmd_train(args)
+    elif args.train_rank:
+        cmd_train_rank(args)
     elif args.analyze:
         cmd_analyze(args)
     else:

@@ -9,6 +9,13 @@
 > ckpt：`checkpoints/qnet_rollout_s1.pt`（109 KB，`docs/checkpoints.md` §2.9）。
 > 上游：`docs/qnet_action_only_20261105.md`（terminal 标签的动作读数 = 共现统计）、
 > `docs/rollout_softmax_s1_20261105.md`（s1/s2 字段语义与对齐）。
+>
+> **后续（2026-11-07）**：本文 §4.3 第 1 条建议（"中心化 rollout 标签 + pairwise/ranking loss"）已实测
+> ⇒ **`docs/qnet_rollout_ranking_loss_20261105.md`**。结论与本文 §4.2 的猜测**相反**：
+> **幅度 0.44× 不是 MSE 压出来的**（listwise CE 的 τ→1 极限就是 MSE，幅度饱和在同一个 0.44；
+> CE 自己的尺度最优幅度只有 0.37–0.41），换 ranking loss 只换来 **corr +1.8% / regret −2.5%**，
+> argmax 仍 94% 落 HOLD。**瓶颈在编码（位置），不在目标函数** ——
+> 本文 §4.1 表格最后一行"必须先用中心化/pairwise 目标"应读作"已经试过、无效"。
 
 ---
 

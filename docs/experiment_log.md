@@ -14486,3 +14486,168 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261106_193102_qnet_rollout_analyze_seed1/output.log`
 - **result**: seed1 臂分析：corr_pool 0.4106/0.4081、R² 0.169/0.166 ⇒ 全文主表结论对种子不敏感
+
+## 2026-11-07 09:21:45 — qnet_rollout_rank_list_t0.02
+
+- **commit**: `a2c0c49` (dirty: 3 files)
+- **exit**: 0，用时 174s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode listwise --tau 0.02 --epochs 15
+  ```
+- **output**: `training_history/runs/20261107_092145_qnet_rollout_rank_list_t0.02/output.log`
+- **result**: listwise τ=0.02 训完（best@ep5）：val 成对acc 0.4523 / corr_pool 0.385 / R²c 0.098 / **幅度 0.16**（τ 扫描最左端，幅度最小）
+
+## 2026-11-07 09:24:40 — qnet_rollout_rank_list_t0.05
+
+- **commit**: `4f84b06` (dirty: 4 files)
+- **exit**: 0，用时 177s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode listwise --tau 0.05 --epochs 15
+  ```
+- **output**: `training_history/runs/20261107_092440_qnet_rollout_rank_list_t0.05/output.log`
+- **result**: τ=0.05（best@ep6）：acc 0.4540 / corr 0.407 / R²c 0.155 / 幅度 0.31
+
+## 2026-11-07 09:27:39 — qnet_rollout_rank_list_t0.1
+
+- **commit**: `4f84b06` (dirty: 4 files)
+- **exit**: 0，用时 172s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode listwise --tau 0.1 --epochs 15
+  ```
+- **output**: `training_history/runs/20261107_092739_qnet_rollout_rank_list_t0.1/output.log`
+- **result**: τ=0.1（best@ep10）：acc 0.4544 / corr 0.413 / R²c 0.170 / 幅度 0.41（已接近 MSE 的 0.44）
+
+## 2026-11-07 09:30:33 — qnet_rollout_rank_list_t0.5
+
+- **commit**: `4f84b06` (dirty: 98 files)
+- **exit**: 0，用时 211s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode listwise --tau 0.5 --epochs 15
+  ```
+- **output**: `training_history/runs/20261107_093033_qnet_rollout_rank_list_t0.5/output.log`
+- **result**: τ=0.5（best@ep11）：acc 0.4564 / corr 0.420 / R²c 0.176 / 幅度 0.43
+
+## 2026-11-07 09:34:07 — qnet_rollout_rank_list_t1.0
+
+- **commit**: `7749b1a` (dirty: 4 files)
+- **exit**: 0，用时 188s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode listwise --tau 1.0 --epochs 15
+  ```
+- **output**: `training_history/runs/20261107_093407_qnet_rollout_rank_list_t1.0/output.log`
+- **result**: **τ=1.0 = 最好的 ranking 臂**（best@ep12）：acc 0.4579 / corr 0.4222 / R²c 0.178 / 幅度 0.44；regret 0.631 vs MSE 0.647
+
+## 2026-11-07 09:37:16 — qnet_rollout_rank_pair_m0p1
+
+- **commit**: `3524e8f` (dirty: 4 files)
+- **exit**: 0，用时 175s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode pairwise --margin 0.1 --epochs 15
+  ```
+- **output**: `training_history/runs/20261107_093716_qnet_rollout_rank_pair_m0p1/output.log`
+- **result**: pairwise margin=0.1（best@ep14）：**acc 最高 0.4603 但 corr 只 0.346、R²c −0.135、幅度 0.85、regret 0.664（最差）** ⇒ hinge 的尺度由 margin 定、排序更差
+
+## 2026-11-07 09:51:02 — qnet_rollout_rank_list_t0p1_cap
+
+- **commit**: `3524e8f` (dirty: 4 files)
+- **exit**: 0，用时 206s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode listwise --tau 0.1 --epochs 15 --action-emb 128 --head-dim 256 --rank-arm rk_list_t0p1_cap
+  ```
+- **output**: `training_history/runs/20261107_095102_qnet_rollout_rank_list_t0p1_cap/output.log`
+- **result**: 容量 ×2.6（action_emb 128/head 256, 69,120 参数；best@ep6）：acc 0.4565 / corr 0.419 / R²c 0.175 / 幅度 0.43 ⇒ **与小网逐位相同（ΔQ 逐类 r=0.99），容量不是瓶颈**
+
+## 2026-11-07 09:51:24 — qnet_rollout_rank_list_t4.0
+
+- **commit**: `3524e8f` (dirty: 4 files)
+- **exit**: 0，用时 222s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode listwise --tau 4.0 --epochs 15
+  ```
+- **output**: `training_history/runs/20261107_095124_qnet_rollout_rank_list_t4.0/output.log`
+- **result**: τ=4（best@ep12）：acc 0.4577 / corr 0.422 / R²c 0.177 / **幅度 0.44 = 与 τ=1 完全相同** ⇒ **τ→∞ 饱和在 MSE 的 0.44（listwise CE 的 MSE 极限）**
+
+## 2026-11-07 09:55:47 — qnet_rollout_rank_analyze
+
+- **commit**: `3524e8f` (dirty: 4 files)
+- **exit**: 0，用时 51s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze --arms rr_s1,rr_s1_center,rk_list_t0p02,rk_list_t0p05,rk_list_t0p1,rk_list_t0p5,rk_list_t1,rk_list_t4,rk_pair_m0p1,rk_list_t0p1_cap --out training_history/qnet_rollout_label/analysis_rank.npz
+  ```
+- **output**: `training_history/runs/20261107_095547_qnet_rollout_rank_analyze/output.log`
+- **result**: 首轮 11 臂分析（51s）成功，但当时分析脚本还没有 §2e/§2f ⇒ 结果被 10:08 那轮覆盖
+
+## 2026-11-07 09:59:32 — qnet_rollout_rank_analyze2
+
+- **commit**: `3524e8f` (dirty: 4 files)
+- **exit**: 1，用时 37s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze --arms rr_s1,rr_s1_center,rk_list_t0p02,rk_list_t0p05,rk_list_t0p1,rk_list_t0p5,rk_list_t1,rk_list_t4,rk_pair_m0p1,rk_list_t0p1_cap --ref-arm rr_s1 --out training_history/qnet_rollout_label/analysis_rank.npz
+  ```
+- **output**: `training_history/runs/20261107_095932_qnet_rollout_rank_analyze2/output.log`
+- **result**: **exit 1**（脚本 bug：`arms` 是 dict、`arms[0]` 触发 KeyError）⇒ 修掉后重跑
+
+## 2026-11-07 10:00:19 — qnet_rollout_rank_analyze2
+
+- **commit**: `3524e8f` (dirty: 4 files)
+- **exit**: 0，用时 51s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze --arms rr_s1,rr_s1_center,rk_list_t0p02,rk_list_t0p05,rk_list_t0p1,rk_list_t0p5,rk_list_t1,rk_list_t4,rk_pair_m0p1,rk_list_t0p1_cap --ref-arm rr_s1 --out training_history/qnet_rollout_label/analysis_rank.npz
+  ```
+- **output**: `training_history/runs/20261107_100019_qnet_rollout_rank_analyze2/output.log`
+- **result**: §2f regret 配对检验：**τ=1 −0.0163±0.0080 HP（t=−3.99）、pairwise +0.0174（t=+4.24，显著更差）**
+
+## 2026-11-07 10:02:45 — qnet_rollout_rank_analyze3
+
+- **commit**: `3524e8f` (dirty: 4 files)
+- **exit**: 1，用时 38s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze --arms rr_s1,rr_s1_center,rk_list_t0p02,rk_list_t0p05,rk_list_t0p1,rk_list_t0p5,rk_list_t1,rk_list_t4,rk_pair_m0p1,rk_list_t0p1_cap --ref-arm rr_s1 --ce-taus 0.02,0.1,0.5,1 --out training_history/qnet_rollout_label/analysis_rank.npz
+  ```
+- **output**: `training_history/runs/20261107_100245_qnet_rollout_rank_analyze3/output.log`
+- **result**: **exit 1**（脚本 bug：`arms + [...]` 对 dict 相加）⇒ 修掉后重跑
+
+## 2026-11-07 10:04:10 — qnet_rollout_rank_analyze3
+
+- **commit**: `3524e8f` (dirty: 4 files)
+- **exit**: 0，用时 63s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze --arms rr_s1,rr_s1_center,rk_list_t0p02,rk_list_t0p05,rk_list_t0p1,rk_list_t0p5,rk_list_t1,rk_list_t4,rk_pair_m0p1,rk_list_t0p1_cap --ref-arm rr_s1 --ce-taus 0.02,0.1,0.5,1 --out training_history/qnet_rollout_label/analysis_rank.npz
+  ```
+- **output**: `training_history/runs/20261107_100410_qnet_rollout_rank_analyze3/output.log`
+- **result**: §2e 多 τ 复核：**τ=0.02 判据下 ranking 最好 0.7495 vs MSE 0.7907（−5.2%）**，τ=0.5/1.0 两者打平
+
+## 2026-11-07 10:06:35 — qnet_rollout_rank_list_t1_seed1
+
+- **commit**: `3524e8f` (dirty: 4 files)
+- **exit**: 0，用时 127s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode listwise --tau 1.0 --epochs 15 --seed 1 --rank-arm rk_list_t1_s1
+  ```
+- **output**: `training_history/runs/20261107_100635_qnet_rollout_rank_list_t1_seed1/output.log`
+- **result**: τ=1 seed1 复核：acc 0.4583 / corr 0.4211 / R²c 0.174 / 幅度 0.48；**regret 0.630（与 seed0 的 0.631 一致）**
+
+## 2026-11-07 10:08:52 — qnet_rollout_rank_analyze4
+
+- **commit**: `3524e8f` (dirty: 4 files)
+- **exit**: 0，用时 62s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_qnet_rollout_label.py --analyze --arms rr_s1,rr_s1_center,rk_list_t0p02,rk_list_t0p05,rk_list_t0p1,rk_list_t0p5,rk_list_t1,rk_list_t1_s1,rk_list_t4,rk_pair_m0p1,rk_list_t0p1_cap --ref-arm rr_s1 --ce-taus 0.02,0.1,0.5,1 --out training_history/qnet_rollout_label/analysis_rank.npz
+  ```
+- **output**: `training_history/runs/20261107_100852_qnet_rollout_rank_analyze4/output.log`
+- **result**: **最终版分析**（12 臂含 seed1，62s）→ `analysis_rank.{json,npz}`；本文档全部数字出自这一轮

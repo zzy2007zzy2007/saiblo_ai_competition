@@ -376,3 +376,28 @@ b42aee3aed55bd9b4e469dce4f20f53f28f068a092cfc14fb6b5d7fee2f24fb2  qnet_rollout_s
 ```
 ace2fc3b07816e32ec178c0acf41fd2a4f70920ab39eebc729276bd7aae3298c  qnet_terminal.pt
 ```
+
+
+### 2.11 `checkpoints/qnet_rollout_rank_t1.pt`（**rollout 标签 + ranking loss 的条件 Q 网**，2026-11-07）
+
+| 文件 | 大小 | 是什么 |
+|---|---|---|
+| `checkpoints/qnet_rollout_rank_t1.pt` | **109,301 B** | **与 `qnet_rollout_s1.pt` 同架构**（`action_mlp(24→64)` + `q_head(192→128→1)`，26,433 参数，冻结 `posnet_A_k5_m32` encoder）；**唯一差别是损失**：标签 `s1 − 决策内均值`，损失 = **listwise softmax 交叉熵**（`target=softmax(y/τ)` vs `pred=softmax(Q/τ)`，**τ=1**），batch = 128 个决策点，15 epoch（取 val 成对排序准确率最优 @epoch 12） |
+
+- 训练 + 全部分析：`code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode listwise --tau 1.0 --epochs 15`
+  （结果 `training_history/qnet_rollout_label/analysis_rank.{json,npz}`，
+   run `training_history/runs/20261107_093407_qnet_rollout_rank_list_t1.0/`）
+- 读法：**不是部署件，是"换损失函数有没有用"的探针**。相对 MSE 版（`qnet_rollout_s1.pt`）：
+  **决策内 corr_pool +0.422 vs +0.415（+1.8%）、R² 17.8% vs 17.1%、regret 0.631 vs 0.647 HP（配对 t=−4.0，seed1 复核 −0.017）**；
+  **幅度没变（0.44×，而且"幅度"本身是目标的自由规范 —— 所有臂的 CE 最优幅度都是 0.34–0.41）**；
+  argmax 仍 94.6% 落 HOLD（标签 52%）。**结论：ranking loss 只买到边角料，瓶颈在编码（位置）不在目标函数。**
+  见 `docs/qnet_rollout_ranking_loss_20261105.md`
+- 同族（**不入库**，各 ≈170 s 可复现）：`training_history/qnet_rollout_label/qnet_{rk_list_t0p02,rk_list_t0p05,
+  rk_list_t0p1,rk_list_t0p5,rk_list_t1_s1,rk_list_t4,rk_pair_m0p1,rk_list_t0p1_cap}.pt`
+  （τ 扫描 / seed1 复核 / pairwise margin=0.1 / 容量 ×2.6 对照）。
+
+校验（2026-11-07 实测）：
+```
+0e37fd361ba357872fbfb7732808ee7ca047f099c7fe14f3d149069690b91ece  qnet_rollout_rank_t1.pt
+```
+
