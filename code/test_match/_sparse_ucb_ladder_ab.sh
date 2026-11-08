@@ -41,6 +41,8 @@ declare -A RUNG=(
     # P1/P2 = 打 pin 的**绝对强度标尺**（B 臂 = BASE 默认 pin，不是"只差 sparse"的对照）
     [p1]="AZAI_CAND_MODE=unified_single;AZAI_FORCE_SALVAGE_LIGHT=2;AZAI_CAND_LIGHT_HOLD_ONLY=1;AZAI_QNET_CKPT=checkpoints/qnet_terminal.pt;AZAI_QNET_S2_MIX=0.3"
     [p2]="AZAI_CAND_MODE=unified_single;AZAI_FORCE_SALVAGE_LIGHT=2;AZAI_CAND_LIGHT_HOLD_ONLY=1;AZAI_QNET_CKPT=checkpoints/qnet_terminal.pt;AZAI_QNET_S2_MIX=0.3;AZAI_FEAT_FIREABLE=1;AZAI_CKPT=checkpoints/posnet_A_k5_m32_fireable_m1.pt"
+    # P1-B = 同批次的**flat 对照**（L4 全套优化但用 flat rollout）vs pin ⇒ 让"稀疏 vs flat 打 pin"同批次可比
+    [p1b]="AZAI_CAND_MODE=unified_single;AZAI_FORCE_SALVAGE_LIGHT=2;AZAI_CAND_LIGHT_HOLD_ONLY=1;AZAI_QNET_CKPT=checkpoints/qnet_terminal.pt;AZAI_QNET_S2_MIX=0.3"
 )
 declare -A OUTDIR=(
     [l1]="match_results/sparse_ucb_ladder_l1_vs_flat_20261107"
@@ -49,17 +51,21 @@ declare -A OUTDIR=(
     [l4]="match_results/sparse_ucb_ladder_l4_vs_flat_20261107"
     [p1]="match_results/sparse_ucb_p1_vs_pin_20261107"
     [p2]="match_results/sparse_ucb_p2_fireable_vs_pin_20261107"
+    [p1b]="match_results/sparse_ucb_p1b_flat_vs_pin_20261107"
 )
 
-for R in l1 l2 l3 l4 p1 p2; do
+for R in l1 l2 l3 l4 p1 p2 p1b; do
     OUT="${OUTDIR[$R]}"
     COMMON="$BASE;${RUNG[$R]};AZAI_CAND_VERBOSE=1"
     A_ENV="$COMMON;AZAI_FLAT_SPARSE_UCB=1;AZAI_SPARSE_UCB_DUMP=1;AZAI_SPARSE_UCB_DUMP_PATH=$OUT/dump;AZAI_SPARSE_UCB_DUMP_CANDS=chosen+hold"
-    # P1/P2 的 B 臂 = 部署 pin（BASE 默认，无优化/无 sparse）；L1-L4 的 B 臂 = 同档 env
+    # P1/P2 的 B 臂 = 部署 pin；L1-L4 的 B 臂 = 同档 env；P1-B 的 A 臂是 **flat**（不设 sparse）+ B = pin
     case "$R" in
-        p1|p2) B_ENV="$BASE;AZAI_CAND_VERBOSE=1" ;;
-        *)     B_ENV="$COMMON" ;;
+        p1|p1b|p2) B_ENV="$BASE;AZAI_CAND_VERBOSE=1" ;;
+        *)         B_ENV="$COMMON" ;;
     esac
+    if [ "$R" = "p1b" ]; then
+        A_ENV="$COMMON"      # 只差"不设 AZAI_FLAT_SPARSE_UCB" ⇒ flat rollout
+    fi
     mkdir -p "$OUT"
     export MVS_STDERR_SUFFIX=1
     export AB_SEARCH_SUFFIX_TAG="_$R"
@@ -73,7 +79,7 @@ for R in l1 l2 l3 l4 p1 p2; do
         2>&1 | tee "$OUT/_run.log"
     rc=${PIPESTATUS[0]}
     echo "[ladder] $R 结束 rc=$rc  $(date '+%F %T')"
-    case "$R" in p1|p2) LB="B(pin)" ;; *) LB="B(flat,$R)" ;; esac
+    case "$R" in p1|p1b|p2) LB="B(pin)" ;; *) LB="B(flat,$R)" ;; esac
     "$P" -u code/test_match/analyze_fireable_vs_hardcode_ab.py \
         --out-dir "$OUT" --stderr-tag "$R" --seeds "$(echo $SEEDS | tr ' ' ',')" \
         --label-a "A(sparse-UCB,$R)" --label-b "$LB" \
