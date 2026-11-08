@@ -165,7 +165,7 @@ class SparseUcbConfig:
                  "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
                  "dump_max", "dump_min_round", "dump_cd0", "dump_trees", "perdecision",
-                 "snap", "snap_iters",
+                 "snap", "snap_iters", "firstvisit", "root_c_puct",
                  "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
@@ -173,7 +173,8 @@ class SparseUcbConfig:
                  opp_minimax=True, seed=0, op_tries=8, topk=0, keep_hold=True,
                  dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
                  dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False,
-                 dump_trees=True, perdecision=False, snap=False, snap_iters=None):
+                 dump_trees=True, perdecision=False, snap=False, snap_iters=None,
+                 firstvisit=True, root_c_puct=2.0):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -219,6 +220,17 @@ class SparseUcbConfig:
         #   一棵树、根 = 决策点、根子 = 全部候选 bundle、总迭代 = 候选数×每候选迭代数（不省成本）。
         #   默认 0 ⇒ 现役 per-candidate（逐位不变）。
         self.perdecision = bool(perdecision)
+        # ── 探索修复（2026-11-08，只影响 per-decision 的**根**）────────────────────────
+        # ① **首采一轮**（first-play urgency）：根上还有未访问的候选时，先按"类顺序"把它们各采一次。
+        #    v1 的病灶：均匀先验 P=1/48 + c_puct=1 ⇒ N=1 时探索项只有 0.021，而领先者 Q≈+0.4
+        #    ⇒ 前 300+ 次迭代 47/48 个候选**零样本**（见 `docs/sparse_ucb_perdecision_ab_20261107.md` §6）。
+        # ② **根上单独的探索系数** `root_c_puct`（默认 2.0，= cfg.c_puct 的 2×）：
+        #    首采一轮之后，N=1 时探索项 ≈ 2·(1/48)·√48/2 ≈ 0.14，与 Q 的量级可比 ⇒ 不再一锁到底。
+        #    ⚠️ 扫出来的折中（48 候选富局面、3072 迭代，`sweep_sparse_ucb_root_cpuct.py`）：
+        #      0.5→top1 48.8% / 1.0→52.1% / **2.0→15.1%** / 3.0→7.0% / 5.0→3.5% / 8.0→2.9%
+        #    （均匀基线 = 1/48 = 2.1%）⇒ 5~10× 会让"动态分配"退化回近似均匀，所以默认取 2.0。
+        self.firstvisit = bool(firstvisit)
+        self.root_c_puct = float(root_c_puct)
         # 诊断：迭代里程碑上的**候选访问分布快照**（默认关；`AZAI_SPARSE_UCB_SNAP=1`）
         #   用来回答"集中是早期就锁死（过早集中）还是 Q 稳定后才集中（健康利用）"。
         self.snap = bool(snap)
@@ -276,6 +288,9 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
             "AZAI_SPARSE_UCB_SNAP_ITERS", "48,150,300,600,1200,3072").replace(
                 ";", ",").split(",") if x.strip()]
                     if os.environ.get("AZAI_SPARSE_UCB_SNAP", "0").strip() == "1" else None),
+        # 探索修复（只影响 per-decision 的根；默认开 = 修好 v1 的"过早锁定"）
+        firstvisit=_env_int("AZAI_SPARSE_UCB_FIRSTVISIT", 1) != 0,
+        root_c_puct=_env_float("AZAI_SPARSE_UCB_ROOT_C_PUCT", 2.0),
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -668,15 +683,27 @@ class SparseUcbTree:
     def _select(self, node: _Node) -> int:
         _t0 = time.perf_counter()
         self._prepare(node)
+        # ── ① 首采一轮（只 per-decision 的根；`firstvisit`）：还有候选没被访问过 ⇒ 先采它 ──
+        #    按 class 顺序取第一个未访问的（确定性；均匀先验下等价于"按先验并列取最小下标"）。
+        #    这一步保证"前 48 次迭代 48 个候选各 ≥1 次、零样本 = 0"，避免 v1 的"Q>0 就锁死"。
+        if node.cand_root and self.cfg.firstvisit:
+            for c in node.classes:
+                e = node.edges.get(c)
+                if e is None or e.n == 0:
+                    self.t["select"] += time.perf_counter() - _t0
+                    return int(c)
         sqrt_n = math.sqrt(max(0.0, float(node.n)))
         sign = -1.0 if (self.cfg.opp_minimax and node.mover != self.root_player) else 1.0
+        # ② 根上单独的探索系数（默认 5.0×）：首采之后 N=1 时探索项 ≈0.36，与 Q 量级可比
+        c_puct = (self.cfg.root_c_puct if (node.cand_root and self.cfg.root_c_puct > 0)
+                  else self.cfg.c_puct)
         best_cls = node.classes[0]
         best = -math.inf
         for i, c in enumerate(node.classes):
             e = node.edges.get(c)
             n_a = 0 if e is None else e.n
             q = 0.0 if n_a == 0 else sign * e.q
-            sc = q + self.cfg.c_puct * float(node.priors[i]) * sqrt_n / (1.0 + n_a)
+            sc = q + c_puct * float(node.priors[i]) * sqrt_n / (1.0 + n_a)
             if sc > best:
                 best = sc
                 best_cls = c

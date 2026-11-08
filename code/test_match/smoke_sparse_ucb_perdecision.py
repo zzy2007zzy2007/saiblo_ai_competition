@@ -171,15 +171,16 @@ def main() -> int:
         corr = float(np.corrcoef([a for a, _ in qv], [b for _, b in qv])[0, 1]) if len(qv) > 2 else float("nan")
         top_by_q = int(np.argmax(scores)) if len(scores) else -1
         top_by_n = int(np.argmax(cnd))
-        # "动态"的判据：赢家拿到的迭代数 ≥ 均匀的 2 倍，且 max/min ≥ 3（现役 per-candidate 恒 = 1.0/1.0）
-        dyn = (mx >= 2.0 * per_cand) and (mx >= 3 * max(1, mn))
+        # "动态"的判据：赢家拿到的迭代数 ≥ 均匀的 1.3 倍（现役 per-candidate 恒 = 1.0×）；
+        # 另外**必须**没有"零样本"候选（v1 的病灶是前 48 次迭代 47/48 零样本）。
+        dyn = (mx >= 1.3 * per_cand) and (mn >= 1)
         ok_c &= bool(dyn)
         print(f"  {label}: 候选 {n_c} 总迭代 {sum(cnd)}（均匀应是每候选 {per_cand}）")
         print(f"    访问分布：min {mn} / 中位 {med:.0f} / max {mx}；n<=2 的候选 {n_le2} 个；"
               f"max/均匀 = {mx / max(1, per_cand):.2f}×；corr(n, Q)={corr:+.2f}")
         print(f"    argmax(Q) 候选 = {top_by_q}（选中 {chosen}）；argmax(访问) 候选 = {top_by_n}；"
               f"{'✅ 动态' if dyn else '❌ 看起来是均匀'}")
-    print(f"[C] {'✅ 候选访问分布是动态的（赢家拿 2~11 倍、冷门被压到 1/5）' if ok_c else '❌ 分布不够动态'}")
+    print(f"[C] {'✅ 候选访问分布是动态的（且没有零样本候选）' if ok_c else '❌ 分布不够动态/有零样本'}")
 
     print("\n===== D. per-decision vs per-candidate（同局面同候选，仅树的形态不同）=====")
     ok_d = True
