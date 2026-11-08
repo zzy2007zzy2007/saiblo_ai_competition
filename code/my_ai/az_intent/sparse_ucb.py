@@ -164,14 +164,15 @@ class SparseUcbConfig:
     __slots__ = ("rounds", "horizon", "c_puct", "prior_mode", "prior_ckpt", "leaf_ckpt",
                  "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
-                 "dump_max", "dump_min_round", "dump_cd0",
+                 "dump_max", "dump_min_round", "dump_cd0", "dump_trees",
                  "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
                  prior_ckpt=DEFAULT_PRIOR_CKPT, leaf_ckpt="", mask_mode="fireable",
                  opp_minimax=True, seed=0, op_tries=8, topk=0, keep_hold=True,
                  dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
-                 dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False):
+                 dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False,
+                 dump_trees=True):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -210,6 +211,9 @@ class SparseUcbConfig:
         self.dump_max = max(0, int(dump_max))
         self.dump_min_round = max(0, int(dump_min_round))
         self.dump_cd0 = bool(dump_cd0)
+        # `AZAI_SPARSE_UCB_DUMP_TREES=0` ⇒ **只记候选清单**（bundle/classes/score/root_value），
+        # 不序列化树 ⇒ 可以配 `_DUMP_CANDS=all` 看"阶段1 到底给了哪些候选"而不爆盘。
+        self.dump_trees = bool(dump_trees)
         self.max_ply = 2 * len(rounds)      # 每回合两层 ply（P0 先、P1 后）
         self._leaf_model = None
         self._leaf_feat = None
@@ -255,6 +259,7 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         dump_max=_env_int("AZAI_SPARSE_UCB_DUMP_MAX", 0),
         dump_min_round=_env_int("AZAI_SPARSE_UCB_DUMP_MIN_ROUND", 0),
         dump_cd0=_env_int("AZAI_SPARSE_UCB_DUMP_CD0", 0) != 0,
+        dump_trees=_env_int("AZAI_SPARSE_UCB_DUMP_TREES", 1) != 0,
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -773,7 +778,7 @@ class SparseUcbTree:
     # ── 主循环 ──────────────────────────────────────────────────────────────
     def run(self, n_iters: int) -> dict:
         root = _Node(self.root_state, 0, 0, 0)
-        self._root = root if self.cfg.dump else None
+        self._root = root if (self.cfg.dump and self.cfg.dump_trees) else None
         iters = max(0, int(n_iters))
         for _ in range(iters):
             node = root
@@ -830,8 +835,8 @@ class SparseUcbTree:
             "t": {k: float(v) for k, v in self.t.items()},
             "t_total": float(time.perf_counter() - self.t_begin),
         }
-        if self.cfg.dump:
-            # 只在 dump 打开时才序列化（默认关 ⇒ 这一段不执行 ⇒ 零开销/零影响）
+        if self.cfg.dump and self.cfg.dump_trees:
+            # 只在 dump 打开（且要树）时才序列化（默认关 ⇒ 这一段不执行 ⇒ 零开销/零影响）
             out["tree"] = self.payload()
             out["tree_p"] = ({"p": [float(x) for x in root.priors]}
                              if root.priors is not None else None)
@@ -891,7 +896,8 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
                     "opp_minimax": cfg.opp_minimax, "topk": cfg.topk,
                     "leaf": cfg._leaf_src, "dump_cands": cfg.dump_cands,
                     "dump_every": cfg.dump_every, "dump_max": cfg.dump_max,
-                    "dump_min_round": cfg.dump_min_round, "dump_cd0": cfg.dump_cd0},
+                    "dump_min_round": cfg.dump_min_round, "dump_cd0": cfg.dump_cd0,
+                    "dump_trees": cfg.dump_trees},
             "note": "每个 kind=decision 的行 = 一个决策点下的若干候选树；nodes/edges/leaves 见 "
                     "docs/sparse_ucb_dump_format_20261107.md",
         })

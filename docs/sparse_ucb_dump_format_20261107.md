@@ -120,6 +120,7 @@
 | `AZAI_SPARSE_UCB_DUMP_MAX` | `0` | 每进程最多落多少行（0 = 不限） |
 | `AZAI_SPARSE_UCB_DUMP_MIN_ROUND` | `0` | 只落 `round_index >= N` 的决策（跳过开局） |
 | `AZAI_SPARSE_UCB_DUMP_CD0` | `0` | `1` ⇒ 只落"`can_light=true`"的决策（闪电决策专项） |
+| `AZAI_SPARSE_UCB_DUMP_TREES` | `1` | `0` ⇒ **只记候选清单**（`bundle`/`classes`/`score`/`root_value`），不序列化树。配 `_DUMP_CANDS=all` + `_DUMP_CD0=1` 可看"阶段1 到底给了哪些候选"而不爆盘（见 `analyze_sparse_ucb_cand_light.py`） |
 
 典型用法：
 
