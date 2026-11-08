@@ -632,6 +632,24 @@ class SparseUcbTree:
         self.t_begin = time.perf_counter()
         self._root: _Node | None = None     # 只在 `cfg.dump` 时保留（给 `payload()` 用）
 
+    def _self_acted_node(self, st) -> "_Node":
+        """**我方已落子之后**的树起点 `(ply, rounds_done, mover)` —— P0/P1 座位不同（P0-1 修复）。
+
+        规则来自 README §3.3 的回合顺序（P0 先手、P1 后手、两人都动完才 `advance_round`）：
+        * 我方是 **P0**：刚在**本回合**先手落子，接下来是**对手（P1）在同一回合**行动
+          ⇒ 起点 `(ply=1, rounds_done=0, mover=1)`。`ply=1` 正好是"第 1 个稀疏回合的 P1 ply"：
+          `_expand` 算出 `r = rounds[0] = 1`、`adv = 0`（本回合还没结算），P1 落子后 `advance_round`
+          ⇒ 子节点 `(2, 1, 0)`，再推进到第 2 个稀疏回合的 P0 ply。**不再多出"我方再走一手"。**
+        * 我方是 **P1**：本回合已结算（`advance_round` 由调用方做掉）⇒ 下一回合的 P0 起手，
+          起点 `(ply=0, rounds_done=0, mover=0)`。
+
+        ⚠️ 修复前两座位都写 `(0,0,0)` ⇒ P0 座位会**多出一手我方动作**、HOLD 也不是真空过
+        （`docs/plan_sparse_ucb_perdecision_fix_20261107.md` §2 P0-1）。
+        """
+        if self.root_player == 0:
+            return _Node(st, 1, 0, 1)
+        return _Node(st, 0, 0, 0)
+
     # ── 选路 ────────────────────────────────────────────────────────────────
     def _prepare(self, node: _Node) -> None:
         """惰性算该节点的合法类 + 先验（**只在合法类上归一化**）。
@@ -756,7 +774,7 @@ class SparseUcbTree:
             if self.root_player == 1 and not st.terminal:
                 st.advance_round()                        # 我方是 P1 ⇒ 打完本回合结算
                 self.n_advances += 1
-            child = _Node(st, 0, 0, 0)                    # 稀疏 PUCT 从这里开始（与 per-candidate 树根一致）
+            child = self._self_acted_node(st)             # ⚠️ P0/P1 座位不同（P0-1 修复）
             self.n_nodes += 1
             self.t["expand"] += time.perf_counter() - _t0
             return child
@@ -868,7 +886,8 @@ class SparseUcbTree:
             n_c = max(1, len(root.classes))
             root.priors = np.full(n_c, 1.0 / n_c, dtype=np.float64)
         else:
-            root = _Node(self.root_state, 0, 0, 0)
+            # per-candidate：`root_state` 已经是"打完该候选之后"的局面（P1 座位调用方已 advance）
+            root = self._self_acted_node(self.root_state)
         self._root = root if (self.cfg.dump and self.cfg.dump_trees) else None
         iters = max(0, int(n_iters))
         _snap = {}
