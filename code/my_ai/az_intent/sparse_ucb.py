@@ -165,6 +165,7 @@ class SparseUcbConfig:
                  "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
                  "dump_max", "dump_min_round", "dump_cd0", "dump_trees", "perdecision",
+                 "snap", "snap_iters",
                  "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
@@ -172,7 +173,7 @@ class SparseUcbConfig:
                  opp_minimax=True, seed=0, op_tries=8, topk=0, keep_hold=True,
                  dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
                  dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False,
-                 dump_trees=True, perdecision=False):
+                 dump_trees=True, perdecision=False, snap=False, snap_iters=None):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -218,6 +219,11 @@ class SparseUcbConfig:
         #   一棵树、根 = 决策点、根子 = 全部候选 bundle、总迭代 = 候选数×每候选迭代数（不省成本）。
         #   默认 0 ⇒ 现役 per-candidate（逐位不变）。
         self.perdecision = bool(perdecision)
+        # 诊断：迭代里程碑上的**候选访问分布快照**（默认关；`AZAI_SPARSE_UCB_SNAP=1`）
+        #   用来回答"集中是早期就锁死（过早集中）还是 Q 稳定后才集中（健康利用）"。
+        self.snap = bool(snap)
+        self.snap_iters = ([int(x) for x in (snap_iters or (48, 150, 300, 600, 1200, 3072))]
+                           if self.snap else [])
         self.max_ply = 2 * len(rounds)      # 每回合两层 ply（P0 先、P1 后）
         self._leaf_model = None
         self._leaf_feat = None
@@ -265,6 +271,11 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         dump_cd0=_env_int("AZAI_SPARSE_UCB_DUMP_CD0", 0) != 0,
         dump_trees=_env_int("AZAI_SPARSE_UCB_DUMP_TREES", 1) != 0,
         perdecision=os.environ.get("AZAI_SPARSE_UCB_PERDECISION", "0").strip() == "1",
+        snap=os.environ.get("AZAI_SPARSE_UCB_SNAP", "0").strip() == "1",
+        snap_iters=([int(x) for x in os.environ.get(
+            "AZAI_SPARSE_UCB_SNAP_ITERS", "48,150,300,600,1200,3072").replace(
+                ";", ",").split(",") if x.strip()]
+                    if os.environ.get("AZAI_SPARSE_UCB_SNAP", "0").strip() == "1" else None),
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -833,7 +844,9 @@ class SparseUcbTree:
             root = _Node(self.root_state, 0, 0, 0)
         self._root = root if (self.cfg.dump and self.cfg.dump_trees) else None
         iters = max(0, int(n_iters))
-        for _ in range(iters):
+        _snap = {}
+        _snap_set = set(self.cfg.snap_iters) if self.cfg.snap else set()
+        for _it in range(iters):
             node = root
             path: list[tuple[_Node, _Edge]] = []
             while True:
@@ -864,6 +877,11 @@ class SparseUcbTree:
                 edge.w += v
             node.n += 1
             node.w += v
+            if _snap_set and (_it + 1) in _snap_set:
+                # 里程碑快照（只读；默认关 ⇒ `_snap_set` 空 ⇒ 这段不执行）
+                _ns = [int((root.edges.get(c).n if root.edges.get(c) else 0))
+                       for c in (root.classes or ())]
+                _snap[int(_it + 1)] = _ns
 
         # 根节点每类读数（判据冒烟直接读它：闪电/建塔/降级/升级/HOLD 的 Q 与访问数）
         # ⚠️ per-decision 时"每类"= **每个候选**（`cls` = 候选下标、`op` = 该候选的 bundle）。
@@ -900,10 +918,13 @@ class SparseUcbTree:
             out["cand_q"] = [(None if d["n"] == 0 else float(d["q"])) for d in root_desc]
             out["cand_bundle"] = [(d["op"] or []) for d in root_desc]
         if self.cfg.dump and self.cfg.dump_trees:
-            # 只在 dump 打开（且要树）时才序列化（默认关 ⇒ 这一段不执行 ⇒ 零开销/零影响）
             out["tree"] = self.payload()
             out["tree_p"] = ({"p": [float(x) for x in root.priors]}
                              if root.priors is not None else None)
+        if _snap:
+            # 迭代里程碑上的根候选访问数（只读诊断；`AZAI_SPARSE_UCB_SNAP=1` 时才有内容）
+            out["snap_n"] = _snap
+            out["snap_classes"] = ([] if root.classes is None else [int(c) for c in root.classes])
         return out
 
 
