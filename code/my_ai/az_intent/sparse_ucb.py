@@ -164,7 +164,7 @@ class SparseUcbConfig:
     __slots__ = ("rounds", "horizon", "c_puct", "prior_mode", "prior_ckpt", "leaf_ckpt",
                  "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
-                 "dump_max", "dump_min_round", "dump_cd0", "dump_trees",
+                 "dump_max", "dump_min_round", "dump_cd0", "dump_trees", "perdecision",
                  "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
@@ -172,7 +172,7 @@ class SparseUcbConfig:
                  opp_minimax=True, seed=0, op_tries=8, topk=0, keep_hold=True,
                  dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
                  dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False,
-                 dump_trees=True):
+                 dump_trees=True, perdecision=False):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -214,6 +214,10 @@ class SparseUcbConfig:
         # `AZAI_SPARSE_UCB_DUMP_TREES=0` ⇒ **只记候选清单**（bundle/classes/score/root_value），
         # 不序列化树 ⇒ 可以配 `_DUMP_CANDS=all` 看"阶段1 到底给了哪些候选"而不爆盘。
         self.dump_trees = bool(dump_trees)
+        # per-decision 形态（方案 `docs/plan_sparse_ucb_perdecision_20261107.md`）：
+        #   一棵树、根 = 决策点、根子 = 全部候选 bundle、总迭代 = 候选数×每候选迭代数（不省成本）。
+        #   默认 0 ⇒ 现役 per-candidate（逐位不变）。
+        self.perdecision = bool(perdecision)
         self.max_ply = 2 * len(rounds)      # 每回合两层 ply（P0 先、P1 后）
         self._leaf_model = None
         self._leaf_feat = None
@@ -260,6 +264,7 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         dump_min_round=_env_int("AZAI_SPARSE_UCB_DUMP_MIN_ROUND", 0),
         dump_cd0=_env_int("AZAI_SPARSE_UCB_DUMP_CD0", 0) != 0,
         dump_trees=_env_int("AZAI_SPARSE_UCB_DUMP_TREES", 1) != 0,
+        perdecision=os.environ.get("AZAI_SPARSE_UCB_PERDECISION", "0").strip() == "1",
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -537,12 +542,16 @@ class _Edge:
 
 
 class _Node:
-    """一个局面节点。`ply` = 已经展开到第几层 ply（`ply//2` = 稀疏回合下标，`ply%2` = 0:P0/1:P1）。"""
+    """一个局面节点。`ply` = 已经展开到第几层 ply（`ply//2` = 稀疏回合下标，`ply%2` = 0:P0/1:P1）。
+
+    `cand_root=True` 是 **per-decision 形态的根**：它的"动作"不是类，而是**候选 bundle 列表**
+    （`classes` = 候选下标、`priors` = 均匀），见 `docs/plan_sparse_ucb_perdecision_20261107.md`。
+    """
 
     __slots__ = ("state", "ply", "rounds_done", "mover", "classes", "priors", "edges",
-                 "n", "w", "leaf_v")
+                 "n", "w", "leaf_v", "cand_root")
 
-    def __init__(self, state, ply: int, rounds_done: int, mover: int):
+    def __init__(self, state, ply: int, rounds_done: int, mover: int, cand_root: bool = False):
         self.state = state
         self.ply = int(ply)
         self.rounds_done = int(rounds_done)
@@ -553,6 +562,7 @@ class _Node:
         self.n = 0
         self.w = 0.0
         self.leaf_v: float | None = None
+        self.cand_root = bool(cand_root)
 
 
 class SparseUcbTree:
@@ -569,7 +579,7 @@ class SparseUcbTree:
     """
 
     def __init__(self, root_state, root_player: int, horizon: int, cfg: SparseUcbConfig,
-                 leaf_fn, seed: int = 0):
+                 leaf_fn, seed: int = 0, candidates=None):
         self.root_state = root_state
         self.root_player = int(root_player)
         self.horizon = int(horizon)
@@ -577,6 +587,14 @@ class SparseUcbTree:
         self.leaf_fn = leaf_fn
         self.rng = np.random.default_rng(int(seed))
         self._prior = None if cfg.prior_mode == "uniform" else load_prior_net(cfg.prior_ckpt)
+        # per-decision 形态（`docs/plan_sparse_ucb_perdecision_20261107.md`）：
+        #   `candidates` 非空 ⇒ 根 = **决策点**，根子 = 每个候选 bundle（先验均匀），
+        #   每个候选子节点 = 施加该 bundle 后的局面 ⇒ 继续走现役稀疏 PUCT。
+        #   `candidates` 为 None ⇒ 现役 per-candidate 形态（根 = 打完某候选之后，动作是"类"）。
+        self.candidates = None
+        if candidates is not None:
+            self.candidates = [[tuple(int(y) for y in op) for op in (b or ())]
+                               for b in candidates]
         # 记账（诊断/成本）
         self.n_nodes = 0
         self.n_advances = 0
@@ -590,7 +608,11 @@ class SparseUcbTree:
 
     # ── 选路 ────────────────────────────────────────────────────────────────
     def _prepare(self, node: _Node) -> None:
-        """惰性算该节点的合法类 + 先验（**只在合法类上归一化**）。"""
+        """惰性算该节点的合法类 + 先验（**只在合法类上归一化**）。
+
+        `cand_root`（per-decision 的根）例外：动作池 = 候选下标、先验 = **均匀**（v1，方案 §2），
+        由 `run()` 在开始时一次性写好。
+        """
         if node.classes is not None:
             return
         legal = class_legal_mask(node.state, node.mover, self.cfg.mask_mode)
@@ -672,11 +694,35 @@ class SparseUcbTree:
         return []
 
     def _expand(self, node: _Node, edge: _Edge) -> _Node:
-        """按 §2.1 的回合顺序把 child 造出来：先推到回合 r 起点 → 落 op → （P1 才）结算。"""
+        """按 §2.1 的回合顺序把 child 造出来：先推到回合 r 起点 → 落 op → （P1 才）结算。
+
+        `node.cand_root`（per-decision 的根）走另一支：edge.op = 该候选的**整个 bundle**，
+        施加后（P1 还要结算本回合）得到"打完该候选之后"的局面，它的稀疏 PUCT 从 ply 0 /
+        rounds_done 0 / mover 0 开始 —— **与 per-candidate 形态的树根完全同构**。
+        """
         from SDK.backend.model import Operation
         from SDK.utils.constants import OperationType
 
         _t0 = time.perf_counter()
+        if node.cand_root:
+            st = node.state.clone()
+            if edge.op:
+                try:
+                    st.apply_operation_list(
+                        self.root_player,
+                        [Operation(OperationType(int(t)), int(a0), int(a1))
+                         for (t, a0, a1) in edge.op])
+                except Exception:  # noqa: BLE001 —— 候选来自阶段1，理论上合法；失败当 HOLD
+                    self.n_illegal += 1
+                    st = node.state.clone()
+            if self.root_player == 1 and not st.terminal:
+                st.advance_round()                        # 我方是 P1 ⇒ 打完本回合结算
+                self.n_advances += 1
+            child = _Node(st, 0, 0, 0)                    # 稀疏 PUCT 从这里开始（与 per-candidate 树根一致）
+            self.n_nodes += 1
+            self.t["expand"] += time.perf_counter() - _t0
+            return child
+
         r = int(self.cfg.rounds[node.ply // 2])          # 1-based 回合序号
         st = node.state.clone()
         adv = max(0, (r - 1) - node.rounds_done)
@@ -777,7 +823,14 @@ class SparseUcbTree:
 
     # ── 主循环 ──────────────────────────────────────────────────────────────
     def run(self, n_iters: int) -> dict:
-        root = _Node(self.root_state, 0, 0, 0)
+        if self.candidates is not None:
+            # per-decision：根 = 决策点；动作池 = 候选下标；先验均匀（v1，方案 §2）
+            root = _Node(self.root_state, 0, 0, self.root_player, cand_root=True)
+            root.classes = list(range(len(self.candidates)))
+            n_c = max(1, len(root.classes))
+            root.priors = np.full(n_c, 1.0 / n_c, dtype=np.float64)
+        else:
+            root = _Node(self.root_state, 0, 0, 0)
         self._root = root if (self.cfg.dump and self.cfg.dump_trees) else None
         iters = max(0, int(n_iters))
         for _ in range(iters):
@@ -793,7 +846,10 @@ class SparseUcbTree:
                     node = edge.child
                     continue
                 if edge is None:
-                    edge = _Edge(cls, self._make_op(node, cls))
+                    # per-decision 的根：edge.op = 该候选的整个 bundle；其余节点照旧按类造单 op
+                    op = (list(self.candidates[cls]) if node.cand_root
+                          else self._make_op(node, cls))
+                    edge = _Edge(cls, op)
                     node.edges[cls] = edge
                 child = self._expand(node, edge)
                 edge.child = child
@@ -810,6 +866,7 @@ class SparseUcbTree:
             node.w += v
 
         # 根节点每类读数（判据冒烟直接读它：闪电/建塔/降级/升级/HOLD 的 Q 与访问数）
+        # ⚠️ per-decision 时"每类"= **每个候选**（`cls` = 候选下标、`op` = 该候选的 bundle）。
         root_desc = []
         if root.classes is not None:
             for i, c in enumerate(root.classes):
@@ -835,6 +892,13 @@ class SparseUcbTree:
             "t": {k: float(v) for k, v in self.t.items()},
             "t_total": float(time.perf_counter() - self.t_begin),
         }
+        if self.candidates is not None:
+            # per-decision 的"每候选分" = 根上该候选边的 Q（W/N）；没访问过记 None
+            out["is_perdecision"] = True
+            out["cand_n"] = [int(d["n"]) for d in root_desc]
+            out["cand_w"] = [float(d["w"]) for d in root_desc]
+            out["cand_q"] = [(None if d["n"] == 0 else float(d["q"])) for d in root_desc]
+            out["cand_bundle"] = [(d["op"] or []) for d in root_desc]
         if self.cfg.dump and self.cfg.dump_trees:
             # 只在 dump 打开（且要树）时才序列化（默认关 ⇒ 这一段不执行 ⇒ 零开销/零影响）
             out["tree"] = self.payload()
@@ -897,7 +961,7 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
                     "leaf": cfg._leaf_src, "dump_cands": cfg.dump_cands,
                     "dump_every": cfg.dump_every, "dump_max": cfg.dump_max,
                     "dump_min_round": cfg.dump_min_round, "dump_cd0": cfg.dump_cd0,
-                    "dump_trees": cfg.dump_trees},
+                    "dump_trees": cfg.dump_trees, "perdecision": cfg.perdecision},
             "note": "每个 kind=decision 的行 = 一个决策点下的若干候选树；nodes/edges/leaves 见 "
                     "docs/sparse_ucb_dump_format_20261107.md",
         })
@@ -907,7 +971,8 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
 
 def dump_decision(*, cfg: SparseUcbConfig, ctx: dict, chosen_index: int, bundles: list,
                   scores, outs: list, trees: list | None = None,
-                  n_iters: int = 0, dump_indices: list[int] | None = None) -> None:
+                  n_iters: int = 0, dump_indices: list[int] | None = None,
+                  cand_n: list | None = None) -> None:
     """写一行 `kind=decision`（一个决策点 + 若干候选树）。
 
     `outs[i]` = 第 i 个候选 `SparseUcbTree.run()` 的返回（不含树本体，只有读数）；
@@ -938,6 +1003,8 @@ def dump_decision(*, cfg: SparseUcbConfig, ctx: dict, chosen_index: int, bundles
                 "n_leaves": (None if out is None else int(out["n_leaf_evals"])),
                 "n_advances": (None if out is None else int(out["n_advances"])),
                 "n_illegal": (None if out is None else int(out["n_illegal"])),
+                # per-decision 形态：候选的访问数直接来自根上那条边（`cand_n[i]`）
+                "n_visits": (None if (cand_n is None or i >= len(cand_n)) else int(cand_n[i])),
                 "tree": (None if tr is None else tr.get("tree")),
                 "prior_vec": (None if tr is None else tr.get("tree_p")),
             }

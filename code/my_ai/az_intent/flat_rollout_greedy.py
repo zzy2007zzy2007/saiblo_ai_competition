@@ -178,6 +178,8 @@ class FlatRolloutGreedy(BundleMCTS):
         #   的结果（`value` / `root_children`（每类 N/W/Q/P）/ `n_illegal` / `n_advances` …）。
         self.last_sparse = None
         self.last_sparse_times = None
+        # per-decision 形态的整棵树读数（默认 None；只有 `AZAI_SPARSE_UCB_PERDECISION=1` 才有）
+        self.last_perdec = None
         self.last_timing = {}
         self.last_rollouts = 0
         self.last_rounds = 0
@@ -576,6 +578,34 @@ class FlatRolloutGreedy(BundleMCTS):
         )
         return tree.run(int(n_iters))
 
+    def _sparse_ucb_perdecision(self, state, player: int, cfg, bundles: list,
+                                n_iters: int) -> dict:
+        """**per-decision** 形态：一棵树覆盖全部候选（根 = 决策点，根子 = 候选 bundle）。
+
+        `docs/plan_sparse_ucb_perdecision_20261107.md` §2：总迭代 = 候选数 × 每候选迭代数
+        （同成本），根上候选用 PUCT **动态分配**（有希望的候选多采）；每个候选子节点 =
+        施加该 bundle 后的局面 ⇒ 继续走现役稀疏 PUCT（rounds {1,4,8} / 对手 negamax / V 网叶子）。
+        返回的 `cand_q[i]` = 根上第 i 个候选边的 `W/N`（= 该候选的分）。
+        """
+        from my_ai.az_intent.sparse_ucb import SparseUcbTree
+
+        player = int(player)
+        _model, _feat = cfg._leaf_model, cfg._leaf_feat
+        seed = ((int(self.rollout_seed) * 1000003 + int(self._decision_idx)) * 100003
+                + 900001)
+        tree = SparseUcbTree(
+            root_state=state,
+            root_player=player,
+            horizon=int(self.horizon),
+            cfg=cfg,
+            leaf_fn=lambda sts: self._leaf_values_with(_model, _feat, sts, player),
+            seed=seed,
+            candidates=[list(b or ()) for b in bundles],
+        )
+        out = tree.run(int(n_iters))
+        out["cand_bundles"] = [list(b or ()) for b in bundles]
+        return out
+
     def _qnet_candidate_values(self, state, player: int, bundles: list) -> np.ndarray:
         """每条候选 bundle 的 Q(s, a_candidate)：动作多重集向量**直接前向**（不用偏导）。"""
         from my_ai.az_intent.qnet_action import encode_ops
@@ -824,7 +854,27 @@ class FlatRolloutGreedy(BundleMCTS):
         _reuse = None
         if getattr(self, "cand_mode", "pin") == "unified":
             _reuse = getattr(self, "_phase2_cache", None)
-        for index, child in enumerate(children):
+        # ── per-decision 形态（2026-11-08，`AZAI_SPARSE_UCB_PERDECISION=1`）──────────────
+        #   一棵树、根 = 决策点、根子 = 全部候选 bundle，总迭代 = 候选数 × 每候选迭代数
+        #   （= 现役 48×64 = 3072，**同成本**），根上 48 个候选用 PUCT **动态分配**。
+        #   默认 0 ⇒ `_perdec_done=False` ⇒ 下面循环与现役逐字相同。
+        _perdec_done = False
+        if (_sparse_cfg is not None and getattr(_sparse_cfg, "perdecision", False)
+                and n_cand > 0):
+            _ts0 = _time.perf_counter()
+            _out = self._sparse_ucb_perdecision(state, player, _sparse_cfg, bundles,
+                                                n_cand * n_rollouts)
+            self.last_sparse_times.append(_time.perf_counter() - _ts0)
+            self.last_sparse.append(_out)
+            for _i, _q in enumerate(_out.get("cand_q") or ()):
+                scores[_i] = float(_q) if _q is not None else 0.0
+            total_rounds += int(_out["n_advances"])
+            if _dump_ok:
+                _dump_outs.append({"tree": _out.pop("tree", None),
+                                   "tree_p": _out.pop("tree_p", None)})
+            self.last_perdec = _out
+            _perdec_done = True
+        for index, child in enumerate([] if _perdec_done else children):
             # ── 稀疏 UCB 臂：一棵 PUCT 树替代 N 条随机 churn（默认关 ⇒ 不执行）──────────
             if _sparse_cfg is not None:
                 _ts0 = _time.perf_counter()
@@ -971,15 +1021,30 @@ class FlatRolloutGreedy(BundleMCTS):
         if _dump_ok and _sparse_cfg is not None and _dump_ctx is not None:
             try:
                 from my_ai.az_intent.sparse_ucb import dump_decision as _dump_decision
-                _idx = [int(best)]
-                if _sparse_cfg.dump_cands in ("chosen+hold", "all"):
-                    _idx += [j for j, b in enumerate(bundles) if len(b or ()) == 0]
-                if _sparse_cfg.dump_cands == "all":
+                if _perdec_done:
+                    # per-decision：根上 48 个候选的 Q/N 就是"候选访问分布" ⇒ 默认全落；
+                    # 树本体只有一份（挂在中选候选那条记录上，避免 48 份重复）。
                     _idx = list(range(n_cand))
-                _idx = sorted({j for j in _idx if 0 <= j < n_cand})
-                _dump_decision(cfg=_sparse_cfg, ctx=_dump_ctx, chosen_index=int(best),
-                               bundles=bundles, scores=scores, outs=self.last_sparse or [],
-                               trees=_dump_outs, n_iters=int(n_rollouts), dump_indices=_idx)
+                    _trees = [None] * n_cand
+                    if _dump_outs:
+                        _trees[int(best)] = _dump_outs[0]
+                    _outs = [None] * n_cand
+                    _cand_n = (self.last_perdec or {}).get("cand_n")
+                    _dump_decision(cfg=_sparse_cfg, ctx=_dump_ctx, chosen_index=int(best),
+                                   bundles=bundles, scores=scores, outs=_outs,
+                                   trees=_trees, n_iters=int(n_cand * n_rollouts),
+                                   dump_indices=_idx, cand_n=_cand_n)
+                else:
+                    _idx = [int(best)]
+                    if _sparse_cfg.dump_cands in ("chosen+hold", "all"):
+                        _idx += [j for j, b in enumerate(bundles) if len(b or ()) == 0]
+                    if _sparse_cfg.dump_cands == "all":
+                        _idx = list(range(n_cand))
+                    _idx = sorted({j for j in _idx if 0 <= j < n_cand})
+                    _dump_decision(cfg=_sparse_cfg, ctx=_dump_ctx, chosen_index=int(best),
+                                   bundles=bundles, scores=scores, outs=self.last_sparse or [],
+                                   trees=_dump_outs, n_iters=int(n_rollouts),
+                                   dump_indices=_idx)
                 self._dump_written = int(getattr(self, "_dump_written", 0)) + 1
             except Exception as _exc:  # noqa: BLE001 —— dump 绝不能影响对局
                 print(f"[sparse] ⚠️ dump 异常（已忽略）: {type(_exc).__name__}: {_exc}",
