@@ -111,7 +111,7 @@ LEAF_CKPT_42 = "checkpoints/posnet_A_k5_m32.pt"
 LEAF_CKPT_66 = "checkpoints/posnet_A_k5_m32_fireable_m1.pt"
 STATS_BASE_DIM = 42          # 先验 MLP 的输入宽度（SDK encode_stats；fireable 是追加在后面）
 DUMP_PATH_ENV_DEFAULT = "match_results/sparse_ucb_dump"
-DUMP_VERSION = 1             # dump 格式版本（JSONL header 里带；改字段就 +1）
+DUMP_VERSION = 2             # dump 格式版本（JSONL header 里带；改字段就 +1）
 
 _WARNED: set[str] = set()
 
@@ -165,7 +165,7 @@ class SparseUcbConfig:
                  "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
                  "dump_max", "dump_min_round", "dump_cd0", "dump_trees", "perdecision",
-                 "snap", "snap_iters", "firstvisit", "root_c_puct",
+                 "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit",
                  "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
@@ -174,7 +174,7 @@ class SparseUcbConfig:
                  dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
                  dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False,
                  dump_trees=True, perdecision=False, snap=False, snap_iters=None,
-                 firstvisit=True, root_c_puct=2.0):
+                 firstvisit=True, root_c_puct=2.0, min_visit=1):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -231,6 +231,9 @@ class SparseUcbConfig:
         #    （均匀基线 = 1/48 = 2.1%）⇒ 5~10× 会让"动态分配"退化回近似均匀，所以默认取 2.0。
         self.firstvisit = bool(firstvisit)
         self.root_c_puct = float(root_c_puct)
+        # 每个候选的最低访问数（`AZAI_SPARSE_UCB_MINVISIT`，默认 1 = 首采一轮；
+        # k>1 ⇒ 最终 max 前每个候选先攒 k 个样本，让各候选 Q 的样本数可比（P0-3 的简单解法）。
+        self.min_visit = max(0, int(min_visit))
         # 诊断：迭代里程碑上的**候选访问分布快照**（默认关；`AZAI_SPARSE_UCB_SNAP=1`）
         #   用来回答"集中是早期就锁死（过早集中）还是 Q 稳定后才集中（健康利用）"。
         self.snap = bool(snap)
@@ -291,6 +294,7 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         # 探索修复（只影响 per-decision 的根；默认开 = 修好 v1 的"过早锁定"）
         firstvisit=_env_int("AZAI_SPARSE_UCB_FIRSTVISIT", 1) != 0,
         root_c_puct=_env_float("AZAI_SPARSE_UCB_ROOT_C_PUCT", 2.0),
+        min_visit=_env_int("AZAI_SPARSE_UCB_MINVISIT", 1),
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -705,11 +709,13 @@ class SparseUcbTree:
         #    按 class 顺序取第一个未访问的（确定性；均匀先验下等价于"按先验并列取最小下标"）。
         #    这一步保证"前 48 次迭代 48 个候选各 ≥1 次、零样本 = 0"，避免 v1 的"Q>0 就锁死"。
         if node.cand_root and self.cfg.firstvisit:
-            for c in node.classes:
-                e = node.edges.get(c)
-                if e is None or e.n == 0:
-                    self.t["select"] += time.perf_counter() - _t0
-                    return int(c)
+            _k = max(0, int(self.cfg.min_visit))
+            if _k > 0:
+                for c in node.classes:
+                    e = node.edges.get(c)
+                    if e is None or e.n < _k:
+                        self.t["select"] += time.perf_counter() - _t0
+                        return int(c)
         sqrt_n = math.sqrt(max(0.0, float(node.n)))
         sign = -1.0 if (self.cfg.opp_minimax and node.mover != self.root_player) else 1.0
         # ② 根上单独的探索系数（默认 5.0×）：首采之后 N=1 时探索项 ≈0.36，与 Q 量级可比
@@ -753,8 +759,8 @@ class SparseUcbTree:
         """按 §2.1 的回合顺序把 child 造出来：先推到回合 r 起点 → 落 op → （P1 才）结算。
 
         `node.cand_root`（per-decision 的根）走另一支：edge.op = 该候选的**整个 bundle**，
-        施加后（P1 还要结算本回合）得到"打完该候选之后"的局面，它的稀疏 PUCT 从 ply 0 /
-        rounds_done 0 / mover 0 开始 —— **与 per-candidate 形态的树根完全同构**。
+        施加后（P1 还要结算本回合）得到"打完该候选之后"的局面，它的稀疏 PUCT 起点由
+        `_self_acted_node()` 按座位给出 —— **与 per-candidate 形态的树根完全同构**。
         """
         from SDK.backend.model import Operation
         from SDK.utils.constants import OperationType
@@ -763,14 +769,23 @@ class SparseUcbTree:
         if node.cand_root:
             st = node.state.clone()
             if edge.op:
-                try:
-                    st.apply_operation_list(
-                        self.root_player,
-                        [Operation(OperationType(int(t)), int(a0), int(a1))
-                         for (t, a0, a1) in edge.op])
-                except Exception:  # noqa: BLE001 —— 候选来自阶段1，理论上合法；失败当 HOLD
-                    self.n_illegal += 1
-                    st = node.state.clone()
+                # **真校验**（不再用 try-except 掩盖）：逐条 `can_apply_operation`（带 pending），
+                # 非法的**不落**并计入 `n_illegal`。依据：`apply_operation_list` 对非法 op 是
+                # "静默丢弃"、不抛异常 ⇒ 原来的 try-except 是死代码（`n_illegal` 恒 0）。
+                ok_ops, pending = [], []
+                for (t, a0, a1) in edge.op:
+                    try:
+                        _o = Operation(OperationType(int(t)), int(a0), int(a1))
+                    except Exception:  # noqa: BLE001 —— 构造 Operation 本身就失败
+                        self.n_illegal += 1
+                        continue
+                    if st.can_apply_operation(self.root_player, _o, pending):
+                        ok_ops.append(_o)
+                        pending.append(_o)
+                    else:
+                        self.n_illegal += 1
+                if ok_ops:
+                    st.apply_operation_list(self.root_player, ok_ops)
             if self.root_player == 1 and not st.terminal:
                 st.advance_round()                        # 我方是 P1 ⇒ 打完本回合结算
                 self.n_advances += 1
@@ -1028,7 +1043,9 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
                     "leaf": cfg._leaf_src, "dump_cands": cfg.dump_cands,
                     "dump_every": cfg.dump_every, "dump_max": cfg.dump_max,
                     "dump_min_round": cfg.dump_min_round, "dump_cd0": cfg.dump_cd0,
-                    "dump_trees": cfg.dump_trees, "perdecision": cfg.perdecision},
+                    "dump_trees": cfg.dump_trees, "perdecision": cfg.perdecision,
+                    "firstvisit": cfg.firstvisit, "root_c_puct": cfg.root_c_puct,
+                    "min_visit": cfg.min_visit},
             "note": "每个 kind=decision 的行 = 一个决策点下的若干候选树；nodes/edges/leaves 见 "
                     "docs/sparse_ucb_dump_format_20261107.md",
         })
@@ -1039,7 +1056,7 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
 def dump_decision(*, cfg: SparseUcbConfig, ctx: dict, chosen_index: int, bundles: list,
                   scores, outs: list, trees: list | None = None,
                   n_iters: int = 0, dump_indices: list[int] | None = None,
-                  cand_n: list | None = None) -> None:
+                  cand_n: list | None = None, n_iters_total: int | None = None) -> None:
     """写一行 `kind=decision`（一个决策点 + 若干候选树）。
 
     `outs[i]` = 第 i 个候选 `SparseUcbTree.run()` 的返回（不含树本体，只有读数）；
@@ -1049,7 +1066,7 @@ def dump_decision(*, cfg: SparseUcbConfig, ctx: dict, chosen_index: int, bundles
     try:
         w = get_dump_writer(cfg)
         idxs = list(dump_indices) if dump_indices is not None else [int(chosen_index)]
-        sc = np.asarray(scores)
+        sc = np.asarray(scores, dtype=np.float64)
         cands = []
         for i in idxs:
             out = outs[i] if (i < len(outs) and outs[i] is not None) else None
@@ -1061,7 +1078,9 @@ def dump_decision(*, cfg: SparseUcbConfig, ctx: dict, chosen_index: int, bundles
                 "chosen": bool(int(i) == int(chosen_index)),
                 "bundle": [[int(t), int(a0), int(a1)] for (t, a0, a1) in (b or ())],
                 "classes": [int(x[0]) for x in (b or ())],
-                "score": (float(sc[i]) if i < sc.shape[0] else None),
+                # 未访问候选的 score 是 NaN ⇒ 写 null（不能写 0.0，那会伪装成"分很低"）
+                "score": ((None if not np.isfinite(float(sc[i])) else float(sc[i]))
+                          if i < sc.shape[0] else None),
                 "root_value": (None if out is None else float(out["value"])),
                 "root_n": (None if out is None else int(out["root_n"])),
                 "root_classes": (None if out is None else list(out["root_classes"])),
@@ -1081,6 +1100,8 @@ def dump_decision(*, cfg: SparseUcbConfig, ctx: dict, chosen_index: int, bundles
                  "round": int(ctx.get("round", -1)),
                  "player": int(ctx.get("player", -1)),
                  "n_iters": int(n_iters),
+                 "n_iters_total": (int(n_iters_total) if n_iters_total is not None
+                                   else int(n_iters)),
                  "chosen_index": int(chosen_index),
                  "root_state": ctx.get("root_state"),
                  "cands": cands})

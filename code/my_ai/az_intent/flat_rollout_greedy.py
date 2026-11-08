@@ -794,6 +794,7 @@ class FlatRolloutGreedy(BundleMCTS):
                       "tail）⇒ AZAI_FLAT_RNG_PERTURB 在本臂被忽略", flush=True)
             self.last_sparse = []
             self.last_sparse_times = []
+            self.last_perdec = None      # 每次 search 前重置（per-decision 关掉时不留上次读数）
             # ── 诊断 dump 的"这个决策点记不记"（2026-11-07；默认关 ⇒ 下面整块不执行）──────
             if _sparse_cfg.dump:
                 from my_ai.az_intent.sparse_ucb import class_legal_mask as _clm
@@ -866,8 +867,11 @@ class FlatRolloutGreedy(BundleMCTS):
                                                 n_cand * n_rollouts)
             self.last_sparse_times.append(_time.perf_counter() - _ts0)
             self.last_sparse.append(_out)
-            for _i, _q in enumerate(_out.get("cand_q") or ()):
-                scores[_i] = float(_q) if _q is not None else 0.0
+            # 未访问的候选 ⇒ NaN（= 不参与 argmax），不再写 0.0
+            _cq = _out.get("cand_q") or ()
+            for _i in range(n_cand):
+                _q = _cq[_i] if _i < len(_cq) else None
+                scores[_i] = float(_q) if _q is not None else float("nan")
             total_rounds += int(_out["n_advances"])
             if _dump_ok:
                 _dump_outs.append({"tree": _out.pop("tree", None),
@@ -1032,7 +1036,8 @@ class FlatRolloutGreedy(BundleMCTS):
                     _cand_n = (self.last_perdec or {}).get("cand_n")
                     _dump_decision(cfg=_sparse_cfg, ctx=_dump_ctx, chosen_index=int(best),
                                    bundles=bundles, scores=scores, outs=_outs,
-                                   trees=_trees, n_iters=int(n_cand * n_rollouts),
+                                   trees=_trees, n_iters=int(n_rollouts),
+                                   n_iters_total=int(n_cand * n_rollouts),
                                    dump_indices=_idx, cand_n=_cand_n)
                 else:
                     _idx = [int(best)]

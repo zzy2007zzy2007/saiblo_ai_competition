@@ -171,9 +171,12 @@ def main() -> int:
         corr = float(np.corrcoef([a for a, _ in qv], [b for _, b in qv])[0, 1]) if len(qv) > 2 else float("nan")
         top_by_q = int(np.argmax(scores)) if len(scores) else -1
         top_by_n = int(np.argmax(cnd))
-        # "动态"的判据：赢家拿到的迭代数 ≥ 均匀的 1.3 倍（现役 per-candidate 恒 = 1.0×）；
-        # 另外**必须**没有"零样本"候选（v1 的病灶是前 48 次迭代 47/48 零样本）。
-        dyn = (mx >= 1.3 * per_cand) and (mn >= 1)
+        # "动态"的判据（方案 §3.4 要求收紧回 2×，别把退化均匀误判成动态）：
+        #   候选数 ≥8 时：赢家访问数 ≥ 均匀的 2 倍；候选数 <8 时动态分配本来就接近均匀 ⇒ 只查"无零样本"。
+        if n_c >= 8:
+            dyn = (mx >= 2.0 * per_cand) and (mn >= 1)
+        else:
+            dyn = (mn >= 1)
         ok_c &= bool(dyn)
         print(f"  {label}: 候选 {n_c} 总迭代 {sum(cnd)}（均匀应是每候选 {per_cand}）")
         print(f"    访问分布：min {mn} / 中位 {med:.0f} / max {mx}；n<=2 的候选 {n_le2} 个；"
