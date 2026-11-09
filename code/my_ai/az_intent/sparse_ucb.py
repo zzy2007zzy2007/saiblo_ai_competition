@@ -164,7 +164,7 @@ class SparseUcbConfig:
     __slots__ = ("rounds", "horizon", "c_puct", "prior_mode", "prior_ckpt", "leaf_ckpt",
                  "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
-                 "dump_max", "dump_min_round", "dump_cd0", "dump_trees", "perdecision",
+                 "dump_max", "dump_min_round", "dump_cd0", "dump_needy", "dump_trees", "perdecision",
                  "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit",
                  "_leaf_model", "_leaf_feat", "_leaf_src")
 
@@ -172,7 +172,7 @@ class SparseUcbConfig:
                  prior_ckpt=DEFAULT_PRIOR_CKPT, leaf_ckpt="", mask_mode="fireable",
                  opp_minimax=True, seed=0, op_tries=8, topk=0, keep_hold=True,
                  dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
-                 dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False,
+                 dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False, dump_needy=False,
                  dump_trees=True, perdecision=False, snap=False, snap_iters=None,
                  firstvisit=True, root_c_puct=2.0, min_visit=1):
         rounds = [int(r) for r in rounds]
@@ -213,6 +213,9 @@ class SparseUcbConfig:
         self.dump_max = max(0, int(dump_max))
         self.dump_min_round = max(0, int(dump_min_round))
         self.dump_cd0 = bool(dump_cd0)
+        # `AZAI_SPARSE_UCB_DUMP_NEEDY=1` ⇒ 只落"**能放闪电但钱不够**"的决策
+        #   （`能量 cd==0` 且 `coins < 90`）—— 用来研究"拆塔凑钱→放闪电"这条路。
+        self.dump_needy = bool(dump_needy)
         # `AZAI_SPARSE_UCB_DUMP_TREES=0` ⇒ **只记候选清单**（bundle/classes/score/root_value），
         # 不序列化树 ⇒ 可以配 `_DUMP_CANDS=all` 看"阶段1 到底给了哪些候选"而不爆盘。
         self.dump_trees = bool(dump_trees)
@@ -284,6 +287,7 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         dump_max=_env_int("AZAI_SPARSE_UCB_DUMP_MAX", 0),
         dump_min_round=_env_int("AZAI_SPARSE_UCB_DUMP_MIN_ROUND", 0),
         dump_cd0=_env_int("AZAI_SPARSE_UCB_DUMP_CD0", 0) != 0,
+        dump_needy=_env_int("AZAI_SPARSE_UCB_DUMP_NEEDY", 0) != 0,
         dump_trees=_env_int("AZAI_SPARSE_UCB_DUMP_TREES", 1) != 0,
         perdecision=os.environ.get("AZAI_SPARSE_UCB_PERDECISION", "0").strip() == "1",
         snap=os.environ.get("AZAI_SPARSE_UCB_SNAP", "0").strip() == "1",
@@ -1043,6 +1047,7 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
                     "leaf": cfg._leaf_src, "dump_cands": cfg.dump_cands,
                     "dump_every": cfg.dump_every, "dump_max": cfg.dump_max,
                     "dump_min_round": cfg.dump_min_round, "dump_cd0": cfg.dump_cd0,
+                    "dump_needy": cfg.dump_needy,
                     "dump_trees": cfg.dump_trees, "perdecision": cfg.perdecision,
                     "firstvisit": cfg.firstvisit, "root_c_puct": cfg.root_c_puct,
                     "min_visit": cfg.min_visit},

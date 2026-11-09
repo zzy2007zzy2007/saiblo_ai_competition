@@ -800,9 +800,14 @@ class FlatRolloutGreedy(BundleMCTS):
                 from my_ai.az_intent.sparse_ucb import class_legal_mask as _clm
                 self._dump_seen = int(getattr(self, "_dump_seen", 0)) + 1
                 _can_light = bool(_clm(state, int(player), "fireable")[17])
+                # "能放但差钱"：能量已好（cd==0）但金币不够 90（= 闪电不可用）
+                _cd_light = int(state.weapon_cooldowns[int(player)][1])
+                _coins_me = int(state.coins[int(player)])
+                _needy = bool(_cd_light == 0 and _coins_me < 90)
                 if (self._dump_seen % max(1, _sparse_cfg.dump_every) == 0
                         and int(getattr(state, "round_index", 0)) >= _sparse_cfg.dump_min_round
                         and (not _sparse_cfg.dump_cd0 or _can_light)
+                        and (not getattr(_sparse_cfg, "dump_needy", False) or _needy)
                         and (_sparse_cfg.dump_max <= 0
                              or int(getattr(self, "_dump_written", 0)) < _sparse_cfg.dump_max)):
                     _dump_ok = True
