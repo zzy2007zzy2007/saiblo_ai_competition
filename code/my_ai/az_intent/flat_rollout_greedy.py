@@ -220,6 +220,12 @@ class FlatRolloutGreedy(BundleMCTS):
             leaf_coin_mode = _os.environ.get("AZAI_LEAF_COIN_MODE", "linear")
         assert leaf_coin_mode in ("linear", "hinge90"), leaf_coin_mode
         self.leaf_coin_mode = str(leaf_coin_mode)
+        # ── 手调"蚂蚁/基地血"价值（2026-11-08）：`AZAI_LEAF_ANT_K` / `AZAI_LEAF_HP_K` ──
+        #   叶子值末尾加 `K_ANT·(我方蚁数−敌方蚁数) + K_HP·(我方基地血−敌方基地血)`。
+        #   **默认都是 0 ⇒ 与现役逐位一致**（下面那段 `if ... != 0.0` 不执行，零开销）。
+        #   推荐值见 `docs/perdecision_ant_value_tuning_20261107.md`：(0.005, 0.015) ≈ α2/β2。
+        self.leaf_ant_k = float(_os.environ.get("AZAI_LEAF_ANT_K", "0") or 0.0)
+        self.leaf_hp_k = float(_os.environ.get("AZAI_LEAF_HP_K", "0") or 0.0)
         # ── Q 网 s2 混合（2026-11-02，实验 B）：`AZAI_QNET_S2_MIX=w`（默认 0 ⇒ 零影响）──
         #   `qnet_scorer` 为 None 或 w=0 时，`search()` 里混合块一步都不执行。
         self.qnet_scorer = qnet_scorer
@@ -549,6 +555,26 @@ class FlatRolloutGreedy(BundleMCTS):
             if self.leaf_coin_mode == "hinge90":
                 _coins = np.minimum(_coins, 90.0)     # 分段：≥90 封顶 ⇒ 放闪电不被惩罚
             values = values + self.leaf_coin_alpha * (_coins / 300.0)
+        # ── 手调"蚂蚁/基地血"价值（2026-11-08；默认 K=0 ⇒ 与现役逐位一致）──────────
+        #   `AZAI_LEAF_ANT_K`：v += K_ANT·(我方蚁数 − 敌方蚁数)
+        #   `AZAI_LEAF_HP_K` ：v += K_HP ·(我方基地血 − 敌方基地血)
+        #   系数来自 `docs/perdecision_ant_value_tuning_20261107.md` 的回归（1 只敌蚁 ≈ 0.0097 V，
+        #   1 点基地血 ≈ 0.0295 V；乘 2 就是 α=2/β=2）。只在**非终局**状态上加（终局已由
+        #   `_terminal_value` 给出 ±1，再加会污染）；同一决策内加常数不影响 argmax。
+        if self.leaf_ant_k != 0.0 or self.leaf_hp_k != 0.0:
+            _da, _dh = [], []
+            for index, st in enumerate(states):
+                if st.terminal:
+                    _da.append(0.0)
+                    _dh.append(0.0)
+                    continue
+                _p = int(root_player)
+                _q = 1 - _p
+                _da.append(float(len(list(st.ants_of(_p))) - len(list(st.ants_of(_q)))))
+                _dh.append(float(int(st.bases[_p].hp) - int(st.bases[_q].hp)))
+            values = (values
+                      + self.leaf_ant_k * np.asarray(_da, dtype=np.float64)
+                      + self.leaf_hp_k * np.asarray(_dh, dtype=np.float64))
         return values
 
     # ── 稀疏 UCB 树 rollout（2026-11-07；`AZAI_FLAT_SPARSE_UCB=1`；默认 0 ⇒ 零影响）──
