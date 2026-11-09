@@ -484,6 +484,27 @@ def class_legal_mask(state, player: int, mode: str = "fireable") -> np.ndarray:
     return legal
 
 
+def state_summary(st) -> dict:
+    """**任意节点**处的局面摘要（短键，控制 dump 体积）。
+
+    `ants` 蚂蚁数 / `ahp` 蚂蚁总血量 / `tow` 塔数 / `hp` 基地血 / `coins` / `cd` 闪电冷却 / `r` 回合。
+    用途：把 leaf_v 组间差异拆到"敌方还剩几只蚁 / 基地血 / 塔数"上（机制分析），
+    也方便以后**任意节点**级别的分析，不用再重跑。
+    """
+    try:
+        return {
+            "ants": [len(list(st.ants_of(p))) for p in (0, 1)],
+            "ahp": [int(sum(int(a.hp) for a in st.ants_of(p))) for p in (0, 1)],
+            "tow": [len(list(st.towers_of(p))) for p in (0, 1)],
+            "hp": [int(b.hp) for b in st.bases],
+            "coins": [int(x) for x in st.coins],
+            "cd": [int(st.weapon_cooldowns[p][1]) for p in (0, 1)],
+            "r": int(getattr(st, "round_index", -1)),
+        }
+    except Exception:  # noqa: BLE001 —— 诊断字段失败绝不能影响搜索
+        return {}
+
+
 def _cells_valid() -> list[tuple[int, int]]:
     """超武可落的格（与 `decoder.make_position_masks` 一致：非 VOID 的全部格）。"""
     global _VALID_CELLS
@@ -583,7 +604,7 @@ class _Node:
     """
 
     __slots__ = ("state", "ply", "rounds_done", "mover", "classes", "priors", "edges",
-                 "n", "w", "leaf_v", "cand_root")
+                 "n", "w", "leaf_v", "cand_root", "leaf_info")
 
     def __init__(self, state, ply: int, rounds_done: int, mover: int, cand_root: bool = False):
         self.state = state
@@ -597,6 +618,7 @@ class _Node:
         self.w = 0.0
         self.leaf_v: float | None = None
         self.cand_root = bool(cand_root)
+        self.leaf_info = None      # 叶子处局面快照（只在 dump 时记）
 
 
 class SparseUcbTree:
@@ -639,6 +661,8 @@ class SparseUcbTree:
         self.t = {"select": 0.0, "expand": 0.0, "tail_advance": 0.0, "leaf_net": 0.0}
         self.t_begin = time.perf_counter()
         self._root: _Node | None = None     # 只在 `cfg.dump` 时保留（给 `payload()` 用）
+        # 是否给叶子记"局面快照"（敌方蚂蚁数/基地血/塔数…）。默认关 ⇒ `_leaf_value` 里那段不执行。
+        self._leaf_record = bool(cfg.dump)
 
     def _self_acted_node(self, st) -> "_Node":
         """**我方已落子之后**的树起点 `(ply, rounds_done, mover)` —— P0/P1 座位不同（P0-1 修复）。
@@ -849,6 +873,12 @@ class SparseUcbTree:
         node.leaf_v = v
         self.n_leaf_evals += 1
         self.last_leaf_values.append(v)
+        if self._leaf_record:
+            # 叶子处**局面**的快照（只 dump 时记；默认关 ⇒ 零开销）：
+            #   叶子的 leaf_v 是"推进到 horizon 之后"那个局面的值，所以这里记的也是**那个**局面。
+            #   口径与 `nodes[i].s` 完全相同（`state_summary`：ants/ahp/tow/hp/coins/cd/r）。
+            #   用途：把 leaf_v 的组间差异拆到"敌方还剩几只蚁 / 基地血 / 塔数"上（机制分析）。
+            node.leaf_info = state_summary(st)
         return v
 
     # ── dump（只读；`cfg.dump` 关时这些方法一个都不会被调用）────────────────
@@ -869,6 +899,7 @@ class SparseUcbTree:
             node, nid, parent, in_cls = stack.pop()
             q = (node.w / node.n) if node.n else None
             nodes.append({"id": nid, "parent": parent, "in_cls": in_cls,
+                          "s": state_summary(node.state),
                           "ply": int(node.ply), "rounds_done": int(node.rounds_done),
                           "mover": int(node.mover),
                           "n": int(node.n), "w": round(float(node.w), 6),
@@ -877,6 +908,7 @@ class SparseUcbTree:
                                      else round(float(node.leaf_v), 6))})
             if node.leaf_v is not None:
                 leaves.append({"node": nid, "ply": int(node.ply),
+                               "info": node.leaf_info,
                                "rounds_done": int(node.rounds_done),
                                "leaf_v": round(float(node.leaf_v), 6)})
             for cls, e in node.edges.items():
