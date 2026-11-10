@@ -165,7 +165,7 @@ class SparseUcbConfig:
                  "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
                  "dump_max", "dump_min_round", "dump_cd0", "dump_needy", "dump_trees", "perdecision",
-                 "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit",
+                 "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit", "kill_k",
                  "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
@@ -174,7 +174,7 @@ class SparseUcbConfig:
                  dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
                  dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False, dump_needy=False,
                  dump_trees=True, perdecision=False, snap=False, snap_iters=None,
-                 firstvisit=True, root_c_puct=2.0, min_visit=1):
+                 firstvisit=True, root_c_puct=2.0, min_visit=1, kill_k=0.0):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -237,6 +237,11 @@ class SparseUcbConfig:
         # 每个候选的最低访问数（`AZAI_SPARSE_UCB_MINVISIT`，默认 1 = 首采一轮；
         # k>1 ⇒ 最终 max 前每个候选先攒 k 个样本，让各候选 Q 的样本数可比（P0-3 的简单解法）。
         self.min_visit = max(0, int(min_visit))
+        # **K_KILL**（`AZAI_LEAF_KILL_K`）：叶子上 `v += K_KILL × 敌方蚁被我方击杀数`。
+        #   与 `AZAI_LEAF_ANT_K`（存量差）不同，这只奖励"真的被打死"的敌方蚁：
+        #   消失 = 击杀 + 老死(工蚁 age>=65) + 抵达基地(我方基地血下降数) ⇒ 击杀 = 消失 − 老死 − 抵达。
+        #   默认 0 ⇒ 完全不记账（零开销、逐位不变）。
+        self.kill_k = float(kill_k)
         # 诊断：迭代里程碑上的**候选访问分布快照**（默认关；`AZAI_SPARSE_UCB_SNAP=1`）
         #   用来回答"集中是早期就锁死（过早集中）还是 Q 稳定后才集中（健康利用）"。
         self.snap = bool(snap)
@@ -299,6 +304,7 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         firstvisit=_env_int("AZAI_SPARSE_UCB_FIRSTVISIT", 1) != 0,
         root_c_puct=_env_float("AZAI_SPARSE_UCB_ROOT_C_PUCT", 2.0),
         min_visit=_env_int("AZAI_SPARSE_UCB_MINVISIT", 1),
+        kill_k=_env_float("AZAI_LEAF_KILL_K", 0.0),
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -604,7 +610,7 @@ class _Node:
     """
 
     __slots__ = ("state", "ply", "rounds_done", "mover", "classes", "priors", "edges",
-                 "n", "w", "leaf_v", "cand_root", "leaf_info")
+                 "n", "w", "leaf_v", "cand_root", "leaf_info", "kills", "v_raw")
 
     def __init__(self, state, ply: int, rounds_done: int, mover: int, cand_root: bool = False):
         self.state = state
@@ -619,6 +625,8 @@ class _Node:
         self.leaf_v: float | None = None
         self.cand_root = bool(cand_root)
         self.leaf_info = None      # 叶子处局面快照（只在 dump 时记）
+        self.kills = 0             # 从树根走到这个节点，**敌方蚁被我方击杀**的累计数（K_KILL 用）
+        self.v_raw = None          # 诊断：加 K_KILL 之前的叶值（只有 kill_k≠0 时记）
 
 
 class SparseUcbTree:
@@ -681,6 +689,33 @@ class SparseUcbTree:
         if self.root_player == 0:
             return _Node(st, 1, 0, 1)
         return _Node(st, 0, 0, 0)
+
+    def _kills_between(self, before, after) -> int:
+        """`before → after` 这一步里，**敌方蚁被我方击杀**的数量。
+
+        口径照 `analyze_lightning_vs_tower_kills_256.py`：
+        `消失 = 击杀 + 老死(工蚁 age>=65) + 抵达基地(我方基地血下降数)`
+        ⇒ `击杀 = len(消失) − 老死 − 抵达`（下界 0）。
+        """
+        p = 1 - self.root_player
+        try:
+            before_ants = {int(a.ant_id): (int(a.kind), int(a.age)) for a in before.ants_of(p)}
+            after_ids = {int(a.ant_id) for a in after.ants_of(p)}
+        except Exception:  # noqa: BLE001
+            return 0
+        if not before_ants:
+            return 0
+        vanished = [(k, ag) for aid, (k, ag) in before_ants.items() if aid not in after_ids]
+        if not vanished:
+            return 0
+        old = sum(1 for (k, ag) in vanished if k == 0 and ag >= 65)
+        try:
+            hp_b = int(before.bases[self.root_player].hp)
+            hp_a = int(after.bases[self.root_player].hp)
+            arrivals = max(0, hp_b - hp_a)
+        except Exception:  # noqa: BLE001
+            arrivals = 0
+        return max(0, len(vanished) - old - arrivals)
 
     # ── 选路 ────────────────────────────────────────────────────────────────
     def _prepare(self, node: _Node) -> None:
@@ -818,6 +853,8 @@ class SparseUcbTree:
                 st.advance_round()                        # 我方是 P1 ⇒ 打完本回合结算
                 self.n_advances += 1
             child = self._self_acted_node(st)             # ⚠️ P0/P1 座位不同（P0-1 修复）
+            if self.cfg.kill_k != 0.0:
+                child.kills = node.kills + self._kills_between(node.state, child.state)
             self.n_nodes += 1
             self.t["expand"] += time.perf_counter() - _t0
             return child
@@ -849,6 +886,8 @@ class SparseUcbTree:
             st.advance_round()                            # P1 落子后本回合结算
             self.n_advances += 1
         child = _Node(st, node.ply + 1, rounds_done, 1 - node.mover)
+        if self.cfg.kill_k != 0.0:
+            child.kills = node.kills + self._kills_between(node.state, child.state)
         self.n_nodes += 1
         self.t["expand"] += time.perf_counter() - _t0
         return child
@@ -859,15 +898,25 @@ class SparseUcbTree:
             return node.leaf_v
         st = node.state
         _t0 = time.perf_counter()
+        _tail_kills = 0
         if not st.terminal:
             st = node.state.clone()
             for _ in range(max(0, self.horizon - node.rounds_done)):
                 if st.terminal:
                     break
+                if self.cfg.kill_k != 0.0:
+                    _prev = st
                 st.advance_round()
                 self.n_advances += 1
+                if self.cfg.kill_k != 0.0:
+                    _tail_kills += self._kills_between(_prev, st)
         _t1 = time.perf_counter()
         v = float(self.leaf_fn([st])[0])
+        if self.cfg.kill_k != 0.0:
+            # **K_KILL**：叶子上加"敌方蚁被我方击杀数"（含 rollout 路径上的累计 + 尾巴推进的击杀）
+            node.kills = int(node.kills) + int(_tail_kills)
+            node.v_raw = v                      # 诊断：加 K_KILL 之前的值
+            v = v + float(self.cfg.kill_k) * float(node.kills)
         self.t["tail_advance"] += _t1 - _t0
         self.t["leaf_net"] += time.perf_counter() - _t1
         node.leaf_v = v
@@ -879,6 +928,11 @@ class SparseUcbTree:
             #   口径与 `nodes[i].s` 完全相同（`state_summary`：ants/ahp/tow/hp/coins/cd/r）。
             #   用途：把 leaf_v 的组间差异拆到"敌方还剩几只蚁 / 基地血 / 塔数"上（机制分析）。
             node.leaf_info = state_summary(st)
+            if self.cfg.kill_k != 0.0:
+                node.leaf_info = dict(node.leaf_info)
+                node.leaf_info["kills"] = int(node.kills)
+                node.leaf_info["v_raw"] = (None if node.v_raw is None
+                                           else float(node.v_raw))
         return v
 
     # ── dump（只读；`cfg.dump` 关时这些方法一个都不会被调用）────────────────
