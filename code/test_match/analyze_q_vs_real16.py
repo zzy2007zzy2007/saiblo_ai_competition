@@ -164,8 +164,11 @@ def main() -> int:
     ap.add_argument("--dump", required=True)
     ap.add_argument("--progress-dir", required=True)
     ap.add_argument("--horizon", type=int, default=16)
+    ap.add_argument("--horizons", type=int, nargs="+", default=None,
+                    help="多口径并排（如 16 32）；给了就覆盖 --horizon")
     ap.add_argument("--max-games", type=int, default=16)
     a = ap.parse_args()
+    hs = [int(x) for x in (a.horizons or [a.horizon])]
     od = Path(a.out_dir)
     od = od if od.is_absolute() else (REPO / od)
     dp = Path(a.dump)
@@ -224,55 +227,64 @@ def main() -> int:
     # 3) 值网算 V(s_{+16})
     import _sparse_ucb_util as U  # noqa: E402
     import os
-    os.environ.setdefault("AZAI_SPARSE_UCB_HORIZON", str(a.horizon))
+    os.environ.setdefault("AZAI_SPARSE_UCB_HORIZON", str(hs[0]))
     searcher = U.build_searcher()
     rows = []          # (kind, q, v, player, round)
     for (seed, seat), recs, name, _rate in pairs:
         g = games[(seed, seat)]
         need = []
         for r in recs:
-            t = r["round"] + a.horizon
-            if t in g["states"]:
-                need.append((r, t))
+            ts = [r["round"] + h for h in hs]
+            if all(t in g["states"] for t in ts):
+                need.append((r, ts))
         if not need:
             continue
-        sts = [g["states"][t] for (_r, t) in need]
-        # ⚠️ 必须按**行棋方视角**算 V（Q 也是行棋方视角）
-        vals = [0.0] * len(need)
-        for pl in (0, 1):
-            idx = [i for i, (r, _t) in enumerate(need) if r["player"] == pl]
-            if not idx:
-                continue
-            vv = searcher._leaf_values_with(
-                searcher.value_model, searcher.feature_extractor, [sts[i] for i in idx], pl)
-            for i, v in zip(idx, vv):
-                vals[i] = float(v)
-        for (r, _t), v in zip(need, vals):
-            rows.append((act_kind(r["acts"]), float(r["q"]), float(v), r["player"], r["round"]))
+        vals = [[0.0] * len(hs) for _ in need]
+        for hi, _h in enumerate(hs):
+            sts = [g["states"][ts[hi]] for (_r, ts) in need]
+            # ⚠️ 必须按**行棋方视角**算 V（Q 也是行棋方视角）
+            for pl in (0, 1):
+                idx = [i for i, (r, _ts) in enumerate(need) if r["player"] == pl]
+                if not idx:
+                    continue
+                vv = searcher._leaf_values_with(
+                    searcher.value_model, searcher.feature_extractor, [sts[i] for i in idx], pl)
+                for i, v in zip(idx, vv):
+                    vals[i][hi] = float(v)
+        for i, (r, _ts) in enumerate(need):
+            rows.append((act_kind(r["acts"]), float(r["q"]), vals[i], r["player"], r["round"]))
 
     if not rows:
         print("!! 没有可用样本"); return 1
-    print(f"\n[h] 样本 {len(rows)} 个决策（horizon={a.horizon}）")
-    print(f"{'动作':<12}{'n':>6}{'Q 均值':>10}{'V(s+16) 均值':>14}{'TD=Q−V':>10}{'Q>V 占比':>10}")
+    print(f"\n[h] 样本 {len(rows)} 个决策（horizons={hs}）")
+    hdr = f"{'动作':<12}{'n':>6}{'Q 均值':>10}"
+    for h in hs:
+        hdr += f"{'V(s+%d)' % h:>11}{'TD%d' % h:>9}{'Q>V%d' % h:>8}"
+    print(hdr)
     by = defaultdict(list)
-    for k, q, v, p, r in rows:
-        by[k].append((q, v))
+    for k, q, vs, p, r in rows:
+        by[k].append((q, vs))
     for k in sorted(by, key=lambda x: -len(by[x])):
         xs = by[k]
         q = S.mean([x[0] for x in xs])
-        v = S.mean([x[1] for x in xs])
-        pos = 100.0 * sum(1 for x in xs if x[0] > x[1]) / len(xs)
-        print(f"{k:<12}{len(xs):>6}{q:>+10.4f}{v:>+14.4f}{q - v:>+10.4f}{pos:>9.1f}%")
-    allq = S.mean([x[1] for x in rows])
-    allv = S.mean([x[2] for x in rows])
-    print(f"{'总计':<12}{len(rows):>6}{allq:>+10.4f}{allv:>+14.4f}{allq - allv:>+10.4f}"
-          f"{100.0*sum(1 for x in rows if x[1] > x[2])/len(rows):>9.1f}%")
-    # 相关性
-    qs = np.array([x[1] for x in rows])
-    vs = np.array([x[2] for x in rows])
-    if qs.std() > 1e-9 and vs.std() > 1e-9:
-        print(f"\n[corr] pearson(Q, V) = {float(np.corrcoef(qs, vs)[0,1]):+.3f}；"
-              f"Q 均值 {qs.mean():+.3f}（sd {qs.std():.3f}）, V 均值 {vs.mean():+.3f}（sd {vs.std():.3f}）")
+        line = f"{k:<12}{len(xs):>6}{q:>+10.4f}"
+        for hi, _h in enumerate(hs):
+            v = S.mean([x[1][hi] for x in xs])
+            pos = 100.0 * sum(1 for x in xs if x[0] > x[1][hi]) / len(xs)
+            line += f"{v:>+11.4f}{q - v:>+9.4f}{pos:>7.1f}%"
+        print(line)
+    line = f"{'总计':<12}{len(rows):>6}{S.mean([x[1][0] if False else x[1] for x in []]) if False else S.mean([x[1] for x in rows])*0 + S.mean([r[1] for r in rows]):>+10.4f}"
+    for hi, _h in enumerate(hs):
+        v = S.mean([r[2][hi] for r in rows])
+        pos = 100.0 * sum(1 for r in rows if r[1] > r[2][hi]) / len(rows)
+        line += f"{v:>+11.4f}{S.mean([r[1] for r in rows]) - v:>+9.4f}{pos:>7.1f}%"
+    print(line)
+    qs = np.array([r[1] for r in rows])
+    for hi, h in enumerate(hs):
+        vs = np.array([r[2][hi] for r in rows])
+        if qs.std() > 1e-9 and vs.std() > 1e-9:
+            print(f"[corr h={h}] pearson(Q,V)={float(np.corrcoef(qs, vs)[0,1]):+.3f}; "
+                  f"V 均值 {vs.mean():+.3f} (sd {vs.std():.3f})")
     return 0
 
 
