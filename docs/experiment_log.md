@@ -14663,3 +14663,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `match_results/fireable_vs_hardcode_ab_20261107/_console2.log`、`_analysis.txt`、`summary.json`
 - **result**: 拆掉 `AZAI_CAND_LIGHT_HOLD_ONLY=1` 只靠 fireable 66 维值网 ⇒ **3W-13L = 18.8%**、配对 Δhp **−13.06 HP** [−17.87, −8.25]（16 局配对，重放 divergence=0）。行为铁证：A 的 `cd==0` 建塔率 11.1% vs `cd>0` 11.7%（条件比 0.95×），B 是 0.0% vs 13.2%（0×）⇒ **fireable 不能替代硬编码 HOLD_ONLY**。附带修掉首次 66 维部署的 Q 网 encoder 宽度冲突（42 vs 66）。见 `docs/fireable_vs_hardcode_ab_20261107.md`
+
+## 2026-11-07 — static_pos_freq_entropy_256
+
+- **commit**: `HEAD` (dirty: 见 git status；本次提交见下一条)
+- **exit**: 0，wall ~90 s（单进程 native 重放 256 局，终局 hp/winner 一致 256/256）
+- **cmd**:
+  ```powershell
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/analyze_static_pos_freq_entropy.py --limit 256 --out-txt match_results/static_pos_freq_entropy_256.txt --out-json match_results/static_pos_freq_entropy_256.json
+  ```
+- **output**: `match_results/static_pos_freq_entropy_256.txt`、`.json`（gitignore）、`training_history/logs/static_pos_freq_entropy_256.log`（gitignore）
+- **result**: 静态位置频率图的可行性判定（见 `docs/static_pos_freq_entropy_20261107.md`）：**建塔 11 H=3.318/3.270 nat、H/logL=0.949/0.935（33 格）、top-10 捕获 53.5%/55.5%（均匀 30.3%）；闪电 21 H=4.610 nat、H/logL=0.823（271 格）、top-10 27.7%（均匀 3.7%）** ⇒ 建塔"偏平"、闪电"相对集中但绝对仍平"（top-1 仅 8.8%/5.2%）。前 128 局拟合 → 后 128 局检验：静态图增益 **建塔 +0.33 bits/决策**（top-1 9.6% vs 均匀 3.2%，3.0×）、**闪电 +1.17 bits**（5.0% vs 0.4%，13.5×）；解析上限 KL=0.26/1.43 bits ⇒ 位置不确定性只降 6.6%/14%。**关键反直觉读数**：粗相位（回合 4 箱）只多解释 +0.03 bits（建塔）/ +0.22 bits（闪电）⇒ 位置**不是"尖但随局面漂移"而是"稳定地平"**，与"位置线（posnet）到此见顶"一致。升级/降级（选塔，均 2.2 候选）静态图 held-out 增益 **负**（−0.17/−0.19 bits）⇒ 静态塔位置图有害。结论：**静态频率图不值得单独立项**（上限 0.3/1.4 bits 且信息与输入地形通道重复），最多当闪电的加法 log-偏置；要改位置只能走局面依赖（且收益更可能在候选生成/叶子评估，不在先验）。
