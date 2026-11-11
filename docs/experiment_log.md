@@ -14674,3 +14674,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `match_results/static_pos_freq_entropy_256.txt`、`.json`（gitignore）、`training_history/logs/static_pos_freq_entropy_256.log`（gitignore）
 - **result**: 静态位置频率图的可行性判定（见 `docs/static_pos_freq_entropy_20261107.md`）：**建塔 11 H=3.318/3.270 nat、H/logL=0.949/0.935（33 格）、top-10 捕获 53.5%/55.5%（均匀 30.3%）；闪电 21 H=4.610 nat、H/logL=0.823（271 格）、top-10 27.7%（均匀 3.7%）** ⇒ 建塔"偏平"、闪电"相对集中但绝对仍平"（top-1 仅 8.8%/5.2%）。前 128 局拟合 → 后 128 局检验：静态图增益 **建塔 +0.33 bits/决策**（top-1 9.6% vs 均匀 3.2%，3.0×）、**闪电 +1.17 bits**（5.0% vs 0.4%，13.5×）；解析上限 KL=0.26/1.43 bits ⇒ 位置不确定性只降 6.6%/14%。**关键反直觉读数**：粗相位（回合 4 箱）只多解释 +0.03 bits（建塔）/ +0.22 bits（闪电）⇒ 位置**不是"尖但随局面漂移"而是"稳定地平"**，与"位置线（posnet）到此见顶"一致。升级/降级（选塔，均 2.2 候选）静态图 held-out 增益 **负**（−0.17/−0.19 bits）⇒ 静态塔位置图有害。结论：**静态频率图不值得单独立项**（上限 0.3/1.4 bits 且信息与输入地形通道重复），最多当闪电的加法 log-偏置；要改位置只能走局面依赖（且收益更可能在候选生成/叶子评估，不在先验）。
+
+## 2026-11-11 15:57:24 — coin_kill_combo_ab
+
+- **commit**: `eea6db5` (dirty: 4 files)
+- **exit**: 0，用时 18022s
+- **cmd**:
+  ```bash
+  bash code/test_match/_coin_kill_combo_ab.sh
+  ```
+- **output**: `training_history/runs/20261111_155724_coin_kill_combo_ab/output.log`
+- **result**: 3 组镜像 A/B（A=挑战臂 / B=现役 per-decision v3；seeds 100-107 × 2 座位、`--paired-sides`、`--jobs 8`、跑满 512），**48/48 局 `verdict=engine`、0 无效、0 重试**，wall 87.0/105.6/107.7 min（合计 18022 s ≈5.0 h），双方完整树 dump（`DUMP=1/CANDS=chosen/EVERY=4/TREES=1` → 各组 `dump_a`/`dump_b`）。**g1（`AZAI_LEAF_COIN_ALPHA=0.1` 单独，首次在现役架构测）56.2%（9W-7L）、配对 Δhp +0.9[−8.9,+10.7]；g2（`KILL_K=0.01;COIN_ALPHA=0.1`）50.0%（8W-8L）、Δhp +4.2[−2.8,+11.2]；g3（`KILL_K=0.03;COIN_ALPHA=0.1`）62.5%（10W-6L）、Δhp +8.0[−0.9,+16.9]**。行为：组合是明确的「更攒钱+更放闪电+更杀蚁+塔更少+基地血更稳」（g3：闪电 4.69 vs 3.12 次/局、击杀 34.3 vs 25.0、金币均值 37.5 vs 34.1、决策前≥90 币 5.8% vs 3.1%、崩速 −0.107 vs −0.132），**无 K_TOWER 式 churn**（升级没消失、闪电没崩）。dump 层（候选分 = 该候选树根 W/N = 叶子值均值）：COIN 单独把建塔/升级候选相对 HOLD 的叶子值压低（A−B −0.013/−0.017）、把闪电相对建塔抬 **+0.092**；组合的「闪电−建塔」A−B 只有 +0.070(g2)/+0.029(g3)，**不大于** K_KILL 单独的 +0.117/+0.064 ⇒ **候选分层面是线性叠加、没有协同**。**核心判据：组合没有超过对应 K_KILL 单独**（基线更正：K_KILL=0.03 单测真实值是 **62.5%**、不是 68.8% —— 见 `docs/perdecision_ant_value_tuning_20261107.md` §12.1；本轮用同一分析脚本复核 `g2_kill003` 也是 62.5%）；g2 −12.5pp、g3 ±0，**都在 1 SE(12.5pp) 内 ⇒ 样本不足、方向不确定**，不硬凑「互补」。结论/下一步见 `docs/plan_coin_kill_combo_20261108.md` §6（瓶颈已是样本量：要分辨 5-10pp 需 48-64 局/臂）。新增分析脚本 `code/test_match/analyze_coin_kill_combo_ab.py`、`analyze_coin_kill_combo_dump.py`（均用历史 K_KILL 批 dry-run 复现校验过）。
