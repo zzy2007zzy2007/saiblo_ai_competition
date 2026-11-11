@@ -14685,3 +14685,80 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261111_155724_coin_kill_combo_ab/output.log`
 - **result**: 3 组镜像 A/B（A=挑战臂 / B=现役 per-decision v3；seeds 100-107 × 2 座位、`--paired-sides`、`--jobs 8`、跑满 512），**48/48 局 `verdict=engine`、0 无效、0 重试**，wall 87.0/105.6/107.7 min（合计 18022 s ≈5.0 h），双方完整树 dump（`DUMP=1/CANDS=chosen/EVERY=4/TREES=1` → 各组 `dump_a`/`dump_b`）。**g1（`AZAI_LEAF_COIN_ALPHA=0.1` 单独，首次在现役架构测）56.2%（9W-7L）、配对 Δhp +0.9[−8.9,+10.7]；g2（`KILL_K=0.01;COIN_ALPHA=0.1`）50.0%（8W-8L）、Δhp +4.2[−2.8,+11.2]；g3（`KILL_K=0.03;COIN_ALPHA=0.1`）62.5%（10W-6L）、Δhp +8.0[−0.9,+16.9]**。行为：组合是明确的「更攒钱+更放闪电+更杀蚁+塔更少+基地血更稳」（g3：闪电 4.69 vs 3.12 次/局、击杀 34.3 vs 25.0、金币均值 37.5 vs 34.1、决策前≥90 币 5.8% vs 3.1%、崩速 −0.107 vs −0.132），**无 K_TOWER 式 churn**（升级没消失、闪电没崩）。dump 层（候选分 = 该候选树根 W/N = 叶子值均值）：COIN 单独把建塔/升级候选相对 HOLD 的叶子值压低（A−B −0.013/−0.017）、把闪电相对建塔抬 **+0.092**；组合的「闪电−建塔」A−B 只有 +0.070(g2)/+0.029(g3)，**不大于** K_KILL 单独的 +0.117/+0.064 ⇒ **候选分层面是线性叠加、没有协同**。**核心判据：组合没有超过对应 K_KILL 单独**（基线更正：K_KILL=0.03 单测真实值是 **62.5%**、不是 68.8% —— 见 `docs/perdecision_ant_value_tuning_20261107.md` §12.1；本轮用同一分析脚本复核 `g2_kill003` 也是 62.5%）；g2 −12.5pp、g3 ±0，**都在 1 SE(12.5pp) 内 ⇒ 样本不足、方向不确定**，不硬凑「互补」。结论/下一步见 `docs/plan_coin_kill_combo_20261108.md` §6（瓶颈已是样本量：要分辨 5-10pp 需 48-64 局/臂）。新增分析脚本 `code/test_match/analyze_coin_kill_combo_ab.py`、`analyze_coin_kill_combo_dump.py`（均用历史 K_KILL 批 dry-run 复现校验过）。
+
+## 2026-11-11 23:27:34 — value_retrain_v2_cache_all
+
+- **commit**: `4b2d871` (dirty: 4 files)
+- **exit**: 0，用时 20s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/build_value_cache_from_npz.py --src training_history/collect_v2_s1 --out training_history/value_retrain_v2/cache_all --limit 0
+  ```
+- **output**: `training_history/runs/20261111_232734_value_retrain_v2_cache_all/output.log`
+- **result**: **256 局 / 172,752 决策点**（20 s；board memmap 3.49 GB），board=(172752,28,19,19)、stats=(172752,42)，无坏文件/缺键。首次用**全量**数据（v1 用的是 116 局快照）
+
+## 2026-11-11 23:28:14 — value_retrain_v2_v1_terminal
+
+- **commit**: `4b2d871` (dirty: 5 files)
+- **exit**: 0，用时 154s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_value_net.py --ckpt checkpoints/posnet_A_k5_m32.pt --cache training_history/value_retrain_v2/cache_all --epochs 3 --lr 3e-4 --val-games 20 --freeze-bn --label-mode terminal --out training_history/value_retrain_v2/v1_terminal.pt --device cuda
+  ```
+- **output**: `training_history/runs/20261111_232814_value_retrain_v2_v1_terminal/output.log`
+- **result**: **V₁ val MSE 0.20560**（最好 ep1，已保存；ep2 0.20588 / ep3 0.20648；训练前 0.23841，常数基线 0.34801，r=+0.640）。标签 terminal std=0.5329、range ±1.0。与历史 arm1 的 0.2155（116 局）同量级、全量数据略好
+
+## 2026-11-11 23:31:09 — value_retrain_v2_boot_targets
+
+- **commit**: `4b2d871` (dirty: 6 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/make_bootstrap_targets.py --cache training_history/value_retrain_v2/cache_all --ckpt training_history/value_retrain_v2/v1_terminal.pt --tau 16 --lambdas 0.3,0.5,0.7
+  ```
+- **output**: `training_history/runs/20261111_233109_value_retrain_v2_boot_targets/output.log`
+- **result**: τ=16：**有 bootstrap 的帧 168,656/172,752 = 97.63%**（局末 4,096 帧退回 terminal）；256 局全部严格 P0/P1 交替，`player[t]==player[t+16]` **100%**（符号翻转 0 帧）。V₁(s₊₁₆) − terminal：MAE **0.319**、corr **+0.647**。三个 λ 的标签 std **0.4497/0.4047/0.3718**、min/max 无 NaN、corr(terminal) **0.984/0.945/0.867** ⇒ 量纲没炸，但 λ 越小越接近 terminal（这就是本格的天花板）
+
+## 2026-11-11 23:32:39 — value_retrain_v2_v2_boot3arms
+
+- **commit**: `4b2d871` (dirty: 6 files)
+- **exit**: 0，用时 455s
+- **cmd**:
+  ```bash
+  bash code/test_match/_train_value_boot_arms.sh
+  ```
+- **output**: `training_history/runs/20261111_233239_value_retrain_v2_v2_boot3arms/output.log`
+- **result**: V₂ val MSE：**l0.3 0.10635 / l0.5 0.05890 / l0.7 0.02809**（三臂都 ep3 最好）。⚠️ 跨 λ **不可横比**（标签方差 0.244/0.195/0.161，且 λ 越大标签越像网自己的输出 ⇒ 自蒸馏假利好）。后续请以探针（离线判据）为准
+
+## 2026-11-11 23:40:42 — value_retrain_v2_probe
+
+- **commit**: `4b2d871` (dirty: 6 files)
+- **exit**: 0，用时 174s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/run_value_arms_probe.py --ckpt checkpoints/posnet_A_k5_m32.pt training_history/value_retrain_v2/v1_terminal.pt training_history/value_retrain_v2/v2_boot_l0.3.pt training_history/value_retrain_v2/v2_boot_l0.5.pt training_history/value_retrain_v2/v2_boot_l0.7.pt --names incumbent v1_terminal v2_boot_l0.3 v2_boot_l0.5 v2_boot_l0.7 --group tower --out-dir match_results/value_retrain_v2_probe
+  ```
+- **output**: `training_history/runs/20261111_234042_value_retrain_v2_probe/output.log`
+- **result**: 首轮 5 臂（tower 组）：折点 1.9–3.5%（判据 ≥20%，全不达标）、`slope|cd=0` 全正、方向 cd0>late 只有 V₁/l0.5/l0.7 过线且差 2e-4–1.6e-3。**被 `value_retrain_v2_probe6` 取代**（补了 fromv1 臂 + 修了组别解析 bug），结论以 probe6 为准
+
+## 2026-11-11 23:43:50 — value_retrain_v2_v2_l0.7_fromv1
+
+- **commit**: `4b2d871` (dirty: 6 files)
+- **exit**: 0，用时 154s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_value_net.py --ckpt training_history/value_retrain_v2/v1_terminal.pt --cache training_history/value_retrain_v2/cache_all_boot_l0.7 --epochs 3 --lr 3e-4 --val-games 20 --freeze-bn --label-mode terminal --out training_history/value_retrain_v2/v2_boot_l0.7_fromv1.pt --device cuda
+  ```
+- **output**: `training_history/runs/20261111_234350_value_retrain_v2_v2_l0.7_fromv1/output.log`
+- **result**: 热启动（从 V₁ 起）λ=0.7 val MSE **0.02785**，与冷启动 0.02809 几乎相同 ⇒ **初始点不影响结论**（只换标签就够了）
+
+## 2026-11-11 23:46:47 — value_retrain_v2_probe6
+
+- **commit**: `4b2d871` (dirty: 6 files)
+- **exit**: 0，用时 213s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/run_value_arms_probe.py --ckpt checkpoints/posnet_A_k5_m32.pt training_history/value_retrain_v2/v1_terminal.pt training_history/value_retrain_v2/v2_boot_l0.3.pt training_history/value_retrain_v2/v2_boot_l0.5.pt training_history/value_retrain_v2/v2_boot_l0.7.pt training_history/value_retrain_v2/v2_boot_l0.7_fromv1.pt --names incumbent v1_terminal v2_boot_l0.3 v2_boot_l0.5 v2_boot_l0.7 v2_boot_l0.7_fromv1 --group tower --out-dir match_results/value_retrain_v2_probe
+  ```
+- **output**: `training_history/runs/20261111_234647_value_retrain_v2_probe6/output.log`
+- **result**: 6 臂 × 103 个有塔局面（tower 组）：**没有一臂长出 90 币折点**（折点中位 1.9–3.5%、最大 3.0–4.6%，判据 ≥20%；90 币左右斜率比 0.99–1.03）。`slope|cd=0` 全正；方向 cd0>late：incumbent ✗、V₁ ✓(+1.6e-3)、l0.3 ✗、l0.5 ✓(+4.5e-4)、l0.7 ✓(+8.5e-4)、l0.7_fromv1 ✓(+1.8e-4) ⇒ 只有噪声级方向差。**金币定价量级随 λ 单调变小**（每 100 币 +0.199 HP(V₁) → +0.190 → +0.173 → +0.142 HP），方向是反的。顺带修掉 `run_value_arms_probe.py` 的组别 bug：v1 文档 §2 那张表的数其实来自 **no_tower** 组（证据与修复见 `docs/value_net_retrain_v2_td_bootstrap_20261108.md` §6）。**结论：TD bootstrap 第一格离线推不动，本轮收敛，不跑棋力 A/B**
