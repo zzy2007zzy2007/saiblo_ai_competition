@@ -211,6 +211,11 @@ def main() -> int:
     ap.add_argument("--flat-env", default=DEFAULT_FLAT_ENV)
     ap.add_argument("--mcts-env", default=DEFAULT_MCTS_ENV)
     ap.add_argument("--timeout", type=float, default=4 * 3600.0)
+    # 2026-11-08：每局回合上限透传给 match_via_sdk.py（`--rounds=N`）。默认 None = 跑满 MAX_ROUND。
+    #   给 sanity/冒烟用：短回合截断只验证"不崩 + env 生效 + dump 落盘"，非 terminal 时
+    #   verdict=hp_tiebreak（不是 engine）——这是预期，不是 bug；完整跑不要设这个。
+    ap.add_argument("--rounds", type=int, default=None,
+                    help="每局回合上限（默认=引擎 MAX_ROUND 跑满）；sanity 用 50-100")
     # 2026-10-22：同图交换座位（配对）。实测 P1 系统性占优 +19~31pp，
     # 旧逻辑是"不同地图各打一次" ⇒ 座位方差全进噪声。
     ap.add_argument("--paired-sides", action="store_true",
@@ -408,8 +413,10 @@ def main() -> int:
                f"--ai0={BRIDGE.as_posix()}",
                f"--ai1={BRIDGE.as_posix()}",
                f"--ai0-env={env0}",
-               f"--ai1-env={env1}",
-               str(seed)]
+               f"--ai1-env={env1}"]
+        if args.rounds is not None:
+            cmd.append(f"--rounds={int(args.rounds)}")
+        cmd.append(str(seed))
         # 2026-10-23：配对模式同一 seed 打两局 ⇒ 进度文件必须带座位后缀，否则互相覆盖
         # 2026-11-02：`AB_SEARCH_SUFFIX_TAG`（默认空 ⇒ 逐字不变）给并发批次加唯一前缀，
         #   避免多个 A/B 批次（如 shape_pin 与 lightning）写同一个
