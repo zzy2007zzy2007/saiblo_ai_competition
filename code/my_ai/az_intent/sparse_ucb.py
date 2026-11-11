@@ -166,7 +166,7 @@ class SparseUcbConfig:
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
                  "dump_max", "dump_min_round", "dump_cd0", "dump_needy", "dump_trees", "perdecision",
                  "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit", "kill_k", "tower_k",
-                 "_leaf_model", "_leaf_feat", "_leaf_src")
+                 "build_k", "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
                  prior_ckpt=DEFAULT_PRIOR_CKPT, leaf_ckpt="", mask_mode="fireable",
@@ -174,7 +174,8 @@ class SparseUcbConfig:
                  dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
                  dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False, dump_needy=False,
                  dump_trees=True, perdecision=False, snap=False, snap_iters=None,
-                 firstvisit=True, root_c_puct=2.0, min_visit=1, kill_k=0.0, tower_k=0.0):
+                 firstvisit=True, root_c_puct=2.0, min_visit=1, kill_k=0.0, tower_k=0.0,
+                 build_k=0.0):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -245,6 +246,12 @@ class SparseUcbConfig:
         # **K_TOWER**（`AZAI_LEAF_TOWER_K`）：叶子上 `v += K_TOWER × 我方塔数`（非终局才加）。
         #   默认 0 ⇒ 完全不碰（逐位一致、零开销）。负值 = "降低塔的价值"。
         self.tower_k = float(tower_k)
+        # **K_BUILD**（`AZAI_LEAF_BUILD_K`）：叶子上 `v += K_BUILD × 我方建塔次数`（非终局才加）。
+        #   ⚠️ 与 K_TOWER（存量）不同：这是**流量**（从树根走到叶子，root_player 一共落了多少个
+        #   BUILD_TOWER op，含 per-decision 根上候选 bundle 里的建塔），与"此刻塔数"无关 ⇒ 不被
+        #   "建塔出现在 0 塔局面"的选择效应污染。负值 = 罚"建塔"这个动作（塔的账：建塔被高估）。
+        #   默认 0 ⇒ 完全不记账（零开销、逐位不变）。
+        self.build_k = float(build_k)
         # 诊断：迭代里程碑上的**候选访问分布快照**（默认关；`AZAI_SPARSE_UCB_SNAP=1`）
         #   用来回答"集中是早期就锁死（过早集中）还是 Q 稳定后才集中（健康利用）"。
         self.snap = bool(snap)
@@ -309,6 +316,7 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         min_visit=_env_int("AZAI_SPARSE_UCB_MINVISIT", 1),
         kill_k=_env_float("AZAI_LEAF_KILL_K", 0.0),
         tower_k=_env_float("AZAI_LEAF_TOWER_K", 0.0),
+        build_k=_env_float("AZAI_LEAF_BUILD_K", 0.0),
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -614,7 +622,7 @@ class _Node:
     """
 
     __slots__ = ("state", "ply", "rounds_done", "mover", "classes", "priors", "edges",
-                 "n", "w", "leaf_v", "cand_root", "leaf_info", "kills", "v_raw")
+                 "n", "w", "leaf_v", "cand_root", "leaf_info", "kills", "builds", "v_raw")
 
     def __init__(self, state, ply: int, rounds_done: int, mover: int, cand_root: bool = False):
         self.state = state
@@ -630,6 +638,7 @@ class _Node:
         self.cand_root = bool(cand_root)
         self.leaf_info = None      # 叶子处局面快照（只在 dump 时记）
         self.kills = 0             # 从树根走到这个节点，**敌方蚁被我方击杀**的累计数（K_KILL 用）
+        self.builds = 0            # 从树根走到这个节点，**我方建塔(BUILD_TOWER)** 的累计数（K_BUILD 用）
         self.v_raw = None          # 诊断：加 K_KILL 之前的叶值（只有 kill_k≠0 时记）
 
 
@@ -720,6 +729,26 @@ class SparseUcbTree:
         except Exception:  # noqa: BLE001
             arrivals = 0
         return max(0, len(vanished) - old - arrivals)
+
+    def _builds_in(self, ops) -> int:
+        """`ops` 里 BUILD_TOWER（op 11）的个数（`ops` = [(op_type, arg0, arg1)] 或 Operation 列表）。
+
+        只数"建塔"这个**动作流量**（塔的账：建塔被值网高估 ⇒ 罚建塔次数），
+        与"此刻局面有几座塔"（存量）无关 ⇒ 不被"建塔出现在 0 塔局面"的选择效应污染。
+        """
+        if not ops:
+            return 0
+        try:
+            from SDK.utils.constants import OperationType
+            tgt = int(OperationType.BUILD_TOWER)
+            n = 0
+            for op in ops:
+                t = int(getattr(op, "op_type", op[0]))
+                if t == tgt:
+                    n += 1
+            return n
+        except Exception:  # noqa: BLE001 —— 诊断计数器绝不能影响搜索
+            return 0
 
     # ── 选路 ────────────────────────────────────────────────────────────────
     def _prepare(self, node: _Node) -> None:
@@ -859,6 +888,9 @@ class SparseUcbTree:
             child = self._self_acted_node(st)             # ⚠️ P0/P1 座位不同（P0-1 修复）
             if self.cfg.kill_k != 0.0:
                 child.kills = node.kills + self._kills_between(node.state, child.state)
+            if self.cfg.build_k != 0.0:
+                # 候选 bundle 全部由 root_player 落 ⇒ 数里面 BUILD_TOWER 的个数（含"建塔"候选自己）
+                child.builds = node.builds + self._builds_in(edge.op)
             self.n_nodes += 1
             self.t["expand"] += time.perf_counter() - _t0
             return child
@@ -892,6 +924,9 @@ class SparseUcbTree:
         child = _Node(st, node.ply + 1, rounds_done, 1 - node.mover)
         if self.cfg.kill_k != 0.0:
             child.kills = node.kills + self._kills_between(node.state, child.state)
+        if self.cfg.build_k != 0.0 and node.mover == self.root_player:
+            # 只数**我方**的建塔 op（对手建的塔不计入"我方建塔被高估"的账）
+            child.builds = node.builds + self._builds_in(edge.op)
         self.n_nodes += 1
         self.t["expand"] += time.perf_counter() - _t0
         return child
@@ -929,6 +964,11 @@ class SparseUcbTree:
                 _tow = 0
             node.v_raw = v
             v = v + float(self.cfg.tower_k) * float(_tow)
+        if self.cfg.build_k != 0.0 and not st.terminal:
+            # **K_BUILD**：叶子上加 `K_BUILD × 我方建塔次数`（流量；负 = 罚"建塔"这个动作，
+            # 不碰 HOLD/拆塔/升级/闪电 ⇒ 与 K_TOWER 的 churn 崩塌不同）
+            node.v_raw = v
+            v = v + float(self.cfg.build_k) * float(node.builds)
         self.t["tail_advance"] += _t1 - _t0
         self.t["leaf_net"] += time.perf_counter() - _t1
         node.leaf_v = v
@@ -940,9 +980,10 @@ class SparseUcbTree:
             #   口径与 `nodes[i].s` 完全相同（`state_summary`：ants/ahp/tow/hp/coins/cd/r）。
             #   用途：把 leaf_v 的组间差异拆到"敌方还剩几只蚁 / 基地血 / 塔数"上（机制分析）。
             node.leaf_info = state_summary(st)
-            if self.cfg.kill_k != 0.0 or self.cfg.tower_k != 0.0:
+            if self.cfg.kill_k != 0.0 or self.cfg.tower_k != 0.0 or self.cfg.build_k != 0.0:
                 node.leaf_info = dict(node.leaf_info)
                 node.leaf_info["kills"] = int(node.kills)
+                node.leaf_info["builds"] = int(node.builds)
                 node.leaf_info["v_raw"] = (None if node.v_raw is None
                                            else float(node.v_raw))
         return v
@@ -1148,7 +1189,7 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
                     "dump_needy": cfg.dump_needy,
                     "dump_trees": cfg.dump_trees, "perdecision": cfg.perdecision,
                     "firstvisit": cfg.firstvisit, "root_c_puct": cfg.root_c_puct,
-                    "min_visit": cfg.min_visit},
+                    "min_visit": cfg.min_visit, "kill_k": cfg.kill_k, "tower_k": cfg.tower_k, "build_k": cfg.build_k},
             "note": "每个 kind=decision 的行 = 一个决策点下的若干候选树；nodes/edges/leaves 见 "
                     "docs/sparse_ucb_dump_format_20261107.md",
         })
