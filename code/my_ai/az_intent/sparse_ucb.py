@@ -165,7 +165,7 @@ class SparseUcbConfig:
                  "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
                  "dump_max", "dump_min_round", "dump_cd0", "dump_needy", "dump_trees", "perdecision",
-                 "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit", "kill_k",
+                 "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit", "kill_k", "tower_k",
                  "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
@@ -174,7 +174,7 @@ class SparseUcbConfig:
                  dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
                  dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False, dump_needy=False,
                  dump_trees=True, perdecision=False, snap=False, snap_iters=None,
-                 firstvisit=True, root_c_puct=2.0, min_visit=1, kill_k=0.0):
+                 firstvisit=True, root_c_puct=2.0, min_visit=1, kill_k=0.0, tower_k=0.0):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -242,6 +242,9 @@ class SparseUcbConfig:
         #   消失 = 击杀 + 老死(工蚁 age>=65) + 抵达基地(我方基地血下降数) ⇒ 击杀 = 消失 − 老死 − 抵达。
         #   默认 0 ⇒ 完全不记账（零开销、逐位不变）。
         self.kill_k = float(kill_k)
+        # **K_TOWER**（`AZAI_LEAF_TOWER_K`）：叶子上 `v += K_TOWER × 我方塔数`（非终局才加）。
+        #   默认 0 ⇒ 完全不碰（逐位一致、零开销）。负值 = "降低塔的价值"。
+        self.tower_k = float(tower_k)
         # 诊断：迭代里程碑上的**候选访问分布快照**（默认关；`AZAI_SPARSE_UCB_SNAP=1`）
         #   用来回答"集中是早期就锁死（过早集中）还是 Q 稳定后才集中（健康利用）"。
         self.snap = bool(snap)
@@ -305,6 +308,7 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         root_c_puct=_env_float("AZAI_SPARSE_UCB_ROOT_C_PUCT", 2.0),
         min_visit=_env_int("AZAI_SPARSE_UCB_MINVISIT", 1),
         kill_k=_env_float("AZAI_LEAF_KILL_K", 0.0),
+        tower_k=_env_float("AZAI_LEAF_TOWER_K", 0.0),
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -917,6 +921,14 @@ class SparseUcbTree:
             node.kills = int(node.kills) + int(_tail_kills)
             node.v_raw = v                      # 诊断：加 K_KILL 之前的值
             v = v + float(self.cfg.kill_k) * float(node.kills)
+        if self.cfg.tower_k != 0.0 and not st.terminal:
+            # **K_TOWER**：叶子上加 `K_TOWER × 我方塔数`（正 = 抬塔价，负 = 降塔价）
+            try:
+                _tow = len(list(st.towers_of(self.root_player)))
+            except Exception:  # noqa: BLE001
+                _tow = 0
+            node.v_raw = v
+            v = v + float(self.cfg.tower_k) * float(_tow)
         self.t["tail_advance"] += _t1 - _t0
         self.t["leaf_net"] += time.perf_counter() - _t1
         node.leaf_v = v
@@ -928,7 +940,7 @@ class SparseUcbTree:
             #   口径与 `nodes[i].s` 完全相同（`state_summary`：ants/ahp/tow/hp/coins/cd/r）。
             #   用途：把 leaf_v 的组间差异拆到"敌方还剩几只蚁 / 基地血 / 塔数"上（机制分析）。
             node.leaf_info = state_summary(st)
-            if self.cfg.kill_k != 0.0:
+            if self.cfg.kill_k != 0.0 or self.cfg.tower_k != 0.0:
                 node.leaf_info = dict(node.leaf_info)
                 node.leaf_info["kills"] = int(node.kills)
                 node.leaf_info["v_raw"] = (None if node.v_raw is None
