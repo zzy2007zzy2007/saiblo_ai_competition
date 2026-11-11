@@ -155,6 +155,7 @@ def main() -> int:
     ap.add_argument("--progress-dir", default="training_history/progress/g1_uniform_20261110_191344")
     ap.add_argument("--games", type=int, default=8)
     ap.add_argument("--max-pos", type=int, default=40)
+    ap.add_argument("--dump-root", default="")
     ap.add_argument("--ks", nargs="+", type=float, default=[0.0, -0.01, -0.02])
     a = ap.parse_args()
     od = REPO / a.out_dir if not Path(a.out_dir).is_absolute() else Path(a.out_dir)
@@ -169,7 +170,7 @@ def main() -> int:
     os.environ["AZAI_SPARSE_UCB_MINVISIT"] = "1"
     os.environ["AZAI_SPARSE_UCB_DUMP"] = "1"
     os.environ["AZAI_SPARSE_UCB_DUMP_EVERY"] = "1"
-    _dump_root = tempfile.mkdtemp(prefix="towerk_")
+    _dump_root = a.dump_root or tempfile.mkdtemp(prefix="towerk_")
 
     want = {"needy": max(1, a.max_pos // 2), "can_no_fire": max(1, a.max_pos // 2)}
     pos = harvest(od, pd, a.games, a.max_pos, want)
