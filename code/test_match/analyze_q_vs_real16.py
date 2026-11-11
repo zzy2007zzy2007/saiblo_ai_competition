@@ -167,6 +167,7 @@ def main() -> int:
     ap.add_argument("--horizons", type=int, nargs="+", default=None,
                     help="多口径并排（如 16 32）；给了就覆盖 --horizon")
     ap.add_argument("--max-games", type=int, default=16)
+    ap.add_argument("--json", default="")
     a = ap.parse_args()
     hs = [int(x) for x in (a.horizons or [a.horizon])]
     od = Path(a.out_dir)
@@ -256,6 +257,13 @@ def main() -> int:
 
     if not rows:
         print("!! 没有可用样本"); return 1
+    if a.json:
+        jp = Path(a.json)
+        jp = jp if jp.is_absolute() else (REPO / jp)
+        jp.parent.mkdir(parents=True, exist_ok=True)
+        jp.write_text(json.dumps([[k, q, vs] for (k, q, vs, _p, _r) in rows],
+                                 ensure_ascii=False), encoding="utf-8")
+        print(f"[json] -> {jp}（{len(rows)} 行）")
     print(f"\n[h] 样本 {len(rows)} 个决策（horizons={hs}）")
     hdr = f"{'动作':<12}{'n':>6}{'Q 均值':>10}"
     for h in hs:
