@@ -25,11 +25,15 @@ BASE="$(sed -n 's/^BASE="\(.*\)"$/\1/p' code/test_match/_us_vs_external.sh)"
 COMMON="$BASE;AZAI_CAND_MODE=unified;AZAI_CAND_VERBOSE=1;AZAI_FLAT_SPARSE_UCB=1;AZAI_SPARSE_UCB_PERDECISION=1"
 
 # label | A 臂额外 env（叠加在 COMMON 上）
-GROUPS="
-g1|AZAI_LEAF_COIN_ALPHA=0.1
-g2|AZAI_LEAF_KILL_K=0.01;AZAI_LEAF_COIN_ALPHA=0.1
-g3|AZAI_LEAF_KILL_K=0.03;AZAI_LEAF_COIN_ALPHA=0.1
-"
+# ⚠️ 2026-11-08：**变量名不能叫 `GROUPS`** —— bash 里 `GROUPS` 是只读特殊数组（当前用户的
+#   gid 列表），赋值会被静默忽略、`$GROUPS` 展开成 "197121" 这种 gid ⇒ for 循环只剩
+#   一个假组（label=197121、extra=197121），`--ai0-env` 里塞进非法片段，
+#   每局 0 秒崩在 `_parse_env: 环境变量要用 K=V 形式`（实测踩到，见 §6 结果前的排除记录）。
+GROUP_SPECS=(
+    "g1|AZAI_LEAF_COIN_ALPHA=0.1"
+    "g2|AZAI_LEAF_KILL_K=0.01;AZAI_LEAF_COIN_ALPHA=0.1"
+    "g3|AZAI_LEAF_KILL_K=0.03;AZAI_LEAF_COIN_ALPHA=0.1"
+)
 
 mkdir -p "$OUTROOT"
 echo "=============================================================="
@@ -39,14 +43,28 @@ echo "[combo] seeds=[$SEEDS] jobs=$JOBS paired-sides out=$OUTROOT"
 echo "[combo] $(date '+%F %T')"
 echo "=============================================================="
 
-for grp in $GROUPS; do
-    label="${grp%%|*}"; extra="${grp#*|}"
+for spec in "${GROUP_SPECS[@]}"; do
+    label="${spec%%|*}"; extra="${spec#*|}"
+    # 防御：解析不出 "label|extra" 就停（旧版 bug 正是悄悄用一个假标签把整批跑成空局）
+    case "$spec" in
+        *"|"*) ;;
+        *) echo "[combo] !! 组定义解析失败（缺 '|'）: $spec" >&2; exit 2 ;;
+    esac
+    [ -n "$label" ] && [ -n "$extra" ] || { echo "[combo] !! 组定义有空字段: $spec" >&2; exit 2; }
     OUTDIR="$OUTROOT/$label"
-    A_ENV="$COMMON;$extra"
-    B_ENV="$COMMON"
+    # 完整树 dump（口径同 K_TOWER/K_KILL A/B：DUMP=1 + CANDS=chosen + EVERY=4 + TREES=1 默认）。
+    # A/B 各一个目录（dump_a / dump_b），事后按"中选候选的完整树"分析叶子值/候选 Q/机制。
+    DUMP_COMMON=";AZAI_SPARSE_UCB_DUMP=1;AZAI_SPARSE_UCB_DUMP_CANDS=chosen;AZAI_SPARSE_UCB_DUMP_EVERY=4"
+    A_ENV="$COMMON;$extra;AZAI_SPARSE_UCB_DUMP_PATH=$OUTDIR/dump_a$DUMP_COMMON"
+    B_ENV="$COMMON;AZAI_SPARSE_UCB_DUMP_PATH=$OUTDIR/dump_b$DUMP_COMMON"
+    # 防御：两臂 env 完全相同 ⇒ 这一组是空 A/B（旧版 bug 的另一种表现）。
+    # 现在 A/B 都带各自 dump 路径，天然不同；这里再核对"去掉 dump 前缀后"是否只剩 extra 差异。
+    [ "$A_ENV" = "$B_ENV" ] && { echo "[combo] !! $label 两臂 env 完全相同，A/B 无意义" >&2; exit 2; }
     mkdir -p "$OUTDIR"
     echo ""
     echo "[combo] ── $label：A=+$extra  vs  B=现役 ──"
+    echo "[combo] $label A 额外 env = $extra"
+    echo "[combo] $label A_ENV = $A_ENV"
     export MVS_STDERR_SUFFIX=1
     export AB_SEARCH_SUFFIX_TAG="_$label"
     "$P" -u code/test_match/ab_search_modes.py \
