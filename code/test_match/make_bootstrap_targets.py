@@ -166,6 +166,11 @@ def main() -> int:
     ap.add_argument("--tau", type=int, default=16, help="决策点偏移（每回合 2 决策点 ⇒ 16 ≈ 8 回合）")
     ap.add_argument("--lambdas", default="0.3,0.5,0.7")
     ap.add_argument("--out-dir", default=None, help="标签/汇总输出目录（缺省 = --cache）")
+    ap.add_argument("--out-prefix", default="",
+                    help="文件名/目录名前缀，用来**不覆盖**上一轮的产物。例：V₃ 跑 "
+                         "`--out-prefix v3_` ⇒ 写 `value_target_v3_boot_l0.5.npy`、"
+                         "cache 变体 `cache_all_v3_boot_l0.5/`、汇总 `bootstrap_summary_v3.json`"
+                         "（默认空前缀 = V₂ 那轮的命名，逐位不变）")
     ap.add_argument("--no-variants", action="store_true", help="不生成 cache 变体目录（只写 npy）")
     ap.add_argument("--batch-size", type=int, default=2048)
     ap.add_argument("--device", default="auto")
@@ -183,7 +188,10 @@ def main() -> int:
     dev = torch.device(args.device if args.device != "auto"
                        else ("cuda" if torch.cuda.is_available() else "cpu"))
     lambdas = [float(x) for x in args.lambdas.split(",") if x.strip()]
-    print(f"[boot] cache={cache}  V₁={args.ckpt}  tau={args.tau}  λ={lambdas}  device={dev}")
+    pfx = args.out_prefix or ""
+    src_name = Path(args.ckpt).stem
+    print(f"[boot] cache={cache}  源网={args.ckpt}（{src_name}）  tau={args.tau}  λ={lambdas}"
+          f"  out_prefix={pfx!r}  device={dev}")
 
     b, s, p, v, meta = load_cache(cache)
     counts = np.asarray(meta["counts"], dtype=np.int64)
@@ -197,11 +205,11 @@ def main() -> int:
     # ---- 1) 视角自检 ------------------------------------------------------------
     chk = player_selfcheck(p, counts, args.tau)
 
-    # ---- 2) V₁ 对每帧前向（裸输出） ---------------------------------------------
+    # ---- 2) 源网对每帧前向（裸输出） ---------------------------------------------
     all_idx = np.arange(N, dtype=np.int64)
     v_all = forward_value(value_model, b, s, all_idx, dev, args.batch_size,
                           apply_tanh=args.apply_tanh)
-    print(f"[boot] V₁ 全帧前向：mean={v_all.mean():+.4f} std={v_all.std():.4f} "
+    print(f"[boot] {src_name} 全帧前向：mean={v_all.mean():+.4f} std={v_all.std():.4f} "
           f"range=[{v_all.min():+.4f},{v_all.max():+.4f}]"
           f"{'  (套了 tanh)' if args.apply_tanh else '  (裸输出，与标签同空间)'}")
 
@@ -224,11 +232,11 @@ def main() -> int:
     vt = np.asarray(v, dtype=np.float32)
     print(f"[boot] 有 bootstrap 的帧 {int(valid.sum())}/{N} = {valid.mean() * 100:.2f}%"
           f"（其余退 terminal）；符号翻转 {sign_flip} 帧")
-    print(f"[boot] V₁(s_{{t+τ}}) 已对齐视角后：mean={v_next[valid].mean():+.4f} "
+    print(f"[boot] {src_name}(s_{{t+τ}}) 已对齐视角后：mean={v_next[valid].mean():+.4f} "
           f"std={v_next[valid].std():.4f} range=[{v_next[valid].min():+.4f},{v_next[valid].max():+.4f}]")
-    # bootstrap 项与 terminal 的一致性（"V₁ 有没有把终局血差的大方向学到"）
+    # bootstrap 项与 terminal 的一致性（"源网有没有把终局血差的大方向学到"）
     d = v_next[valid] - vt[valid]
-    print(f"[boot] V₁(s_{{t+τ}}) − terminal：mean={d.mean():+.4f} MAE={np.abs(d).mean():.4f} "
+    print(f"[boot] {src_name}(s_{{t+τ}}) − terminal：mean={d.mean():+.4f} MAE={np.abs(d).mean():.4f} "
           f"corr={np.corrcoef(v_next[valid], vt[valid])[0, 1]:+.4f}")
 
     # ---- 4) 三个 λ 的标签 -------------------------------------------------------
@@ -242,7 +250,7 @@ def main() -> int:
         r = summary_row(f"boot_l{lam}", lab, vt, v_next, valid)
         r["lambda"] = lam
         rows.append(r)
-        fn = outd / f"value_target_boot_l{lam:g}.npy"
+        fn = outd / f"value_target_{pfx}boot_l{lam:g}.npy"
         np.save(fn, lab)
         paths[lam], label_arrs[lam] = fn, lab
         print(f"[boot] λ={lam:<4g} mean={r['mean']:+.4f} std={r['std']:.4f} "
@@ -254,15 +262,16 @@ def main() -> int:
     variants = {}
     if not args.no_variants:
         for lam in lambdas:
-            dst = Path(str(cache) + f"_boot_l{lam:g}")
+            dst = Path(str(cache) + f"_{pfx}boot_l{lam:g}")
             build_cache_variant(cache, dst, label_arrs[lam])
             variants[f"l{lam:g}"] = str(dst)
             print(f"[boot] cache 变体 -> {dst}（board/stats/player/meta 硬链接）")
 
-    sum_path = outd / "bootstrap_summary.json"
+    sum_stem = f"bootstrap_summary{('_' + pfx.strip('_')) if pfx else ''}"
+    sum_path = outd / f"{sum_stem}.json"
     sum_path.write_text(json.dumps({
-        "cache": str(cache), "ckpt": str(args.ckpt), "tau": args.tau,
-        "lambdas": lambdas, "apply_tanh": bool(args.apply_tanh),
+        "cache": str(cache), "ckpt": str(args.ckpt), "src_name": src_name, "tau": args.tau,
+        "lambdas": lambdas, "apply_tanh": bool(args.apply_tanh), "out_prefix": pfx,
         "n_games": int(len(counts)), "n_frames": N,
         "player_check": chk,
         "v1_pred": {"mean": float(v_all.mean()), "std": float(v_all.std()),

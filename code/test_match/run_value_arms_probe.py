@@ -44,6 +44,7 @@ RE_Y90 = re.compile(r"90 币左/右斜率比（11 层）：(.*)")
 RE_S0 = re.compile(r"cd=0\s+的斜率\s*([+-][\d.]+)")
 RE_SLATE = re.compile(r"cd≥0\.6 的均值斜率\s*([+-][\d.]+)")
 RE_P03 = re.compile(r"\*\*P0-3 (过线|不过线)\*\*")
+RE_HP100 = re.compile(r"线性拟合：斜率\s*([+-][\d.]+)/x（= 每 100 币\s*([+-][\d.]+) HP）")
 
 
 def judge_p03(s_cd0, s_late) -> dict:
@@ -108,10 +109,37 @@ def _parse_one(txt: str) -> dict:
     return out
 
 
+def _curve_sections(txt: str) -> dict:
+    """切出 `B. 真实局面 · no_tower` / `C. 真实局面 · tower` 两节（单曲线，不钉 cd）。
+
+    用来取「线性拟合：斜率 /x（= 每 100 币 X HP）」这一列 —— 跨迭代比金币定价量级时最直观的读数
+    （V₂ → V₃ 的退化检查就是看这一列）。
+    """
+    lines = txt.splitlines()
+    heads = []
+    for i, l in enumerate(lines):
+        m = re.match(r"^[ABC]\. 真实局面 · (tower|no_tower)", l)
+        if m:
+            heads.append((i, m.group(1)))
+    out = {}
+    for k, (start, name) in enumerate(heads):
+        end = len(lines)
+        for i in range(start + 1, len(lines)):
+            if re.match(r"^(?:[ABC]\. |P0-3·)", lines[i]):
+                end = i
+                break
+        block = "\n".join(lines[start:end])
+        mm = RE_HP100.search(block)
+        out[name] = ({"fit_slope": float(mm.group(1)), "hp100": float(mm.group(2))}
+                     if mm else {})
+    return out
+
+
 def parse(txt: str, group: str = "tower") -> dict:
     """解析探针输出；`group` 选 tower（103 个有塔局面，判据口径）或 no_tower。
 
-    返回的顶层键 = 选中那一组的读数（列名与历史兼容），另附 `groups` = 两组的原始读数。
+    返回的顶层键 = 选中那一组的读数（列名与历史兼容），另附 `groups` = 两组的原始读数、
+    `curves` = 两组单曲线的「每 100 币 = HP」。
     """
     secs = _sections(txt)
     groups = {k: _parse_one(v) for k, v in secs.items()}
@@ -122,6 +150,10 @@ def parse(txt: str, group: str = "tower") -> dict:
         out["fallback_last"] = True
     out["group"] = group
     out["groups"] = groups
+    curves = _curve_sections(txt)
+    out["curves"] = curves
+    if group in curves:
+        out.update(curves[group])           # 顶层带 hp100 / fit_slope（= 该组单曲线）
     return out
 
 
@@ -186,11 +218,13 @@ def main() -> int:
 
 
 def print_table(rows: list) -> None:
-    """汇总表（2026-11-01 新口径：P0-3 带符号 + 带方向；2026-11-08 加折点最大/90 币左右比）。"""
-    print("\n" + "=" * 124)
+    """汇总表（2026-11-01 新口径：P0-3 带符号 + 带方向；2026-11-08 加折点最大/90 币左右比/
+    单曲线「每 100 币 = HP」，后者是 V₂→V₃ 迭代退化检查的主读数）。"""
+    print("\n" + "=" * 136)
     print(f"{'臂':<18}{'折点%中位':>9}{'折点%最大':>9}{'slope|cd=0':>12}{'slope|cd≥0.6':>14}"
-          f"{'符号(>0)':>10}{'方向(cd0>late)':>15}{'P0-3':>8}{'(旧|比|)':>9}{'90币左/右':>12}")
-    print("-" * 124)
+          f"{'符号(>0)':>10}{'方向(cd0>late)':>15}{'P0-3':>8}{'(旧|比|)':>9}{'90币左/右':>12}"
+          f"{'每100币HP':>10}")
+    print("-" * 136)
     for r in rows:
         if r.get("missing"):
             print(f"{r['name']:<18}{'(缺 ckpt)':>10}")
@@ -199,15 +233,16 @@ def print_table(rows: list) -> None:
         mark = lambda b: ("✓" if b else "✗") if b is not None else "—"                  # noqa: E731
         y90 = (f"{r['y90_ratio_min']:.2f}–{r['y90_ratio_max']:.2f}"
                if r.get("y90_ratio_min") is not None else "—")
+        hp = f"{r['hp100']:+.4f}" if r.get("hp100") is not None else "—"
         print(f"{r['name']:<18}{(r.get('kink_pct') if r.get('kink_pct') is not None else float('nan')):>9.1f}"
               f"{(r.get('kink_pct_max') if r.get('kink_pct_max') is not None else float('nan')):>9.1f}"
               f"{f('s_cd0', 12)}{f('s_late', 14)}"
               f"{mark(r.get('sign_ok')):>10}{mark(r.get('dir_ok')):>15}"
               f"{('过线' if r.get('p03_ok') else '不过线'):>8}"
               f"{(r.get('old_abs_ratio') if r.get('old_abs_ratio') is not None else float('nan')):>9.2f}"
-              f"{y90:>12}")
+              f"{y90:>12}{hp:>10}")
     print("\n判据：P0-2 折点 ≥20%（现役 3.0–4.3%）｜P0-3 = **cd=0 斜率为正 且 cd=0 > cd≥0.6**"
-          "（旧 |比|≥2 会被负斜率假通过，仅列作对照）")
+          "（旧 |比|≥2 会被负斜率假通过，仅列作对照）｜每100币HP = 该组单曲线线性拟合斜率 ×20/3")
 
 
 if __name__ == "__main__":

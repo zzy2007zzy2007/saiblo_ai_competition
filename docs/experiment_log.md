@@ -14762,3 +14762,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261111_234647_value_retrain_v2_probe6/output.log`
 - **result**: 6 臂 × 103 个有塔局面（tower 组）：**没有一臂长出 90 币折点**（折点中位 1.9–3.5%、最大 3.0–4.6%，判据 ≥20%；90 币左右斜率比 0.99–1.03）。`slope|cd=0` 全正；方向 cd0>late：incumbent ✗、V₁ ✓(+1.6e-3)、l0.3 ✗、l0.5 ✓(+4.5e-4)、l0.7 ✓(+8.5e-4)、l0.7_fromv1 ✓(+1.8e-4) ⇒ 只有噪声级方向差。**金币定价量级随 λ 单调变小**（每 100 币 +0.199 HP(V₁) → +0.190 → +0.173 → +0.142 HP），方向是反的。顺带修掉 `run_value_arms_probe.py` 的组别 bug：v1 文档 §2 那张表的数其实来自 **no_tower** 组（证据与修复见 `docs/value_net_retrain_v2_td_bootstrap_20261108.md` §6）。**结论：TD bootstrap 第一格离线推不动，本轮收敛，不跑棋力 A/B**
+
+## 2026-11-12 08:09:37 — value_retrain_v3_boot_targets
+
+- **commit**: `0aa118b` (dirty: 6 files)
+- **exit**: 0，用时 29s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/make_bootstrap_targets.py --cache training_history/value_retrain_v2/cache_all --ckpt training_history/value_retrain_v2/v2_boot_l0.7.pt --tau 16 --lambdas 0.5,0.7 --out-prefix v3_
+  ```
+- **output**: `training_history/runs/20261112_080937_value_retrain_v3_boot_targets/output.log`
+- **result**: V₃ 标签（bootstrap 源 = `v2_boot_l0.7`，`--out-prefix v3_` 避免覆盖 V₂ 的 `value_target_boot_l*.npy`，已核对 V₂ 产物时间戳仍是 11-11 23:31）。源网 `V₂(s_{t+16}) − terminal`：MAE **0.3133**、corr **+0.6612**（V₁ 作源时 0.3190/+0.6471 ⇒ V₂ 与 V₁ 几乎是同一个函数）。V₃ 标签 std **0.4051/0.3715**、corr(terminal) **0.9477/0.8732**，覆盖 97.63%，player 对齐 100%，无 NaN
+
+## 2026-11-12 08:11:05 — value_retrain_v3_boot2arms
+
+- **commit**: `0aa118b` (dirty: 8 files)
+- **exit**: 0，用时 323s
+- **cmd**:
+  ```bash
+  bash code/test_match/_train_value_boot_arms.sh
+  ```
+- **output**: `training_history/runs/20261112_081105_value_retrain_v3_boot2arms/output.log`
+- **result**: V₃ val MSE：**l0.5 0.05858 / l0.7 0.02707**（都 ep3；常数基线 0.19359/0.15877）。⚠️ 比 V₂ 的 0.05890/0.02809 **更低**，但这是自蒸馏假象（标签越像网自己输出、MSE 越低），与探针读数方向相反
+
+## 2026-11-12 08:16:35 — value_retrain_v3_probe
+
+- **commit**: `0aa118b` (dirty: 8 files)
+- **exit**: 0，用时 253s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/run_value_arms_probe.py --ckpt checkpoints/posnet_A_k5_m32.pt training_history/value_retrain_v2/v1_terminal.pt training_history/value_retrain_v2/v2_boot_l0.3.pt training_history/value_retrain_v2/v2_boot_l0.5.pt training_history/value_retrain_v2/v2_boot_l0.7.pt training_history/value_retrain_v2/v3_boot_l0.5.pt training_history/value_retrain_v2/v3_boot_l0.7.pt --names incumbent v1_terminal v2_boot_l0.3 v2_boot_l0.5 v2_boot_l0.7 v3_boot_l0.5 v3_boot_l0.7 --group tower --out-dir match_results/value_retrain_v3_probe
+  ```
+- **output**: `training_history/runs/20261112_081635_value_retrain_v3_probe/output.log`
+- **result**: V₃ 迭代退化验证（tower 组 103 局面）：「每 100 币 = HP」**继续下降** —— λ=0.7 链 V₁ **+0.1988** → V₂ **+0.1415** → V₃ **+0.1329**；λ=0.5 链 V₂ **+0.1732** → V₃ **+0.1506**（现役 +0.2981 的 45%–53%）。折点仍无（V₃ l0.5 最大 5.7% = 全链最高但仍 ≪20%，90 币左右斜率比 0.99–1.04）；方向 cd0>late 仍过线但差缩到 **+1.6e-4/+1.9e-4**。逐局面一致性继续变好（正号 96 → **97/103**、最负斜率 −0.0157/−0.0151）⇒ 价值函数在朝「更平滑、更保守」的不动点收敛。**结论：多轮迭代 = 信息损失过程，实测坐实，TD bootstrap 这条线彻底收敛**（详见结果文档 §9）
