@@ -111,12 +111,17 @@ def parse_seeds(spec: str) -> list[int]:
     return sorted(set(out))
 
 
-def find_progress(progress_root: Path, group: str, seed: int, side: int) -> Path | None:
-    """`<progress_root>/<group>_<stamp>/az_progress_seed<seed>_<group>_p<side>.txt`。
+def find_progress(progress_root: Path, group: str, seed: int, side: int,
+                  tag: str | None = None) -> Path | None:
+    """`<progress_root>/<group>_<stamp>/az_progress_seed<seed>_<tag>_p<side>.txt`。
 
-    同一 tag 跑过多批（sanity + 正式）⇒ 取 **mtime 最新** 的那份。
+    `tag` 缺省 = group。⚠️ 2026-11-12 加：有些驱动脚本用 `AB_SEARCH_SUFFIX_TAG` 让 progress
+    **文件名**的 tag 与目录前缀不同（例：目录 `value_v1_vs_incumbent_ab_20261111_<stamp>/`、
+    文件里是 `az_progress_seed100_v1ab_p0.txt`），所以拆出 `tag` 参数（缺省行为不变）。
+    同一 tag 跑过多批（sanity + 正式）⇒ 只取 **mtime 最新** 的那份。
     """
-    pat = f"az_progress_seed{seed}_{group}_p{side}.txt"
+    tag = tag or group
+    pat = f"az_progress_seed{seed}_{tag}_p{side}.txt"
     best: Path | None = None
     for d in progress_root.glob(f"{group}_*"):
         if not d.is_dir():
@@ -179,7 +184,8 @@ def towers_from_trace(log_path: Path) -> dict[int, tuple[int, int]]:
     return out
 
 
-def analyze_group(group: str, root: Path, progress_root: Path, seeds: list[int], ladder) -> dict:
+def analyze_group(group: str, root: Path, progress_root: Path, seeds: list[int], ladder,
+                  progress_tag: str | None = None) -> dict:
     gdir = root / group
     rows: list[dict] = []
     invalid: list[tuple[str, str]] = []
@@ -211,7 +217,7 @@ def analyze_group(group: str, root: Path, progress_root: Path, seeds: list[int],
                              dhp=hp[a_seat] - hp[1 - a_seat]))
 
             # ── 行为：progress（op / HP / 金币）+ trace（塔 / 蚁）──
-            pf = find_progress(progress_root, group, seed, side)
+            pf = find_progress(progress_root, group, seed, side, progress_tag)
             hp_by_round: dict[int, tuple[int, int]] = {}
             if pf is None:
                 continue
@@ -296,6 +302,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=DEFAULT_ROOT)
     ap.add_argument("--progress-root", default=DEFAULT_PROGRESS_ROOT)
+    ap.add_argument("--progress-tag", default="",
+                    help="progress **文件名**里的 tag（缺省=group；驱动脚本用 AB_SEARCH_SUFFIX_TAG "
+                         "导致文件名 tag 与目录前缀不同时才需要，例 --progress-tag v1ab）")
     ap.add_argument("--groups", default="g1,g2,g3")
     ap.add_argument("--seeds", default="100-107")
     ap.add_argument("--json", default="")
@@ -310,7 +319,7 @@ def main() -> int:
     seeds = parse_seeds(args.seeds)
     ladder = load_ladder()
 
-    res = [analyze_group(g, root, proot, seeds, ladder) for g in groups]
+    res = [analyze_group(g, root, proot, seeds, ladder, a.progress_tag or None) for g in groups]
 
     print(f"=== COIN_ALPHA × K_KILL 组合试验（{root.name}）seeds {seeds[0]}..{seeds[-1]} × 2 座位 ===")
     print("座位约定：A = 挑战臂（--flat-env），B = 现役（--mcts-env）；"
