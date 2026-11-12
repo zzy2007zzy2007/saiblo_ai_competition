@@ -14817,3 +14817,69 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261112_133635_value_v1_vs_incumbent_ab/output.log`
 - **result**: **V₁（只换 value_state，grafted）vs 现役，镜像 A/B，seeds 100-107 × 2 座位 = 16 局，16/16 有效（verdict=engine），墙钟 92.7 min**。**A 胜率 68.8%（11W-5L）**，Wilson95 [0.444,0.858]；A 坐 P0 62.5% / 坐 P1 75.0%；**Δhp(A−B) 配对 +4.7，t95 [−4.0,+13.3]（8 对）** ⇒ 点估计偏 A，但 **n=16 未显著**（二项单侧 p=0.105）。行为：**建塔 −14%（79.8 vs 92.4 座/局）、拆塔 −5%（94.3 vs 99.0）、升级 +58%（20.2 vs 12.7）、闪电 +21%（3.56 vs 2.94 次/局）、击杀 +12%（26.4 vs 23.6）、塔数持平 1.95 vs 1.94、崩速 0.121 vs 0.135 HP/回合、基地血末值 +4.7**。⇒ **塔价崩的那版真实对局更强、且没有变成卖塔 churn**（拆塔绝对值也降了），但对齐的离线读数被"升级+58%"这条探针盲区吃掉了。⚠️ 这只说明"256 局重训 terminal 值网有收益"，**不救 bootstrap（V₂/V₃ 才是退化那批）**；并且**离线筛子判 V₁ 更差、真实对局更好 ⇒ 探针不能当棋力闸门**。顺带修 `graft_value_state.py --verify` 的误判（39 BN buffer + 10 未训头本来就该相同，旧逻辑判 ❌ 会中止驱动）。详见结果文档 §11
+
+## 2026-11-12 18:07:36 — value_v1_vs_incumbent_ab_48_resume
+
+- **commit**: `c33b63d` (dirty: 3 files)
+- **exit**: 0，用时 8116s
+- **cmd**:
+  ```bash
+  code/test_match/_value_ab_v1_vs_incumbent.sh
+  ```
+- **output**: `training_history/runs/20261112_180736_value_v1_vs_incumbent_ab_48_resume/output.log`
+- **result**: _待填_
+
+## 2026-11-12 21:39:35 — qnet_delta_hp_label
+
+- **commit**: `c33b63d` (dirty: 4 files)
+- **exit**: 0，用时 2s
+- **cmd**:
+  ```bash
+  bash -c PY=D:/anaconda3/envs/pytorch-gpu/python.exe; S=code/my_ai/az_intent/qnet_delta_hp.py; set -e; $PY -u $S --build-label --verify
+  ```
+- **output**: `training_history/runs/20261112_213935_qnet_delta_hp_label/output.log`
+- **result**: 标签自检全过（256/256 局首帧=P0、player 严格交替 0,1,0,1；`stats[1]`=player 视角整数 hp_delta，与 `round(50·stats[24])−round(50·stats[25])` 逐帧一致，|残差|≤0.5 占 100%）。**查出两个坑**：① **同回合 P0/P1 两帧血量完全相同**（P0→P1 的 abs_hp 差 100.0000% 为 0，但同回合 coins 仅 2.58% 相同、动作向量 47.7% 相同 ⇒ P1 帧是 P0 行动**之后**、HP 尚未结算）⇒ 计划字面的逐帧差会让**所有 P1 帧标签结构性为 0**（全零 89.3%）；主口径改**回合口径**（同回合两帧共用该回合 Δ，各按自己视角取符号）：全零 78.6%、std 0.5047、非零部分 std 1.09 且 ±1 HP 正负各 17,346 帧（完全对称）。② 每局首帧血差 D₀ 恒为 0（256/256 局）⇒ 前缀目标天然从 0 起。各动作类的原始 E[Δ] 全在 ±0.08 HP 内，且「Δ≠0 的帧占比」在所有动作类上一致（20.8%~28.4%）
+
+## 2026-11-12 21:39:43 — qnet_delta_hp_train
+
+- **commit**: `c33b63d` (dirty: 4 files)
+- **exit**: 0，用时 642s
+- **cmd**:
+  ```bash
+  bash -c PY=D:/anaconda3/envs/pytorch-gpu/python.exe; S=code/my_ai/az_intent/qnet_delta_hp.py; set -e; $PY -u $S --train --arm q --label-mode delta_hp --epochs 12 --lr 3e-4; $PY -u $S --train --arm state --label-mode delta_hp --epochs 12 --lr 3e-4; $PY -u $S --train --arm static --label-mode delta_hp --epochs 40 --lr 1e-3; $PY -u $S --train --arm q --label-mode abs_hp --epochs 4 --lr 3e-4; $PY -u $S --train --arm q --label-mode delta_hp_frame --epochs 4 --lr 3e-4
+  ```
+- **output**: `training_history/runs/20261112_213943_qnet_delta_hp_train/output.log`
+- **result**: **L_B 逐帧 Δ** 各臂 val R²（256 局按局留出 20 局 / 13,096 帧，同 encoder / 同 seed）：**Q(s,a) +0.0622**（12 轮稳：后 3 轮 +0.061/+0.060/+0.062，逐局 r +0.253±0.012、20/20 同号）/ 只吃局面（encoder→MLP 16.6k）+0.0593 / **只吃动作（静态 Q(a) 10k）+0.0001**（非参 bundle 分组上限 **−0.0007**）/ 字面帧标签臂 +0.0324 / **正对照（同一网络换「当前血差水平」标签）+0.6015** ⇒ 流程/encoder/标签对齐都没坏，Δ 上 R² 低是**标签性质**。动作在局面之上的额外 R² = **+0.0029**（占总标签方差 0.3%）
+
+## 2026-11-12 21:59:54 — qnet_delta_hp_train_LA
+
+- **commit**: `c33b63d` (dirty: 4 files)
+- **exit**: 0，用时 259s
+- **cmd**:
+  ```bash
+  bash -c PY=D:/anaconda3/envs/pytorch-gpu/python.exe; S=code/my_ai/az_intent/qnet_delta_hp.py; set -e; $PY -u $S --train --loss-mode prefix --arm q --epochs 16 --lr 3e-4; $PY -u $S --train --loss-mode prefix --arm static --epochs 30 --lr 3e-4
+  ```
+- **output**: `training_history/runs/20261112_215954_qnet_delta_hp_train_LA/output.log`
+- **result**: **L_A 前缀约束**（按局组 batch、局内按帧序累加、跨局断开、σ 翻回 P0 视角）：Q(s,a) 最佳 val prefix MSE **16.689**（零基线 33.714 = f≡0）⇒ 相对零基线 **+0.5050**，但逐轮抖（0.15~0.51，中位仅 +0.272，逐局 R² 15/20 为正）；**只吃动作（完全不看 board）反而 +0.5551（中位 +0.496，更稳）** ⇒ 前缀损失的高 R² 主要来自「累计动作配比差」而非动作的延迟效应。
+
+## 2026-11-12 22:04:48 — qnet_delta_hp_analyze
+
+- **commit**: `c33b63d` (dirty: 4 files)
+- **exit**: 0，用时 18s
+- **cmd**:
+  ```bash
+  bash -c PY=D:/anaconda3/envs/pytorch-gpu/python.exe; S=code/my_ai/az_intent/qnet_delta_hp.py; set -e; $PY -u $S --analyze
+  ```
+- **output**: `training_history/runs/20261112_220448_qnet_delta_hp_analyze/output.log`
+- **result**: （中间版本：此时还没有回合级净额/零空间分析，输出已被 22:12:19 的 `qnet_delta_hp_analyze_final` 取代；结论见 `docs/qnet_delta_hp_20261112.md`）
+
+## 2026-11-12 22:12:19 — qnet_delta_hp_analyze_final
+
+- **commit**: `c33b63d` (dirty: 4 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  bash -c PY=D:/anaconda3/envs/pytorch-gpu/python.exe; S=code/my_ai/az_intent/qnet_delta_hp.py; set -e; $PY -u $S --analyze
+  ```
+- **output**: `training_history/runs/20261112_221219_qnet_delta_hp_analyze_final/output.log`
+- **result**: **① 闪电 f≈0 坐实**：Δf_cf(17)=**+0.0153 HP**（SE 0.0016、|Δf|/SE=9.3、20/20 留出局同号）= 标签 std 的 3.0% / 1 HP（一次蚁命中）的 1.5% ⇒ 统计上非零、实际可忽略。HOLD 参照 f(s,HOLD)=+0.0064±0.0027≈0。跨类 Δf_cf 极差仅 0.0448 HP，且与原始 E[label|c] 的跨类相关只有 r=+0.198。 **② 动作 vs 局面**：R²(A)=+0.0001（0.2%）/ R²(S)=+0.0593（95.3%）/ R²(S,A)=+0.0622，动作在局面之上的增量只有 +0.0029 ⇒ 换 Δ 标签后动作占比**更小**（历史 terminal 口径 2.8%）。 **③ L_A vs L_B**：净值保留比 |net|/(|f_P0|+|f_P1|) = **0.23 vs 0.85**（L_A 77% 的 f 在同回合两帧间互相抵消 = 零空间）；回合净额 vs 真实回合 Δ：符号命中 **54.8%（抛硬币）vs 73.0%**、corr +0.077 vs +0.298；三臂排成单调线——「解释血差水平」r 0.671→0.713→0.748 越好、「解释增量」r 0.298→0.077→0.014 越差。 ⇒ 用户预判「L_A 会把大块 f 分给血差转折帧」**证伪**（转折回合集中度 1.05 = 均匀摊销，L_B 也只有 1.22）；「L_B 的 f≈常数 0」基本证实（mean|f|=0.088 HP、逐帧分布均匀）。详见 `docs/qnet_delta_hp_20261112.md`
