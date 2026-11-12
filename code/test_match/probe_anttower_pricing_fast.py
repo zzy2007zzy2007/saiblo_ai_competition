@@ -18,6 +18,18 @@
     python code/test_match/probe_anttower_pricing_fast.py --build-cache
     # ② 跑 11 个 ckpt（incumbent + 9 臂 + 可选）
     python code/test_match/probe_anttower_pricing_fast.py
+    # ③ 只跑指定的几个臂 / 临时加 ckpt（不改 ARMS 硬编码）：
+    python code/test_match/probe_anttower_pricing_fast.py \
+        --extra-ckpts v1_terminal=training_history/value_retrain_v2/v1_terminal.pt \
+        --only incumbent,v1_terminal
+
+2026-11-12 追加（塔/蚁定价对比用，见 `docs/value_net_retrain_v2_td_bootstrap_20261108.md` §10）：
+  * `--extra-ckpts name=path,...` 临时加臂、`--only name,...` 只跑指定臂（默认全跑，行为不变）；
+  * 新增干预 **拆一座 BASIC 塔**（退款 = 引擎 `destroy_tower_income(tower_count, tower)`，逐局面精确），
+    于是能给出「塔价拆解」：塔价(含币) − 退款→HP − 杀蚁项 = 防御残余；
+  * 杀蚁项用 256 局实测的 **0.43 只/塔·15 回合**（`docs/lightning_antkill_vs_net_20261105.md` §1.3）
+    × 该臂自己的蚁价；退款→HP 用该臂自己的币价换（`(|花90币|+得90币)/2/90`），都是**近似**，
+    只在跨臂比较时用（绝对值与 `two_hypotheses_quant_20261105.md` §2.4 的表不同口径，别直接比）。
 """
 from __future__ import annotations
 
@@ -67,6 +79,9 @@ ARMS = [
     ("arm_relk50", "training_history/value_retrain_v1/arm_relk50.pt"),
     ("arm_abs50", "training_history/value_retrain_v1/arm_abs50.pt"),
     ("arm_aux2_kgeo50", "training_history/value_retrain_v1/arm_aux2_kgeo50.pt"),
+    # 嫁接到现役 ckpt 的两个（class/pos 逐位照抄现役、只换 value_state）——就是 A/B 用的那两个
+    ("abs50_grafted", "checkpoints/abs50_grafted.pt"),
+    ("kgeo50_grafted", "checkpoints/kgeo50_grafted.pt"),
 ]
 
 
@@ -114,6 +129,19 @@ def build_snaps(games: int, every: int, max_rounds: int, seed0: int):
         print(f"  [game {g}] seed={seed} rounds={st.round_index} "
               f"hp={st.bases[0].hp}:{st.bases[1].hp} snaps={len(snaps)}", flush=True)
     return snaps
+
+
+def refund_of(state, p):
+    """卖一座 BASIC 塔的退款（引擎口径，逐局面精确）：`0.9 · cost(塔数−1) · hp/max_hp`。
+
+    选「hp 最低」的那座（退款最少的保守口径）。没有己方塔 ⇒ None。
+    """
+    tw = state.towers_of(p)
+    if not tw:
+        return None
+    ts = min(tw, key=lambda t: t.hp)
+    r = raw(state)
+    return ts, int(r.destroy_tower_income(r.tower_count(p), ts))
 
 
 def variants_of(feat, state, p):
@@ -221,6 +249,16 @@ def variants_of(feat, state, p):
         r.next_tower_id += 1
         add(f"建一座 BASIC 塔（含 {cost} 币）· 自洽", stt)
         placed += 1
+
+    # 8d) 拆（卖）一座 BASIC 塔：塔 −1、退款 = 引擎 destroy_tower_income（2026-11-12 新增）
+    rf = refund_of(state, p)
+    if rf is not None:
+        ts, refund = rf
+        stt = state.clone()
+        r = raw(stt)
+        r.towers = [t for t in r.towers if t.tower_id != ts.tower_id]
+        stt.coins[p] = stt.coins[p] + refund
+        add(f"拆一座 BASIC 塔（退款 {refund} 币）· 自洽", stt)
     return out, cost
 
 
@@ -245,7 +283,31 @@ def main() -> int:
     ap.add_argument("--max-rounds", type=int, default=512)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default="match_results/probe_anttower_pricing_fast.txt")
+    ap.add_argument("--extra-ckpts", default="",
+                    help="临时加臂：`name=path,name2=path2`（path 可省 name ⇒ 用文件 stem）")
+    ap.add_argument("--only", default="",
+                    help="只跑这些臂（逗号分隔，名字同 ARMS/--extra-ckpts；缺省全跑）")
     a = ap.parse_args()
+
+    arms = list(ARMS)
+    for tok in (a.extra_ckpts or "").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if "=" in tok:
+            nm, pt = tok.split("=", 1)
+            arms.append((nm.strip(), pt.strip()))
+        else:
+            arms.append((Path(tok).stem, tok))
+    if a.only:
+        want = [x.strip() for x in a.only.split(",") if x.strip()]
+        known = {n for n, _ in arms}
+        miss = [w for w in want if w not in known]
+        if miss:
+            raise SystemExit(f"[arms] --only 里有未注册的臂：{miss}（可用：{sorted(known)}）")
+        order = {n: i for i, (n, _) in enumerate(arms)}
+        arms = sorted(((n, p) for n, p in arms if n in set(want)), key=lambda x: order[x[0]])
+    print(f"[arms] 跑 {len(arms)} 个：{', '.join(n for n, _ in arms)}", flush=True)
 
     if a.build_cache or not CACHE.exists():
         print(f"[cache] 建缓存：{a.games} 局 rule_v4 自对弈 …", flush=True)
@@ -269,8 +331,14 @@ def main() -> int:
     feat = FeatureExtractor(max_actions=96)
     names_by_snap: list[list[str]] = []
     S_all, B_all = [], []
+    costs: list[int] = []
+    refunds: list[int] = []                     # 只收「有己方塔」的局面（卖塔可执行）
     for k, (st, p) in enumerate(snaps):
-        vs, _cost = variants_of(feat, st, p)
+        vs, cost = variants_of(feat, st, p)
+        costs.append(int(cost))
+        rf = refund_of(st, p)
+        if rf is not None:
+            refunds.append(int(rf[1]))
         names_by_snap.append([nm for nm, _, _ in vs])
         for (_, s, b) in vs:
             S_all.append(s)
@@ -294,7 +362,7 @@ def main() -> int:
     say("=" * 118)
 
     results = {}
-    for tag, ck in ARMS:
+    for tag, ck in arms:
         t1 = time.perf_counter()
         _, _, vm = load_three_models(str(REPO / ck))
         vm.eval()
@@ -321,14 +389,17 @@ def main() -> int:
             return default
 
         ant = g("删 1 只敌蚁（最靠近我基地）· 自洽")
+        ant_bd = g("删 1 只敌蚁（最靠近我基地）· 只走 board ch11")
         tow = g("建一座 BASIC 塔")
+        sell = g("拆一座 BASIC 塔")
         co = g("花 90 币")
         ci = g("我方金币 +90")
         cl = g("闪电簇（半径3最密处全灭）· 自洽")
         ak = g("敌蚁全灭 · 自洽")
         bh = g("我方基地血 −20")
         dt = time.perf_counter() - t1
-        results[tag] = dict(ant=ant, tow=tow, coin_out=co, coin_in=ci,
+        results[tag] = dict(ant=ant, ant_board=ant_bd, tow=tow, sell=sell,
+                            coin_out=co, coin_in=ci,
                             cluster=cl, allkill=ak, basehp=bh, secs=dt)
         say(f"{tag:<18}{ant:>+11.3f}{tow:>+14.3f}{co:>+10.3f}{ci:>+9.3f}"
             f"{cl:>+11.3f}{ak:>+10.3f}{bh:>+11.2f}{dt:>6.1f}")
@@ -337,15 +408,47 @@ def main() -> int:
             torch.cuda.empty_cache()
 
     say("\n" + "=" * 118)
-    say("相对现役 valnet_A2（蚁价 / 塔价 / 塔÷蚁）")
+    say("相对现役 valnet_A2（蚁价 / 塔价 / 塔÷蚁；蚁价另有 board 口径）")
     say("=" * 118)
-    base = results["incumbent"]
-    say(f"{'ckpt':<18}{'Δ蚁价':>10}{'蚁价×':>8}{'Δ塔价':>10}{'塔价×':>8}{'塔/蚁':>9}")
-    for tag, _ in ARMS:
+    base = results.get("incumbent")
+    say(f"{'ckpt':<18}{'蚁价(自洽)':>11}{'蚁价(board)':>11}{'Δ蚁价':>9}{'蚁价×':>8}"
+        f"{'Δ塔价':>9}{'塔价×':>8}{'塔/蚁':>8}")
+    for tag, _ in arms:
         r = results[tag]
-        say(f"{tag:<18}{r['ant']-base['ant']:>+10.3f}{r['ant']/base['ant']:>8.2f}"
-            f"{r['tow']-base['tow']:>+10.3f}{r['tow']/base['tow']:>8.2f}"
-            f"{r['tow']/max(1e-9, r['ant']):>9.2f}")
+        if base is not None:
+            d_ant, r_ant = r["ant"] - base["ant"], r["ant"] / base["ant"]
+            d_tow, r_tow = r["tow"] - base["tow"], r["tow"] / base["tow"]
+        else:
+            d_ant = r_ant = d_tow = r_tow = float("nan")
+        say(f"{tag:<18}{r['ant']:>+11.3f}{r.get('ant_board', float('nan')):>+11.3f}"
+            f"{d_ant:>+9.3f}{r_ant:>8.2f}{d_tow:>+9.3f}{r_tow:>8.2f}"
+            f"{r['tow']/max(1e-9, r['ant']):>8.2f}")
+
+    # ---- 塔价拆解（2026-11-12 新增）：塔价(含币) − 退款→HP − 杀蚁项 = 防御残余 ------- #
+    # 口径：退款 = 引擎 destroy_tower_income 的逐局面均值（币），用**该臂自己的币价**换 HP：
+    #       coin_rate = (|花 90 币| + 得 90 币) / 2 / 90  [HP/币]
+    #       杀蚁项 = 0.43 只/(塔·15 回合) × 该臂蚁价（0.43 来自 256 局实测，§1.3）
+    # ⚠️ 与 `two_hypotheses_quant_20261105.md` §2.4 的绝对值不同口径（那里用分层币价表），
+    #    只用于**跨臂**比较。
+    KILLS_PER_TOWER = 0.43
+    say("\n" + "=" * 118)
+    say("塔价拆解（退款 = 引擎 destroy_tower_income 均值；退款→HP 用该臂自身币价）")
+    say("=" * 118)
+    say(f"{'ckpt':<18}{'蚁价':>8}{'塔价(含币)':>11}{'拆塔卖价':>10}{'退款币':>8}"
+        f"{'退款→HP':>9}{'杀蚁项':>8}{'防御残余':>9}{'币价[HP/币]':>12}")
+    rf_mean = float(np.mean(refunds)) if refunds else float("nan")
+    say(f"{'（样本常数）':<18}{'':>8}{'建塔价均值':>11}{f'{np.mean(costs):.1f}':>10}"
+        f"{rf_mean:>9.1f}{' n(卖塔)=' + str(len(refunds)):>10}")
+    for tag, _ in arms:
+        r = results[tag]
+        coin_rate = (abs(r["coin_out"]) + r["coin_in"]) / 2.0 / 90.0
+        refund_hp = rf_mean * coin_rate
+        kills_hp = KILLS_PER_TOWER * r["ant"]
+        resid = r["tow"] - refund_hp - kills_hp
+        r.update(coin_rate=coin_rate, refund_coins=rf_mean, refund_hp=refund_hp,
+                 kills_hp=kills_hp, defense=resid)
+        say(f"{tag:<18}{r['ant']:>+8.3f}{r['tow']:>+11.3f}{r['sell']:>+10.3f}"
+            f"{rf_mean:>8.1f}{refund_hp:>+9.3f}{kills_hp:>+8.3f}{resid:>+9.3f}{coin_rate:>12.5f}")
 
     op = Path(a.out)
     op = op if op.is_absolute() else (REPO / op)

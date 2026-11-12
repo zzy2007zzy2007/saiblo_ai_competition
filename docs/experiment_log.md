@@ -14795,3 +14795,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261112_081635_value_retrain_v3_probe/output.log`
 - **result**: V₃ 迭代退化验证（tower 组 103 局面）：「每 100 币 = HP」**继续下降** —— λ=0.7 链 V₁ **+0.1988** → V₂ **+0.1415** → V₃ **+0.1329**；λ=0.5 链 V₂ **+0.1732** → V₃ **+0.1506**（现役 +0.2981 的 45%–53%）。折点仍无（V₃ l0.5 最大 5.7% = 全链最高但仍 ≪20%，90 币左右斜率比 0.99–1.04）；方向 cd0>late 仍过线但差缩到 **+1.6e-4/+1.9e-4**。逐局面一致性继续变好（正号 96 → **97/103**、最负斜率 −0.0157/−0.0151）⇒ 价值函数在朝「更平滑、更保守」的不动点收敛。**结论：多轮迭代 = 信息损失过程，实测坐实，TD bootstrap 这条线彻底收敛**（详见结果文档 §9）
+
+## 2026-11-12 12:38:44 — probe_anttower_v2v3
+
+- **commit**: `1dbc3a3` (dirty: 4 files)
+- **exit**: 0，用时 37s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_anttower_pricing_fast.py --extra-ckpts v1_terminal=training_history/value_retrain_v2/v1_terminal.pt,v2_boot_l0.5=training_history/value_retrain_v2/v2_boot_l0.5.pt,v2_boot_l0.7=training_history/value_retrain_v2/v2_boot_l0.7.pt,v3_boot_l0.5=training_history/value_retrain_v2/v3_boot_l0.5.pt,v3_boot_l0.7=training_history/value_retrain_v2/v3_boot_l0.7.pt --only incumbent,v1_terminal,v2_boot_l0.5,v2_boot_l0.7,v3_boot_l0.5,v3_boot_l0.7 --out match_results/probe_anttower_v2v3.txt
+  ```
+- **output**: `training_history/runs/20261112_123844_probe_anttower_v2v3/output.log`
+- **result**: 塔/蚁/币定价对比（1,466 局面 × 2 视角 = 22,459 样本；incumbent 复现历史基准逐项吻合：蚁价 +0.621/塔价 +0.589/花90币 −1.924/+90币 +2.517/闪电簇 +1.703/敌蚁全灭 +4.232）。**蚁价**：现役 **+0.621** → V₁ **+0.694** → V₂ **+1.144/+1.163** → V₃ **+1.047/+1.208**（1.7–1.95×，换算 25 币/只 → 43–59 币/只）；**塔价**：**+0.589 → −0.094（V₁）→ −0.469/−0.914（V₂）→ −1.080/−1.131（V₃）**（符号翻转）；**币价 |花90|**：1.924 → 1.836 → 1.108–1.234 → 0.931–1.183（−35%~−52%）。**防御残余**（塔价−退款−杀蚁）：−0.064 → −0.81 → −1.31~−1.79 → **−1.91~−1.97**（更负）。行为排序「建−卖」现役 +0.618 / V₁ +0.658（仍偏好建塔），但 λ=0.5 链与 V₃ **转负（−0.34/−0.38）⇒ 卖塔比建塔更划算 = churn 燃料**。附带正面：现役「只走 board 蚁价 +0.745 > 自洽 +0.621」（stats 反向抵消 −0.12 的编码缺陷）在新网里被绕过（**自洽 > board**）。**结论：bootstrap 不只动金币，塔/蚁动得更剧烈；方向是「蚁更值钱、塔转负、防御残余更负」= 换了一种读错法，不做 A/B**（详见结果文档 §10）
