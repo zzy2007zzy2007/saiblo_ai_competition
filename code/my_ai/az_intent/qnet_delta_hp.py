@@ -93,6 +93,27 @@ LABEL_FILE = {"delta_hp": "label_delta_hp.npy",
               "delta_hp_frame": "label_delta_hp_frame.npy",
               "abs_hp": "label_abs_hp.npy"}
 
+# ── 「抄捷径」检验用的通道屏蔽（2026-11-12 补：用户判据纠偏）
+# stats 里**唯一**承载基地血量信息的三个通道（board 28 通道里没有基地血）：
+#   1 = hp_delta（我−敌，单位 HP，未归一化）、24 = base_hp[me]/50、25 = base_hp[enemy]/50
+# 三者互为线性组合（hp_delta = 50·(s24 − s25)），且 L_A 的标签 abs_hp 就是 stats[1] 本身
+# ⇒ 网络做「抄当前血量」是几乎 identity 的捷径。mask 掉它们再重训，看 R² 掉多少。
+MASK_SETS = {
+    "none": [],
+    "hp": [1, 24, 25],          # 血量通道（捷径）
+    "front": [4, 5, 6],         # 对照：同样 3 个通道，但是「前线/推进」组（信息量最高的非血量组）
+}
+
+
+def mask_stats(stats, cols):
+    """把 stats 的指定列置 0（返回 float16 副本；172,752×42 ≈ 15 MB，随便拷）。"""
+    if not cols:
+        return stats
+    arr = np.array(stats, dtype=np.float16, copy=True)
+    for c in cols:
+        arr[:, int(c)] = 0.0
+    return arr
+
 
 def cn(c: int) -> str:
     return CLASS_NAME.get(c, f"类{c}")
@@ -192,6 +213,22 @@ def per_game_mean(values: np.ndarray, mask: np.ndarray, counts) -> np.ndarray:
         if m.any():
             out.append(float(np.asarray(values[s0:s1])[m].mean()))
     return np.asarray(out, dtype=np.float64)
+
+
+def val_segs(val_idx: np.ndarray) -> list:
+    """把 val 帧索引按局切开（val_idx 是「按局升序、局内连续」的拼接）。"""
+    return list(np.split(np.arange(len(val_idx)), np.nonzero(np.diff(val_idx) != 1)[0] + 1))
+
+
+def pg_mean_segs(values: np.ndarray, mask: np.ndarray, segs) -> np.ndarray:
+    """**val 子集专用**：每局内取 values[mask] 的均值（values/mask 都是 val 长度）。
+
+    ⚠️ 不能用 `per_game_mean(values, mask, counts)`：那个用的是**全量 256 局**的偏移，
+    拿去切只有 13096 长的 val 数组会错位（前几局碰巧对齐、后面静默变空）——
+    2026-11-12 实测踩到，会导致 §5/§6 表的 SE 与「正局%」列算错。
+    """
+    return np.asarray([float(np.asarray(values[s])[mask[s]].mean())
+                       for s in segs if mask[s].any()], dtype=np.float64)
 
 
 def mean_se(x: np.ndarray):
@@ -517,6 +554,7 @@ def train_prefix(args) -> None:
     torch.manual_seed(args.seed)
     _CKPT["path"] = args.ckpt
     b, s, a, player, coins, cd, meta = load_cache(args.cache)
+    s = mask_stats(s, MASK_SETS[getattr(args, "mask", "none")])
     counts = np.asarray(meta["counts"], dtype=np.int64)
     offs = game_offsets(counts)
     D = load_label(args.cache, "abs_hp")            # P0 视角绝对血差（前缀目标）
@@ -581,6 +619,7 @@ def train_main(args) -> None:
     torch.manual_seed(args.seed)
     _CKPT["path"] = args.ckpt
     b, s, a, player, coins, cd, meta = load_cache(args.cache)
+    s = mask_stats(s, MASK_SETS[getattr(args, "mask", "none")])
     counts = np.asarray(meta["counts"], dtype=np.int64)
     lab_all = load_label(args.cache, args.label_mode)
     tr_idx, val_idx, val_g = game_split(counts, args.val_games, args.seed)
@@ -640,6 +679,7 @@ def train_main(args) -> None:
 def save_ckpt(args, model, ep, train_mse, rv) -> None:
     common = {"encoder_ckpt": args.ckpt, "label_mode": args.label_mode, "arm": args.arm,
               "loss_mode": getattr(args, "loss_mode", "delta"),
+              "mask": getattr(args, "mask", "none"),
               "epoch": ep, "train_mse": train_mse, "val_mse": rv["mse"],
               "val_r2": rv["r2"], "val_corr": rv["corr"], "seed": args.seed}
     if args.arm == "static":
@@ -724,8 +764,10 @@ def analyze_main(args) -> None:
     dev = torch.device(args.device if args.device != "auto"
                        else ("cuda" if torch.cuda.is_available() else "cpu"))
     b, s, a, player, coins, cd, meta = load_cache(args.cache)
+    s = mask_stats(s, MASK_SETS[getattr(args, "mask", "none")])
     counts = np.asarray(meta["counts"], dtype=np.int64)
     _, val_idx, val_g = game_split(counts, args.val_games, args.seed)
+    vsegs = val_segs(val_idx)          # val 子集按局切开（后面所有「跨局 SE / 正局%」都用它）
     A = np.asarray(a, dtype=np.float32)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -827,7 +869,7 @@ def analyze_main(args) -> None:
             if not m.any():
                 continue
             mu_l = float(lab_v[m].mean())
-            pg = per_game_mean(d_cf[c], m, counts)      # 只在含该类的局里看（SE 有可比性）
+            pg = pg_mean_segs(d_cf[c], m, vsegs)      # 只在含该类的局里看（SE 有可比性）
             mu, se, p, ng = mean_se(pg)
             rows[c] = {"n": int(m.sum()), "label_mean": mu_l,
                        "f_actual": float(f_act[m].mean()),
@@ -840,7 +882,7 @@ def analyze_main(args) -> None:
                   f"{rows[c]['pos_frac']*100:>5.0f}% {p:>6.3f}")
         mh = (act_v[:, HOLD] > 0) & (act_v.sum(1) == 1)
         if mh.any():
-            pg = per_game_mean(f_hold, mh, counts)
+            pg = pg_mean_segs(f_hold, mh, vsegs)
             mu, se, p, ng = mean_se(pg)
             print(f"{HOLD:>3} {'纯HOLD帧(参照)':<16} {int(mh.sum()):>6} "
                   f"{lab_v[mh].mean():>+11.4f} {f_act[mh].mean():>+9.4f} "
@@ -1101,8 +1143,9 @@ def analyze_main(args) -> None:
                 m = act_v[:, c] > 0
                 if not m.any():
                     continue
-                mu, se, p, ng = mean_se(per_game_mean(dA[c], m, counts))
-                posf = float((per_game_mean(dA[c], m, counts) > 0).mean()) * 100 if ng else float("nan")
+                pgv = pg_mean_segs(dA[c], m, vsegs)
+                mu, se, p, ng = mean_se(pgv)
+                posf = float((pgv > 0).mean()) * 100 if ng else float("nan")
                 print(f"{c:>3} {cn(c):<16} {int(m.sum()):>6} {lab_v[m].mean():>+11.4f} "
                       f"{fA_act[m].mean():>+9.4f} {fA_hold[m].mean():>+10.4f} "
                       f"{dA[c].mean():>+8.4f} {se:>9.4f} {posf:>5.0f}%")
@@ -1113,6 +1156,85 @@ def analyze_main(args) -> None:
                   + ", ".join(f"{cn(c)}{dA[c].mean():+.4f}" for c in list(SUPPORTED)))
         else:
             print(f"\n   ⚠️ 缺 L_A ckpt（{args.model_q_prefix}），§5b 只报了 L_B")
+
+        # ── §6 「抄捷径」检验：把 stats 血量通道 mask→0 重训 L_A ────────────
+        print("\n" + "=" * 78)
+        print("§6 抄捷径检验（用户判据纠偏）：stats 血量通道 [1,24,25] 置 0 后重训 L_A")
+        print("   L_A 的标签 abs_hp 就是 stats[1]；若它的 R² 靠「抄当前血量」，mask 后应大幅下滑")
+        print("   对照臂 mask [4,5,6]（前线/推进组，同样 3 个通道、非血量、信息量最高）")
+        print("=" * 78)
+        val_games_l = sorted(val_g)
+        s_full = s
+        s_hp = mask_stats(s, MASK_SETS["hp"])
+        s_front = mask_stats(s, MASK_SETS["front"])
+
+        def arm_bundle(tag, arm, model, s_arr):
+            res = eval_prefix(arm, model, b, s_arr, a, D, sigma, val_games_l, offs, dev)
+            y = res["y"]
+            net = y[first] + y[second]
+            denom = float((np.abs(y[first]) + np.abs(y[second])).sum())
+            keep = float(np.abs(net).sum() / max(denom, 1e-9))
+            jm = d_round != 0
+            hit = float((np.sign(net[jm]) == np.sign(d_round[jm])).mean())
+            r = float(np.corrcoef(net, d_round)[0, 1]) if net.std() > 0 else float("nan")
+            f2, F2, pr2 = counterfactual_pass(arm, model, b, s_arr, a, val_idx, dev)
+            col2 = {c: i for i, c in enumerate(pr2)}
+            dcf = {c: F2[:, col2[c]] - F2[:, col2[HOLD]] for c in range(N_CLASS)}
+            rgs = np.asarray(res["r2_games"], dtype=np.float64)
+            out = {"tag": tag, "r2": float(res["r2_zero"]), "rg_mean": float(rgs.mean()),
+                   "rg_pos": int((rgs > 0).sum()), "n_g": int(len(rgs)),
+                   "hit": hit, "corr": r, "keep": keep,
+                   "absf": float(np.abs(y).mean()), "l17": float(dcf[LIGHTNING].mean()),
+                   "spread": float(np.ptp([dcf[c].mean() for c in SUPPORTED])),
+                   "f_act": f2, "F": F2, "probes": pr2, "dcf": dcf, "res": res}
+            print(f"   [{tag}] level R²(零基线)={out['r2']:+.4f}  逐局 R² mean={out['rg_mean']:+.4f} "
+                  f"（正 {out['rg_pos']}/{out['n_g']}）  回合Δ符号命中={hit * 100:.1f}%  "
+                  f"corr(net,Δ)={r:+.3f}  净值保留比={keep:.2f}  mean|f|={out['absf']:.4f}")
+            print(f"          闪电 Δf_cf={out['l17']:+.4f} HP  跨类 Δf_cf 极差={out['spread']:.4f} HP")
+            return out
+
+        rows6 = []
+
+        def add6(tag, path, s_arr, arm="q"):
+            if not Path(path).exists():
+                print(f"   ⚠️ 缺 {path}，跳过「{tag}」")
+                return
+            rows6.append(arm_bundle(tag, arm, load_arm_ckpt(arm, path, dev), s_arr))
+
+        add6("L_A 全通道(baseline)    ", args.model_q_prefix, s_full)
+        add6("L_A 血道mask(1,24,25)   ", args.model_q_prefix_mhp, s_hp)
+        add6("L_A 对照mask(4,5,6)     ", args.model_q_prefix_mfront, s_front)
+        if Path(args.model_q_prefix).exists():
+            print("   [L_A 全通道 + 推理时把血道置 0（**不重训**，纯消融）]")
+            rows6.append(arm_bundle("L_A 推理置0(不重训)     ", "q",
+                                    load_arm_ckpt("q", args.model_q_prefix, dev), s_hp))
+        if rows6:
+            print(f"\n   {'臂':<26} {'level R²':>10} {'逐局正':>7} {'回合Δ命中':>10} "
+                  f"{'闪电Δf_cf':>10} {'跨类极差':>9}")
+            for r_ in rows6:
+                print(f"   {r_['tag']:<26} {r_['r2']:>+10.4f} "
+                      f"{r_['rg_pos']:>3}/{r_['n_g']:<3} {r_['hit'] * 100:>9.1f}% "
+                      f"{r_['l17']:>+10.4f} {r_['spread']:>9.4f}")
+            base = rows6[0]["r2"]
+            for r_ in rows6[1:]:
+                print(f"   ΔR²({r_['tag'].strip()} − baseline) = {r_['r2'] - base:+.4f}")
+            # mask 后的按动作分组 f 表（与 §5c 的「全通道」表并排看）
+            mrow = next((r_ for r_ in rows6 if "血道mask" in r_["tag"]), None)
+            if mrow is not None:
+                print(f"\n   §6b **血道 mask 后** L_A 的按动作分组 f 表（HP；对比 §5c 的全通道版）")
+                print(f"   {'类':>3} {'名称':<16} {'n帧':>6} {'f_实际':>9} {'f(s,HOLD)':>10} "
+                      f"{'Δf_cf':>8} {'Δf_cf SE':>9} {'正局%':>6}")
+                for c in list(SUPPORTED):
+                    m = act_v[:, c] > 0
+                    if not m.any():
+                        continue
+                    pgv = pg_mean_segs(mrow["dcf"][c], m, vsegs)
+                    mu, se, p, ng = mean_se(pgv)
+                    posf = float((pgv > 0).mean()) * 100 \
+                        if ng else float("nan")
+                    print(f"{c:>3} {cn(c):<16} {int(m.sum()):>6} {mrow['f_act'][m].mean():>+9.4f} "
+                          f"{mrow['F'][m][:, {x: i for i, x in enumerate(mrow['probes'])}[HOLD]].mean():>+10.4f} "
+                          f"{mrow['dcf'][c].mean():>+8.4f} {se:>9.4f} {posf:>5.0f}%")
 
         np.savez(out_dir / "delta_hp_analysis.npz",
                  probe_classes=np.asarray(probes), f_hold=f_hold, F=F,
@@ -1154,6 +1276,9 @@ def main() -> int:
                     help="delta = L_B 逐帧 Δ 回归；prefix = L_A 前缀约束 Σ_{i≤n} f_i = abs_hp[n]")
     ap.add_argument("--prefix-games", type=int, default=4,
                     help="L_A 每个优化 step 用几局（前缀不能跨局，也不能打乱帧序）")
+    ap.add_argument("--mask", default="none", choices=list(MASK_SETS),
+                    help="把 stats 的若干通道置 0 再训练/评估（「抄捷径」检验）："
+                         "hp=[1,24,25] 三个血量通道；front=[4,5,6] 对照（同数量、非血量）")
     ap.add_argument("--out", default="")
     ap.add_argument("--hist-out", default="")
     ap.add_argument("--epochs", type=int, default=4)
@@ -1168,6 +1293,10 @@ def main() -> int:
     ap.add_argument("--model-q-abs", default="training_history/qnet_delta_hp/q_abs_hp_ctrl.pt")
     ap.add_argument("--model-q-frame", default="training_history/qnet_delta_hp/q_delta_hp_frame.pt")
     ap.add_argument("--model-q-prefix", default="training_history/qnet_delta_hp/q_prefix_hp.pt")
+    ap.add_argument("--model-q-prefix-mhp",
+                    default="training_history/qnet_delta_hp/q_prefix_hp_mhp.pt")
+    ap.add_argument("--model-q-prefix-mfront",
+                    default="training_history/qnet_delta_hp/q_prefix_hp_mfront.pt")
     ap.add_argument("--model-static-prefix",
                     default="training_history/qnet_delta_hp/static_prefix_hp.pt")
     args = ap.parse_args()
@@ -1183,6 +1312,8 @@ def main() -> int:
                     "abs_hp": "abs_hp_ctrl"}[args.label_mode]
                    if args.loss_mode == "delta" else "prefix_hp")
             args.out = f"{args.out_dir}/{nm}_{suf}.pt"
+            if args.mask != "none":
+                args.out = f"{args.out_dir}/{nm}_{suf}_m{args.mask}.pt"
         if not args.hist_out:
             args.hist_out = str(Path(args.out).with_suffix(".json"))
         if args.loss_mode == "prefix":

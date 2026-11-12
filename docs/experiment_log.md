@@ -14883,3 +14883,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261112_221219_qnet_delta_hp_analyze_final/output.log`
 - **result**: **① 闪电 f≈0 坐实**：Δf_cf(17)=**+0.0153 HP**（SE 0.0016、|Δf|/SE=9.3、20/20 留出局同号）= 标签 std 的 3.0% / 1 HP（一次蚁命中）的 1.5% ⇒ 统计上非零、实际可忽略。HOLD 参照 f(s,HOLD)=+0.0064±0.0027≈0。跨类 Δf_cf 极差仅 0.0448 HP，且与原始 E[label|c] 的跨类相关只有 r=+0.198。 **② 动作 vs 局面**：R²(A)=+0.0001（0.2%）/ R²(S)=+0.0593（95.3%）/ R²(S,A)=+0.0622，动作在局面之上的增量只有 +0.0029 ⇒ 换 Δ 标签后动作占比**更小**（历史 terminal 口径 2.8%）。 **③ L_A vs L_B**：净值保留比 |net|/(|f_P0|+|f_P1|) = **0.23 vs 0.85**（L_A 77% 的 f 在同回合两帧间互相抵消 = 零空间）；回合净额 vs 真实回合 Δ：符号命中 **54.8%（抛硬币）vs 73.0%**、corr +0.077 vs +0.298；三臂排成单调线——「解释血差水平」r 0.671→0.713→0.748 越好、「解释增量」r 0.298→0.077→0.014 越差。 ⇒ 用户预判「L_A 会把大块 f 分给血差转折帧」**证伪**（转折回合集中度 1.05 = 均匀摊销，L_B 也只有 1.22）；「L_B 的 f≈常数 0」基本证实（mean|f|=0.088 HP、逐帧分布均匀）。详见 `docs/qnet_delta_hp_20261112.md`
+
+## 2026-11-12 22:20:33 — qnet_delta_hp_train_LA_mask
+
+- **commit**: `9e689ce` (dirty: 4 files)
+- **exit**: 0，用时 469s
+- **cmd**:
+  ```bash
+  bash -c PY=D:/anaconda3/envs/pytorch-gpu/python.exe; S=code/my_ai/az_intent/qnet_delta_hp.py; set -e; $PY -u $S --train --loss-mode prefix --arm q --mask hp    --epochs 16 --lr 3e-4; $PY -u $S --train --loss-mode prefix --arm q --mask front --epochs 16 --lr 3e-4
+  ```
+- **output**: `training_history/runs/20261112_222033_qnet_delta_hp_train_LA_mask/output.log`
+- **result**: **抄捷径检验**（判据纠偏，用户要求）：把 stats 里唯一承载基地血量的三个通道 `[1] hp_delta`、`[24] base_hp[me]/50`、`[25] base_hp[enemy]/50` 置 0 **重训** L_A（16ep），对照臂置 0 同数量非血量通道 `[4,5,6]`（前线/推进组）。level R²(零基线)：baseline **+0.5050** / 血道mask **+0.4009**（−0.104）/ 对照mask +0.4604（−0.045）；但 16 轮**中位** 0.272/0.249/0.259 无法区分 ⇒ 重训下血量通道的贡献在 epoch 抖动范围内。**关键：三个臂的回合 Δ 符号命中都停在 52.9%~59.1%（抛硬币附近），闪电 Δf_cf 在 +0.036~+0.101 HP 之间乱漂** ⇒ mask 不掉增量信号（本来就没有）。
+
+## 2026-11-12 22:31:35 — qnet_delta_hp_analyze_mask
+
+- **commit**: `9e689ce` (dirty: 5 files)
+- **exit**: 0，用时 29s
+- **cmd**:
+  ```bash
+  bash -c PY=D:/anaconda3/envs/pytorch-gpu/python.exe; S=code/my_ai/az_intent/qnet_delta_hp.py; set -e; $PY -u $S --analyze
+  ```
+- **output**: `training_history/runs/20261112_223135_qnet_delta_hp_analyze_mask/output.log`
+- **result**: 中间版分析（首次加入 §7 抄捷径检验）。**此时按动作分组表的 SE/「正局%」两列算错**（`per_game_mean` 用全量 256 局偏移去切 val 数组），已被 `analyze_fix` 取代；R² / 回合净额 / 集中度等不依赖该函数的结论不变。
+
+## 2026-11-12 22:37:33 — qnet_delta_hp_analyze_fix
+
+- **commit**: `9e689ce` (dirty: 6 files)
+- **exit**: 0，用时 31s
+- **cmd**:
+  ```bash
+  bash -c PY=D:/anaconda3/envs/pytorch-gpu/python.exe; S=code/my_ai/az_intent/qnet_delta_hp.py; set -e; $PY -u $S --analyze
+  ```
+- **output**: `training_history/runs/20261112_223733_qnet_delta_hp_analyze_fix/output.log`
+- **result**: **最终分析（本文所有数字的出处）**。① **闪电 f≈0 坐实**：Δf_cf(17)=**+0.0153±0.0022 HP**（20/20 留出局同号、|Δf|/SE=7.0），但 = 标签 std 3.0% / 1 HP（一次蚁命中）的 1.5%；HOLD f(s,HOLD)=+0.0064±0.0032 ≈0。② **动作 vs 局面**：R²(A)=+0.0001（0.2%）/ R²(S)=+0.0593（95.3%）/ R²(S,A)=+0.0622，动作在局面之上的增量 +0.0029。③ **抄捷径**：把已训练解的 stats[1,24,25] 推理时置 0 ⇒ level R² 0.505→**0.174**（−0.331，11/20 局为正）；mask 重训后剩 0.401（中位 0.249 vs 对照 0.259 不可区分）⇒ R² 主要来自「血差水平可读」这条捷径，且 mask 多少都救不回增量。④ **L_A vs L_B**：净值保留比 0.23 vs 0.85（L_A 77% 的 f 被零空间抵消）；回合净额符号命中 **54.8%（抛硬币）vs 73.0%**；三臂单调线 ——解释水平 r 0.671→0.713→0.748 越好、解释增量 r 0.298→0.077→0.014 越差。⑤ 用户预判「L_A 会把大块 f 分给血差转折帧」**证伪**（转折回合集中度 1.05 = 均匀摊销）。⑥ 顺带修 §5/§6 表的 per-game 切片 bug。
