@@ -50,6 +50,11 @@
     $PY -u $S --train --arm q       --label-mode abs_hp    --epochs 4   # 正对照
     $PY -u $S --analyze                                   # 分组 f 表 / 闪电 f / R² 分解
 
+    # L_multi（多 h 窗口前缀约束，2026-11-12 追加，见文末 §L_multi）
+    $PY -u $S --train --loss-mode multi --arm q      --epochs 16 --lr 3e-4   # f(s,a)
+    $PY -u $S --train --loss-mode multi --arm static --epochs 30 --lr 3e-4   # f(a)
+    $PY -u $S --analyze-multi                                                # §M0–§M5
+
 产物：`training_history/qnet_delta_hp/`（ckpt / json / npz），结论见
 `docs/qnet_delta_hp_20261112.md`。
 """
@@ -604,6 +609,158 @@ def train_prefix(args) -> None:
               f"（{time.time() - t0:.0f}s){flag}", flush=True)
     print(f"[dlA:{args.arm}] 最佳 val prefix MSE={best[0]:.4f} @epoch {best[1]}  → {args.out}",
           flush=True)
+    if args.hist_out:
+        Path(args.hist_out).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.hist_out).write_text(json.dumps(hist, indent=1), encoding="utf-8")
+
+
+# =============================================================== L_multi：多 h 窗口前缀约束
+#
+# 目标（2026-11-12，用户提出）：
+#     S_h(n) = Σ_{i=n−h+1}^{n} σ_i f_i         窗口前缀和（σ 翻到 P0 视角；跨局断开、窗口在局首截断）
+#     D_h(n) = abs_hp[n] − abs_hp[n−h]          h 步血差增量（n−h 越界 ⇒ 用局首水平，D₀=0）
+#     L_multi = Σ_{h∈H} Σ_n (S_h(n) − D_h(n))² / (|H|·N)
+# H = {32, 64, 96, 128}（稀疏 4 个窗口；单位=帧，2 帧=1 回合 ⇒ h=32 是 16 个回合）
+#
+# ⚠️ 与 L_A / L_B 的关系（先写清，否则会读反）：
+#   * **L_multi 对「f ≡ 常数 c」是有惩罚的**（S_h ≈ c·h 而 D_h ≈ 0）⇒ L_A 那条
+#     「常数 f 去抄血差水平」的捷径在这条损失下**不成立**，这是本格最主要的动机；
+#   * 但窗口内互相抵消的分量（同回合 P0/P1 等值，见 §6.1 的 L_A 零空间）在 S_h 里仍然
+#     一加一减**完全抵消** ⇒ 这部分规范自由度 L_multi 与 L_A 一样看不见（§M3 量化）；
+#   * `f_i = 真实逐帧 Δ_i` 是 L_multi 的**精确解**（telescoping：Σ_{i=n−h+1}^n Δ_i ≡ D_h(n)），
+#     所以 L_B 的解在 L_multi 下同样零损失 ⇒ L_multi 不是「新信息」，只是把 L_B 的对角梯度
+#     换成窗口上的**带状耦合**梯度（同窗内的帧共享误差）。要问的是：这个「低频化」让 f 更接近
+#     动作的延迟贡献，还是更接近 L_A 的「抄水平 / 坐进零空间」。
+#   ⇒ 判据不看 R²：§M1 符号命中率 / §M2 动作表 / §M3 净值保留比 / §M4 与 L_A·L_B 并排。
+
+MULTI_HS = (32, 64, 96, 128)
+
+
+def parse_hs(txt) -> tuple:
+    hs = tuple(sorted({int(x) for x in str(txt).replace(" ", "").split(",") if x.strip()}))
+    if not hs:
+        raise SystemExit("--multi-hs 为空")
+    return hs
+
+
+def _window_idx(n: int, h: int, dev):
+    """一局内 n 帧、窗口 h：返回 (S_h 的 cumsum 左端点, D_h 的 abs_hp 左端点)，均按局首截断。"""
+    j = np.arange(n, dtype=np.int64)
+    lo_s = torch.from_numpy(np.maximum(j + 1 - h, 0)).to(dev)   # cs 前面补了一个 0
+    lo_d = torch.from_numpy(np.maximum(j - h, 0)).to(dev)
+    return lo_s, lo_d
+
+
+def _game_multi_terms(arm, model, b, s, a, D, sigma, g, offs, hs, dev, grad: bool):
+    """一局的 S_h(n) / D_h(n) 张量（逐帧，已按局首截断）。"""
+    s0, s1 = int(offs[g]), int(offs[g + 1])
+    idx = np.arange(s0, s1)
+    f = f_of_idx(arm, model, b, s, a, idx, dev, grad=grad)
+    y = f * torch.from_numpy(sigma[s0:s1]).to(dev)
+    cs = torch.cat([torch.zeros(1, device=y.device, dtype=y.dtype), torch.cumsum(y, 0)])
+    Dg = torch.from_numpy(D[s0:s1].astype(np.float32)).to(dev)
+    out = {}
+    for h in hs:
+        lo_s, lo_d = _window_idx(s1 - s0, h, dev)
+        out[h] = (cs[1:] - cs[lo_s], Dg - Dg[lo_d])
+    return out, (s1 - s0)
+
+
+def multi_loss(arm, model, b, s, a, D, sigma, games, offs, hs, dev,
+               grad: bool = True) -> tuple:
+    """L_multi = Σ_h Σ_n (S_h(n) − D_h(n))² / (|H|·N)；返回 (总损失, 各 h 的逐帧 MSE)。"""
+    ctx = torch.enable_grad() if grad else torch.no_grad()
+    with ctx:
+        tot, ntot, per = None, 0, {h: 0.0 for h in hs}
+        for g in games:
+            terms, n = _game_multi_terms(arm, model, b, s, a, D, sigma, g, offs, hs, dev, grad)
+            for h in hs:
+                l = ((terms[h][0] - terms[h][1]) ** 2).sum()
+                per[h] += float(l.detach()) / max(n, 1)
+                tot = l if tot is None else tot + l
+            ntot += n * len(hs)
+        tot = tot if tot is not None else torch.zeros((), device=dev)
+        return tot / max(ntot, 1), {h: v / max(len(games), 1) for h, v in per.items()}
+
+
+def _zero_baseline(D, counts, hs) -> dict:
+    """f≡0 ⇒ S_h≡0，此时逐帧 MSE = E[D_h²]（按局算后全局平均）。"""
+    offs = game_offsets(counts)
+    acc = {h: 0.0 for h in hs}
+    ntot = 0
+    for g in range(len(counts)):
+        s0, s1 = int(offs[g]), int(offs[g + 1])
+        DD = np.asarray(D[s0:s1], dtype=np.float64)
+        j = np.arange(len(DD), dtype=np.int64)
+        for h in hs:
+            acc[h] += float(((DD - DD[np.maximum(j - h, 0)]) ** 2).sum())
+        ntot += len(DD)
+    return {h: acc[h] / max(ntot, 1) for h in hs}
+
+
+def train_multi(args) -> None:
+    """L_multi 训练：按**局**组 batch（窗口不能跨局、不能打乱帧序），与 L_A 同构。"""
+    from my_ai.az_intent.qnet_action import load_cache
+
+    dev = torch.device(args.device if args.device != "auto"
+                       else ("cuda" if torch.cuda.is_available() else "cpu"))
+    torch.manual_seed(args.seed)
+    _CKPT["path"] = args.ckpt
+    hs = parse_hs(args.multi_hs)
+    b, s, a, player, coins, cd, meta = load_cache(args.cache)
+    s = mask_stats(s, MASK_SETS[getattr(args, "mask", "none")])
+    counts = np.asarray(meta["counts"], dtype=np.int64)
+    offs = game_offsets(counts)
+    D = load_label(args.cache, "abs_hp")            # P0 视角绝对血差（D_h 由它差分）
+    sigma = sigma_array(args.cache)
+    _, val_idx, val_g = game_split(counts, args.val_games, args.seed)
+    tr_g = [g for g in range(len(counts)) if g not in set(val_g)]
+    val_games = sorted(val_g)
+
+    model = make_model(args.arm, dev, state_hidden=args.state_hidden).to(dev)
+    n_tr = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"[dlM:{args.arm}] L_multi 多 h 窗口前缀约束  device={dev}  encoder={args.ckpt}  "
+          f"H={hs}  N={len(D)}  局={len(counts)}（train {len(tr_g)} / val {len(val_games)}）",
+          flush=True)
+    base_h = _zero_baseline(D, counts, hs)
+    print(f"[dlM:{args.arm}] 可训参数 {n_tr:,}；每 step {args.prefix_games} 局；"
+          f"零基线（f≡0 ⇒ S_h≡0）逐帧 MSE={{ "
+          + ", ".join(f"{h}:{base_h[h]:.3f}" for h in hs) + " }", flush=True)
+
+    opt = torch.optim.Adam([p for p in model.parameters() if p.requires_grad], lr=args.lr)
+    v0, p0 = multi_loss(args.arm, model, b, s, a, D, sigma, val_games, offs, hs, dev, grad=False)
+    print(f"[dlM:{args.arm}] **训练前** val L_multi={float(v0):.4f}  "
+          f"各 h MSE={{ " + ", ".join(f"{h}:{p0[h]:.3f}" for h in hs) + " }", flush=True)
+    best = (float(v0), -1)
+    hist = []
+    for ep in range(1, args.epochs + 1):
+        t0 = time.time()
+        model.train()
+        order = np.random.default_rng(args.seed + ep).permutation(len(tr_g))
+        tot, nb = 0.0, 0
+        for i in range(0, len(order), args.prefix_games):
+            gs = [tr_g[k] for k in order[i:i + args.prefix_games]]
+            loss, _ = multi_loss(args.arm, model, b, s, a, D, sigma, gs, offs, hs, dev, grad=True)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            tot += float(loss.detach()); nb += 1
+        vv, pv = multi_loss(args.arm, model, b, s, a, D, sigma, val_games, offs, hs, dev, grad=False)
+        vv = float(vv)
+        flag = ""
+        if vv < best[0]:
+            best = (vv, ep)
+            if args.out:
+                save_ckpt(args, model, ep, tot / max(nb, 1),
+                          {"mse": vv, "r2": float("nan"), "corr": float("nan")})
+            flag = "  <- 保存"
+        hist.append({"epoch": ep, "train_loss": tot / max(nb, 1), "val_loss": vv,
+                     **{f"val_mse_h{h}": pv[h] for h in hs}})
+        print(f"[dlM:{args.arm}] epoch {ep:2d}/{args.epochs}  train L_multi={tot / max(nb, 1):.3f} | "
+              f"val L_multi={vv:.3f}  各 h MSE={{ "
+              + ", ".join(f"{h}:{pv[h]:.3f}" for h in hs)
+              + f" }}  ({time.time() - t0:.0f}s){flag}", flush=True)
+    print(f"[dlM:{args.arm}] 最佳 val L_multi={best[0]:.4f} @epoch {best[1]}  → {args.out}", flush=True)
     if args.hist_out:
         Path(args.hist_out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.hist_out).write_text(json.dumps(hist, indent=1), encoding="utf-8")
@@ -1255,6 +1412,447 @@ def analyze_main(args) -> None:
         print("\n[dl:ana] 缺主臂 ckpt，跳过 §2-§4")
 
 
+# =============================================================== L_multi 分析
+
+def _val_y(arm: str, model, b, s, a, val_games, offs, sigma, dev):
+    """留出局上逐帧 y = σ·f（P0 视角），按局升序拼接；返回 (y, idx, segs)。"""
+    ys, idxs, segs = [], [], []
+    p = 0
+    for g in val_games:
+        s0, s1 = int(offs[g]), int(offs[g + 1])
+        idx = np.arange(s0, s1)
+        f = f_of_idx(arm, model, b, s, a, idx, dev, grad=False).cpu().numpy().astype(np.float64)
+        ys.append(f * sigma[s0:s1])
+        idxs.append(idx)
+        segs.append(np.arange(p, p + len(idx)))
+        p += len(idx)
+    return np.concatenate(ys), np.concatenate(idxs), segs
+
+
+def window_stats(y: np.ndarray, idx: np.ndarray, segs, D, hs) -> dict:
+    """给定逐帧 y=σ·f，算每个 h 的 `S_h(n)` 预测 `D_h(n)` 的读数。
+
+    主判据 = **符号命中率**（预测窗口净额的方向 vs 真实 h 步血差增量的方向；
+    50% = 抛硬币）与 **corr**；R² 只作对照（零基线 = f≡0 ⇒ S_h≡0，量级随 h 天然变小，
+    所以 R² 在这张表里反而**随 h 上升**是数学必然，不能当「更懂动作」的证据）。
+    另外算「窗口净值保留比」keep_h = Σ|S_h| / Σ_窗口|y|：→0 说明 y 在窗口内一加一减
+    互相抵消（= L_A 那个零空间的指纹），→1 说明整窗同号、全额进净值。
+    """
+    n = len(y)
+    S = {h: np.empty(n) for h in hs}
+    T = {h: np.empty(n) for h in hs}
+    keep = {h: [] for h in hs}
+    corr_g = {h: [] for h in hs}
+    hit_g = {h: [] for h in hs}
+    for seg in segs:
+        yy = y[seg]
+        cs = np.concatenate([[0.0], np.cumsum(yy)])
+        ca = np.concatenate([[0.0], np.cumsum(np.abs(yy))])
+        DD = np.asarray(D[idx[seg]], dtype=np.float64)
+        j = np.arange(len(seg), dtype=np.int64)
+        for h in hs:
+            lo_s = np.maximum(j + 1 - h, 0)
+            lo_d = np.maximum(j - h, 0)
+            S[h][seg] = cs[1:] - cs[lo_s]
+            T[h][seg] = DD - DD[lo_d]
+            keep[h].append(float(np.abs(S[h][seg]).sum())
+                           / max(float((ca[1:] - ca[lo_s]).sum()), 1e-9))
+            p_, t_ = S[h][seg], T[h][seg]
+            if p_.std() > 0 and t_.std() > 0:
+                corr_g[h].append(float(np.corrcoef(p_, t_)[0, 1]))
+            nz = t_ != 0
+            if nz.any():
+                hit_g[h].append(float((np.sign(p_[nz]) == np.sign(t_[nz])).mean()))
+    per = {}
+    for h in hs:
+        p_, t_ = S[h], T[h]
+        nz = t_ != 0
+        sse = float(((p_ - t_) ** 2).sum())
+        s0 = float((t_ ** 2).sum())
+        cg, hg = np.asarray(corr_g[h]), np.asarray(hit_g[h])
+        per[h] = {"n": n, "nz": int(nz.sum()),
+                  "pred_mean": float(p_.mean()), "pred_std": float(p_.std()),
+                  "tgt_mean": float(t_.mean()), "tgt_std": float(t_.std()),
+                  "corr": float(np.corrcoef(p_, t_)[0, 1])
+                  if p_.std() > 0 and t_.std() > 0 else float("nan"),
+                  "r2_zero": 1.0 - sse / s0 if s0 > 0 else float("nan"),
+                  "hit": float((np.sign(p_[nz]) == np.sign(t_[nz])).mean()) if nz.any() else float("nan"),
+                  "hit_se": float(hg.std(ddof=1) / np.sqrt(len(hg))) if len(hg) > 2 else float("nan"),
+                  "corr_g_mean": float(cg.mean()) if len(cg) else float("nan"),
+                  "corr_se": float(cg.std(ddof=1) / np.sqrt(len(cg))) if len(cg) > 2 else float("nan"),
+                  "pos_g": int((cg > 0).sum()), "ng": int(len(cg)),
+                  "keep": float(np.mean(keep[h]))}
+    return {"hs": tuple(hs), "S": S, "T": T, "n": n, "per_h": per}
+
+
+def level_and_round(y: np.ndarray, idx: np.ndarray, segs, D) -> dict:
+    """同一份 f 的两个「桥」读数：整局累计 prefix（≈ L_A 的 level 口径）与回合净额（L_B 的口径）。"""
+    pre = np.concatenate([np.cumsum(y[seg]) for seg in segs])
+    DD = np.asarray(D[idx], dtype=np.float64)
+    sse = float(((pre - DD) ** 2).sum())
+    s0 = float((DD ** 2).sum())
+    firsts, seconds, drows = [], [], []
+    for seg in segs:
+        m = len(seg) - len(seg) % 2
+        f0, f1 = seg[0:m:2], seg[1:m:2]
+        d = np.zeros(len(f0))
+        ok = np.arange(len(f0)) < len(f0) - 1        # 本局最后一回合没有下一回合
+        d[ok] = (np.asarray(D[idx[f0[ok] + 2]], dtype=np.float64)
+                 - np.asarray(D[idx[f0[ok]]], dtype=np.float64))
+        firsts.append(f0); seconds.append(f1); drows.append(d)
+    first = np.concatenate(firsts); second = np.concatenate(seconds)
+    d_round = np.concatenate(drows)
+    net = y[first] + y[second]
+    denom = float((np.abs(y[first]) + np.abs(y[second])).sum())
+    jm = d_round != 0
+    return {"r2_level": 1.0 - sse / s0, "corr_level": float(np.corrcoef(pre, DD)[0, 1]),
+            "keep": float(np.abs(net).sum() / max(denom, 1e-9)),
+            "corr_round": float(np.corrcoef(net, d_round)[0, 1]) if net.std() > 0 else float("nan"),
+            "r2_round": 1.0 - float(((net - d_round) ** 2).sum())
+            / max(float((d_round ** 2).sum()), 1e-9),
+            "hit_round": float((np.sign(net[jm]) == np.sign(d_round[jm])).mean()),
+            "n_round_nz": int(jm.sum()), "first": first, "second": second,
+            "net": net, "d_round": d_round, "prefix": pre}
+
+
+def shape_metrics(y: np.ndarray, idx: np.ndarray, segs, D, d_true) -> dict:
+    """**纯描述性**：f 学成了什么形状（不宣称动作因果）。
+
+    ρ_k   = 局内去均值后的 lag-k 自相关（k 单位=帧；ρ1 高 = 慢、白噪声 ≈ 0）
+    low32 = 「因果 32 帧滑动均值」的方差 / 逐帧方差（白噪声 ≈ 1/32 = 0.03，慢漂移 → 1）
+    corr_level = f 与血差**水平** abs_hp 的相关（高 ⇒ 低频水平成分大 = L_A 那类共线）
+    corr_delta = f 与**真实逐帧 Δ** 的相关（高 ⇒ 学的是即时增量）
+    """
+    Dv = np.asarray(D[idx], dtype=np.float64)
+    dv = np.asarray(d_true[idx], dtype=np.float64)
+    ks = (1, 2, 4, 8, 16, 32)
+    num = {k: 0.0 for k in ks}
+    den = 0.0
+    ma_num = 0.0
+    cr = {"level": [], "delta": []}
+    for seg in segs:
+        yy = np.asarray(y[seg], dtype=np.float64)
+        if len(yy) < 4:
+            continue
+        c = yy - yy.mean()
+        den += float((c ** 2).sum())
+        for k in ks:
+            if len(yy) > k:
+                num[k] += float((c[:-k] * c[k:]).sum())
+        h = 32
+        cs = np.concatenate([[0.0], np.cumsum(yy)])
+        j = np.arange(len(yy), dtype=np.int64)
+        ma = (cs[j + 1] - cs[np.maximum(j + 1 - h, 0)]) / np.minimum(j + 1, h)
+        ma_num += float(((ma - ma.mean()) ** 2).sum())
+        for nm, ref in (("level", Dv[seg]), ("delta", dv[seg])):
+            if yy.std() > 0 and ref.std() > 0:
+                cr[nm].append(float(np.corrcoef(yy, ref)[0, 1]))
+    out = {"std": float(np.std(y)), "mean": float(np.mean(y)),
+           "mean_abs": float(np.mean(np.abs(y))),
+           "low32": ma_num / den if den > 0 else float("nan")}
+    for k in ks:
+        out[f"rho{k}"] = num[k] / den if den > 0 else float("nan")
+    for nm in ("level", "delta"):
+        a = np.asarray(cr[nm], dtype=np.float64)
+        out[f"corr_{nm}"] = float(a.mean()) if len(a) else float("nan")
+        out[f"corr_{nm}_se"] = (float(a.std(ddof=1) / np.sqrt(len(a))) if len(a) > 2
+                                else float("nan"))
+        out[f"corr_{nm}_pos"] = int((a > 0).sum())
+        out[f"corr_{nm}_n"] = int(len(a))
+    return out
+
+
+def analyze_multi(args) -> None:
+    from my_ai.az_intent.qnet_action import load_cache
+
+    dev = torch.device(args.device if args.device != "auto"
+                       else ("cuda" if torch.cuda.is_available() else "cpu"))
+    hs = parse_hs(args.multi_hs)
+    b, s, a, player, coins, cd, meta = load_cache(args.cache)
+    s = mask_stats(s, MASK_SETS[getattr(args, "mask", "none")])
+    counts = np.asarray(meta["counts"], dtype=np.int64)
+    offs = game_offsets(counts)
+    _, val_idx, val_g = game_split(counts, args.val_games, args.seed)
+    val_games = sorted(val_g)
+    vsegs = val_segs(val_idx)
+    D = np.asarray(load_label(args.cache, "abs_hp"), dtype=np.float64)
+    sigma = sigma_array(args.cache)
+    lab_v = load_label(args.cache, "delta_hp")[val_idx]
+    A = np.asarray(a, dtype=np.float32)
+    act_v = A[val_idx]
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    d_true = np.zeros(len(D), dtype=np.float64)          # P0 视角逐帧真实增量（局内首帧 0）
+    for g in range(len(counts)):
+        s0, s1 = int(offs[g]), int(offs[g + 1])
+        d_true[s0 + 1:s1] = D[s0 + 1:s1] - D[s0:s1 - 1]
+
+    book = (("L_B 逐帧Δ", "q", args.model_q),
+            ("L_A 全量前缀", "q", args.model_q_prefix),
+            ("L_A 前缀(只吃动作)", "static", args.model_static_prefix),
+            ("L_multi(q 全Q网)", "q", args.model_q_multi),
+            ("L_multi(static 只吃动作)", "static", args.model_static_multi))
+    res = []
+    for tag, arm, path in book:
+        if not Path(path).exists():
+            print(f"[dlM:ana] ⚠️ 缺 {path}（{tag}），跳过", flush=True)
+            continue
+        model = load_arm_ckpt(arm, path, dev)
+        y, idx2, segs = _val_y(arm, model, b, s, a, val_games, offs, sigma, dev)
+        assert np.array_equal(idx2, val_idx), f"{tag}: val 帧序与 val_idx 不一致"
+        res.append({"tag": tag, "arm": arm, "path": path, "model": model, "y": y,
+                    "ws": window_stats(y, val_idx, vsegs, D, hs),
+                    "lr": level_and_round(y, val_idx, vsegs, D),
+                    "sh": shape_metrics(y, val_idx, vsegs, D, d_true)})
+        print(f"[dlM:ana] 载入 {tag}: {path}", flush=True)
+    if not res:
+        raise SystemExit("没有可分析的臂")
+
+    print("\n" + "=" * 96)
+    print(f"§M0 设置：H={hs}（单位=帧，2 帧=1 回合 ⇒ h/2 个回合）；留出 {len(val_games)} 局 / "
+          f"{len(val_idx)} 帧")
+    print(f"     y = σ·f（σ=+1/P0、−1/P1，已翻到 P0 视角）；S_h(n)=Σ_{{i=n−h+1}}^{{n}} y_i"
+          f"（局首截断）；D_h(n)=abs_hp[n]−abs_hp[n−h]（越界用局首水平 D₀=0）")
+    print(f"     真实 D_h 的 std（= 零基线 √MSE）：" + "  ".join(
+        f"h{h}:{res[0]['ws']['per_h'][h]['tgt_std']:.3f}" for h in hs) + " HP")
+    print("     零基线逐帧 MSE：" + "  ".join(
+        f"h{h}:{res[0]['ws']['per_h'][h]['tgt_std'] ** 2:.3f}" for h in hs))
+    print("=" * 96)
+
+    # ── §M1 主表：符号命中 / corr（**只当共线诊断**，不是动作因果判据） ──────
+    print("\n§M1 【共线诊断】多 h 窗口净额 S_h(n) vs 真实 h 步增量 D_h(n)")
+    print("   ⚠️ 判据降级（用户 2026-11-12 指出）：**「符号命中>55% ⇒ 动作延迟贡献」是循环的**")
+    print("      —— D_h(n) 的符号由「血差水平的趋势」决定，而水平趋势与动作配比共线 ⇒")
+    print("      符号命中测的仍是「动作↔水平的关联」，不是「动作↔血差的因果」。")
+    print("      所以这张表只当**共线诊断**：必须与 §M6 的 corr(f, 水平) 并排读 ——")
+    print("      符号命中高 **且** corr(f,水平) 高 ⇒ 共线；符号命中高但 corr(f,水平) 低 ⇒ 才值得多看。")
+    print("      R² 也只看量级：零基线随 h 变小 ⇒ R² 天然随 h 升，纯数学，不是「更懂动作」。")
+    print(f"{'臂':<24} {'h':>4} {'n帧':>7} {'std(D_h)':>9} {'std(S_h)':>9} {'corr':>7} "
+          f"{'逐局corr':>16} {'正局':>6} {'符号命中':>8} {'±SE':>6} {'R²(零基线)':>10} {'keep_h':>7}")
+    for r in res:
+        for h in hs:
+            p = r["ws"]["per_h"][h]
+            print(f"{r['tag']:<24} {h:>4} {p['n']:>7} {p['tgt_std']:>9.3f} {p['pred_std']:>9.3f} "
+                  f"{p['corr']:>+7.3f} {p['corr_g_mean']:>+7.3f}±{p['corr_se']:.3f} "
+                  f"{p['pos_g']:>3}/{p['ng']:<2} {p['hit'] * 100:>7.1f}% {p['hit_se'] * 100:>5.1f}% "
+                  f"{p['r2_zero']:>+10.4f} {p['keep']:>7.2f}")
+        print()
+
+    print("   【紧凑表】符号命中率%（左）/ corr(S_h,D_h)（右）—— 与 §M6 的 corr(f,水平) 并排读")
+    print(f"   {'臂':<24} " + " ".join(f"{('h=' + str(h)):>15}" for h in hs)
+          + f" {'corr(f,水平)':>12} {'corr(f,即时Δ)':>13}")
+    for r in res:
+        cells = []
+        for h in hs:
+            p = r["ws"]["per_h"][h]
+            cells.append(f"{p['hit'] * 100:>6.1f}%/{p['corr']:>+6.3f}")
+        print(f"   {r['tag']:<24} " + " ".join(f"{c:>15}" for c in cells)
+              + f" {r['sh']['corr_level']:>+12.3f} {r['sh']['corr_delta']:>+13.3f}")
+
+    # ── §M1b 平凡预测器校准（关键：别把「血差自身的漂移可预测」读成「读懂了动作」）──
+    Dv = np.asarray(D[val_idx], dtype=np.float64)
+    base = {}
+    for h in hs:
+        tgt = res[0]["ws"]["T"][h]
+        nz = tgt != 0
+        prev = np.full(len(Dv), np.nan)
+        for seg in vsegs:
+            DD = Dv[seg]
+            j = np.arange(len(seg))
+            pv = DD - DD[np.maximum(j - 2 * h, 0)]      # 上一个 h 窗口的增量
+            pv[j < 2 * h] = np.nan                      # 只用「前窗完整」的帧
+            prev[seg] = pv
+        ok = nz & ~np.isnan(prev)
+        base[h] = {
+            "level": float((np.sign(Dv[nz]) == np.sign(tgt[nz])).mean()),
+            "momentum": float((np.sign(prev[ok]) == np.sign(tgt[ok])).mean()),
+            "n_mom": int(ok.sum())}
+    print("\n   【§M1b 平凡预测器校准】同一批帧、同一符号命中指标 —— 完全不看动作、不用网络")
+    print(f"   {'预测器':<34} " + " ".join(f"{('h=' + str(h)):>10}" for h in hs))
+    print(f"   {'sign(当前血差 D[n]) → sign(D_h)':<32} "
+          + " ".join(f"{base[h]['level'] * 100:>9.1f}%" for h in hs))
+    print(f"   {'sign(上一个 h 窗增量) → sign(D_h)':<31} "
+          + " ".join(f"{base[h]['momentum'] * 100:>9.1f}%" for h in hs))
+    print(f"   {'f ≡ 0（S_h ≡ 0，符号恒不命中）':<32} " + " ".join(f"{50.0:>9.1f}%" for _ in hs))
+    print(f"   ⚠️ 读法：任何臂的符号命中必须跟这两行比 —— 「血差自身在 h 步内会继续往哪边漂」")
+    print(f"      本身就带可预测性（动量/水平），**这一部分与动作是否被读懂无关**。")
+
+    # ── §M2 按动作分组的 f 表（两个输入口径各一张） ────────────────────────
+    probes = [HOLD] + [c for c in range(N_CLASS) if c != HOLD]
+    col = {c: i for i, c in enumerate(probes)}
+    for r in res:
+        if "L_multi" not in r["tag"]:
+            continue
+        f_act, F, _ = counterfactual_pass(r["arm"], r["model"], b, s, a, val_idx, dev)
+        f_hold = F[:, col[HOLD]]
+        print("\n" + "=" * 96)
+        print(f"§M2 【判据②】按动作分组的 f 表 —— {r['tag']}")
+        print(f"   Δf_cf = f(s,onehot_c) − f(s,HOLD)（控住局面）；f_实际 = f(s, 该帧真实动作）")
+        print("=" * 96)
+        print(f"   f 整体：mean={f_act.mean():+.4f} std={f_act.std():.4f} "
+              f"mean|f|={np.abs(f_act).mean():.4f} HP；f(s,HOLD)：mean={f_hold.mean():+.4f} "
+              f"std={f_hold.std():.4f} HP；标签 Δ_round 的 std={lab_v.std():.4f} HP")
+        print(f"{'类':>3} {'名称':<16} {'n帧':>6} {'E[Δround|c]':>11} "
+              + " ".join(f"{('E[D' + str(h) + '|c]'):>9}" for h in (hs[0], hs[-1]))
+              + f" {'f_实际':>9} {'f(s,HOLD)':>10} {'Δf_cf':>8} {'SE':>7} {'正局%':>6}")
+        cf = {}
+        for c in list(SUPPORTED):
+            m = act_v[:, c] > 0
+            if not m.any():
+                continue
+            d_cf = F[:, col[c]] - f_hold
+            pg = pg_mean_segs(d_cf, m, vsegs)
+            mu, se, p, ng = mean_se(pg)
+            cf[c] = d_cf
+            print(f"{c:>3} {cn(c):<16} {int(m.sum()):>6} {lab_v[m].mean():>+11.4f} "
+                  + " ".join(f"{r['ws']['T'][h][m].mean():>+9.4f}" for h in (hs[0], hs[-1]))
+                  + f" {f_act[m].mean():>+9.4f} {f_hold[m].mean():>+10.4f} "
+                  f"{d_cf.mean():>+8.4f} {se:>7.4f} {(pg > 0).mean() * 100:>5.0f}%")
+        mh = (act_v[:, HOLD] > 0) & (act_v.sum(1) == 1)
+        if mh.any():
+            print(f"{HOLD:>3} {'纯HOLD帧(参照)':<16} {int(mh.sum()):>6} {lab_v[mh].mean():>+11.4f} "
+                  + " ".join(f"{r['ws']['T'][h][mh].mean():>+9.4f}" for h in (hs[0], hs[-1]))
+                  + f" {f_act[mh].mean():>+9.4f} {f_hold[mh].mean():>+10.4f} "
+                  f"{0.0:>+8.4f} {'—':>7} {'—':>6}")
+        # 方向检验：模型给的 Δf_cf 与「该类动作真的伴随的 h 步血差增量」是否同向
+        sub = [c for c in cf]
+        print(f"\n   方向检验（跨 {len(sub)} 个类，corr(Δf_cf, ·)）：")
+        for h in hs:
+            tgt = np.asarray([r["ws"]["T"][h][act_v[:, c] > 0].mean() for c in sub])
+            mdl = np.asarray([cf[c].mean() for c in sub])
+            rr = float(np.corrcoef(mdl, tgt)[0, 1]) if mdl.std() > 0 and tgt.std() > 0 \
+                else float("nan")
+            print(f"     vs E[D_{h}|c]：r={rr:+.3f}（动作表跨类极差 {mdl.max() - mdl.min():.4f} HP；"
+                  f"E[D_{h}|c] 极差 {tgt.max() - tgt.min():.3f} HP）")
+
+    # ── §M3 零空间 / 净值保留比 ────────────────────────────────────────────
+    print("\n" + "=" * 96)
+    print("§M3 【判据③】f 是否坐进零空间（同回合 P0/P1 等值分量在窗口里一加一减）")
+    print("   keep = Σ|净额| / Σ|y|：回合口径 →0 = 两帧互相抵消（L_A 的指纹，实测 0.23）；"
+          "窗口口径 keep_h →0 = 整窗都在抵消")
+    print("=" * 96)
+    print(f"{'臂':<24} {'mean|f|':>8} {'回合keep':>9} " + " ".join(f"{('keep' + str(h)):>8}" for h in hs))
+    for r in res:
+        print(f"{r['tag']:<24} {np.abs(r['y']).mean():>8.4f} {r['lr']['keep']:>9.2f} "
+              + " ".join(f"{r['ws']['per_h'][h]['keep']:>8.2f}" for h in hs))
+
+    # ── §M4 与 L_A / L_B 并排（同一把尺子） ────────────────────────────────
+    print("\n" + "=" * 96)
+    print("§M4 与 L_A（全量前缀）/ L_B（即时 Δ）并排：level 口径 + 回合口径")
+    print("   level R² = 整局累计 prefix 对 abs_hp（L_A 的 0.5050 就是这个口径；零基线 ΣD²）")
+    print("   回合口径 = 每回合净额 net 对真实回合 Δ（L_B 的 73.0% 就是这个口径）")
+    print("=" * 96)
+    print(f"{'臂':<24} {'mean|f|':>8} {'level R²':>9} {'corr(prefix,D)':>14} "
+          f"{'回合keep':>8} {'corr(net,Δ)':>11} {'回合符号命中':>11}")
+    for r in res:
+        lr = r["lr"]
+        print(f"{r['tag']:<24} {np.abs(r['y']).mean():>8.4f} {lr['r2_level']:>+9.4f} "
+              f"{lr['corr_level']:>+14.3f} {lr['keep']:>8.2f} {lr['corr_round']:>+11.3f} "
+              f"{lr['hit_round'] * 100:>10.1f}%")
+    print(f"   （回合符号命中按 Δ≠0 的 {res[0]['lr']['n_round_nz']} 个回合算，共 {len(res[0]['lr']['net'])} 回合）")
+
+    # ── §M5 Δf_cf 跨臂紧凑表 ─────────────────────────────────────────────
+    print("\n" + "=" * 96)
+    print("§M5 控住局面的 Δf_cf 跨臂对照（HP）")
+    print("=" * 96)
+    cfs = {}
+    for r in res:
+        f_act, F, _ = counterfactual_pass(r["arm"], r["model"], b, s, a, val_idx, dev)
+        fh = F[:, col[HOLD]]
+        cfs[r["tag"]] = {c: float((F[:, col[c]] - fh).mean()) for c in range(N_CLASS)}
+        cfs[r["tag"]]["_hold"] = float(fh.mean())
+    tags = [r["tag"] for r in res]
+    print(f"{'类':>3} {'名称':<16} {'n帧':>6} " + " ".join(f"{t[:12]:>13}" for t in tags))
+    for c in list(SUPPORTED):
+        m = act_v[:, c] > 0
+        if not m.any():
+            continue
+        print(f"{c:>3} {cn(c):<16} {int(m.sum()):>6} "
+              + " ".join(f"{cfs[t][c]:>+13.4f}" for t in tags))
+    print(f"{'—':>3} {'f(s,HOLD) 均值':<16} {'':>6} "
+          + " ".join(f"{cfs[t]['_hold']:>+13.4f}" for t in tags))
+    for t in tags:
+        vals = np.asarray([cfs[t][c] for c in SUPPORTED])
+        print(f"   {t:<26} 跨类 Δf_cf：mean={vals.mean():+.4f} std={vals.std():.4f} "
+              f"极差={vals.max() - vals.min():.4f} HP")
+
+    # ── §M6 f 的形状刻画（本格的核心交付：只描述形状，不宣称动作因果）────────
+    d_one = shape_metrics(np.asarray(D[val_idx], dtype=np.float64), val_idx, vsegs, D, d_true)
+    d_two = shape_metrics(np.asarray(d_true[val_idx], dtype=np.float64), val_idx, vsegs, D, d_true)
+    print("\n" + "=" * 108)
+    print("§M6 【核心】f 学成了什么形状（纯描述性；不宣称动作因果）")
+    print("   ρ_k = 局内去均值后的 lag-k 自相关（帧）；low32 = 32 帧滑动均值的方差占比"
+          "（白噪声 0.03 / 慢漂移 →1）")
+    print("   corr(f,水平) = 与 abs_hp 的相关（低频共线成分）；corr(f,即时Δ) = 与真实逐帧 Δ 的相关")
+    print("   最下面两行是**参照形状**：把「血差水平 D」和「真实即时 Δ」本身当成一列 f 来量 ——")
+    print("   任何臂的 f 落在 D 那一端 = 低频水平；落在 Δ 那一端 = 即时增量；ρ/low32 都低 = 高频噪声")
+    print("=" * 108)
+    print(f"{'臂':<24} {'mean(f)':>8} {'std(f)':>8} {'mean|f|':>8} {'ρ1':>7} {'ρ8':>7} {'ρ32':>7} "
+          f"{'low32':>7} {'corr(f,水平)':>13} {'corr(Σf,水平)':>13} {'corr(f,即时Δ)':>14} "
+          f"{'回合keep':>8} {'keep32':>7}")
+    for r in res:
+        sh = r["sh"]
+        print(f"{r['tag']:<24} {sh['mean']:>+8.4f} {sh['std']:>8.4f} {sh['mean_abs']:>8.4f} "
+              f"{sh['rho1']:>+7.3f} {sh['rho8']:>+7.3f} {sh['rho32']:>+7.3f} {sh['low32']:>7.3f} "
+              f"{sh['corr_level']:>+9.3f}±{sh['corr_level_se']:.3f} {r['lr']['corr_level']:>+13.3f} "
+              f"{sh['corr_delta']:>+10.3f}±{sh['corr_delta_se']:.3f} "
+              f"{r['lr']['keep']:>8.2f} {r['ws']['per_h'][hs[0]]['keep']:>7.2f}")
+    for nm, sh in (("【参照】血差水平 D 本身", d_one), ("【参照】真实即时 Δ 本身", d_two)):
+        print(f"{nm:<24} {sh['mean']:>+8.4f} {sh['std']:>8.4f} {sh['mean_abs']:>8.4f} "
+              f"{sh['rho1']:>+7.3f} {sh['rho8']:>+7.3f} {sh['rho32']:>+7.3f} {sh['low32']:>7.3f} "
+              f"{sh['corr_level']:>+9.3f}{'':>6} {1.0:>+13.3f} "
+              f"{sh['corr_delta']:>+10.3f}{'':>6} {'—':>8} {'—':>7}")
+    print(f"\n   逐局一致性（20 个留出局里 corr>0 的局数）：")
+    for r in res:
+        sh = r["sh"]
+        print(f"   {r['tag']:<24} corr(f,水平) {sh['corr_level_pos']}/{sh['corr_level_n']} 局为正；"
+              f"corr(f,即时Δ) {sh['corr_delta_pos']}/{sh['corr_delta_n']} 局为正")
+
+    # ── §M7 预测力住在哪个频段（慢成分 vs 快成分）──────────────────────────
+    def _ma_causal(yy, segs_, w=32):
+        out = np.empty_like(yy)
+        for seg in segs_:
+            v = yy[seg]
+            cs2 = np.concatenate([[0.0], np.cumsum(v)])
+            j = np.arange(len(v), dtype=np.int64)
+            out[seg] = (cs2[j + 1] - cs2[np.maximum(j + 1 - w, 0)]) / np.minimum(j + 1, w)
+        return out
+
+    print("\n" + "=" * 108)
+    print("§M7 【分解】S_h 的预测力住在哪个频段：y 拆成慢成分 MA32(y) 与快成分 y−MA32(y)（hf=32 帧）")
+    print("   ⚠️ 注意一个结构事实：h≥32 的窗口和本来就把「快频段」几乎完全滤掉（快成分的 32 帧和≈0）")
+    print("      ⇒ 若 corr 全部来自慢成分，等于说**f 里被损失约束住的只有那条 ≥32 帧的慢线**，")
+    print("        其余（low32 之外的那 90%+ 方差）是损失看不见的**零空间抖动**。")
+    print("=" * 108)
+    print(f"{'臂':<24} {'h':>4} {'corr 全':>8} {'corr 慢':>8} {'corr 快':>8} "
+          f"{'符号命中 全':>10} {'慢':>7} {'快':>7} {'R² 全':>8} {'R² 仅慢':>8}")
+    for r in res:
+        slow = _ma_causal(r["y"], vsegs, 32)
+        fast = r["y"] - slow
+        ws_s = window_stats(slow, val_idx, vsegs, D, hs)
+        ws_f = window_stats(fast, val_idx, vsegs, D, hs)
+        for h in hs:
+            pf = r["ws"]["per_h"][h]
+            ps, pf2 = ws_s["per_h"][h], ws_f["per_h"][h]
+            print(f"{r['tag']:<24} {h:>4} {pf['corr']:>+8.3f} {ps['corr']:>+8.3f} "
+                  f"{pf2['corr']:>+8.3f} {pf['hit'] * 100:>9.1f}% {ps['hit'] * 100:>6.1f}% "
+                  f"{pf2['hit'] * 100:>6.1f}% {pf['r2_zero']:>+8.4f} {ps['r2_zero']:>+8.4f}")
+        print()
+
+    np.savez(out_dir / "multi_h_analysis.npz",
+             hs=np.asarray(hs), val_idx=val_idx,
+             **{f"S_{r['tag'].replace(' ', '_')}_{h}": r["ws"]["S"][h] for r in res for h in hs},
+             **{f"D_{h}": res[0]["ws"]["T"][h] for h in hs},
+             **{f"y_{r['tag'].replace(' ', '_')}": r["y"] for r in res},
+             per_h=json.dumps({r["tag"]: {str(h): {k: v for k, v in r["ws"]["per_h"][h].items()}
+                                           for h in hs} for r in res}),
+             level_round=json.dumps({r["tag"]: {k: v for k, v in r["lr"].items()
+                                                if np.isscalar(v)} for r in res}),
+             shape=json.dumps({r["tag"]: r["sh"] for r in res}),
+             dcf=json.dumps(cfs), classes=np.asarray(list(SUPPORTED)))
+    print(f"\n[dlM:ana] 结果 → {out_dir / 'multi_h_analysis.npz'}")
+
+
 # =============================================================== main
 
 def main() -> int:
@@ -1263,6 +1861,8 @@ def main() -> int:
     ap.add_argument("--verify", action="store_true")
     ap.add_argument("--train", action="store_true")
     ap.add_argument("--analyze", action="store_true")
+    ap.add_argument("--analyze-multi", action="store_true",
+                    help="多 h 窗口（L_multi）专项分析：符号命中/corr、按动作 f 表、零空间、对照 L_A/L_B")
     ap.add_argument("--force", action="store_true", help="重建标签")
     ap.add_argument("--cache", default="training_history/qnet_action/cache")
     ap.add_argument("--out-dir", default="training_history/qnet_delta_hp")
@@ -1272,10 +1872,13 @@ def main() -> int:
                     help="state 臂的隐层宽度（0=纯线性；默认 128 让参数量与全臂可比）")
     ap.add_argument("--label-mode", default="delta_hp",
                     choices=["delta_hp", "delta_hp_frame", "abs_hp"])
-    ap.add_argument("--loss-mode", default="delta", choices=["delta", "prefix"],
-                    help="delta = L_B 逐帧 Δ 回归；prefix = L_A 前缀约束 Σ_{i≤n} f_i = abs_hp[n]")
+    ap.add_argument("--loss-mode", default="delta", choices=["delta", "prefix", "multi"],
+                    help="delta = L_B 逐帧 Δ 回归；prefix = L_A 前缀约束 Σ_{i≤n} f_i = abs_hp[n]；"
+                         "multi = L_multi 多 h 窗口前缀约束 Σ_{i=n−h+1}^{n} σf = abs_hp[n]−abs_hp[n−h]")
+    ap.add_argument("--multi-hs", default="32,64,96,128",
+                    help="L_multi 的窗口集合 H（逗号分隔，单位=帧）")
     ap.add_argument("--prefix-games", type=int, default=4,
-                    help="L_A 每个优化 step 用几局（前缀不能跨局，也不能打乱帧序）")
+                    help="L_A / L_multi 每个优化 step 用几局（前缀/窗口不能跨局，也不能打乱帧序）")
     ap.add_argument("--mask", default="none", choices=list(MASK_SETS),
                     help="把 stats 的若干通道置 0 再训练/评估（「抄捷径」检验）："
                          "hp=[1,24,25] 三个血量通道；front=[4,5,6] 对照（同数量、非血量）")
@@ -1299,6 +1902,10 @@ def main() -> int:
                     default="training_history/qnet_delta_hp/q_prefix_hp_mfront.pt")
     ap.add_argument("--model-static-prefix",
                     default="training_history/qnet_delta_hp/static_prefix_hp.pt")
+    ap.add_argument("--model-q-multi",
+                    default="training_history/qnet_delta_hp/q_multi_h.pt")
+    ap.add_argument("--model-static-multi",
+                    default="training_history/qnet_delta_hp/static_multi_h.pt")
     args = ap.parse_args()
 
     if args.build_label:
@@ -1310,7 +1917,8 @@ def main() -> int:
             nm = {"q": "q", "static": "static", "state": "state"}[args.arm]
             suf = ({"delta_hp": "delta_hp", "delta_hp_frame": "delta_hp_frame",
                     "abs_hp": "abs_hp_ctrl"}[args.label_mode]
-                   if args.loss_mode == "delta" else "prefix_hp")
+                   if args.loss_mode == "delta"
+                   else ("prefix_hp" if args.loss_mode == "prefix" else "multi_h"))
             args.out = f"{args.out_dir}/{nm}_{suf}.pt"
             if args.mask != "none":
                 args.out = f"{args.out_dir}/{nm}_{suf}_m{args.mask}.pt"
@@ -1318,11 +1926,15 @@ def main() -> int:
             args.hist_out = str(Path(args.out).with_suffix(".json"))
         if args.loss_mode == "prefix":
             train_prefix(args)
+        elif args.loss_mode == "multi":
+            train_multi(args)
         else:
             train_main(args)
     if args.analyze:
         analyze_main(args)
-    if not any([args.build_label, args.verify, args.train, args.analyze]):
+    if args.analyze_multi:
+        analyze_multi(args)
+    if not any([args.build_label, args.verify, args.train, args.analyze, args.analyze_multi]):
         ap.print_help()
     return 0
 

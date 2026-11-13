@@ -14916,3 +14916,44 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261112_223733_qnet_delta_hp_analyze_fix/output.log`
 - **result**: **最终分析（本文所有数字的出处）**。① **闪电 f≈0 坐实**：Δf_cf(17)=**+0.0153±0.0022 HP**（20/20 留出局同号、|Δf|/SE=7.0），但 = 标签 std 3.0% / 1 HP（一次蚁命中）的 1.5%；HOLD f(s,HOLD)=+0.0064±0.0032 ≈0。② **动作 vs 局面**：R²(A)=+0.0001（0.2%）/ R²(S)=+0.0593（95.3%）/ R²(S,A)=+0.0622，动作在局面之上的增量 +0.0029。③ **抄捷径**：把已训练解的 stats[1,24,25] 推理时置 0 ⇒ level R² 0.505→**0.174**（−0.331，11/20 局为正）；mask 重训后剩 0.401（中位 0.249 vs 对照 0.259 不可区分）⇒ R² 主要来自「血差水平可读」这条捷径，且 mask 多少都救不回增量。④ **L_A vs L_B**：净值保留比 0.23 vs 0.85（L_A 77% 的 f 被零空间抵消）；回合净额符号命中 **54.8%（抛硬币）vs 73.0%**；三臂单调线 ——解释水平 r 0.671→0.713→0.748 越好、解释增量 r 0.298→0.077→0.014 越差。⑤ 用户预判「L_A 会把大块 f 分给血差转折帧」**证伪**（转折回合集中度 1.05 = 均匀摊销）。⑥ 顺带修 §5/§6 表的 per-game 切片 bug。
+
+## 2026-11-13 10:20:38 — qnet_multi_h_train
+
+- **commit**: `07dec2d` (dirty: 4 files)
+- **exit**: 0，用时 293s
+- **cmd**:
+  ```bash
+  bash _tmp_multi_h_train.sh
+  ```
+- **output**: `training_history/runs/20261113_102038_qnet_multi_h_train/output.log`
+- **result**: L_multi（H={32,64,96,128}）两口径各一臂。`f(s,a)` q 臂最佳 val L_multi=**5.984**@ep15
+  （各 h 逐帧 MSE 2.898/4.998/7.108/9.144）；`f(a)` ActionOnlyQ 最佳 **7.654**@ep13
+  （4.017/6.689/9.513/11.939）。零基线 `f≡0` = 4.44/9.71/15.35/20.50（均值 12.01）⇒ 两臂都明显
+  好于"学成 0"（q −50%、static −36%）。形状结论见 `docs/qnet_delta_hp_20261112.md` §12.7。
+
+## 2026-11-13 10:25:35 — qnet_multi_h_analyze
+
+- **commit**: `07dec2d` (dirty: 5 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  bash -c D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/qnet_delta_hp.py --analyze-multi
+  ```
+- **output**: `training_history/runs/20261113_102535_qnet_multi_h_analyze/output.log`
+- **result**: 中间版（§M0–§M6，缺 §M7 频段分解），**已被 10:26:44 那份取代**；数字一致。
+
+## 2026-11-13 10:26:44 — qnet_multi_h_analyze
+
+- **commit**: `07dec2d` (dirty: 5 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  bash -c D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/qnet_delta_hp.py --analyze-multi
+  ```
+- **output**: `training_history/runs/20261113_102644_qnet_multi_h_analyze/output.log`
+- **result**: **本文所有多 h 数字的最终来源**。`corr(S_h,D_h)`：L_multi(q) +0.591/+0.699/+0.737/+0.750、
+  L_multi(static 只吃动作) +0.407/+0.579/+0.647/+0.687（对照 L_A(q) +0.612、L_B +0.649 @h=128）；
+  符号命中 72.8~77.9% / 65.6~76.1%，但**平凡预测器**（sign(当前血差)）就有 67.8~79.4% ⇒ 符号命中
+  不是动作判据（判据降级）。形状：q 臂 ρ1=−0.12、low32=0.071（白噪声 0.030、水平 0.889）、
+  keep32=0.32、corr(Σf,水平)=+0.777；static 臂 low32=0.008、keep32=0.07。回合口径 57.3%/27.3%
+  （L_A 54.8%、L_B 73.0%）⇒ 多 h 学到的是**低频血差水平**，不是动作延迟贡献。
