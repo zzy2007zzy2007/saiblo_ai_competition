@@ -6,7 +6,7 @@
 
 三关（对应 `docs/plan_leaf_s1_lightning_20261113.md` §3）：
   A. **不设 env  vs  显式 =0**：候选清单（bundles / keys / scores / 池集合 / bandit 读数）**逐字一致**；
-  B. **reward=3.0**：含 op21 的候选 score **精确 +3.0**，其余候选 score 一位不动；
+  B. **reward=λ**（默认 3.0；`--reward` 可改）：含 op21 的候选 score **精确 +λ**，其余候选一位不动；
   C. reward **只改 score/top-k 排序**：候选**池集合**、bandit 的 `Q[c]/N[c]`、`n_pool/n_dup/steps/shapes`
      全部不变；变的只有排序与"谁进 top-k"。
 
@@ -156,7 +156,7 @@ def worker(args) -> int:
         seq = (17,)
         gen.s1_light_reward = 0.0
         b0, k0, s0, _c0, n0, d0 = gen._shape_pin_topk(seq, k)
-        gen.s1_light_reward = float(REWARD)
+        gen.s1_light_reward = float(args.reward)
         b1, k1, s1, _c1, n1, d1 = gen._shape_pin_topk(seq, k)
         gen.s1_light_reward = float(os.environ.get("AZAI_CAND_LIGHTNING_S1_REWARD", "0") or 0)
         shapepin = {
@@ -205,6 +205,7 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=10)
     ap.add_argument("--rounds", type=int, nargs="+", default=[20, 40, 60, 80, 100, 120])
     ap.add_argument("--shapepin", type=int, default=1)
+    ap.add_argument("--reward", type=float, default=REWARD, help="B 臂的 λ（默认 3.0）")
     ap.add_argument("--json", default="", help="（worker 模式）落盘路径")
     ap.add_argument("--out-dir", default="_tmp_slr_smoke")
     args = ap.parse_args()
@@ -215,8 +216,9 @@ def main() -> int:
     outdir.mkdir(parents=True, exist_ok=True)
     py = sys.executable
     base = [py, str(Path(__file__).resolve()), "--tag", args.tag, "--seed", str(args.seed),
-            "--rounds"] + [str(x) for x in args.rounds] + ["--shapepin", str(args.shapepin)]
-    cases = [("A_unset", None), ("A0_zero", "0"), ("B_r3", str(REWARD))]
+            "--rounds"] + [str(x) for x in args.rounds] + ["--shapepin", str(args.shapepin),
+                                                          "--reward", str(args.reward)]
+    cases = [("A_unset", None), ("A0_zero", "0"), ("B_r3", str(args.reward))]
     outs: dict[str, Path] = {}
     for name, val in cases:
         js = outdir / f"{name}.json"
@@ -247,8 +249,8 @@ def main() -> int:
     print(f"[slr]    B: env={B['env_reward']} gen={B['gen_reward']} cfg={B['cfg_header_reward']}", flush=True)
     check(A["gen_reward"] == 0.0 and A["cfg_header_reward"] == 0.0, "不设 env ⇒ 生成器 λ=0、header λ=0")
     check(A0["gen_reward"] == 0.0 and A0["cfg_header_reward"] == 0.0, "显式 =0 ⇒ 生成器 λ=0、header λ=0")
-    check(B["gen_reward"] == float(REWARD) and B["cfg_header_reward"] == float(REWARD),
-          f"=3.0 ⇒ 生成器 λ=3、header λ=3（env → 构造 → dump 一路通）")
+    check(B["gen_reward"] == float(args.reward) and B["cfg_header_reward"] == float(args.reward),
+          f"={args.reward:g} ⇒ 生成器 λ={args.reward:g}、header λ={args.reward:g}（env → 构造 → dump 一路通）")
     # shape_pin 分支对照时用固定 seq，worker 内部会改回 env 值 ⇒ 这里确认没被污染
     for nm, d in (("A", A), ("B", B)):
         bad_seen = [x for x in d["decisions"] if x["reward_seen"] != d["gen_reward"]]
@@ -264,7 +266,7 @@ def main() -> int:
         check(same, f"{tag} bundles/keys/scores/pool 逐字一致（{len(da['bundles'])} 条，"
                     f"池 {len(da['pool'])}）")
 
-    print("\n[slr] ── 关 B：reward=3.0 ⇒ 含 op21 精确 +3.0，其余不动 ──", flush=True)
+    print(f"\n[slr] ── 关 B：reward={args.reward:g} ⇒ 含 op21 精确 +{args.reward:g}，其余不动 ──", flush=True)
     # ⚠️ 必须**按 bundle 键**比对，不能按下标：top-k 的排序本身就变了（这正是本改动的目的）。
     n_lit = n_unlit = 0
     bad_lit = bad_unlit = 0
@@ -296,7 +298,7 @@ def main() -> int:
                 continue
             if _is_lit(b):
                 n_lit += 1
-                if sc != exp + float(REWARD):
+                if sc != exp + float(args.reward):
                     bad_lit += 1
                     ok_rows = False
             else:
@@ -309,7 +311,7 @@ def main() -> int:
     print(f"[slr]    B 臂 top-k 里的含闪电候选 {n_lit} 条、其余 {n_unlit} 条；"
           f"因奖励新进 top-k 的闪电候选 {gained} 条（其中从池里被砍的救回 {rescued} 条）", flush=True)
     check(n_lit > 0, "覆盖面：至少有一条含闪电的候选（否则本关无意义）")
-    check(bad_lit == 0, f"含 op21 的候选**全部**精确 +{REWARD}（违例 {bad_lit}）")
+    check(bad_lit == 0, f"含 op21 的候选**全部**精确 +{args.reward:g}（违例 {bad_lit}）")
     check(bad_unlit == 0, f"不含 op21 的候选**全部**一位不动（违例 {bad_unlit}）")
 
     print("\n[slr] ── 关 C：只改排序，不改候选池 / bandit ──", flush=True)
@@ -338,7 +340,30 @@ def main() -> int:
                 sub_bad += 1
     check(sub_bad == 0, "top-k 全部取自池（无凭空新增候选）")
 
-    print("\n[slr] ── 第二调用点：_shape_pin_topk（固定 locked 序列 (17,)，0 vs 3.0）──",
+    print("\n[slr] ── 关 D（附加读数）：把「被 top-k 砍掉的闪电候选」救回来需要多大的 λ ──", flush=True)
+    # 从 A 臂的池重建 unified 排序：cut = 第 k 名的原始分 ⇒ 被砍的闪电候选"所需 λ ≈ cut − 其原始分"。
+    need_all: list[float] = []
+    for da in A["decisions"]:
+        kk_ = len(da["bundles"])
+        if kk_ <= 0 or not da["pool"]:
+            continue
+        pairs = sorted(zip([_key(b) for b in da["pool"]], da["pool_raw"]),
+                       key=lambda x: (-x[1], x[0]))
+        if len(pairs) <= kk_:
+            continue                                   # 池 ≤ k ⇒ 没砍掉任何候选
+        cut = pairs[kk_ - 1][1]
+        for key_, raw_ in pairs[kk_:]:
+            if _is_lit(list(key_)):
+                need_all.append(cut - raw_)
+    if need_all:
+        need_all.sort()
+        print(f"[slr]    被砍的含闪电候选 {len(need_all)} 条；救回所需 λ："
+              f"最小 {need_all[0]:.3f} / 中位 {need_all[len(need_all) // 2]:.3f} / "
+              f"最大 {need_all[-1]:.3f}（HP）", flush=True)
+    else:
+        print("[slr]    没有被 top-k 砍掉的含闪电候选（本批快照里闪电不缺座位）", flush=True)
+
+    print(f"\n[slr] ── 第二调用点：_shape_pin_topk（固定 locked 序列 (17,)，0 vs {args.reward:g}）──",
           flush=True)
     sp = B.get("shapepin") or {}
     if not sp:
@@ -350,14 +375,14 @@ def main() -> int:
             is_lit = any(int(o[0]) == LIGHTNING for o in b)
             if is_lit:
                 lit += 1
-                bad += 0 if s1 == s0 + float(REWARD) else 1
+                bad += 0 if s1 == s0 + float(args.reward) else 1
             else:
                 unlit += 1
                 bad += 0 if s1 == s0 else 1
         print(f"[slr]    shape_pin 行：含闪电 {lit}、其余 {unlit}、n_enum={sp.get('n_enum')} "
               f"n_dup={sp.get('n_dup')}", flush=True)
         check(lit > 0, "shape_pin 路径覆盖面：有含闪电候选")
-        check(bad == 0, f"shape_pin 路径同样精确 +{REWARD}（违例 {bad}）")
+        check(bad == 0, f"shape_pin 路径同样精确 +{args.reward:g}（违例 {bad}）")
 
     print("", flush=True)
     if fails:

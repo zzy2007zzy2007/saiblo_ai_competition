@@ -15054,3 +15054,28 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   离**敌方基地**距离 argmax **mean 7.18 / 中位 7.0（≤4 格 36%）**、敌蚁最多格 8.37/8.0、**全 271 合法格基线 9.33/9.0** ⇒ "偏向离敌基地近"**方向复现**，但**数值未复现**历史读数 5.59/4.0（差异归因于样本总体不同：历史那批是 A1"从不建塔只放闪电"的 32 局实战，未验证）。
   `corr(Δ_argmax, Δ_em)=0.558`，逐点 |差| 中位 2.0 HP、36.8% 的点差 >2 HP，但均值只差 0.38 ⇒ 分歧对称。
   详见 `docs/counterfactual_probe_20261112.md` §11、`docs/plan_counterfactual_posnet_lightning_20261113.md`。
+
+## 2026-11-13 11:40:57 — leaf_lightning_k_ab
+
+- **commit**: `51e3179` (dirty: 4 files)
+- **exit**: 0，用时 23225s
+- **cmd**:
+  ```bash
+  bash code/test_match/_leaf_lightning_k_ab.sh
+  ```
+- **output**: `training_history/runs/20261113_114057_leaf_lightning_k_ab/output.log`
+- **result**: _待填_
+
+## 2026-11-13 18:01:32 — s1_light_reward_ab
+
+- **commit**: `9b89521` → 现已 reword 为 `f86e350`（树逐字相同；见 docs/s1_light_reward_20261113.md 头部）
+- **exit**: killed（**提前停**，跑到 14/32 局/档按指示终止，非崩溃）
+- **cmd**:
+  `ash
+  bash code/test_match/_s1_light_reward_ab.sh
+  `
+- **output**: `training_history/runs/20261113_180132_s1_light_reward_ab/output.log`
+- **result**: **方向否掉、提前停（14/32 局/档）**。A = 现役 + `AZAI_CAND_LIGHTNING_S1_REWARD=λ`（λ∈{1,2,4}），B = 现役（λ=0），seeds 100-106 × 2 座位：A 胜率 **66.7% / 53.8% / 61.5%**（8W-4L / 7W-6L / 8W-5L，n=12-13，Wilson95 下界 29-39% ⇒ 全在噪声带）；Δhp(A−B) **+3.0 / +2.5 / +2.5**（配对 t95 均含 0）；闪电/局 **3.43 / 3.36 / 3.43 vs 3.07**（+12% / +9% / +12%，绝对量 48 vs 43 次 ⇒ 噪声）；dump 释放率 64.0% vs 53.8-58.3%；**无 churn**（建塔 −7~−9%、拆塔 −3~−4%、闪电不崩）；dump header 逐文件核对 A 臂 λ=1/2/4、B 臂 0。
+  **结论：阶段 1 的排序/入选不是「能放没放」的瓶颈，这个杠杆方向错误。** 证据：① 冒烟关 D 在 24 个真实中后局快照上测出被 top-k 砍掉的含闪电候选只有 **3 条**、救回只需 λ≈**0.006-0.063 HP**（λ=1 早已饱和，λ=1/2/4 事实上是同一改动的三次重复）；② **idle rollout 里闪电本来就是高分动作**（双方不出招时闪电白杀敌蚁），深局 pool 的 14-18 条含闪电候选**通常全部进 top-48** ⇒ 计划的前提「闪电候选 rollout 分系统性偏低被刷掉」在真实局面里不成立；③ A/B 三档无剂量关系、点估计全落在 ±25pp 噪声带内。
+  ⇒ 瓶颈更可能在**阶段 2**（sparse UCB 候选 Q / V 网不给闪电伤害记账 —— `K_KILL=0.01` 的 62.5%/+43% 与 `AZAI_LEAF_LIGHTNING_K` 那条线正是在修这个）或**类采样/候选生成**，而不是 top-k 排序。⚠️ 不要把本条读成「闪电不值钱」：反事实 **+4.10 HP**（t=19）不受影响，被否掉的只是"用阶段 1 排序偏置去兑现它"这条路径。
+  **提前停的原因**：结论已明确 + 机器物理内存只剩 0.5 GB（已撞 `MemoryError`），避免拖崩同时在跑的 `lightning_k` 第二批（lk050/lk100）。实现（commit `9b89521`）保留，默认 0 逐位不变。详见 `docs/s1_light_reward_20261113.md`。
