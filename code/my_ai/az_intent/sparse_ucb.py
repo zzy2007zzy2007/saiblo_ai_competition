@@ -111,7 +111,9 @@ LEAF_CKPT_42 = "checkpoints/posnet_A_k5_m32.pt"
 LEAF_CKPT_66 = "checkpoints/posnet_A_k5_m32_fireable_m1.pt"
 STATS_BASE_DIM = 42          # 先验 MLP 的输入宽度（SDK encode_stats；fireable 是追加在后面）
 DUMP_PATH_ENV_DEFAULT = "match_results/sparse_ucb_dump"
-DUMP_VERSION = 2             # dump 格式版本（JSONL header 里带；改字段就 +1）
+DUMP_VERSION = 3             # dump 格式版本（JSONL header 里带；改字段就 +1）
+#   v3（2026-11-13）：`cands[]` 增可选 `leaf_n` / `leaf_mean` / `leaf_std`
+#   （`AZAI_SPARSE_UCB_DUMP_LEAF_STATS=1` 才出现；默认 0 ⇒ 与 v2 逐字节相同）。
 
 _WARNED: set[str] = set()
 
@@ -164,7 +166,8 @@ class SparseUcbConfig:
     __slots__ = ("rounds", "horizon", "c_puct", "prior_mode", "prior_ckpt", "leaf_ckpt",
                  "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
-                 "dump_max", "dump_min_round", "dump_cd0", "dump_needy", "dump_trees", "perdecision",
+                 "dump_max", "dump_min_round", "dump_cd0", "dump_needy", "dump_trees",
+                 "dump_leaf_stats", "perdecision",
                  "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit", "kill_k", "tower_k",
                  "build_k", "lightning_k", "cand_light_reward", "_leaf_model", "_leaf_feat", "_leaf_src")
 
@@ -173,7 +176,8 @@ class SparseUcbConfig:
                  opp_minimax=True, seed=0, op_tries=8, topk=0, keep_hold=True,
                  dump=False, dump_path=DUMP_PATH_ENV_DEFAULT, dump_cands="chosen",
                  dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False, dump_needy=False,
-                 dump_trees=True, perdecision=False, snap=False, snap_iters=None,
+                 dump_trees=True, dump_leaf_stats=False, perdecision=False, snap=False,
+                 snap_iters=None,
                  firstvisit=True, root_c_puct=2.0, min_visit=1, kill_k=0.0, tower_k=0.0,
                  build_k=0.0, lightning_k=0.0, cand_light_reward=0.0):
         rounds = [int(r) for r in rounds]
@@ -220,6 +224,10 @@ class SparseUcbConfig:
         # `AZAI_SPARSE_UCB_DUMP_TREES=0` ⇒ **只记候选清单**（bundle/classes/score/root_value），
         # 不序列化树 ⇒ 可以配 `_DUMP_CANDS=all` 看"阶段1 到底给了哪些候选"而不爆盘。
         self.dump_trees = bool(dump_trees)
+        # `AZAI_SPARSE_UCB_DUMP_LEAF_STATS=1`（2026-11-13）：给**每个候选**收集 64 次迭代各自
+        #   落到的那颗叶子值（`_leaf_value` 返回值），dump 时输出 `leaf_mean`/`leaf_std`。
+        #   ⚠️ 只在 `dump` 开时才有意义；默认 0 ⇒ 不收集、dump 里不出现那三个字段（零开销）。
+        self.dump_leaf_stats = bool(dump_leaf_stats)
         # per-decision 形态（方案 `docs/plan_sparse_ucb_perdecision_20261107.md`）：
         #   一棵树、根 = 决策点、根子 = 全部候选 bundle、总迭代 = 候选数×每候选迭代数（不省成本）。
         #   默认 0 ⇒ 现役 per-candidate（逐位不变）。
@@ -315,6 +323,7 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         dump_cd0=_env_int("AZAI_SPARSE_UCB_DUMP_CD0", 0) != 0,
         dump_needy=_env_int("AZAI_SPARSE_UCB_DUMP_NEEDY", 0) != 0,
         dump_trees=_env_int("AZAI_SPARSE_UCB_DUMP_TREES", 1) != 0,
+        dump_leaf_stats=_env_int("AZAI_SPARSE_UCB_DUMP_LEAF_STATS", 0) != 0,
         perdecision=os.environ.get("AZAI_SPARSE_UCB_PERDECISION", "0").strip() == "1",
         snap=os.environ.get("AZAI_SPARSE_UCB_SNAP", "0").strip() == "1",
         snap_iters=([int(x) for x in os.environ.get(
@@ -657,6 +666,23 @@ class _Node:
         self.v_raw = None          # 诊断：加 K_KILL 之前的叶值（只有 kill_k≠0 时记）
 
 
+def leaf_stat_summary(vals) -> dict | None:
+    """一个候选的**叶子值分布**摘要（`leaf_n` / `leaf_mean` / `leaf_std`；空 ⇒ None）。
+
+    · `vals` = 该候选名下收集到的叶子值（每个值 = `_leaf_value()` 的一次返回，
+      即"这次迭代走到的那颗叶子"的值；per-decision 时每候选 ≈ `n_rollouts` 个）；
+    · `std` 用**总体标准差**（`ddof=0`：这 64 个数就是该候选的全部迭代，不是抽样）；
+    · 叶子值 <2 个 ⇒ `std = None`（1 个样本的标准差没有意义，不能写 0.0 伪装成"很稳"）。
+    """
+    if not vals:
+        return None
+    n = int(len(vals))
+    mean = float(np.mean(np.asarray(vals, dtype=np.float64)))
+    std = (float(np.std(np.asarray(vals, dtype=np.float64), ddof=0)) if n >= 2 else None)
+    return {"n": n, "mean": round(mean, 6),
+            "std": (None if std is None else round(std, 6))}
+
+
 class SparseUcbTree:
     """一棵稀疏 PUCT 树（每个候选一棵；`run(n_iters)` 后丢掉）。
 
@@ -699,6 +725,12 @@ class SparseUcbTree:
         self._root: _Node | None = None     # 只在 `cfg.dump` 时保留（给 `payload()` 用）
         # 是否给叶子记"局面快照"（敌方蚂蚁数/基地血/塔数…）。默认关 ⇒ `_leaf_value` 里那段不执行。
         self._leaf_record = bool(cfg.dump)
+        # 是否按**候选**收集叶子值（`AZAI_SPARSE_UCB_DUMP_LEAF_STATS=1`）。
+        #   只在 dump 开时生效；关着 ⇒ `self._leaf_by_cand = None` ⇒ `run()` 里那段不执行。
+        #   含义：`cand_root` 形态键 = **根上候选下标**（该候选所在子树的叶子值）；
+        #   per-candidate 形态（一棵树 = 一个候选）只有一个桶，键 = None。
+        self._leaf_stats = bool(cfg.dump and cfg.dump_leaf_stats)
+        self._leaf_by_cand: dict | None = ({} if self._leaf_stats else None)
 
     def _self_acted_node(self, st) -> "_Node":
         """**我方已落子之后**的树起点 `(ply, rounds_done, mover)` —— P0/P1 座位不同（P0-1 修复）。
@@ -1123,6 +1155,20 @@ class SparseUcbTree:
                 node = child
                 break
             v = self._leaf_value(node)
+            if self._leaf_by_cand is not None:
+                # ── 叶子值分布（`AZAI_SPARSE_UCB_DUMP_LEAF_STATS=1`；默认 `_leaf_by_cand=None`
+                #    ⇒ 这段**不执行**，一个字节都不多花）────────────────────────────────────
+                # 归属：per-decision 形态 ⇒ 叶子值记到"这次迭代从根上走出的那个候选"名下
+                #   （= `path[0].edge.cls`，即根的子节点下标）；per-candidate 形态（一棵树 = 一个
+                #   候选）⇒ 只有一个桶，键 = None。**只在候选层**记（内部节点不记）。
+                _key = None
+                if root.cand_root and path and path[0][0] is root:
+                    _key = int(path[0][1].cls)
+                if (not root.cand_root) or _key is not None:
+                    _b = self._leaf_by_cand.get(_key)
+                    if _b is None:
+                        _b = self._leaf_by_cand[_key] = []
+                    _b.append(float(v))
             for (parent, edge) in path:
                 parent.n += 1
                 parent.w += v
@@ -1170,6 +1216,15 @@ class SparseUcbTree:
             out["cand_w"] = [float(d["w"]) for d in root_desc]
             out["cand_q"] = [(None if d["n"] == 0 else float(d["q"])) for d in root_desc]
             out["cand_bundle"] = [(d["op"] or []) for d in root_desc]
+        if self._leaf_by_cand is not None:
+            # 每个候选的叶子值分布（**只在 `AZAI_SPARSE_UCB_DUMP_LEAF_STATS=1` 时存在**）：
+            #   per-decision ⇒ 与 `cand_n`/`cand_q` **逐条对齐**（根上候选下标 → 该候选子树的叶子值）；
+            #   per-candidate ⇒ 长度 1（这棵树就是那个候选）。
+            if root.cand_root:
+                out["cand_leaf"] = [leaf_stat_summary(self._leaf_by_cand.get(int(c)))
+                                    for c in (root.classes or ())]
+            else:
+                out["cand_leaf"] = [leaf_stat_summary(self._leaf_by_cand.get(None))]
         if self.cfg.dump and self.cfg.dump_trees:
             out["tree"] = self.payload()
             out["tree_p"] = ({"p": [float(x) for x in root.priors]}
@@ -1237,6 +1292,7 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
                     "dump_min_round": cfg.dump_min_round, "dump_cd0": cfg.dump_cd0,
                     "dump_needy": cfg.dump_needy,
                     "dump_trees": cfg.dump_trees, "perdecision": cfg.perdecision,
+                    "dump_leaf_stats": cfg.dump_leaf_stats,
                     "firstvisit": cfg.firstvisit, "root_c_puct": cfg.root_c_puct,
                     "min_visit": cfg.min_visit, "kill_k": cfg.kill_k, "tower_k": cfg.tower_k, "build_k": cfg.build_k,
                     "lightning_k": cfg.lightning_k,
@@ -1251,12 +1307,15 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
 def dump_decision(*, cfg: SparseUcbConfig, ctx: dict, chosen_index: int, bundles: list,
                   scores, outs: list, trees: list | None = None,
                   n_iters: int = 0, dump_indices: list[int] | None = None,
-                  cand_n: list | None = None, n_iters_total: int | None = None) -> None:
+                  cand_n: list | None = None, n_iters_total: int | None = None,
+                  cand_leaf: list | None = None) -> None:
     """写一行 `kind=decision`（一个决策点 + 若干候选树）。
 
     `outs[i]` = 第 i 个候选 `SparseUcbTree.run()` 的返回（不含树本体，只有读数）；
     `trees[i]` = `{"tree": payload, "tree_p": ...}` 或 None（树本体，另存以免污染 `last_sparse`）。
     `dump_indices` = 这次要落的候选下标（默认只落被选中的那个）。
+    `cand_leaf` = per-decision 形态专用：与候选下标对齐的 `leaf_stat_summary()` 列表
+    （per-decision 一棵树覆盖全部候选 ⇒ `outs[i]` 全是 None，叶子值分布只能从这里来）。
     """
     try:
         w = get_dump_writer(cfg)
@@ -1289,6 +1348,19 @@ def dump_decision(*, cfg: SparseUcbConfig, ctx: dict, chosen_index: int, bundles
                 "tree": (None if tr is None else tr.get("tree")),
                 "prior_vec": (None if tr is None else tr.get("tree_p")),
             }
+            if cfg.dump_leaf_stats:
+                # 该候选的叶子值分布（`AZAI_SPARSE_UCB_DUMP_LEAF_STATS=1` 才出现这三列）。
+                #   来源优先级：显式 `cand_leaf`（per-decision）→ `outs[i]["cand_leaf"][0]`
+                #   （per-candidate：一棵树 = 一个候选）。都没有 ⇒ 三列全 null（诚实标注）。
+                _ls = None
+                if cand_leaf is not None and i < len(cand_leaf):
+                    _ls = cand_leaf[i]
+                elif out is not None:
+                    _cl = out.get("cand_leaf") or ()
+                    _ls = _cl[0] if _cl else None
+                rec["leaf_n"] = (None if not _ls else int(_ls["n"]))
+                rec["leaf_mean"] = (None if not _ls else float(_ls["mean"]))
+                rec["leaf_std"] = (None if not _ls else _ls["std"])
             cands.append(rec)
         w.write({"kind": "decision", "v": DUMP_VERSION,
                  "decision": int(ctx.get("decision_idx", 0)),

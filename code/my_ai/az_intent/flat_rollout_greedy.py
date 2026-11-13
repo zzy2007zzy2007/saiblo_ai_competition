@@ -1065,11 +1065,14 @@ class FlatRolloutGreedy(BundleMCTS):
                         _trees[int(best)] = _dump_outs[0]
                     _outs = [None] * n_cand
                     _cand_n = (self.last_perdec or {}).get("cand_n")
+                    # 叶子值分布（`AZAI_SPARSE_UCB_DUMP_LEAF_STATS=1` 才有；默认 None ⇒ 零影响）
+                    _cand_leaf = (self.last_perdec or {}).get("cand_leaf")
                     _dump_decision(cfg=_sparse_cfg, ctx=_dump_ctx, chosen_index=int(best),
                                    bundles=bundles, scores=scores, outs=_outs,
                                    trees=_trees, n_iters=int(n_rollouts),
                                    n_iters_total=int(n_cand * n_rollouts),
-                                   dump_indices=_idx, cand_n=_cand_n)
+                                   dump_indices=_idx, cand_n=_cand_n,
+                                   cand_leaf=_cand_leaf)
                 else:
                     _idx = [int(best)]
                     if _sparse_cfg.dump_cands in ("chosen+hold", "all"):

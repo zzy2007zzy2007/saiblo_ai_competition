@@ -271,3 +271,39 @@ bash code/test_match/_sparse_ucb_ab.sh
 
 `show_sparse_ucb_dump.py` 的开关：`--path`（文件或目录）、`--limit`（目录取前 N 个文件）、
 `--max-decisions`、`--round`、`--light`（只看 `can_light=true`）、`--no-leaves`。
+
+---
+
+## §6 v3（2026-11-13）：每候选**叶子值分布** `cands[].leaf_n / leaf_mean / leaf_std`
+
+开关：**`AZAI_SPARSE_UCB_DUMP_LEAF_STATS=1`**（默认 **0**；还要求 `AZAI_SPARSE_UCB_DUMP=1`）。
+默认 0 时 dump 与 v2 **逐字节相同**（三个字段根本不出现），搜索也零开销
+（`SparseUcbTree._leaf_by_cand is None` ⇒ `run()` 里那段不执行）。
+
+| 字段 | 含义 |
+|---|---|
+| `leaf_n` | 该候选名下收集到的叶子值个数（= 该候选在根上被访问的次数；实测 `leaf_n == n_visits`） |
+| `leaf_mean` | 这些叶子值的均值 |
+| `leaf_std` | **总体**标准差（`ddof=0`：这 N 个数就是该候选的全部迭代，不是抽样）；**N<2 ⇒ `null`** |
+
+口径：
+
+* 叶子值 = 每次 PUCT 迭代 `_leaf_value()` 的返回（含 `AZAI_LEAF_*` 各项加成后的最终值）；
+* 归属**只按候选层**：per-decision 形态（`AZAI_SPARSE_UCB_PERDECISION=1`）记到"这次迭代从根上
+  走出的那个候选"名下；per-candidate 形态（每候选一棵树）整棵树 = 一个候选，只有一个桶；
+* **树的内部节点不单独统计**（只落 `nodes[].leaf_v` 那个逐节点的瞬时值），避免 3000 节点 × 64 值的内存/写盘；
+* `cands[i]` 的三列与 `cands[i].n_visits` 同一行对齐 ⇒ 可以直接拿 `leaf_mean/leaf_std` 和 `score`
+  （=根 W/N）做"不确定性 vs 搜索 Q"的诊断。
+
+header 的 `cfg` 里多一个 `dump_leaf_stats`（0/1），`v` 从 2 升到 **3**。
+
+```jsonc
+// header（片段）
+"cfg":{"...": "...", "dump_trees":true, "perdecision":true, "dump_leaf_stats":true}
+// cands[i]（片段；仅 LEAF_STATS=1 时有这三列）
+{"cand_index":0,"chosen":true,"bundle":[],"classes":[],"score":0.081246,
+ "n_visits":68,"leaf_n":68,"leaf_mean":0.081246,"leaf_std":0.018571}
+```
+
+体积：每候选多 ~50 字节（相对整棵树 ~1 MB/决策可忽略）。采集侧的实测外推见
+`docs/collect_v3_full_runner_20261113.md` §1.4。
