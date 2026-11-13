@@ -70,6 +70,9 @@ SUPER_CHANNELS = (17, 18, 19, 20)
 BASE_UPGRADE_OP = {21: 31, 22: 32}
 N_CHANNELS = 24
 NO_POSITION = (-1, -1)
+# 闪电（`OperationType.USE_LIGHTNING_STORM = 21`）—— 阶段 1 闪电奖励的判定用（见 `_apply_light_reward`）。
+# 不 import SDK 常量：本模块顶层只依赖 decoder，保持轻量、避免循环导入。
+LIGHTNING_OP = 21
 
 
 # ─── 规范化 bundle 键 ────────────────────────────────────────────────────────
@@ -221,7 +224,8 @@ class UnifiedCandidateGen:
                  verbose: bool = False,
                  class_prior_fn=None,
                  s1_mix: float = 0.0,
-                 class_prior_on: bool = False) -> None:
+                 class_prior_on: bool = False,
+                 s1_light_reward: float = 0.0) -> None:
         # 2026-11-02（shape_pin）：候选生成模式。
         #   `unified`（默认）= 阶段 1 按 s1 取 top-k（现役统一候选，行为逐位不变）；
         #   `shape_pin` = 阶段 1 结束后**锁定 s1 第一名候选的有序类序列**，只在该序列内按
@@ -272,6 +276,15 @@ class UnifiedCandidateGen:
         #   `class_prior_on` = 是否还要把 Q[c] 初始化成该类先验（两者独立、可叠加）。
         self.s1_mix = float(s1_mix)
         self.class_prior_on = bool(class_prior_on)
+        # 阶段 1 闪电奖励（2026-11-13，`AZAI_CAND_LIGHTNING_S1_REWARD=λ`；默认 0 ⇒ 零开销、逐位不变）：
+        #   在**动作 rollout 分**上给含闪电（op 21）的候选加固定偏置 λ（量纲 = HP，rollout 分就是
+        #   终局血差）。动机：`two_hypotheses_quant` §3.3 里「能放没放」34.3% 卡在阶段 1 的
+        #   bandit + top-k（闪电候选 rollout 分系统性偏低被刷掉）；反事实差分测出闪电因果贡献
+        #   +4.10 HP ⇒ 用 λ ∈ {1,2,4}（=1/4、1/2、1 倍）把闪电候选顶进 top-k。
+        #   ⚠️ 只改**进池的排序分**（`picked_out` / `_shape_pin_topk` 返回的 scores），**不改**
+        #   bandit 的 `_credit`（Q[c] 只吃原始 rollout 分）⇒ 池本身不变，只有排序/入选变。
+        #   与阶段 2 叶子奖励 `AZAI_LEAF_LIGHTNING_K` 正交（一个管进不进菜单，一个管进了值不值）。
+        self.s1_light_reward = float(s1_light_reward)
         # 阶段 1 的 rollout 函数（由搜索器注入：`(state, player, bundles) -> np.ndarray`）
         self.rollout_fn = None
         # 缓存：规范化 bundle → [value]（同一 bundle 只算一次；也给阶段 2 复用；**跨形状共享**）
@@ -439,6 +452,20 @@ class UnifiedCandidateGen:
                 self.Q[c].append(score)
         if not shape and HOLD in self.Q:
             self.Q[HOLD].append(score)
+
+    def _apply_light_reward(self, score: float, bundle) -> float:
+        """阶段 1 闪电奖励：含闪电（op 21）的候选，排序分 +`s1_light_reward`。
+
+        `s1_light_reward == 0.0`（默认）⇒ **原值返回、一次比较即返回**（零开销、逐位不变）。
+        ⚠️ 调用点只在"算进池/返回的 scores"处（`_emit` / `_shape_pin_topk`），**不在** `_credit`
+        ⇒ bandit 的 `Q[c]` 只吃原始 rollout 分，阶段 1 的形状选择与池集合都不变。
+        """
+        if self.s1_light_reward == 0.0:
+            return score
+        for o in bundle:
+            if int(o[0]) == LIGHTNING_OP:
+                return float(score) + self.s1_light_reward
+        return score
 
     def _ucb_pick(self, exclude=()) -> int | None:
         best, best_v = None, -math.inf
@@ -613,6 +640,10 @@ class UnifiedCandidateGen:
             else:
                 n_dup += 1
             score = float(np.mean(vals)) if vals else 0.0
+            # 2026-11-13（`AZAI_CAND_LIGHTNING_S1_REWARD=λ`，默认 0 ⇒ 零开销逐位不变）：
+            #   含闪电（op 21）⇒ 排序分 +λ（本路径只改返回的 scores / locked_score，
+            #   bundle 集合由 locked_seq + 位置游标决定 ⇒ 不变）。
+            score = self._apply_light_reward(score, ops)
             bundles.append(ops)
             keys.append(key)
             scores.append(score)
@@ -628,7 +659,8 @@ class UnifiedCandidateGen:
             self.last_stats = {"n_pool": 0, "n_cand": 0, "n_dup": 0, "attempts": 0,
                                "has_hold": 0, "hold_forced": 0, "n_upg": 0,
                                "sizes": {}, "p1_ms": 0.0, "steps": 0, "shapes": 0,
-                               "n_rep": 0, "rep_examples": [], "dead_shapes": 0}
+                               "n_rep": 0, "rep_examples": [], "dead_shapes": 0,
+                               "s1_light_reward": float(self.s1_light_reward)}
             return {"bundles": [], "stats": dict(self.last_stats)}
 
         import time as _time
@@ -668,7 +700,9 @@ class UnifiedCandidateGen:
                                    dtype=np.float64).tolist())
             self.cache[key] = vals
             score = float(np.mean(vals)) if vals else 0.0
-            _credit(shape, score)
+            _credit(shape, score)          # bandit 的 Q[c] 只吃**原始** rollout 分（不吃闪电偏置）
+            # 2026-11-13（`AZAI_CAND_LIGHTNING_S1_REWARD=λ`）：含闪电 ⇒ 进池排序分 +λ（见 __init__）。
+            score = self._apply_light_reward(score, bundle)
             picked_out.append((key, bundle, score, classes))
             return True
 
@@ -779,6 +813,9 @@ class UnifiedCandidateGen:
             "shapes": len(self.cursor), "dead_shapes": len(self.dead),
             "n_rep": int(n_rep), "rep_examples": rep_examples,
             "n_multi_same": int(n_multi_same), "multi_same_examples": multi_same_examples,
+            # 2026-11-13：阶段 1 闪电奖励（`AZAI_CAND_LIGHTNING_S1_REWARD`；默认 0）—— 给 A/B 的
+            #   sanity/复现用：从 dump/log 就能确认"这一臂到底开没开、开多少"。
+            "s1_light_reward": float(self.s1_light_reward),
             # `q_entries` = Σ_c |Q[c]|：缓存命中**也**计入 Q ⇒ 这个数远大于池大小（命中语义的读数）
             "q_entries": int(sum(len(v) for v in self.Q.values())),
             "keys": keys, "scores": scores,
@@ -799,11 +836,14 @@ class UnifiedCandidateGen:
         if self.verbose:
             _sp = (f" 锁定序列={locked_seq}(枚举{n_locked_enum},缓存命中{n_locked_dup})"
                    if self.mode == "shape_pin" else "")
+            # 阶段 1 闪电奖励只在**开的时候**打（默认 0 ⇒ 日志逐字不变）
+            _lr = (f" 闪电奖励={self.s1_light_reward:+g}"
+                   if self.s1_light_reward != 0.0 else "")
             print(f"[cand] gen mode={self.mode} 池={len(picked_out)} 取={len(bundles)} "
                   f"缓存命中={n_dup} 步数={n_steps} 形状={len(self.cursor)}(穷尽{len(self.dead)}) "
                   f"重复类形状={n_rep} 同类型多op={n_multi_same} Q条目={self.last_stats['q_entries']} "
                   f"HOLD={has_hold}(兜底{hold_forced}) 升级={n_upg} 长度分布={sizes} "
-                  f"{p1_ms:.0f} ms{_sp}", file=sys.stderr, flush=True)
+                  f"{p1_ms:.0f} ms{_sp}{_lr}", file=sys.stderr, flush=True)
         return {"bundles": bundles, "stats": dict(self.last_stats)}
 
 
@@ -851,6 +891,8 @@ def make_unified_searcher_class():
                 decode_mode=_env("AZAI_CAND_DECODE", "legacy").strip().lower(),
                 mode=_gen_mode,
                 verbose=self.cand_verbose,
+                # 2026-11-13：阶段 1 闪电奖励 λ（量纲 HP）。默认 "0" ⇒ 逐位不变。
+                s1_light_reward=_env_float("AZAI_CAND_LIGHTNING_S1_REWARD", 0.0),
             )
             self.cand_gen.k = int(self.k)
             self.cand_gen.verbose = self.cand_verbose
@@ -1147,3 +1189,15 @@ def make_unified_searcher_class():
 def _env(name: str, default: str) -> str:
     import os
     return os.environ.get(name, default)
+
+
+def _env_float(name: str, default: float) -> float:
+    """读浮点 env：未设/空串/解析失败 ⇒ `default`（不因为一个坏值把整局打崩）。"""
+    import os
+    raw = os.environ.get(name, "")
+    if raw is None or str(raw).strip() == "":
+        return float(default)
+    try:
+        return float(str(raw).strip())
+    except (TypeError, ValueError):
+        return float(default)
