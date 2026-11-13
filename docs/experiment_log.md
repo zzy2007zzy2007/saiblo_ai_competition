@@ -15035,3 +15035,22 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   **急避 −0.040 → +0.283 符号不稳**，与 n_req≈8000 吻合（这个量级测不出来）。
   档2：σ_single 1.60 / σ_Δ 2.17 / 单次配对 SNR 1.78（主跑 1.81 / 2.41 / 1.72，差 <15%）⇒
   **噪声刻度可当稳定常数用**。详见 `docs/counterfactual_probe_20261112.md` §9。
+
+## 2026-11-13 17:34:36 — counterfactual_posnet_lightning
+
+- **commit**: `1e881a7` (dirty: 3 files)
+- **exit**: 0，用时 27s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/counterfactual_posnet_lightning.py --mode probe --jobs 10 --n 250 --seed 0 --out training_history/runs/cf_posnet/rows.json
+  ```
+- **output**: `training_history/runs/20261113_173436_counterfactual_posnet_lightning/output.log`
+- **result**: 同一批 250 个闪电决策点（逐位复现探针的抽样：重算"敌蚁最多格"支 = **+4.100**，与记录值差 0.000）上补测**位置网 argmax 落点**（`posnet_A_k5_m32` 的 `pos_state` → `action_map[17]` 在 271 个合法格上的 argmax）：
+  **Δ_argmax = +3.724 ± 0.470 HP**（t=15.5，正 77.6%、负 9.6%、零 12.8%，中位 +3.0；赢率 67.2% vs HOLD 48.0%，+19.2pp）。
+  与"敌蚁最多格 +4.100"差 **+0.376 HP**（同点配对 −0.376 ± 0.421，95%CI [−0.797, +0.045] **含 0** ⇒ 不能断言更差）；
+  与"随机合法格 +1.780"差 **+1.944 HP** ⇒ 把"随机→最优"的落点价值（+2.320）**榨到了 84%**。
+  ⇒ **判据：位置网落点 ≈ 最优启发式，落点不是瓶颈**（"位置网闪电通道在反事实口径下≈随机"被否掉，与离线 Spearman +0.738 方向一致）。
+  交叉读数：与敌蚁最多格**同格率仅 3.2%**（两个落点相距 mean 3.80/中位 3 格），但敌蚁最多格进位置网**前 10 = 29.6%**（随机基线 3.7%，8× 富集）；命中敌蚁数 argmax **2.80** vs 3.80（≥3 只 56% vs 94% —— 命中数已饱和，所以少打 1 只只差 0.38 HP）；
+  离**敌方基地**距离 argmax **mean 7.18 / 中位 7.0（≤4 格 36%）**、敌蚁最多格 8.37/8.0、**全 271 合法格基线 9.33/9.0** ⇒ "偏向离敌基地近"**方向复现**，但**数值未复现**历史读数 5.59/4.0（差异归因于样本总体不同：历史那批是 A1"从不建塔只放闪电"的 32 局实战，未验证）。
+  `corr(Δ_argmax, Δ_em)=0.558`，逐点 |差| 中位 2.0 HP、36.8% 的点差 >2 HP，但均值只差 0.38 ⇒ 分歧对称。
+  详见 `docs/counterfactual_probe_20261112.md` §11、`docs/plan_counterfactual_posnet_lightning_20261113.md`。
