@@ -14957,3 +14957,81 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   不是动作判据（判据降级）。形状：q 臂 ρ1=−0.12、low32=0.071（白噪声 0.030、水平 0.889）、
   keep32=0.32、corr(Σf,水平)=+0.777；static 臂 low32=0.008、keep32=0.07。回合口径 57.3%/27.3%
   （L_A 54.8%、L_B 73.0%）⇒ 多 h 学到的是**低频血差水平**，不是动作延迟贡献。
+
+## 2026-11-13 11:00:50 — counterfactual_probe_census
+
+- **commit**: `63aba47` (dirty: 3 files)
+- **exit**: 127，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/counterfactual_probe.py --mode census --jobs 10 --out training_history/runs/cf_probe/census.json
+  ```
+- **output**: `training_history/runs/20261113_110050_counterfactual_probe_census/output.log`
+- **result**: 作废：`run_logged.sh` 必须把命令**拆成多个参数**传（`"$@"` 不再过 shell），
+  把整条命令包成一个字符串 ⇒ exit 127（命令找不到）。同一条命令 5 秒后按参数拆开重跑（下一条）。
+
+## 2026-11-13 11:00:55 — counterfactual_probe_census
+
+- **commit**: `63aba47` (dirty: 4 files)
+- **exit**: 0，用时 9s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/counterfactual_probe.py --mode census --jobs 10 --out training_history/runs/cf_probe/census.json
+  ```
+- **output**: `training_history/runs/20261113_110055_counterfactual_probe_census/output.log`
+- **result**: 256 局、10 进程、8.6 s。合法决策点总数 / 点每局：建塔(0) 37,254/145.5；升级 ch1·5·9
+  各 20,238/79.1（ch2·3·4 各 16）、ch6-15 为 0（数据里几乎只有 BASIC 塔可升）；
+  降级(16) 169,071/660.4；**闪电(17) 3,811/14.9**；EMP(18) 719/2.8；偏转(19) 21,817/85.2；
+  急避(20) 23,440/91.6；基地升速/升蚁(21/22) 各 42/0.16；HOLD(23) 172,240/672.8。
+  对局回合数 mean 336（199–445）。⇒ 每类抽 250 个点足够（基地升级类只能拿到 42）。
+
+## 2026-11-13 11:01:32 — counterfactual_probe_full
+
+- **commit**: `63aba47` (dirty: 4 files)
+- **exit**: 0，用时 63s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/counterfactual_probe.py --mode probe --jobs 10 --n-per-class 250 --tiers 1a,1b,2 --k2 16 --out training_history/runs/cf_probe/rows.json
+  ```
+- **output**: `training_history/runs/20261113_110132_counterfactual_probe_full/output.log`
+- **result**: 全类反事实探针（档 1a/1b/2，每类 250 点，K=16），**10 进程 62.4 s**（census 8.8 s +
+  17,778 条到终局 rollout 53.6 s；串行 355 s ⇒ 20.0 ms/rollout），2382 行差分
+  **全部生效（0 行被引擎静默丢弃）**。
+  **闪电 Δ = +4.10 ± 0.42 HP（档1a，t=+19.1，86.4% 正）**；档1b（金币机会成本口径）+4.10 ± 0.79
+  （t=+10.2，71.2% 正）；赢率 48.0%→68.4%（+20.4pp，输→赢 21.2%、赢→输 0.8%）。
+  降级 −0.78 ± 0.26（1a）/ −1.16 ± 0.77（1b）、赢率 −10pp。建塔 +0.17 ± 0.35、升级 +0.23 ± 0.19、
+  EMP +0.26 ± 0.27、偏转 +0.37 ± 0.31、急避 −0.04 ± 0.22（1a，均与 0 难分）。
+  闪电落点：敌蚁最多格 +4.10 vs 随机合法格 +1.78（差 +2.32 ± 0.49）。详见
+  `docs/counterfactual_probe_20261112.md`。
+
+## 2026-11-13 11:02:46 — counterfactual_probe_analyze
+
+- **commit**: `63aba47` (dirty: 4 files)
+- **exit**: 0，用时 1s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/counterfactual_probe.py --mode analyze --in training_history/runs/cf_probe/rows.json --report training_history/runs/cf_probe/report.txt
+  ```
+- **output**: `training_history/runs/20261113_110246_counterfactual_probe_analyze/output.log`
+- **result**: 出表（本文所有数字的出处）。关键刻度：`n_req=(2σ/|Δ|)²`（达到 2σ 所需决策点数）
+  闪电 **2.7**、降级 56、基地升速 46、偏转 189、EMP 272、升级 567、建塔 1084、急避 7948。
+  档2：σ_single 1.81 HP、**σ_Δ 2.41 HP**、信号 4.10 ⇒ 单次配对 SNR **1.72**，每决策点 K≥1.4 即 2σ
+  （K=16 时 z=6.9），全局均值只需 ~2 个 rollout 对。训 Q 网成本：确定性口径 40 ms/标签、
+  K=4 口径 160 ms/标签 ⇒ 1 万标签 ≈ 27 CPU-分。完整表在
+  `training_history/runs/cf_probe/report.txt`。
+
+## 2026-11-13 11:08:01 — counterfactual_probe_replicate
+
+- **commit**: `63aba47` (dirty: 4 files)
+- **exit**: 0，用时 38s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/counterfactual_probe.py --mode probe --jobs 10 --n-per-class 120 --tiers 1a,1b,2 --k2 8 --seed 7 --out training_history/runs/cf_probe/rows_seed7.json
+  ```
+- **output**: `training_history/runs/20261113_110801_counterfactual_probe_replicate/output.log`
+- **result**: 独立样本复跑（`--seed 7`、每类 n=120、K=8），10 进程 38 s、1212 行。
+  **闪电档1a +4.308 ± 0.611（t=13.8，正 84.2%）**、档1b +3.142 ± 0.873（t=7.1）——与主跑的
+  +4.100 ± 0.420 / +4.100 ± 0.785 同向同量级（1b 的 CI 重叠）。降级 −0.817 ± 0.560（主跑 −0.780）。
+  **急避 −0.040 → +0.283 符号不稳**，与 n_req≈8000 吻合（这个量级测不出来）。
+  档2：σ_single 1.60 / σ_Δ 2.17 / 单次配对 SNR 1.78（主跑 1.81 / 2.41 / 1.72，差 <15%）⇒
+  **噪声刻度可当稳定常数用**。详见 `docs/counterfactual_probe_20261112.md` §9。
