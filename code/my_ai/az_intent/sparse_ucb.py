@@ -166,7 +166,7 @@ class SparseUcbConfig:
                  "keep_hold", "dump", "dump_path", "dump_cands", "dump_every",
                  "dump_max", "dump_min_round", "dump_cd0", "dump_needy", "dump_trees", "perdecision",
                  "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit", "kill_k", "tower_k",
-                 "build_k", "_leaf_model", "_leaf_feat", "_leaf_src")
+                 "build_k", "lightning_k", "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
                  prior_ckpt=DEFAULT_PRIOR_CKPT, leaf_ckpt="", mask_mode="fireable",
@@ -175,7 +175,7 @@ class SparseUcbConfig:
                  dump_every=1, dump_max=0, dump_min_round=0, dump_cd0=False, dump_needy=False,
                  dump_trees=True, perdecision=False, snap=False, snap_iters=None,
                  firstvisit=True, root_c_puct=2.0, min_visit=1, kill_k=0.0, tower_k=0.0,
-                 build_k=0.0):
+                 build_k=0.0, lightning_k=0.0):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -252,6 +252,13 @@ class SparseUcbConfig:
         #   "建塔出现在 0 塔局面"的选择效应污染。负值 = 罚"建塔"这个动作（塔的账：建塔被高估）。
         #   默认 0 ⇒ 完全不记账（零开销、逐位不变）。
         self.build_k = float(build_k)
+        # **K_LIGHTNING**（`AZAI_LEAF_LIGHTNING_K`）：叶子上 `v += K_LIGHTNING × 我方放闪电次数`
+        #   （非终局才加）。与 K_BUILD 同构（**流量**计数），只是把 op 从 11(BUILD_TOWER) 换成
+        #   21(USE_LIGHTNING_STORM)。量纲来源 = 反事实差分探针测出的**闪电因果贡献 +4.10 HP**
+        #   （`docs/counterfactual_probe_20261112.md`；叶子值 ∈[-1,1]=20HP ⇒ +4.10HP = 0.205 V）。
+        #   ⚠️ 闪电的 +4.1 已含它带来的击杀 ⇒ 这一项**必须**与 K_KILL 单开（叠加会重复计击杀）。
+        #   默认 0 ⇒ 完全不记账（零开销、逐位不变）。
+        self.lightning_k = float(lightning_k)
         # 诊断：迭代里程碑上的**候选访问分布快照**（默认关；`AZAI_SPARSE_UCB_SNAP=1`）
         #   用来回答"集中是早期就锁死（过早集中）还是 Q 稳定后才集中（健康利用）"。
         self.snap = bool(snap)
@@ -317,6 +324,7 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         kill_k=_env_float("AZAI_LEAF_KILL_K", 0.0),
         tower_k=_env_float("AZAI_LEAF_TOWER_K", 0.0),
         build_k=_env_float("AZAI_LEAF_BUILD_K", 0.0),
+        lightning_k=_env_float("AZAI_LEAF_LIGHTNING_K", 0.0),
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -622,7 +630,8 @@ class _Node:
     """
 
     __slots__ = ("state", "ply", "rounds_done", "mover", "classes", "priors", "edges",
-                 "n", "w", "leaf_v", "cand_root", "leaf_info", "kills", "builds", "v_raw")
+                 "n", "w", "leaf_v", "cand_root", "leaf_info", "kills", "builds", "lightnings",
+                 "v_raw")
 
     def __init__(self, state, ply: int, rounds_done: int, mover: int, cand_root: bool = False):
         self.state = state
@@ -639,6 +648,7 @@ class _Node:
         self.leaf_info = None      # 叶子处局面快照（只在 dump 时记）
         self.kills = 0             # 从树根走到这个节点，**敌方蚁被我方击杀**的累计数（K_KILL 用）
         self.builds = 0            # 从树根走到这个节点，**我方建塔(BUILD_TOWER)** 的累计数（K_BUILD 用）
+        self.lightnings = 0        # 从树根走到这个节点，**我方放闪电(USE_LIGHTNING_STORM)** 的累计数（K_LIGHTNING 用）
         self.v_raw = None          # 诊断：加 K_KILL 之前的叶值（只有 kill_k≠0 时记）
 
 
@@ -741,6 +751,27 @@ class SparseUcbTree:
         try:
             from SDK.utils.constants import OperationType
             tgt = int(OperationType.BUILD_TOWER)
+            n = 0
+            for op in ops:
+                t = int(getattr(op, "op_type", op[0]))
+                if t == tgt:
+                    n += 1
+            return n
+        except Exception:  # noqa: BLE001 —— 诊断计数器绝不能影响搜索
+            return 0
+
+    def _lightnings_in(self, ops) -> int:
+        """`ops` 里 USE_LIGHTNING_STORM（op 21）的个数（`ops` = [(op_type, arg0, arg1)] 或 Operation 列表）。
+
+        与 `_builds_in` 逐字同构，只把 op 类型从 11(BUILD_TOWER) 换成 21(USE_LIGHTNING_STORM)
+        （⚠️ 注意这是 `OperationType` 的号：24 类动作空间里闪电是 **17**，别混）。
+        数的是"放闪电"这个**动作流量**（因果贡献 +4.10 HP 的载体），不是"能量冷却好没好"。
+        """
+        if not ops:
+            return 0
+        try:
+            from SDK.utils.constants import OperationType
+            tgt = int(OperationType.USE_LIGHTNING_STORM)
             n = 0
             for op in ops:
                 t = int(getattr(op, "op_type", op[0]))
@@ -891,6 +922,9 @@ class SparseUcbTree:
             if self.cfg.build_k != 0.0:
                 # 候选 bundle 全部由 root_player 落 ⇒ 数里面 BUILD_TOWER 的个数（含"建塔"候选自己）
                 child.builds = node.builds + self._builds_in(edge.op)
+            if self.cfg.lightning_k != 0.0:
+                # 同上：候选 bundle 全由 root_player 落 ⇒ 数里面 USE_LIGHTNING_STORM 的个数
+                child.lightnings = node.lightnings + self._lightnings_in(edge.op)
             self.n_nodes += 1
             self.t["expand"] += time.perf_counter() - _t0
             return child
@@ -927,6 +961,9 @@ class SparseUcbTree:
         if self.cfg.build_k != 0.0 and node.mover == self.root_player:
             # 只数**我方**的建塔 op（对手建的塔不计入"我方建塔被高估"的账）
             child.builds = node.builds + self._builds_in(edge.op)
+        if self.cfg.lightning_k != 0.0 and node.mover == self.root_player:
+            # 只数**我方**放的闪电（对手放的不计入我方动作价值）
+            child.lightnings = node.lightnings + self._lightnings_in(edge.op)
         self.n_nodes += 1
         self.t["expand"] += time.perf_counter() - _t0
         return child
@@ -969,6 +1006,11 @@ class SparseUcbTree:
             # 不碰 HOLD/拆塔/升级/闪电 ⇒ 与 K_TOWER 的 churn 崩塌不同）
             node.v_raw = v
             v = v + float(self.cfg.build_k) * float(node.builds)
+        if self.cfg.lightning_k != 0.0 and not st.terminal:
+            # **K_LIGHTNING**：叶子上加 `K_LIGHTNING × 我方放闪电次数`（流量；非终局才加，同 K_BUILD）。
+            #   量纲：反事实差分测出闪电 +4.10 HP = 0.205 值网单位（叶子值 [-1,1] = 20HP）。
+            node.v_raw = v
+            v = v + float(self.cfg.lightning_k) * float(node.lightnings)
         self.t["tail_advance"] += _t1 - _t0
         self.t["leaf_net"] += time.perf_counter() - _t1
         node.leaf_v = v
@@ -980,10 +1022,12 @@ class SparseUcbTree:
             #   口径与 `nodes[i].s` 完全相同（`state_summary`：ants/ahp/tow/hp/coins/cd/r）。
             #   用途：把 leaf_v 的组间差异拆到"敌方还剩几只蚁 / 基地血 / 塔数"上（机制分析）。
             node.leaf_info = state_summary(st)
-            if self.cfg.kill_k != 0.0 or self.cfg.tower_k != 0.0 or self.cfg.build_k != 0.0:
+            if (self.cfg.kill_k != 0.0 or self.cfg.tower_k != 0.0 or self.cfg.build_k != 0.0
+                    or self.cfg.lightning_k != 0.0):
                 node.leaf_info = dict(node.leaf_info)
                 node.leaf_info["kills"] = int(node.kills)
                 node.leaf_info["builds"] = int(node.builds)
+                node.leaf_info["lightnings"] = int(node.lightnings)
                 node.leaf_info["v_raw"] = (None if node.v_raw is None
                                            else float(node.v_raw))
         return v
@@ -1189,7 +1233,8 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
                     "dump_needy": cfg.dump_needy,
                     "dump_trees": cfg.dump_trees, "perdecision": cfg.perdecision,
                     "firstvisit": cfg.firstvisit, "root_c_puct": cfg.root_c_puct,
-                    "min_visit": cfg.min_visit, "kill_k": cfg.kill_k, "tower_k": cfg.tower_k, "build_k": cfg.build_k},
+                    "min_visit": cfg.min_visit, "kill_k": cfg.kill_k, "tower_k": cfg.tower_k, "build_k": cfg.build_k,
+                    "lightning_k": cfg.lightning_k},
             "note": "每个 kind=decision 的行 = 一个决策点下的若干候选树；nodes/edges/leaves 见 "
                     "docs/sparse_ucb_dump_format_20261107.md",
         })
