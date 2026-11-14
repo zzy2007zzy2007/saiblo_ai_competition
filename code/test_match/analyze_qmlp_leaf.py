@@ -216,11 +216,13 @@ def main() -> int:
         rate = _m(beh.get("rate"))
         wil = beh.get("wilson") or [float("nan"), float("nan")]
         dhp = _m(beh.get("dhp_mean"))
-        t95 = _m(beh.get("dhp_t95"))
+        _t = beh.get("dhp_t95")
+        t95 = ([_m(_t[0]), _m(_t[1])] if isinstance(_t, (list, tuple)) and len(_t) >= 2
+               else [float("nan"), float("nan")])
         rows.append(dict(lam=lam, beh=beh, logs=logs, da=da, db=db, ha=ha, hb=hb, qa=qa,
                          ca=ca, cb=cb, rate=rate, dhp=dhp))
         say(f"| **{lam:g}** | {rate * 100:.1f}% | [{_m(wil[0]) * 100:.1f}, {_m(wil[1]) * 100:.1f}] | "
-            f"{dhp:+.1f} | {t95:+.1f} | {ca:.2f} | {cb:.2f} | "
+            f"{dhp:+.1f} | [{t95[0]:+.1f}, {t95[1]:+.1f}] | {ca:.2f} | {cb:.2f} | "
             f"{int(da['nlit_dec'])} | {_m(da['release']) * 100:.1f}% | "
             f"{_m(db['release']) * 100:.1f}% |")
     say("")
@@ -293,10 +295,13 @@ def main() -> int:
             f"{'⚠️ 是' if churn_drop else '否'} | {concl} |")
     say("")
     say("⚠️ 32 局/臂的 2SE ≈ ±18pp ⇒ 胜率单看点估计会骗人，必须看 Wilson / 配对 t95。")
-    say("⚠️ **量级提醒**（训练侧标定）：决策内 ΣQ 的 std ≈ 0.016 ⇒ λ=0.1 只给叶子加 0.0016 "
-        "值网单位（= 0.03 HP），而 ΣQ 的均值（≈ +0.09）是**同一决策的候选共享的常数偏置** ⇒ "
-        "三档 λ 若全平，第一解释是「信号量级不够压过叶子噪声」，不是「网络没学到」"
-        "（见 `docs/qmlp_leaf_stats42_20261115.md` 的 λ 标定一节）。")
+    say("⚠️ **量级提醒**（λ=0.1 A 臂 dump 实测，32 局 / 111 万叶子）：`ΣQ` 整体 mean +0.29 / std 1.02，"
+        "但**同一决策的候选共享**大部分 ⇒ 真正改排序的是**跨候选**的那部分："
+        "跨候选 `ΣQ` std = **0.0796**（同一候选内不同深层路径的 std = 0.24，主要是额外叶子噪声）"
+        "⇒ λ=0.1/0.2/0.05 分别注入 ≈ 0.008 / 0.016 / 0.004 值网单位的候选偏移，"
+        "对比真值动作信号（搜索 Q 的决策内 std）0.030 ⇒ 约 27% / 53% / 13%。"
+        "所以三档若全平，解释是「λ 还不够大到主导排序」，不是「网络没学到」"
+        "（见 `docs/qmlp_leaf_stats42_20261115.md` §5 的 λ 标定）。")
     say("")
 
     if a.md_out:
