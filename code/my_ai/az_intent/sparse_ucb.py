@@ -62,6 +62,26 @@
 | `AZAI_SPARSE_UCB_TOPK` | `0` | **成本 mitigation a**：每个节点只保留先验最高的 k 个合法类（0 = 全部；建议 8~16） |
 | `AZAI_SPARSE_UCB_KEEP_HOLD` | `1` | topk 时**强制保留 HOLD**（否则树永远学不会"这一手该空过"） |
 
+## 叶子动作价值：`AZAI_QMLP_LEAF_K`（2026-11-15）
+
+与 `AZAI_LEAF_LIGHTNING_K` / `AZAI_LEAF_BUILD_K`（常数 × **流量计数**）同构，但**系数是网络预测**：
+
+```
+leaf_v += λ × Σ_{根→叶 路径上每个 root_player 动作节点 i} Q_mlp( stats42(s_i), encode_ops(a_i) )
+```
+
+* `Q_mlp` = **stats42 + action24 → 128 → 128 → 1** 的小 MLP（`my_ai/az_intent/qmlp_leaf.py`，
+  标签 = 搜索 Q；见 `docs/search_q_distill_20261114.md` 与 `docs/plan_qmlp_leaf_20261115.md`）。
+  **没有 board CNN** ⇒ 单次前向 ≪ `posnet_A_k5_m32`。
+* `a_i` 含 **HOLD**（24 维里的类 23 onehot，空 op 列表天然编码成它）；**对手动作不计**
+  （守卫 `node.mover == self.root_player`，与 lightning_k 逐字相同）。
+* `stats42` **复用本节点已经算过的那份**（`_prepare()` 给先验 MLP 算的；存在 `node.stats42`），
+  只有 per-decision 的根需要现算一次 ⇒ 增量成本 ≈ 每个动作节点 1 次 66 维小 forward。
+* λ 默认 **0** ⇒ 不加载网络、不累加、叶子一行都不执行（现役逐位不变 + 零开销）。
+* ⚠️ 量纲：搜索 Q 的**绝对值主要来自局面**（`E[Q] ≈ +0.03`），3 个 root_player 动作的路径和
+  ≈ +0.09 ⇒ `λ×ΣQ` 里有一个**与候选无关的常数偏置**（同一决策的候选共享 ⇒ 不改排序）；
+  真正改排序的是决策内离差（Q 的决策内 std ≈ 0.016）⇒ λ 该取多大见计划文档 §2。
+
 ## 用法
 
     from my_ai.az_intent.sparse_ucb import config_from_env, SparseUcbTree
@@ -89,6 +109,7 @@ for _p in (_REPO / "Ant-Game", _REPO / "code"):
 
 __all__ = [
     "DEFAULT_PRIOR_CKPT",
+    "DEFAULT_QMLP_CKPT",
     "DEFAULT_ROUNDS",
     "LEAF_CKPT_42",
     "LEAF_CKPT_66",
@@ -107,6 +128,9 @@ N_CLASS = 24                 # 0-15 塔型 / 16 降级 / 17-20 超武 / 21-22 �
 HOLD = 23
 DEFAULT_ROUNDS = (1, 4, 8)
 DEFAULT_PRIOR_CKPT = "training_history/qnet_action/stats_mlp_bce_e30.pt"
+# 小 MLP Q 网（stats42 + action24 → Q；`AZAI_QMLP_LEAF_K` 用）。见 `qmlp_leaf.py`
+# 与 `docs/plan_qmlp_leaf_20261115.md`。
+DEFAULT_QMLP_CKPT = "checkpoints/qmlp_leaf_stats42_search.pt"
 LEAF_CKPT_42 = "checkpoints/posnet_A_k5_m32.pt"
 LEAF_CKPT_66 = "checkpoints/posnet_A_k5_m32_fireable_m1.pt"
 STATS_BASE_DIM = 42          # 先验 MLP 的输入宽度（SDK encode_stats；fireable 是追加在后面）
@@ -169,7 +193,8 @@ class SparseUcbConfig:
                  "dump_max", "dump_min_round", "dump_cd0", "dump_needy", "dump_trees",
                  "dump_leaf_stats", "perdecision",
                  "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit", "kill_k", "tower_k",
-                 "build_k", "lightning_k", "cand_light_reward", "cand_resample",
+                 "build_k", "lightning_k", "qmlp_leaf_k", "qmlp_ckpt",
+                 "cand_light_reward", "cand_resample",
                  "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
@@ -180,7 +205,8 @@ class SparseUcbConfig:
                  dump_trees=True, dump_leaf_stats=False, perdecision=False, snap=False,
                  snap_iters=None,
                  firstvisit=True, root_c_puct=2.0, min_visit=1, kill_k=0.0, tower_k=0.0,
-                 build_k=0.0, lightning_k=0.0, cand_light_reward=0.0, cand_resample=0):
+                 build_k=0.0, lightning_k=0.0, qmlp_leaf_k=0.0, qmlp_ckpt=DEFAULT_QMLP_CKPT,
+                 cand_light_reward=0.0, cand_resample=0):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -268,6 +294,13 @@ class SparseUcbConfig:
         #   ⚠️ 闪电的 +4.1 已含它带来的击杀 ⇒ 这一项**必须**与 K_KILL 单开（叠加会重复计击杀）。
         #   默认 0 ⇒ 完全不记账（零开销、逐位不变）。
         self.lightning_k = float(lightning_k)
+        # **K_QMLP**（`AZAI_QMLP_LEAF_K`，2026-11-15）：叶子上 `v += λ × Σ_{路径上我方每个动作} Q_mlp`。
+        #   与 K_LIGHTNING/K_BUILD（常数 × 流量计数）同构，但系数是**网络预测的 Q**
+        #   （`qmlp_leaf.QMlpLeafNet`：stats42 + action24 → 128 → 128 → 1，**无 board CNN**；
+        #   标签 = 搜索 Q，见 `docs/search_q_distill_20261114.md`）。含 HOLD，对手动作不计。
+        #   默认 0 ⇒ 不加载网络、不累加、叶子一行都不执行（现役逐位不变 + 零开销）。
+        self.qmlp_leaf_k = float(qmlp_leaf_k)
+        self.qmlp_ckpt = str(qmlp_ckpt or DEFAULT_QMLP_CKPT)
         # 阶段 1 闪电奖励 λ（`AZAI_CAND_LIGHTNING_S1_REWARD`，2026-11-13）：**本模块不消费**，只把
         #   值抄进 dump header ⇒ 从 dump 就能确认"这一臂开了多少"，不必回头看 env/命令行。
         #   真正的加法在 `unified_cand.UnifiedCandidateGen._apply_light_reward`。默认 0。
@@ -288,9 +321,11 @@ class SparseUcbConfig:
 
     def describe(self) -> str:
         _k = f"topk={self.topk}{'+HOLD' if self.keep_hold else ''} " if self.topk else ""
+        _q = (f"qmlp_k={self.qmlp_leaf_k:g}@{Path(self.qmlp_ckpt).name} "
+              if self.qmlp_leaf_k != 0.0 else "")
         return (f"[sparse] rounds={self.rounds} c_puct={self.c_puct:.2f} "
                 f"{_k}prior={self.prior_mode}@{Path(self.prior_ckpt).name} "
-                f"mask={self.mask_mode} leaf={self._leaf_src} "
+                f"mask={self.mask_mode} leaf={self._leaf_src} {_q}"
                 f"opp_minimax={int(self.opp_minimax)} seed={self.seed} horizon={self.horizon}")
 
 
@@ -343,6 +378,8 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         tower_k=_env_float("AZAI_LEAF_TOWER_K", 0.0),
         build_k=_env_float("AZAI_LEAF_BUILD_K", 0.0),
         lightning_k=_env_float("AZAI_LEAF_LIGHTNING_K", 0.0),
+        qmlp_leaf_k=_env_float("AZAI_QMLP_LEAF_K", 0.0),
+        qmlp_ckpt=os.environ.get("AZAI_QMLP_CKPT", "").strip() or DEFAULT_QMLP_CKPT,
         cand_light_reward=_env_float("AZAI_CAND_LIGHTNING_S1_REWARD", 0.0),
         cand_resample=_env_int("AZAI_CAND_RESAMPLE", 0),
     )
@@ -651,7 +688,7 @@ class _Node:
 
     __slots__ = ("state", "ply", "rounds_done", "mover", "classes", "priors", "edges",
                  "n", "w", "leaf_v", "cand_root", "leaf_info", "kills", "builds", "lightnings",
-                 "v_raw")
+                 "v_raw", "qsum", "qpath", "stats42")
 
     def __init__(self, state, ply: int, rounds_done: int, mover: int, cand_root: bool = False):
         self.state = state
@@ -669,7 +706,10 @@ class _Node:
         self.kills = 0             # 从树根走到这个节点，**敌方蚁被我方击杀**的累计数（K_KILL 用）
         self.builds = 0            # 从树根走到这个节点，**我方建塔(BUILD_TOWER)** 的累计数（K_BUILD 用）
         self.lightnings = 0        # 从树根走到这个节点，**我方放闪电(USE_LIGHTNING_STORM)** 的累计数（K_LIGHTNING 用）
-        self.v_raw = None          # 诊断：加 K_KILL 之前的叶值（只有 kill_k≠0 时记）
+        self.v_raw = None          # 诊断：加 K_* 之前的叶值（有任一 K 开着时记）
+        self.qsum = 0.0            # 从树根走到这个节点，**我方每个动作节点 Q_mlp 之和**（K_QMLP 用）
+        self.qpath: list = []      # [(cls, q), ...]（只 dump 时进 leaf_info；默认空列表几乎零开销）
+        self.stats42 = None        # 该节点 stats42 的缓存（`_prepare` 算先验时顺手存，K_QMLP 复用）
 
 
 def leaf_stat_summary(vals) -> dict | None:
@@ -737,6 +777,14 @@ class SparseUcbTree:
         #   per-candidate 形态（一棵树 = 一个候选）只有一个桶，键 = None。
         self._leaf_stats = bool(cfg.dump and cfg.dump_leaf_stats)
         self._leaf_by_cand: dict | None = ({} if self._leaf_stats else None)
+        # ── K_QMLP（`AZAI_QMLP_LEAF_K`，2026-11-15）：小 MLP Q 网（stats42+action24 → Q）──
+        #   λ=0（默认）⇒ `self._qmlp = None` ⇒ `_qmlp_add()` 立刻返回（不 import、不加载、零开销）。
+        #   λ≠0 ⇒ 现在就把 ckpt 载入（**文件不存在直接报错**，不许静默变成 no-op 把 A/B 骗掉）。
+        self._qmlp = None
+        if cfg.qmlp_leaf_k != 0.0:
+            from my_ai.az_intent.qmlp_leaf import load_qmlp_net
+            self._qmlp = load_qmlp_net(cfg.qmlp_ckpt)
+        self.n_qmlp_evals = 0
 
     def _self_acted_node(self, st) -> "_Node":
         """**我方已落子之后**的树起点 `(ply, rounds_done, mover)` —— P0/P1 座位不同（P0-1 修复）。
@@ -842,6 +890,7 @@ class SparseUcbTree:
             p = np.full(len(classes), 1.0 / len(classes), dtype=np.float64)
         else:
             stats = self._stats42(node.state, node.mover)
+            node.stats42 = stats          # K_QMLP 复用同一份（见 `_node_stats`）
             raw = np.asarray(self._prior.probs(stats)[classes], dtype=np.float64)
             raw = np.maximum(raw, 0.0)
             s = float(raw.sum())
@@ -865,6 +914,39 @@ class SparseUcbTree:
     def _stats42(self, state, player: int) -> np.ndarray:
         stats = np.asarray(self._feat.encode_stats(state, int(player)), dtype=np.float32)
         return stats[: STATS_BASE_DIM]
+
+    def _node_stats(self, node: "_Node") -> np.ndarray:
+        """**该动作节点**的 stats42（该节点 player 视角），带缓存。
+
+        ⚠️ 走的是同一个 feature extractor（`cfg._leaf_feat`，部署口径），不另写一套编码；
+        且 `_prepare()` 给先验 MLP 算过的那份直接复用（`node.stats42`）⇒ K_QMLP 的增量成本
+        通常只有一次 66 维小 forward，没有第二次 stats 编码。
+        """
+        s = node.stats42
+        if s is None:
+            s = node.stats42 = self._stats42(node.state, node.mover)
+        return s
+
+    def _qmlp_add(self, child: "_Node", node: "_Node", edge: "_Edge") -> None:
+        """`child.qsum = node.qsum + Q_mlp(stats42(node), edge.op)`（**只算我方动作**）。
+
+        守卫与 `AZAI_LEAF_LIGHTNING_K` 逐字相同：`node.mover == root_player` ⇒ 对手动作不计。
+        `edge.op` 为空（HOLD）= `encode_ops([])` = 类 23 onehot（由 `qmlp_leaf.action_vec` 保证）。
+        """
+        if self._qmlp is None:
+            return
+        if node.mover != self.root_player:
+            child.qsum = node.qsum
+            child.qpath = node.qpath
+            return
+        q = float(self._qmlp.q_one(self._node_stats(node), edge.op))
+        self.n_qmlp_evals += 1
+        child.qsum = float(node.qsum) + q
+        # ⚠️ per-decision 形态下**根**的动作是"一个候选 bundle"（不是单个类）：此时 `edge.cls`
+        #   是**候选下标**（0..n_cand-1），写进 q_path 会和类号混淆 ⇒ 统一记 `-1`
+        #   （候选下标看 dump `cands[]` 的顺序；bundle 的类清单在 `cands[].classes`）。
+        _key = -1 if node.cand_root else int(edge.cls)
+        child.qpath = node.qpath + [(_key, q)]
 
     @property
     def _feat(self):
@@ -968,6 +1050,9 @@ class SparseUcbTree:
             if self.cfg.lightning_k != 0.0:
                 # 同上：候选 bundle 全由 root_player 落 ⇒ 数里面 USE_LIGHTNING_STORM 的个数
                 child.lightnings = node.lightnings + self._lightnings_in(edge.op)
+            if self._qmlp is not None:
+                # K_QMLP：候选 bundle 全由 root_player 落 ⇒ 逐动作 Q_mlp 累加（per-decision 的根恒满足守卫）
+                self._qmlp_add(child, node, edge)
             self.n_nodes += 1
             self.t["expand"] += time.perf_counter() - _t0
             return child
@@ -1007,6 +1092,9 @@ class SparseUcbTree:
         if self.cfg.lightning_k != 0.0 and node.mover == self.root_player:
             # 只数**我方**放的闪电（对手放的不计入我方动作价值）
             child.lightnings = node.lightnings + self._lightnings_in(edge.op)
+        if self._qmlp is not None:
+            # 只算**我方**动作节点的 Q（对手动作不计，守卫在 `_qmlp_add` 里）
+            self._qmlp_add(child, node, edge)
         self.n_nodes += 1
         self.t["expand"] += time.perf_counter() - _t0
         return child
@@ -1054,6 +1142,13 @@ class SparseUcbTree:
             #   量纲：反事实差分测出闪电 +4.10 HP = 0.205 值网单位（叶子值 [-1,1] = 20HP）。
             node.v_raw = v
             v = v + float(self.cfg.lightning_k) * float(node.lightnings)
+        if self._qmlp is not None and not st.terminal:
+            # **K_QMLP**：叶子上加 `λ × Σ_{路径上我方每个动作} Q_mlp`（网络预测，不是常数）。
+            #   非终局才加（同 K_BUILD/K_LIGHTNING：终局叶子是 ±1 的确定值，不该再叠）。
+            #   ⚠️ 量纲：ΣQ 里大部分是「与候选无关的局面偏置」（同一决策的候选共享 ⇒ 不改排序），
+            #   真正改排序的是决策内离差；λ 的标定见 `docs/plan_qmlp_leaf_20261115.md` §2。
+            node.v_raw = v
+            v = v + float(self.cfg.qmlp_leaf_k) * float(node.qsum)
         self.t["tail_advance"] += _t1 - _t0
         self.t["leaf_net"] += time.perf_counter() - _t1
         node.leaf_v = v
@@ -1066,13 +1161,21 @@ class SparseUcbTree:
             #   用途：把 leaf_v 的组间差异拆到"敌方还剩几只蚁 / 基地血 / 塔数"上（机制分析）。
             node.leaf_info = state_summary(st)
             if (self.cfg.kill_k != 0.0 or self.cfg.tower_k != 0.0 or self.cfg.build_k != 0.0
-                    or self.cfg.lightning_k != 0.0):
+                    or self.cfg.lightning_k != 0.0 or self.cfg.qmlp_leaf_k != 0.0):
                 node.leaf_info = dict(node.leaf_info)
                 node.leaf_info["kills"] = int(node.kills)
                 node.leaf_info["builds"] = int(node.builds)
                 node.leaf_info["lightnings"] = int(node.lightnings)
                 node.leaf_info["v_raw"] = (None if node.v_raw is None
                                            else float(node.v_raw))
+            if self.cfg.qmlp_leaf_k != 0.0:
+                # K_QMLP 的读数：ΣQ（未乘 λ）+ 逐动作明细（`[[cls, q], ...]`）+ 是否真的加上了。
+                #   ⇒ 冒烟可以逐叶核对 `leaf_v − v_raw == λ × q_sum` 与 `q_sum == Σ q_path`。
+                node.leaf_info = dict(node.leaf_info)
+                node.leaf_info["q_sum"] = float(node.qsum)
+                node.leaf_info["q_n"] = int(len(node.qpath))
+                node.leaf_info["q_path"] = [[int(c), float(q)] for (c, q) in node.qpath]
+                node.leaf_info["q_applied"] = bool(not st.terminal)
         return v
 
     # ── dump（只读；`cfg.dump` 关时这些方法一个都不会被调用）────────────────
@@ -1211,6 +1314,7 @@ class SparseUcbTree:
             "n_leaf_evals": int(self.n_leaf_evals),
             "n_advances": int(self.n_advances),
             "n_illegal": int(self.n_illegal),
+            "n_qmlp_evals": int(self.n_qmlp_evals),
             "leaf_values": list(self.last_leaf_values),
             "t": {k: float(v) for k, v in self.t.items()},
             "t_total": float(time.perf_counter() - self.t_begin),
@@ -1302,6 +1406,7 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
                     "firstvisit": cfg.firstvisit, "root_c_puct": cfg.root_c_puct,
                     "min_visit": cfg.min_visit, "kill_k": cfg.kill_k, "tower_k": cfg.tower_k, "build_k": cfg.build_k,
                     "lightning_k": cfg.lightning_k,
+                    "qmlp_leaf_k": cfg.qmlp_leaf_k, "qmlp_ckpt": cfg.qmlp_ckpt,
                     "cand_light_reward": cfg.cand_light_reward,
                     "cand_resample": cfg.cand_resample},
             "note": "每个 kind=decision 的行 = 一个决策点下的若干候选树；nodes/edges/leaves 见 "

@@ -27,6 +27,7 @@
 | `posnet_B_km1.pt` | `training_history/vprior/posnet_B_km1.pt` | 6.4 MB | **位置轴单变量臂②**（同样只差 `pos_state`）⇒ 与 A / A1 构成**三臂单变量对照**（当年"判据待跑"，见同一份 memory）|
 | `posnet_r1.pt` | `training_history/vprior/posnet_r1.pt` | 6.4 MB | **位置先验线的"第一次可复现提升"**（打 `rule_v4` **21.1% → 35.2%**、复现 oracle 收益的 **86%**，见 `experiment_log.md` 的 `vprior_r1_eval`）——**A/A1/B 的祖先**，血统不可无 |
 | `posnet_A_k5_m32_fireable_m1.pt` | `training_history/fireable_v1/ckpt/S_m1.pt` | 6.8 MB | **66 维 stats（42+24 fireable）值网**：A 的零初始化扩宽 + 只训 stats 支路；值网自己长出了"cd==0 时 90 币台阶"（7.83×，cd==0 组 21.26×）。**必须配 `AZAI_FEAT_FIREABLE=1`**。见 §2.12 / `docs/fireable_retrain_20261107.md` |
+| `qmlp_leaf_stats42_search.pt` | `training_history/qmlp_leaf/model_qmlp_42+24_search.pt` | **105 KB** | **小 MLP Q 网（`stats42 + action24 → 128 → 128 → 1`，25,217 参数、无 board CNN）**，标签 = 搜索 Q（`leaf_mean`），留出 20 局 val R² = 0.9354 / 决策内 R²_内 = +0.2048。部署用法：`AZAI_QMLP_LEAF_K=λ`（+ `AZAI_QMLP_CKPT` 指它，默认就是本路径）⇒ 叶子 `+= λ × Σ 路径动作 Q`。见 `docs/qmlp_leaf_stats42_20261115.md` / `docs/plan_qmlp_leaf_20261115.md` |
 
 > 上面"是什么"是按**文件名 + 预注册命名 + 用法**写的简要定位；细节看各自的 `docs/prereg_*.md`。
 >
@@ -54,6 +55,7 @@ a790dad06d211c971aa0cd6d39babbc12f74cf6ee83b0eff216d744582772aa5  posnet_A1_km1_
 4ec27094a23d52d6a5469d707490d5d3b133fb3661ad0c085f87cea15352dc8d  posnet_B_km1.pt
 fb2553e558fe6b201d2232680291b791505388655caf894e21991bbfd6c4c265  posnet_r1.pt
 c5d059c5cfacc9582ed15c1aef946c62cc85dcf27e4e37493d17501f8fd4984d  posnet_A_k5_m32_fireable_m1.pt
+fba555fc0cb68789facbc550668270f6c6cb29aa87bf00bafd06c9e0080a1c72  qmlp_leaf_stats42_search.pt
 EOF
 ```
 
