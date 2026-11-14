@@ -15089,3 +15089,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261113_223805_leaf_lightning_k_extreme_ab_resume2/output.log`
 - **result**: _待填_
+
+## 2026-11-14 00:32:41 — collect_v3_full_192
+
+- **commit**: `0509f91` (dirty: 5 files)
+- **exit**: 0，用时 78843s
+- **cmd**:
+  ```bash
+  bash code/test_match/_collect_v3_full_192.sh
+  ```
+- **output**: `training_history/runs/20261114_003241_collect_v3_full_192/output.log`
+- **result**: _待填_
+
+## 2026-11-15 00:50:58 — search_q_distill
+
+- **commit**: `787a52b` (dirty: 4 files)
+- **exit**: 0，用时 1190s
+- **cmd**:
+  ```bash
+  bash code/test_match/_search_q_distill.sh
+  ```
+- **output**: `training_history/runs/20261115_005058_search_q_distill/output.log`
+- **result**: 192 局 / dump 52.8 GB 全量解析 + 对齐 **100%**（131,248 决策行 / 1,723,891 候选；192 段 → 192 局唯一匹配；`n_cand`、`chosen_idx`、bundle 身份 0 不符；`s1/s2` 缺 0 条）→ 训 9 条臂（留出 20 局 / 179,335 候选）：**主臂 `q_search`（标签 = 搜索 Q `leaf_mean`）val R² = +0.9521**（逐局 0.933±0.009、20/20 正）、对照臂 `q_s1`（阶段 1 idle rollout 分）**+0.9209**、等价性校验 `q_score` +0.9522（`score` 与 `leaf_mean` 逐行相同，`max|Δ|=5.4e-7`）、**正对照 `q_abs_hp`（当前血差）R² = +0.9907 ≫ 0.5 ⇒ 流程没坏**。只吃局面 R²=+0.9492、只吃动作 +0.0121 ⇒ **动作增量仅 +0.0029**；真值方差里**决策内（动作）只占 0.8%**（`search` 总 0.16772 / 内 0.00139），Q 网把这部分学到 **R²_内 = +0.198**（只吃局面结构性 = 0、只吃动作 = −1.03）。**闪电 Q 复现**：全量 E[search Q｜闪电] = **+0.2521**（中位 +0.2358，同批非闪电 +0.0303 ⇒ Δ+0.2218），`can_light ∧ 敌方闪电可用` 时 **+0.3036（≈ 记的 +0.30）**；留出局 E[预测｜闪电] = +0.2884（真值 +0.3029），反事实 `Q(onehot 闪电)` 在 93.2% 决策 > HOLD、94.2% > `Q(onehot 建塔)`。决策内排序 ρ=+0.344（77% 正）、top-1 44.3%（随机 14.0%；无闪电候选的 11,560 个决策上仍 44.7%）。**结论：Q 网能复现搜索 Q 的量（R²=0.952）与闪电这个最大动作信号，但量的 99.7% 来自局面；动作层只学到约 1/5 ⇒ 「Q 网学到搜索的决策价值」= 方向对、动作排序不完整，R² 不是这件事的判据。** 详见 `docs/search_q_distill_20261114.md`。
