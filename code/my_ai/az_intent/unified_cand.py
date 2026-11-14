@@ -73,6 +73,9 @@ NO_POSITION = (-1, -1)
 # 闪电（`OperationType.USE_LIGHTNING_STORM = 21`）—— 阶段 1 闪电奖励的判定用（见 `_apply_light_reward`）。
 # 不 import SDK 常量：本模块顶层只依赖 decoder，保持轻量、避免循环导入。
 LIGHTNING_OP = 21
+# 闪电在 **24 类空间**里的通道号（`decoder.CHANNEL_TO_SUPER_WEAPON[17] == LIGHTNING_STORM`）。
+# 2026-11-14（`AZAI_CAND_LIGHT_PRIOR`）：阶段 1 的「闪电高先验」就是往 `Q[LIGHTNING_CLS]` 里种一个值。
+LIGHTNING_CLS = 17
 
 
 # ─── 规范化 bundle 键 ────────────────────────────────────────────────────────
@@ -227,7 +230,8 @@ class UnifiedCandidateGen:
                  class_prior_on: bool = False,
                  s1_light_reward: float = 0.0,
                  resample: bool = False,
-                 resample_limit: int = 8) -> None:
+                 resample_limit: int = 8,
+                 light_prior: float = 0.0) -> None:
         # 2026-11-02（shape_pin）：候选生成模式。
         #   `unified`（默认）= 阶段 1 按 s1 取 top-k（现役统一候选，行为逐位不变）；
         #   `shape_pin` = 阶段 1 结束后**锁定 s1 第一名候选的有序类序列**，只在该序列内按
@@ -305,6 +309,14 @@ class UnifiedCandidateGen:
         #     §7.2 的字面口径（`len(classes) < len(group)`）供对照。
         self.resample = bool(resample)
         self.resample_limit = max(1, int(resample_limit))
+        # 2026-11-14（`AZAI_CAND_LIGHT_PRIOR=hp`；默认 0.0 ⇒ **不启用**、逐位不变）：
+        #   **阶段 1 的闪电高先验** —— `_reset_decision` 里把 `Q[17]` 初始化成 `[light_prior]`
+        #   （而不是空表=均匀），量纲 = HP（阶段 1 确定性 idle rollout 分，闪电约 +0.3）。
+        #   动机：A/B 里 decode 修复只把「③ 进 top-k」从 76% 提到 86%，「进 top-k 后选中」
+        #   ≈65% 没动 ⇒ 试「先验」这条与 decode 正交的路（`docs/plan_light_prior_probe_20261114.md`）。
+        #   ⚠️ UCB 的 `n<=0 → +inf` 分支不动 ⇒ 先验只在闪电**被试过 ≥1 次之后**通过 `_q_util`
+        #   生效（= "被试一次后更常被再选"，不是"一开始就抢在别的臂前面"）。
+        self.light_prior = float(light_prior)
         # 阶段 1 的 rollout 函数（由搜索器注入：`(state, player, bundles) -> np.ndarray`）
         self.rollout_fn = None
         # 缓存：规范化 bundle → [value]（同一 bundle 只算一次；也给阶段 2 复用；**跨形状共享**）
@@ -377,6 +389,12 @@ class UnifiedCandidateGen:
             if _cd == 0:
                 self.legal = [c for c in self.legal if c in (17, HOLD)]
         self.Q = {c: [] for c in self.legal}
+        # 2026-11-14（`AZAI_CAND_LIGHT_PRIOR`，默认 0.0 ⇒ 跳过、逐位不变）：
+        #   **闪电高先验**：把 `Q[17]` 初始成 `[light_prior]`（HP 量纲，与阶段 1 的 rollout 分同尺度）
+        #   ⇒ bandit 的利用项 `_q_util(17)` 一开始就 > 0（其它类仍 0.0），闪电被试过一次之后
+        #   更容易被再选 ⇒ 更多「单闪电 / 含闪电」的类组被采样。
+        if self.light_prior != 0.0 and LIGHTNING_CLS in self.Q:
+            self.Q[LIGHTNING_CLS] = [float(self.light_prior)]
         # 2026-11-02（Q 网类先验，默认 class_prior_fn=None ⇒ 跳过、零影响）：
         #   初始 Q[c] = [Q(s, a_c)]，a_c = 第 c 类=1 的 one-hot 多重集向量。
         #   ⚠️ Q 网输出量纲 = 终局血差 clip(±1)，与阶段1 rollout 分数（值网 tanh）不同尺度/偏移，
@@ -750,7 +768,8 @@ class UnifiedCandidateGen:
                                "resample": int(bool(self.resample)),
                                "resample_limit": int(self.resample_limit),
                                "resample_n": 0, "resample_hit": 0, "resample_stop": 0,
-                               "resample_dup_slots": 0}
+                               "resample_dup_slots": 0,
+                               "light_prior": float(self.light_prior)}
             return {"bundles": [], "stats": dict(self.last_stats)}
 
         import time as _time
@@ -999,6 +1018,8 @@ class UnifiedCandidateGen:
             # 2026-11-13：阶段 1 闪电奖励（`AZAI_CAND_LIGHTNING_S1_REWARD`；默认 0）—— 给 A/B 的
             #   sanity/复现用：从 dump/log 就能确认"这一臂到底开没开、开多少"。
             "s1_light_reward": float(self.s1_light_reward),
+            # 2026-11-14：阶段 1 闪电高先验（`AZAI_CAND_LIGHT_PRIOR`；默认 0 = 不启用）
+            "light_prior": float(self.light_prior),
             # 2026-11-14：decode shuffle + 不完整类组作废重采样（`AZAI_CAND_RESAMPLE`；默认 0）的读数。
             #   `resample_n`   = 作废的类组数（有槽被真丢 ⇒ 丢弃该采样、不记 N[c]）
             #   `resample_hit` = 作废之后第一次被接受的次数（重采样成功）
@@ -1037,11 +1058,13 @@ class UnifiedCandidateGen:
             _rs = (f" 重采样=作废{n_resample}/命中{n_resample_hit}/停{n_resample_stop}"
                    f"(去重槽{n_resample_dup})"
                    if self.resample else "")
+            # 2026-11-14：闪电高先验也只在**开的时候**打（默认 0 ⇒ 日志逐字不变）
+            _lp = (f" 闪电先验={self.light_prior:+g}" if self.light_prior != 0.0 else "")
             print(f"[cand] gen mode={self.mode} 池={len(picked_out)} 取={len(bundles)} "
                   f"缓存命中={n_dup} 步数={n_steps} 形状={len(self.cursor)}(穷尽{len(self.dead)}) "
                   f"重复类形状={n_rep} 同类型多op={n_multi_same} Q条目={self.last_stats['q_entries']} "
                   f"HOLD={has_hold}(兜底{hold_forced}) 升级={n_upg} 长度分布={sizes} "
-                  f"{p1_ms:.0f} ms{_sp}{_lr}{_rs}", file=sys.stderr, flush=True)
+                  f"{p1_ms:.0f} ms{_sp}{_lr}{_rs}{_lp}", file=sys.stderr, flush=True)
         return {"bundles": bundles, "stats": dict(self.last_stats)}
 
 
@@ -1096,6 +1119,8 @@ def make_unified_searcher_class():
                 #   `AZAI_CAND_RESAMPLE_LIMIT`（默认 8）= 连续作废上限 ⇒ 退化单类束兜底/停。
                 resample=_env("AZAI_CAND_RESAMPLE", "0").strip() == "1",
                 resample_limit=_env_int("AZAI_CAND_RESAMPLE_LIMIT", 8),
+                # 2026-11-14（`AZAI_CAND_LIGHT_PRIOR`，默认 0.0）：阶段 1 闪电高先验（HP 量纲）。
+                light_prior=_env_float("AZAI_CAND_LIGHT_PRIOR", 0.0),
             )
             self.cand_gen.k = int(self.k)
             self.cand_gen.verbose = self.cand_verbose
@@ -1136,6 +1161,9 @@ def make_unified_searcher_class():
                 # 2026-11-14（`AZAI_CAND_RESAMPLE`）：只在开的时候多打一段（默认日志逐字不变）
                 _rs_disp = (f" resample=1(limit={self.cand_gen.resample_limit})"
                             if self.cand_gen.resample else "")
+                # 2026-11-14：闪电高先验同理（默认 0 ⇒ 日志逐字不变）
+                _lp_disp = (f" light_prior={self.cand_gen.light_prior:+g}"
+                            if self.cand_gen.light_prior != 0.0 else "")
                 print(f"[{self.cand_mode}] engine=flat rollouts={self.rollouts_per_candidate} "
                       f"horizon={self.horizon} batch={self.value_batch} "
                       f"rollout_mode={self.rollout_mode} side={_side_disp} "
@@ -1144,7 +1172,7 @@ def make_unified_searcher_class():
                       f"seed={self.rollout_seed} share_prefix={int(self.rollout_share_prefix)} "
                       f"eval={self.eval_mode} k={self.k} decode={self.cand_gen.decode_mode} "
                       f"leaf_coin_alpha={self.leaf_coin_alpha} "
-                      f"leaf_coin_mode={self.leaf_coin_mode}{_rs_disp}",
+                      f"leaf_coin_mode={self.leaf_coin_mode}{_rs_disp}{_lp_disp}",
                       file=sys.stderr, flush=True)
 
         # ── 类先验打分（2026-11-02，实验 A）：classes → {c: Q(s, a_c)} ────────────────
