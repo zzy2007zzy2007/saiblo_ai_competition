@@ -152,7 +152,7 @@ def main() -> int:
         return 2
     if a.lams:
         dirs = []
-        for s in a.lams.replace(";", ",").split(","):
+        for s in a.lams.replace(";", ",").replace(" ", ",").split(","):
             s = s.strip()
             if not s:
                 continue
