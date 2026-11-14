@@ -1395,7 +1395,11 @@ def build_engine(seed: int, player: int):
              f"tau={_env('AZAI_CAND_TAU','1.0')} steps={_env('AZAI_CAND_STEPS','12')} "
              f"steps_total={_env('AZAI_CAND_STEPS_TOTAL','0')} "
              f"decode={_env('AZAI_CAND_DECODE','legacy')} "
-             f"force_hold={_env('AZAI_CAND_FORCE_HOLD','1')} verbose={_env('AZAI_CAND_VERBOSE','0')}")
+             f"force_hold={_env('AZAI_CAND_FORCE_HOLD','1')} verbose={_env('AZAI_CAND_VERBOSE','0')}"
+             # 2026-11-14：decode shuffle + 不完整类组作废重采样（设计 §7）—— **仅开时**多打一段，
+             #   默认关 ⇒ 这行与改动前逐字相同。
+             + (f" resample=1(limit={_env('AZAI_CAND_RESAMPLE_LIMIT','8')})"
+                if _env('AZAI_CAND_RESAMPLE', '0').strip() == '1' else ''))
     if _search_kind == "flat":
         from my_ai.az_intent.az_selfplay import load_three_models
         from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy

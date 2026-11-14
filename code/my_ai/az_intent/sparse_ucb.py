@@ -169,7 +169,8 @@ class SparseUcbConfig:
                  "dump_max", "dump_min_round", "dump_cd0", "dump_needy", "dump_trees",
                  "dump_leaf_stats", "perdecision",
                  "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit", "kill_k", "tower_k",
-                 "build_k", "lightning_k", "cand_light_reward", "_leaf_model", "_leaf_feat", "_leaf_src")
+                 "build_k", "lightning_k", "cand_light_reward", "cand_resample",
+                 "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
                  prior_ckpt=DEFAULT_PRIOR_CKPT, leaf_ckpt="", mask_mode="fireable",
@@ -179,7 +180,7 @@ class SparseUcbConfig:
                  dump_trees=True, dump_leaf_stats=False, perdecision=False, snap=False,
                  snap_iters=None,
                  firstvisit=True, root_c_puct=2.0, min_visit=1, kill_k=0.0, tower_k=0.0,
-                 build_k=0.0, lightning_k=0.0, cand_light_reward=0.0):
+                 build_k=0.0, lightning_k=0.0, cand_light_reward=0.0, cand_resample=0):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -271,6 +272,10 @@ class SparseUcbConfig:
         #   值抄进 dump header ⇒ 从 dump 就能确认"这一臂开了多少"，不必回头看 env/命令行。
         #   真正的加法在 `unified_cand.UnifiedCandidateGen._apply_light_reward`。默认 0。
         self.cand_light_reward = float(cand_light_reward)
+        # decode shuffle + 不完整类组作废重采样（`AZAI_CAND_RESAMPLE`，2026-11-14）：**本模块不消费**，
+        #   只把值抄进 dump header ⇒ 从 dump 就能确认"这一臂到底开没开"（照 `cand_light_reward` 的先例）。
+        #   真正的实现在 `unified_cand.UnifiedCandidateGen`（`_decode_group` / 主循环）。默认 0。
+        self.cand_resample = int(cand_resample)
         # 诊断：迭代里程碑上的**候选访问分布快照**（默认关；`AZAI_SPARSE_UCB_SNAP=1`）
         #   用来回答"集中是早期就锁死（过早集中）还是 Q 稳定后才集中（健康利用）"。
         self.snap = bool(snap)
@@ -339,6 +344,7 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         build_k=_env_float("AZAI_LEAF_BUILD_K", 0.0),
         lightning_k=_env_float("AZAI_LEAF_LIGHTNING_K", 0.0),
         cand_light_reward=_env_float("AZAI_CAND_LIGHTNING_S1_REWARD", 0.0),
+        cand_resample=_env_int("AZAI_CAND_RESAMPLE", 0),
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -1296,7 +1302,8 @@ def get_dump_writer(cfg: SparseUcbConfig) -> _DumpWriter:
                     "firstvisit": cfg.firstvisit, "root_c_puct": cfg.root_c_puct,
                     "min_visit": cfg.min_visit, "kill_k": cfg.kill_k, "tower_k": cfg.tower_k, "build_k": cfg.build_k,
                     "lightning_k": cfg.lightning_k,
-                    "cand_light_reward": cfg.cand_light_reward},
+                    "cand_light_reward": cfg.cand_light_reward,
+                    "cand_resample": cfg.cand_resample},
             "note": "每个 kind=decision 的行 = 一个决策点下的若干候选树；nodes/edges/leaves 见 "
                     "docs/sparse_ucb_dump_format_20261107.md",
         })

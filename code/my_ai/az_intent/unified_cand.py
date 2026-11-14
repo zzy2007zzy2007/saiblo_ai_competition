@@ -225,7 +225,9 @@ class UnifiedCandidateGen:
                  class_prior_fn=None,
                  s1_mix: float = 0.0,
                  class_prior_on: bool = False,
-                 s1_light_reward: float = 0.0) -> None:
+                 s1_light_reward: float = 0.0,
+                 resample: bool = False,
+                 resample_limit: int = 8) -> None:
         # 2026-11-02（shape_pin）：候选生成模式。
         #   `unified`（默认）= 阶段 1 按 s1 取 top-k（现役统一候选，行为逐位不变）；
         #   `shape_pin` = 阶段 1 结束后**锁定 s1 第一名候选的有序类序列**，只在该序列内按
@@ -285,6 +287,24 @@ class UnifiedCandidateGen:
         #   bandit 的 `_credit`（Q[c] 只吃原始 rollout 分）⇒ 池本身不变，只有排序/入选变。
         #   与阶段 2 叶子奖励 `AZAI_LEAF_LIGHTNING_K` 正交（一个管进不进菜单，一个管进了值不值）。
         self.s1_light_reward = float(s1_light_reward)
+        # 2026-11-14（`AZAI_CAND_RESAMPLE=1`；默认 0 ⇒ **现役逐位不变**）：
+        #   **decode 顺序随机 shuffle + 不完整类组作废重采样**（设计 `unified_cand_design_20261029.md`
+        #   **§7**；证据 `lightning_cand_missing_probe_20261114.md`：`sorted(shape)` 让闪电(17)恒排最后，
+        #   前面的建塔/升级先把金币花到 <90 ⇒ 闪电 op 被 `can_apply(pending)` **静默丢弃**
+        #   ⇒「能放闪电但候选清单没有闪电」的 98.4%）。
+        #   * OFF：`_decode_group` 按类号升序逐条 `can_apply`，失败的槽**静默丢弃**（= 改动前，逐位不变）；
+        #   * ON ：decode 前用**决策内随机流** `self._rng`（状态指纹种子化 ⇒ 同局面可复现）shuffle
+        #     `(类, 位置)` 配对（探索「拆塔→闪电」这类顺序敏感组合的合法顺序）；
+        #     任何槽被**真丢**（解不出 op / `can_apply` 失败）⇒ 整束**作废**：不产出候选、
+        #     **不推进位置游标**、**不记 `N[c]`**，回到 `_pick_group` 重采样；
+        #     连续作废达 `resample_limit` ⇒ 退化**单类束**兜底（`legal` 类的位置掩码已含金币 ⇒ 必完整），
+        #     再走不动才停（HOLD 已在 ① 恒进池，不需要另造一条）。
+        #   ⚠️ "真丢"不含 **重复 op 去重**（`dup`）：`(21,21)` 两槽都解出 `UPGRADE_GENERATION_SPEED`
+        #     时 bundle 语义不变，若也算不完整则该形状**永远**不被接受、`N[c]` 不涨 ⇒ UCB 探索项
+        #     一直最高 ⇒ 反复采样 ⇒ 连续作废打满上限。`_last_drop["incomplete_strict"]` 里保留了
+        #     §7.2 的字面口径（`len(classes) < len(group)`）供对照。
+        self.resample = bool(resample)
+        self.resample_limit = max(1, int(resample_limit))
         # 阶段 1 的 rollout 函数（由搜索器注入：`(state, player, bundles) -> np.ndarray`）
         self.rollout_fn = None
         # 缓存：规范化 bundle → [value]（同一 bundle 只算一次；也给阶段 2 复用；**跨形状共享**）
@@ -312,6 +332,10 @@ class UnifiedCandidateGen:
         self._rng = None           # 决策内类采样随机流（由状态指纹种子化）
         self.cache = {}
         self.qnet_z: dict = {}     # 类 → zscore(Q_net(s, a_c))（s1_mix 持久项用）
+        # 最近一次 `_decode_group` 的逐槽丢弃统计（2026-11-14，`AZAI_CAND_RESAMPLE` 用；
+        # 见 `_decode_group`）。默认视为"完整"，避免任何未经过 decode 的读取拿到脏值。
+        self._last_drop: dict = {"n_slots": 0, "kept": 0, "none": 0, "dup": 0, "illegal": 0,
+                                 "incomplete": False, "incomplete_strict": False}
 
     def _reset_decision(self, state, player: int, net_out: dict) -> None:
         from my_ai.decoder import make_class_mask, make_position_masks
@@ -494,7 +518,7 @@ class UnifiedCandidateGen:
             return int(self.legal[int(rng.integers(len(self.legal)))])
         return int(self.legal[int(rng.choice(len(self.legal), p=p / tot))])
 
-    def _pick_group(self, rng) -> tuple:
+    def _pick_group(self, rng, account: bool = True) -> tuple:
         """选一束的类（**允许重复**）⇒ `(形状, 被选类列表)`，并做 `N[c]` 记账。
 
         形状 = 去 HOLD、排序、**保留重复**（带重数的规范多重集）：
@@ -502,6 +526,10 @@ class UnifiedCandidateGen:
         头 0 = UCB argmax（exploit 主导）；头 1..n-1 = `softmax(UCB/τ)` 采样 ⇒ 同束既能出
         `[build,lightning]`（互异）也能出 `[build,build]`（重复）。
         `unified_single`（2026-11-04）：只采 1 个类（UCB argmax），3 个头都钉这个类 ⇒ 单类束。
+
+        2026-11-14（`AZAI_CAND_RESAMPLE`）：`account=False` ⇒ **这里不记账**，由主循环在
+        「类组 decode 完整、被接受」之后调 `_account(picked)` 记 —— 作废的类组不涨 `N[c]`（设计 §7.2）。
+        `account=True`（默认）⇒ 与改动前逐字一致（外部 monkeypatch/单测按位置参数调也不受影响）。
         """
         picked: list = []
         if self.mode == "unified_single":
@@ -514,13 +542,23 @@ class UnifiedCandidateGen:
                 if c is None:
                     break
                 picked.append(int(c))
-        for c in picked:                       # N 记账：被选中就算（含 HOLD 当"填充位"）
-            self.N[c] = int(self.N.get(c, 0)) + 1
-            self.N_total += 1
+        if account:
+            self._account(picked)              # N 记账：被选中就算（含 HOLD 当"填充位"）
         return tuple(sorted(c for c in picked if c != HOLD)), tuple(picked)
 
+    def _account(self, picked) -> None:
+        """`N[c]` 记账（UCB 的 n / `N_total`）。
+
+        2026-11-14：从 `_pick_group` **抽出来**（`AZAI_CAND_RESAMPLE` 用），挪到
+        「类组 decode 完整并提交了位置游标」之后 ⇒ 语义 = "c 出现在**真的产出了 op** 的类组里的次数"，
+        作废（有槽被真丢）的采样不涨 n。
+        """
+        for c in picked:
+            self.N[int(c)] = int(self.N.get(int(c), 0)) + 1
+            self.N_total += 1
+
     # ── ② 位置游标（按**形状** = 带重数规范多重集索引，每形状独立推进）──────────
-    def _positions_for(self, shape: tuple):
+    def _positions_for(self, shape: tuple, peek: bool = False):
         """给形状 `shape` 提议**下一组**位置；该形状的位置组合已穷尽 ⇒ `None`。
 
         第 t 步：各槽位名次按**混合进制**展开（槽 0 变化最快）
@@ -528,6 +566,9 @@ class UnifiedCandidateGen:
         ⇒ 步 0 = 全体 argmax；之后逐格推进、**穷尽全部组合**。不同形状**互不干扰**（这正是
         "按多重集而不是按类"的理由：按类共享会让某位置被某个形状独占，`[build(A),lightning(B)]`
         永远构造不出）。同一形状里两个同类槽位（`[build,build]`）也会拿到**不同**格子。
+
+        `peek=True`（2026-11-14，`AZAI_CAND_RESAMPLE`）：只**算**这一格、**不推进游标**
+        （调用方决定作废/接受后再 `_commit_pos`）—— 作废的类组"不推进位置游标"就是这么实现的。
         """
         shape = tuple(shape)
         st = self.cursor.get(shape)
@@ -549,9 +590,24 @@ class UnifiedCandidateGen:
             r //= int(n)
             pos.append(cc.kth_cell(k) if cc is not None else NO_POSITION)
         pos_t = tuple(pos)
+        if peek:
+            return pos_t                       # 只看不推进（作废重采样用）
         st["t"] = t + 1
         st["pos"].append(pos_t)
         return pos_t
+
+    def _commit_pos(self, shape: tuple, pos_t: tuple) -> None:
+        """把 `_positions_for(shape, peek=True)` **peek 过**的那一格正式提交（推进游标）。
+
+        2026-11-14（`AZAI_CAND_RESAMPLE`）：先 decode、确认类组**完整**再推进 ⇒
+        作废的类组游标一格不动（重采样到时同一个类组会拿到**同一格**，只是 shuffle 顺序可能不同）。
+        """
+        st = self.cursor.get(tuple(shape))
+        if st is None:                         # 理论上到不了（peek 一定先建过 st）
+            st = {"t": 0, "pos": []}
+            self.cursor[tuple(shape)] = st
+        st["t"] = int(st["t"]) + 1
+        st["pos"].append(tuple(pos_t))
 
     # ── ③ 解码 + 逐条 can_apply ───────────────────────────────────────────
     def _decode_group(self, group: tuple, positions: tuple):
@@ -560,18 +616,38 @@ class UnifiedCandidateGen:
         返回 `(ops, classes)`：`classes[i]` = 产出 `ops[i]` 的通道号（**按 decode 顺序**）。
         2026-11-02（shape_pin）：下游要锁定 s1 第一名候选的"有序类序列"，必须知道每个 op
         来自哪个类、且保持 decode 顺序 ⇒ 这里顺带把通道号带出来（unified 路径忽略 `classes`）。
+
+        2026-11-14（`AZAI_CAND_RESAMPLE=1`，设计 §7.1 修法 ①）：
+        decode 顺序**随机 shuffle** —— `group` 是 `sorted` 过的类号元组（恒升序），原来闪电(17)
+        **永远排最后**，前面的建塔/升级先把金币花光 ⇒ 闪电必被 `can_apply(pending)` 丢弃。
+        这里 shuffle **索引序**再取 `group[i]`/`positions[i]`（**必须同时**打乱配对，否则类与位置错配），
+        让「拆塔(16)退币 → 闪电(17)」这类**顺序敏感**的组合能被探索到合法顺序。
+        ⚠️ 随机流用 `self._rng`（`generate` 里由**状态指纹**种子化）⇒ 同局面同结果（可复现）；
+        **不用**全局 `random`。`self._rng is None` 或单槽 ⇒ 保持原序（安全阀、零开销）。
+        ⚠️ 逐槽丢弃统计写进 `self._last_drop`（2 元组返回不变 ⇒ 外部探针脚本按 2 元组解包仍可用）；
+        `incomplete` = 有槽被**真丢**（解不出 op / `can_apply` 失败）⇒ 主循环作废整个类组并重采样。
+        ⚠️ `dup`（同一 op 三元组重复，如 `(21,21)` 双基地升级）是**有意的去重**、bundle 语义不变，
+        **不算**不完整（否则该形状永远不被接受 ⇒ `N[c]` 不涨 ⇒ 反复采样 ⇒ 打满作废上限）；
+        §7.2 的字面口径保留在 `incomplete_strict` 里供对照。
         """
         ops: list = []
         classes: list = []
         pending: list = []
         seen: set = set()
-        for ch, cell in zip(group, positions):
+        n_none = n_dup = n_illegal = 0
+        order = None
+        if self.resample and self._rng is not None and len(group) > 1:
+            order = self._rng.permutation(len(group))
+        for i in (range(len(group)) if order is None else order):
+            ch, cell = group[int(i)], positions[int(i)]
             op = decode_channel_op(self.state, self.player, ch, cell[0], cell[1],
                                    decode_mode=self.decode_mode)
             if op is None:
+                n_none += 1
                 continue
             t = (int(op.op_type), int(op.arg0), int(op.arg1))
             if t in seen:
+                n_dup += 1
                 continue
             try:
                 ok = bool(self.state.can_apply_operation(self.player, op, pending))
@@ -582,11 +658,20 @@ class UnifiedCandidateGen:
                           file=sys.stderr, flush=True)
                 ok = False
             if not ok:
+                n_illegal += 1
                 continue
             ops.append(t)
             classes.append(int(ch))
             seen.add(t)
             pending.append(op)
+        self._last_drop = {
+            "n_slots": len(group), "kept": len(classes),
+            "none": int(n_none), "dup": int(n_dup), "illegal": int(n_illegal),
+            # 作废判据：只算「真丢」（解不出 op / can_apply 失败），不含有意去重
+            "incomplete": bool(n_none or n_illegal),
+            # §7.2 的字面口径（含去重丢失），只作对照/诊断，不参与作废判定
+            "incomplete_strict": bool(len(classes) < len(group)),
+        }
         return tuple(ops), tuple(classes)
 
     # ── ③b shape_pin：锁定有序类序列 → 按位置游标顺序取前 k 个位置 ──────────────
@@ -660,7 +745,12 @@ class UnifiedCandidateGen:
                                "has_hold": 0, "hold_forced": 0, "n_upg": 0,
                                "sizes": {}, "p1_ms": 0.0, "steps": 0, "shapes": 0,
                                "n_rep": 0, "rep_examples": [], "dead_shapes": 0,
-                               "s1_light_reward": float(self.s1_light_reward)}
+                               "s1_light_reward": float(self.s1_light_reward),
+                               # 2026-11-14（`AZAI_CAND_RESAMPLE`）：字段恒存在，便于下游无脑读
+                               "resample": int(bool(self.resample)),
+                               "resample_limit": int(self.resample_limit),
+                               "resample_n": 0, "resample_hit": 0, "resample_stop": 0,
+                               "resample_dup_slots": 0}
             return {"bundles": [], "stats": dict(self.last_stats)}
 
         import time as _time
@@ -678,6 +768,13 @@ class UnifiedCandidateGen:
         hold_forced = 0
         n_rep = 0                      # 形状**含重复类**的候选条数（如 [build,build]）
         rep_examples: list = []
+        # 2026-11-14（`AZAI_CAND_RESAMPLE=1`）：作废/重采样读数（默认全 0 ⇒ 逐位不变）
+        n_resample = 0                 # 作废的类组数（累计）
+        n_resample_hit = 0             # 作废之后**第一次被接受**的次数（= 重采样成功）
+        n_resample_stop = 0            # 触发「连续作废上限」的次数
+        n_resample_consec = 0          # 当前连续作废数
+        n_resample_dup = 0             # 被判「有意去重、不作废」的槽数
+        pend_abort = False             # 上次尝试是作废（等下一次成功来算 resample_hit）
 
         def _credit(shape: tuple, score: float) -> None:
             """（转调外层方法，便于单测；语义见 `UnifiedCandidateGen._credit`。）"""
@@ -706,24 +803,52 @@ class UnifiedCandidateGen:
             picked_out.append((key, bundle, score, classes))
             return True
 
-        def _advance_shape(shape: tuple) -> bool:
-            """给形状推进游标，直到解出**新** bundle（True）或位置穷尽/步数用尽（False）。
+        def _advance_shape(shape: tuple):
+            """给形状推进游标，直到解出**新** bundle 或位置穷尽/步数用尽。
 
             修正 ④：命中缓存时**不是跳过** —— 复用分数计入 Q[c]，再推进一格继续试下一个位置。
+
+            返回 `(got, status)`：
+              * `got=True`  ⇒ 解出**新** bundle（已进池）
+              * `status`：
+                - `"ok"`    至少一次 decode 完整并提交了游标、且解出新 bundle
+                - `"dup"`   条同上但全是缓存命中（`got=False`）
+                - `"abort"` **首次 decode 就不完整**（有槽被真丢）⇒ 类组作废：
+                            **游标不推进**（peek 未提交）、不产出候选；只有 `resample` 开时才会出现
+                - `"dead"`  该形状位置组合已穷尽
+                - `"stop"`  位置总步数用尽
+              ⇒ 主循环只对 `status in ("ok","dup")` 记 `N[c]`（= 类组真的产出了 op）。
             """
-            nonlocal n_steps
+            nonlocal n_steps, n_resample, n_resample_dup
             for _ in range(self.steps_per_shape):
                 if n_steps >= steps_total:
-                    return False
-                pos = self._positions_for(shape)
-                if pos is None:
-                    self.dead.add(shape)       # 该形状位置已穷尽
-                    return False
-                n_steps += 1
-                bundle, classes = self._decode_group(shape, pos)
+                    return False, "stop"
+                if self.resample:
+                    # 2026-11-14：先**peek**位置、decode 完再决定是否提交游标 ⇒
+                    #   作废的类组"不推进位置游标"（重采样到时仍是同一格，只是 shuffle 顺序可能不同）。
+                    pos = self._positions_for(shape, peek=True)
+                    if pos is None:
+                        self.dead.add(shape)
+                        return False, "dead"
+                    n_steps += 1
+                    bundle, classes = self._decode_group(shape, pos)
+                    drop = self._last_drop
+                    if drop.get("incomplete"):
+                        n_resample += 1                     # 作废：不记账、不推进游标、不产出
+                        n_resample_dup += int(drop.get("dup", 0))
+                        return False, "abort"
+                    n_resample_dup += int(drop.get("dup", 0))
+                    self._commit_pos(shape, pos)            # 完整 ⇒ 正式推进游标
+                else:
+                    pos = self._positions_for(shape)
+                    if pos is None:
+                        self.dead.add(shape)       # 该形状位置已穷尽
+                        return False, "dead"
+                    n_steps += 1
+                    bundle, classes = self._decode_group(shape, pos)
                 if _emit(bundle, shape, classes):
-                    return True
-            return False
+                    return True, "ok"
+            return False, "dup"
 
         # ① HOLD（类 23 = 单位置臂）：**恒含 1 条进池**（设计 §6 第 3 问未拍板 ⇒ 取保守选项，
         #    与"注入 HOLD ⇒ +29.2pp"的证据口径一致）。top-k 仍按阶段 1 分决定它留不留。
@@ -737,10 +862,42 @@ class UnifiedCandidateGen:
         #    （例：金币不足时只剩降级 + HOLD）⇒ 立刻停，别空转到 attempts 上限。
         dry_limit = max(32, k)
         n_dry = 0
+
+        def _single_fallback_class():
+            """连续作废达上限时，选哪个类做**单类束**兜底（`AZAI_CAND_RESAMPLE`）。
+
+            `legal` 类的位置掩码已含金币（`make_class_mask(intent_decoding=False)`）⇒ 单类束
+            **必完整**、必收敛；但该形状的位置组合可能**已穷尽**（`self.dead`）⇒ 跳过它、按 UCB
+            降序换下一个（全死 ⇒ `None` ⇒ 主循环停）。
+            ⚠️ 2026-11-14 首版直接 `_ucb_pick()`：实测紧金币局面下会**反复**命中同一个"位置已穷尽"
+            的单类形状 ⇒ 兜底失败 ⇒ 提前 break ⇒ 候选池塌到 17 条（冒烟关 B 的读数）。故改为跳过死形状。
+            """
+            best_c, best_v = None, -math.inf
+            for c in self.legal:
+                c = int(c)
+                if c == HOLD or (c,) in self.dead:
+                    continue
+                v = self._ucb(c)
+                if v > best_v:
+                    best_c, best_v = c, v
+            return best_c
+
         while (len(picked_out) < pool_target and n_attempts < max_attempts
                and n_steps < steps_total):
             n_attempts += 1
-            shape, picked = self._pick_group(rng)
+            if self.resample and n_resample_consec >= self.resample_limit:
+                # 2026-11-14：连续作废达上限 ⇒ **单类束兜底**（单类束一定完整、必收敛；
+                #   HOLD 已在 ① 恒进池，不需要再补一条 HOLD）。
+                _c1 = _single_fallback_class()
+                if _c1 is None:
+                    n_resample_stop += 1
+                    break
+                shape, picked = (int(_c1),), [int(_c1)]
+                single_fallback = True
+            else:
+                # `account=False`：`N[c]` 记账**推迟**到"类组完整、被接受"之后（设计 §7.2）
+                shape, picked = self._pick_group(rng, account=not self.resample)
+                single_fallback = False
             if not picked:
                 break
             if shape in self.dead:             # 该形状位置已穷尽 ⇒ 换形状（记一次 dry）
@@ -748,7 +905,33 @@ class UnifiedCandidateGen:
                 if n_dry >= dry_limit:
                     break
                 continue
-            got = _advance_shape(shape)
+            got, status = _advance_shape(shape)
+            if self.resample:
+                if status in ("ok", "dup"):    # 类组**完整**（至少一次 decode 提交了游标）
+                    self._account(picked)      # ⇒ 到这一步才记 N[c]
+                    n_resample_consec = 0
+                    if pend_abort:
+                        n_resample_hit += 1    # 作废之后第一次成功 = 重采样命中
+                        pend_abort = False
+                elif status == "abort":        # 作废 ⇒ 不推进游标、不产出、不记 N[c]
+                    n_resample_consec += 1
+                    pend_abort = True
+                    if single_fallback:
+                        # 单类束（掩码已含金币）理论上不会作废；真作废说明口径异常 ⇒ 停，别死循环
+                        n_resample_stop += 1
+                        if self.verbose:
+                            print(f"[cand] ⚠️ 单类束兜底也作废（类={shape}）⇒ 停", file=sys.stderr,
+                                  flush=True)
+                        break
+                    continue
+                else:                          # dead / stop
+                    if single_fallback:
+                        n_resample_stop += 1
+                        break
+                    n_dry += 1
+                    if n_dry >= dry_limit:
+                        break
+                    continue
             if got:
                 n_dry = 0
                 if len(set(shape)) < len(shape):      # 形状含重复类（含重数的多重集）
@@ -816,6 +999,17 @@ class UnifiedCandidateGen:
             # 2026-11-13：阶段 1 闪电奖励（`AZAI_CAND_LIGHTNING_S1_REWARD`；默认 0）—— 给 A/B 的
             #   sanity/复现用：从 dump/log 就能确认"这一臂到底开没开、开多少"。
             "s1_light_reward": float(self.s1_light_reward),
+            # 2026-11-14：decode shuffle + 不完整类组作废重采样（`AZAI_CAND_RESAMPLE`；默认 0）的读数。
+            #   `resample_n`   = 作废的类组数（有槽被真丢 ⇒ 丢弃该采样、不记 N[c]）
+            #   `resample_hit` = 作废之后第一次被接受的次数（重采样成功）
+            #   `resample_stop`= 触发「连续作废上限 ⇒ 单类束兜底/停」的次数
+            #   `resample_dup_slots` = 被有意去重（不算作废）的槽数
+            "resample": int(bool(self.resample)),
+            "resample_limit": int(self.resample_limit),
+            "resample_n": int(n_resample),
+            "resample_hit": int(n_resample_hit),
+            "resample_stop": int(n_resample_stop),
+            "resample_dup_slots": int(n_resample_dup),
             # `q_entries` = Σ_c |Q[c]|：缓存命中**也**计入 Q ⇒ 这个数远大于池大小（命中语义的读数）
             "q_entries": int(sum(len(v) for v in self.Q.values())),
             "keys": keys, "scores": scores,
@@ -839,11 +1033,15 @@ class UnifiedCandidateGen:
             # 阶段 1 闪电奖励只在**开的时候**打（默认 0 ⇒ 日志逐字不变）
             _lr = (f" 闪电奖励={self.s1_light_reward:+g}"
                    if self.s1_light_reward != 0.0 else "")
+            # 2026-11-14：重采样读数只在**开的时候**打（默认关 ⇒ 日志逐字不变）
+            _rs = (f" 重采样=作废{n_resample}/命中{n_resample_hit}/停{n_resample_stop}"
+                   f"(去重槽{n_resample_dup})"
+                   if self.resample else "")
             print(f"[cand] gen mode={self.mode} 池={len(picked_out)} 取={len(bundles)} "
                   f"缓存命中={n_dup} 步数={n_steps} 形状={len(self.cursor)}(穷尽{len(self.dead)}) "
                   f"重复类形状={n_rep} 同类型多op={n_multi_same} Q条目={self.last_stats['q_entries']} "
                   f"HOLD={has_hold}(兜底{hold_forced}) 升级={n_upg} 长度分布={sizes} "
-                  f"{p1_ms:.0f} ms{_sp}{_lr}", file=sys.stderr, flush=True)
+                  f"{p1_ms:.0f} ms{_sp}{_lr}{_rs}", file=sys.stderr, flush=True)
         return {"bundles": bundles, "stats": dict(self.last_stats)}
 
 
@@ -893,6 +1091,11 @@ def make_unified_searcher_class():
                 verbose=self.cand_verbose,
                 # 2026-11-13：阶段 1 闪电奖励 λ（量纲 HP）。默认 "0" ⇒ 逐位不变。
                 s1_light_reward=_env_float("AZAI_CAND_LIGHTNING_S1_REWARD", 0.0),
+                # 2026-11-14（设计 §7）：decode 顺序随机 shuffle + 不完整类组作废重采样。
+                #   `AZAI_CAND_RESAMPLE=1` 才开；默认 "0"（未设）⇒ **现役逐位不变**。
+                #   `AZAI_CAND_RESAMPLE_LIMIT`（默认 8）= 连续作废上限 ⇒ 退化单类束兜底/停。
+                resample=_env("AZAI_CAND_RESAMPLE", "0").strip() == "1",
+                resample_limit=_env_int("AZAI_CAND_RESAMPLE_LIMIT", 8),
             )
             self.cand_gen.k = int(self.k)
             self.cand_gen.verbose = self.cand_verbose
@@ -930,6 +1133,9 @@ def make_unified_searcher_class():
                 #   要显示成"我方"，否则 stderr 会打出误导性的 `side=opponent`。
                 _side_disp = ("ours(root)" if self.rollout_mode == "lightning"
                               else self.rollout_random_side)
+                # 2026-11-14（`AZAI_CAND_RESAMPLE`）：只在开的时候多打一段（默认日志逐字不变）
+                _rs_disp = (f" resample=1(limit={self.cand_gen.resample_limit})"
+                            if self.cand_gen.resample else "")
                 print(f"[{self.cand_mode}] engine=flat rollouts={self.rollouts_per_candidate} "
                       f"horizon={self.horizon} batch={self.value_batch} "
                       f"rollout_mode={self.rollout_mode} side={_side_disp} "
@@ -938,7 +1144,7 @@ def make_unified_searcher_class():
                       f"seed={self.rollout_seed} share_prefix={int(self.rollout_share_prefix)} "
                       f"eval={self.eval_mode} k={self.k} decode={self.cand_gen.decode_mode} "
                       f"leaf_coin_alpha={self.leaf_coin_alpha} "
-                      f"leaf_coin_mode={self.leaf_coin_mode}",
+                      f"leaf_coin_mode={self.leaf_coin_mode}{_rs_disp}",
                       file=sys.stderr, flush=True)
 
         # ── 类先验打分（2026-11-02，实验 A）：classes → {c: Q(s, a_c)} ────────────────
@@ -1201,3 +1407,15 @@ def _env_float(name: str, default: float) -> float:
         return float(str(raw).strip())
     except (TypeError, ValueError):
         return float(default)
+
+
+def _env_int(name: str, default: int) -> int:
+    """读整数 env：未设/空串/解析失败 ⇒ `default`（照 `_env_float` 的写法，默认值永远安全）。"""
+    import os
+    raw = os.environ.get(name, "")
+    if raw is None or str(raw).strip() == "":
+        return int(default)
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return int(default)
