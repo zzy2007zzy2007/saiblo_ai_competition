@@ -83,13 +83,27 @@ def report(rows, label):
         print(f"  **内部节点先验**：中位 {S.median([r['inner_prior_med'] for r in inner]):.4f}、"
               f"最大值的均值 {S.mean([r['inner_prior_max'] for r in inner]):.4f}、"
               f"先验>0.5 的边占比 {100*S.mean([r['inner_heavy'] for r in inner]):.1f}%")
-    can = [r for r in rows if r["cd"] == 0 and r["coins"] >= 90 and r["frac_light"] is not None]
+    can = [r for r in rows if r["cd"] == 0 and r["coins"] >= 90]
+    print(f"  **能放闪电（cd==0 ∧ coins≥90）的决策：{len(can)} 个**"
+          f"（占全部 {100.0*len(can)/max(1,len(rows)):.1f}%）")
     if can:
-        print(f"  能放且**有闪电候选**的决策 {len(can)}：闪电候选访问占比中位 "
-              f"**{100*S.median([r['frac_light'] for r in can]):.1f}%**、HOLD 访问占比中位 "
-              f"{100*S.median([r['frac_hold'] for r in can]):.1f}%")
-        ch = [r for r in can if LIGHT in r["bundle"]]
-        print(f"    其中 argmax 选闪电：{len(ch)}/{len(can)}（{100*len(ch)/max(1,len(can)):.0f}%）")
+        n = max(1, len(can))
+        nl_can = sum(1 for r in can if LIGHT in r["bundle"])
+        nh_can = sum(1 for r in can if not r["bundle"])
+        nb_can = sum(1 for r in can if BUILD in r["bundle"] and LIGHT not in r["bundle"])
+        nd_can = sum(1 for r in can if DOWN in r["bundle"] and LIGHT not in r["bundle"])
+        print(f"    **能放时 argmax：闪电 {100*nl_can/n:.1f}%（{nl_can}/{n}）** | "
+              f"HOLD {100*nh_can/n:.1f}% | 建塔 {100*nb_can/n:.1f}% | 拆塔 {100*nd_can/n:.1f}%")
+        nl_v = sum(1 for r in can if LIGHT in r["bundle"])
+        n_nolight_cand = sum(1 for r in can if r["frac_light"] is None)
+        print(f"    能放时 argmax 选闪电的 **释放率 = 闪电决策/能放决策 = "
+              f"{nl_v}/{n} = {100*nl_v/n:.1f}%**（另有 {n_nolight_cand} 个能放决策连闪电候选都没有）")
+        sub = [r for r in can if r["frac_light"] is not None]
+        if sub:
+            print(f"    能放且**有闪电候选**的 {len(sub)} 个：闪电候选访问占比 中位 "
+                  f"**{100*S.median([r['frac_light'] for r in sub]):.1f}%** / "
+                  f"均值 {100*S.mean([r['frac_light'] for r in sub]):.1f}%；"
+                  f"其中 argmax 选闪电 {sum(1 for r in sub if LIGHT in r['bundle'])}/{len(sub)}")
     nl = sum(1 for r in rows if LIGHT in r["bundle"])
     nb = sum(1 for r in rows if BUILD in r["bundle"] and LIGHT not in r["bundle"])
     nd = sum(1 for r in rows if DOWN in r["bundle"] and LIGHT not in r["bundle"])

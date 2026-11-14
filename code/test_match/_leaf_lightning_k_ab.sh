@@ -18,9 +18,10 @@
 #   （2026-11-12 追加要求）。三档合计 96 局，jobs=8 串行约 6-9 h。
 #
 # 用法（git-bash，一律走 run_logged）：
-#   完整跑（3 组**并行**、每组 jobs=4 ⇒ 总 12 进程 ≤16 核；串行 3×jobs=8 要 ~10 h，
-#   并行 3×4 约 7 h，见 2026-11-13 的实测：60 回合≈8 min ⇒ 一局 ≈50 min）：
+#   第一批（λ 三档 0.05/0.10/0.20，已跑完 2026-11-13）：
 #       JOBS=4 PARALLEL=1 bash code/run_logged.sh leaf_lightning_k_ab bash code/test_match/_leaf_lightning_k_ab.sh
+#   第二批（λ 两档极端 0.5/1.0；只有两组 ⇒ 每组 jobs=6、总 12 进程）：
+#       LAMBDAS="0.5 1.0" JOBS=6 PARALLEL=1 bash code/run_logged.sh leaf_lightning_k_extreme_ab bash code/test_match/_leaf_lightning_k_ab.sh
 #   sanity（短回合 + 3 组并行，只验证不崩/env 生效/dump 落盘）：
 #       SEEDS="100" JOBS=2 ROUNDS=60 PARALLEL=1 bash code/test_match/_leaf_lightning_k_ab.sh
 #   ⚠️ sanity 用 ROUNDS 截断 ⇒ 非 terminal ⇒ verdict=hp_tiebreak（不是 engine），这是预期。
@@ -48,11 +49,23 @@ case "$BASE" in *AZAI_LEAF_KILL_K*) echo "[lk] !! BASE 里出现了 AZAI_LEAF_KI
 COMMON="$BASE;AZAI_CAND_MODE=unified;AZAI_CAND_VERBOSE=1;AZAI_FLAT_SPARSE_UCB=1;AZAI_SPARSE_UCB_PERDECISION=1"
 
 # label | A 臂额外 env（叠加在 COMMON 上；**只有** AZAI_LEAF_LIGHTNING_K）
-GROUP_SPECS=(
-    "lk005|AZAI_LEAF_LIGHTNING_K=0.05"
-    "lk010|AZAI_LEAF_LIGHTNING_K=0.10"
-    "lk020|AZAI_LEAF_LIGHTNING_K=0.20"
-)
+#
+# λ 列表可由 `LAMBDAS` 覆盖（默认五档）。标签 = `lk` + λ×100 三位补零
+# （0.05→lk005、0.1→lk010、0.2→lk020、0.5→lk050、1.0→lk100）。
+#   第一批（2026-11-13 上午）：LAMBDAS="0.05 0.10 0.20" → 三档各 32 局；
+#   第二批（同日晚）：            LAMBDAS="0.5 1.0"       → 两档极端值各 32 局（强度上界）。
+LAMBDAS="${LAMBDAS:-0.05 0.10 0.20 0.5 1.0}"
+GROUP_SPECS=()
+for _lam in $LAMBDAS; do
+    # 纯 bash 造标签（不要用 awk：Windows 的 git-bash/PowerShell 环境下不一定在 PATH 上）
+    _int="${_lam%%.*}"
+    _frac="${_lam#*.}"
+    _frac="${_frac}00"
+    _frac="${_frac:0:2}"
+    _tag="$(printf '%d%02d' "$_int" "$((10#${_frac}))")"
+    GROUP_SPECS+=("lk${_tag}|AZAI_LEAF_LIGHTNING_K=${_lam}")
+done
+unset _lam _int _frac _tag
 
 # 先校验所有组定义（fork 之前，串行/并行都能拦住坏定义）
 for spec in "${GROUP_SPECS[@]}"; do

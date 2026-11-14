@@ -15079,3 +15079,13 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   **结论：阶段 1 的排序/入选不是「能放没放」的瓶颈，这个杠杆方向错误。** 证据：① 冒烟关 D 在 24 个真实中后局快照上测出被 top-k 砍掉的含闪电候选只有 **3 条**、救回只需 λ≈**0.006-0.063 HP**（λ=1 早已饱和，λ=1/2/4 事实上是同一改动的三次重复）；② **idle rollout 里闪电本来就是高分动作**（双方不出招时闪电白杀敌蚁），深局 pool 的 14-18 条含闪电候选**通常全部进 top-48** ⇒ 计划的前提「闪电候选 rollout 分系统性偏低被刷掉」在真实局面里不成立；③ A/B 三档无剂量关系、点估计全落在 ±25pp 噪声带内。
   ⇒ 瓶颈更可能在**阶段 2**（sparse UCB 候选 Q / V 网不给闪电伤害记账 —— `K_KILL=0.01` 的 62.5%/+43% 与 `AZAI_LEAF_LIGHTNING_K` 那条线正是在修这个）或**类采样/候选生成**，而不是 top-k 排序。⚠️ 不要把本条读成「闪电不值钱」：反事实 **+4.10 HP**（t=19）不受影响，被否掉的只是"用阶段 1 排序偏置去兑现它"这条路径。
   **提前停的原因**：结论已明确 + 机器物理内存只剩 0.5 GB（已撞 `MemoryError`），避免拖崩同时在跑的 `lightning_k` 第二批（lk050/lk100）。实现（commit `9b89521`）保留，默认 0 逐位不变。详见 `docs/s1_light_reward_20261113.md`。
+## 2026-11-13 22:38:05 — leaf_lightning_k_extreme_ab_resume2
+
+- **commit**: `775f2ad` (dirty: 4 files)
+- **exit**: 0，用时 6671s
+- **cmd**:
+  ```bash
+  bash code/test_match/_leaf_lightning_k_ab.sh
+  ```
+- **output**: `training_history/runs/20261113_223805_leaf_lightning_k_extreme_ab_resume2/output.log`
+- **result**: _待填_
