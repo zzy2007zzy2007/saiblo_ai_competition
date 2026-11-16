@@ -6,7 +6,8 @@
 - 计划 + **预注册判据**：`docs/plan_probe_value_vs_hp_20261115.md`（判据在看到任何 V 读数之前写死）
 - 上游：`docs/plan_posnet_retrain_20261115.md` §3.1/§3.2/§4（§4 L1 曾以「HP 比 V 便宜且不引入值网偏差」为由选 HP，
   **但 V 口径从未实测**）、`docs/rng_reseed_allcells_20261115.md`、`docs/tower_placement_signal_20261115.md`
-- 原始产物：`match_results/value_vs_hp_20261115/{probe.log, report.txt, rows.json, speedtest.*, cpu_mem.csv}`（gitignore）
+- 原始产物：`match_results/value_vs_hp_20261115/{probe.log, report.txt, rows.json, cpu_mem.csv}`、
+  `match_results/value_vs_hp_speed/speedtest.{txt,json}`（均 gitignore）
 - 性质：**纯只读**（不训练、不改 `code/my_ai/`、不改引擎、不新建 pyd）
 
 ---
@@ -80,9 +81,10 @@
 | 闪电全格稳健性：4 dp × 303 格 × K=32 | 38944 | ≈880 s（按 22.5 ms/任务估） | **143.3 s** | — |
 
 ⚠️ **别夸大收益**：小集上并行**比串行还慢**，因为 8 个 spawn worker 的固定开销（`import torch` + 载 ckpt + 每 dp 一次 replay，
-实测 **3~5 s**）摊不掉 36 个任务；**任务数上千后固定开销被摊平**，加速比才到 4.9×（不是 8×，因为
-① 父进程的 plan 阶段（replay + posnet 前向）是串行的、② 每个 worker 要各 replay 一次每个 dp、③ 8 个 worker 抢同一块 CPU 的
-内存带宽，值网前向从 2.90 ms/次 涨到 3.48 ms/次）。**这个探针本来只要 3 分钟，并行的真实意义是为小时级采集铺路。**
+实测 **3~5 s**）摊不掉 36 个任务；**任务数上千后固定开销被摊平**，加速比才到 4.9×。
+**为什么不是 8×**：① 派发段本身是 168.0 s → 31.6 s = **5.3×**（端到端的 4.88× 里，差的 0.4× 是 pool 启动 + plan 的固定开销）；
+② 8 个 worker 各要 replay 一次每个 dp（8×4 = 32 次 replay 的重复工作）；③ 抢内存带宽让值网前向从 **2.90 → 3.48 ms/次（+20%）**。
+**这个探针本来只要 3 分钟，并行的真实意义是为小时级采集铺路。**
 
 **资源占用**（`cpu_mem.csv` 实测，全量并行跑期间每 2 s 采一次）：
 
