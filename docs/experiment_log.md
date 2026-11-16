@@ -15166,3 +15166,35 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261115_190155_qmlp_leaf_ab_lam005_rep/output.log`
 - **result**: _待填_
+
+## 2026-11-16 23:10:45 — probe_value_vs_hp
+
+- **commit**: `17efdb1` (dirty: 3 files)
+- **exit**: 1，用时 173s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_value_vs_hp.py --mode all --k 32 --out match_results/value_vs_hp_20261115
+  ```
+- **output**: `training_history/runs/20261116_231045_probe_value_vs_hp/output.log`
+- **result**: 采集**完整成功**（4 dp × 57 格 × K=32、27480 次值网前向、净 171.8 s、rows.json 1.1 MB），
+  **exit 1 只来自分析段的一个广播 bug**（`V_opp` 只记了前 8 条流、`analyze` 按 K 比较 ⇒ ValueError），已修；
+  同一份数据被下面的并行版**逐位复现**。结论见 `docs/value_vs_hp_agreement_20261115.md`。
+
+## 2026-11-16 23:31:00 — probe_value_vs_hp（并行版，**最终口径**）
+
+- **commit**: `17efdb1` (dirty: 4 files) —— 并行骨架 + 分析修复都在工作区
+- **exit**: 0
+- **cmd**:
+  ```bash
+  python -u code/test_match/probe_value_vs_hp.py --mode all --k 32 --light-n 24 --workers 8 \
+      --out match_results/value_vs_hp_20261115
+  # 对照：--workers 1（168.0 s，逐位等价 0 处差异）；--light-n all（143.3 s，闪电 271 格稳健性）
+  ```
+- **output**: `match_results/value_vs_hp_20261115/{probe.log, report.txt, rows.json, cpu_mem.csv}`、
+  `match_results/value_vs_hp_20261115_serial/`、`match_results/value_vs_hp_20261115_alllight/`、
+  `match_results/value_vs_hp_speed/speedtest.{txt,json}`
+- **result**: 全量 **168.0 s → 34.4 s（8 workers，4.88×）**；串并行**逐位等价**（28800 HP + 21600 V + 5400 V_opp + 512 HOLD，0 差异）；
+  8 worker 时 9 个 python 进程、总 RSS 4.6~4.7 GB、吃满 ~8 核（逻辑 32）、**不用 GPU**。
+  读数：跨流相关 0.543、排序一致 ρ 中位 0.803、标定 b = 0.07~0.54（V 被压 2~4 倍）、
+  闪电位置偏差 `b_opp` = −0.99/−0.74/−0.61 HP/1σ（t = −10.1/−11.0/−11.7）、
+  外样本 `gain` HP 全面胜出（只有终局打平）⇒ **标签继续用 `HP@H`**。

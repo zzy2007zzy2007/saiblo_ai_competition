@@ -371,10 +371,15 @@ def scan_decision_points(args) -> list:
 # 3. 单条 rollout（**唯一**碰 set_rng_state 的地方）
 # ══════════════════════════════════════════════════════════════════════════
 def rollout(st, player: int, act, rng_state: int, want_digest: bool = False,
-            want_draws: bool = False) -> dict:
+            want_draws: bool = False, value_hooks: dict | None = None) -> dict:
     """克隆 → `set_rng_state` → 落子 → 推进；记录 H=16/32/64/终局 的 hp_us−hp_opp。
 
     落子之后双方一律 **HOLD**（= `quiet_value` 的安静 rollout 口径）。`act=None` ⇒ HOLD 基线。
+
+    `value_hooks`（2026-11-16 新增，默认 None = 逐位不变）：`{"16": fn, ..., "T": fn}`，
+    在**记录该视界 HP 的同一时刻**（同一个 `s`、同一次推进）调用 `fn(s)`，返回值塞进
+    `out["V"][key]`。用来在同一个 rollout 里**同时**取 HP 与值网 `V(s_H)`（见
+    `code/test_match/probe_value_vs_hp.py`）。只在 `value_hooks` 非空时多花前向时间。
     """
     t0 = time.perf_counter()
     s = st.clone()
@@ -390,6 +395,8 @@ def rollout(st, player: int, act, rng_state: int, want_digest: bool = False,
     t_set = time.perf_counter()
     rng_before = int(g.get_rng_state())
     out = {"hp": {}, "ms": {}, "rounds": {}, "term": {}}
+    if value_hooks:
+        out["V"] = {}
     marks = [str(h) for h in HORIZONS]
     n = 0
     while True:
@@ -400,6 +407,8 @@ def rollout(st, player: int, act, rng_state: int, want_digest: bool = False,
                     out["rounds"][h] = int(s.round_index)
                     out["term"][h] = bool(s.terminal)
                     out["ms"][h] = round((time.perf_counter() - t0) * 1000.0, 4)
+                    if value_hooks and h in value_hooks:
+                        out["V"][h] = value_hooks[h](s)
                     marks.remove(h)
         if s.terminal or n >= MAX_ROUNDS:
             break
@@ -410,10 +419,14 @@ def rollout(st, player: int, act, rng_state: int, want_digest: bool = False,
         out["rounds"][h] = int(s.round_index)
         out["term"][h] = True
         out["ms"][h] = round((time.perf_counter() - t0) * 1000.0, 4)
+        if value_hooks and h in value_hooks:
+            out["V"][h] = value_hooks[h](s)
     out["hp"]["T"] = hp_diff(s, player)
     out["rounds"]["T"] = int(s.round_index)
     out["term"]["T"] = bool(s.terminal)
     out["ms"]["T"] = round((time.perf_counter() - t0) * 1000.0, 4)
+    if value_hooks and "T" in value_hooks:
+        out["V"]["T"] = value_hooks["T"](s)
     out["ms_setup"] = round((t_set - t0) * 1000.0, 4)
     out["n_rounds"] = n
     out["applied"] = applied
