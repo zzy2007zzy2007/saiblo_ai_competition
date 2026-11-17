@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""**建塔落点真对局 A/B**：`e3`（E3 小位置网）vs `rule`（战略序）vs `inc`（现役位置网）。
+"""**建塔落点真对局 A/B**：`e3`（E3 小位置网）vs `rule`（战略序）vs `inc`（现役位置网）
+vs `bs1hp<H>` / `bs1hp<H>K<K>`（**决策时现算 Δhp**，见 `docs/plan_build_s1hp_20261117.md`）。
 
 除「落点怎么选」以外，三个臂的代码**逐字相同**（同一个共享内核 `lb_build_common.py`；
 `--selftest` 负责证明这一点）。
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 import sys
 import time
@@ -42,12 +44,27 @@ from lb_lightning_landing_ab import _binom_two_sided               # noqa: E402
 
 ARMS = ("e3", "rule", "inc")            # 任务书的三臂
 ARMS_EXTRA = ("rule_off1",)             # 补充臂（回答"首塔选错今天还成立吗"）
+# 现算 Δhp 臂（决策时 clone rollout；`docs/plan_build_s1hp_20261117.md`）：
+#   `bs1hp<H>`（K=1）/ `bs1hp<H>K<K>`（K 条 RNG 偏移平均）—— 这两个是**实例**臂，
+#   每局一个新实例（每局统计各自归集），由 `make_arm(spec, seed=...)` 造。
+ARMS_S1HP = ("bs1hp<H>", "bs1hp<H>K<K>")
+_BS1HP_RE = re.compile(r"^bs1hp(\d+)(?:k(\d+))?$")          # bs1hp32 / bs1hp32k8
+_BS1HP_ALT_RE = re.compile(r"^bs1hpk(\d+)x(\d+)$")          # bs1hpk32x8（任务书写法）
 
 
 # ══════════════════════════════════════════════════════════════════════════
 # 臂解析
 # ══════════════════════════════════════════════════════════════════════════
-def make_arm(spec: str):
+def parse_s1hp_spec(spec: str):
+    """`bs1hp<H>` / `bs1hp<H>K<K>` / `bs1hpK<H>x<K>` → `(horizon, n_off)`；不是 s1hp 臂 ⇒ None。"""
+    s = spec.strip().lower()
+    m = _BS1HP_RE.match(s) or _BS1HP_ALT_RE.match(s)
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2) or 1)
+
+
+def make_arm(spec: str, seed: int = 0):
     spec = spec.strip().lower()
     if spec == "e3":
         import lb_build_e3 as m
@@ -61,22 +78,94 @@ def make_arm(spec: str):
     if spec == "rule_off1":
         import lb_build_rule_off1 as m
         return m
-    raise SystemExit(f"未知臂名 {spec!r}（可选 {' / '.join(ARMS + ARMS_EXTRA)}）")
+    hk = parse_s1hp_spec(spec)
+    if hk is not None:
+        import lb_build_s1hp as m
+        h, k = hk
+        return m.make_arm(horizon=h, n_off=k, topk=m.TOPK_DEFAULT, seed=int(seed))
+    raise SystemExit(f"未知臂名 {spec!r}（可选 {' / '.join(ARMS + ARMS_EXTRA + ARMS_S1HP)}）")
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# worker（spawn：每个进程各自懒加载网络）
+# worker（spawn：每个进程各自懒加载网络 / 各自切 rng 变体）
 # ══════════════════════════════════════════════════════════════════════════
 def _job(args):
-    seed, a_seat, a_spec, b_spec, ch, shadow = args
-    arm_a = make_arm(a_spec)
-    arm_b = make_arm(b_spec)
-    return C.play_game(int(seed), int(a_seat), arm_a, arm_b, shadow=bool(shadow), ch=int(ch))
+    seed, a_seat, a_spec, b_spec, ch, shadow, arm_stats = args
+    arm_a = make_arm(a_spec, seed=int(seed))
+    arm_b = make_arm(b_spec, seed=int(seed))
+    return C.play_game(int(seed), int(a_seat), arm_a, arm_b, shadow=bool(shadow),
+                       ch=int(ch), arm_stats=bool(arm_stats))
 
 
 # ══════════════════════════════════════════════════════════════════════════
 # 汇总
 # ══════════════════════════════════════════════════════════════════════════
+def _agg_arm_stats(rows: list[dict], arm: str):
+    """把「有 `snapshot()` 的臂」（= 现算 Δhp 臂）的每局统计池化。
+
+    返回 `None` 表示这一侧没有这种臂（`rule`/`e3`/`inc` 都是模块臂）。
+    """
+    ss = []
+    for r in rows:
+        a = r[arm].get("arm_stats")
+        if isinstance(a, dict) and "error" not in a and int(a.get("n_dec", 0)) > 0:
+            ss.append(a)
+    if not ss:
+        return None
+    n_dec = sum(int(s["n_dec"]) for s in ss)
+    d_n = sum(int(s["d_n"]) for s in ss)
+    d_sum = sum(float(s.get("d_sum", s["d_mean"] * s["d_n"])) for s in ss)
+    d_sq = sum(float(s.get("d_sqsum", 0.0)) for s in ss)
+    mean = (d_sum / d_n) if d_n else 0.0
+    sd = (max(0.0, d_sq / d_n - mean * mean) ** 0.5) if d_n else 0.0
+    t_list = [x for s in ss for x in s.get("t_ms_list", [])]
+    t_list.sort()
+
+    def _pct(xs, q):
+        if not xs:
+            return 0.0
+        i = min(len(xs) - 1, max(0, int(round(q * (len(xs) - 1)))))
+        return float(xs[i])
+
+    def _w(key):
+        return sum(float(s[key]) * int(s["n_dec"]) for s in ss) / n_dec if n_dec else 0.0
+
+    return dict(
+        name=ss[0]["name"], horizon=ss[0]["horizon"], n_off=ss[0]["n_off"],
+        topk=ss[0]["topk"], rng_used=bool(ss[0].get("rng_used")),
+        n_games=len(ss), n_dec=n_dec,
+        n_dec_per_game=n_dec / len(ss),
+        n_cells_mean=_w("n_cells_mean"), n_rollout=int(sum(int(s["n_rollout"]) for s in ss)),
+        n_rollout_per_dec=((sum(int(s["n_rollout"]) for s in ss) / n_dec) if n_dec else 0.0),
+        n_empty=int(sum(int(s["n_empty"]) for s in ss)),
+        n_no_score=int(sum(int(s["n_no_score"]) for s in ss)),
+        apply_fail=int(sum(int(s["apply_fail"]) for s in ss)),
+        n_same_rule=int(sum(int(s["n_same_rule"]) for s in ss)),
+        same_rule_rate=(sum(int(s["n_same_rule"]) for s in ss) / n_dec if n_dec else 0.0),
+        same_rule_ci95=list(C.wilson_ci(sum(int(s["n_same_rule"]) for s in ss), n_dec)) if n_dec else [0, 0],
+        n_tie_max=int(sum(int(s["n_tie_max"]) for s in ss)),
+        tie_max_rate=(sum(int(s["n_tie_max"]) for s in ss) / n_dec if n_dec else 0.0),
+        n_tie_all=int(sum(int(s["n_tie_all"]) for s in ss)),
+        tie_all_rate=(sum(int(s["n_tie_all"]) for s in ss) / n_dec if n_dec else 0.0),
+        n_pos_best=int(sum(int(s["n_pos_best"]) for s in ss)),
+        pos_best_rate=(sum(int(s["n_pos_best"]) for s in ss) / n_dec if n_dec else 0.0),
+        d_mean=float(mean), d_sd=float(sd), d_n=int(d_n),
+        d_nonzero=int(sum(int(s["d_nonzero"]) for s in ss)),
+        d_nonzero_rate=(sum(int(s["d_nonzero"]) for s in ss) / d_n if d_n else 0.0),
+        d_min=float(min(s["d_min"] for s in ss)),
+        d_max=float(max(s["d_max"] for s in ss)),
+        d_best_mean=float(sum(float(s["d_best_mean"]) * int(s["n_dec"]) for s in ss) / n_dec) if n_dec else 0.0,
+        spread_mean=_w("spread_mean"),
+        n_distinct_mean=_w("n_distinct_mean"),
+        hold_mean=_w("hold_mean"),
+        t_ms_mean=(sum(t_list) / len(t_list) if t_list else 0.0),
+        t_ms_p50=_pct(t_list, 0.50), t_ms_p95=_pct(t_list, 0.95),
+        t_ms_max=(max(t_list) if t_list else 0.0),
+        t_ms_per_game=(sum(t_list) / len(ss) if ss else 0.0),
+        t_pre_ms_mean=_w("t_pre_ms_mean"), t_roll_ms_mean=_w("t_roll_ms_mean"),
+    )
+
+
 def summarize(rows: list[dict]) -> dict:
     n = len(rows)
     wins = sum(1 for r in rows if r["win_a"])
@@ -170,6 +259,7 @@ def summarize(rows: list[dict]) -> dict:
     return dict(
         n_games=n, n_seeds=len(by_seed), a_arm=rows[0]["A"]["arm"], b_arm=rows[0]["B"]["arm"],
         build_ch=int(rows[0].get("ch", C.BUILD_CH)),
+        s1hp_stats=dict(A=_agg_arm_stats(rows, "A"), B=_agg_arm_stats(rows, "B")),
         a_wins=wins, b_wins=loss, draws=draws,
         a_win_rate=(wins / n if n else 0.0), win_ci95=[lo, hi],
         rounds_mean=float(statistics.mean(r["rounds"] for r in rows)),
@@ -294,6 +384,43 @@ def report(s: dict) -> str:
     L.append(f"选到非法格： A {s['bad_cell']['A']}   B {s['bad_cell']['B']}"
              f"｜引擎拒收： A {s['engine_reject']['A']}   B {s['engine_reject']['B']}"
              f"｜门控开但无格： A {s['no_cell']['A']}   B {s['no_cell']['B']}")
+    # ── ⑦ 现算 Δhp 臂的分数体检（只有那一侧的臂有 snapshot 时才印）
+    st = s.get("s1hp_stats") or {}
+    if st.get("A") or st.get("B"):
+        L.append("")
+        L.append("── ⑦ 现算 Δhp 分数体检（clone rollout@H；只对被测试的 s1hp 臂） ──")
+        for arm, nm in (("A", A), ("B", B)):
+            q = st.get(arm)
+            if not q:
+                continue
+            L.append(f"{nm}：H={q['horizon']} K={q['n_off']} topk={q['topk']}"
+                     f"（{q['n_cells_mean']:.1f} 候选/决策 × {q['n_off']} 条偏移 = "
+                     f"{q['n_rollout_per_dec']:.1f} 次 clone-rollout/决策）"
+                     f"｜rng偏移={'开' if q['rng_used'] else '关'}")
+            L.append(f"  决策 {q['n_dec']} 次（{q['n_dec_per_game']:.1f}/局）｜"
+                     f"候选总数 {q['d_n']}｜apply_fail {q['apply_fail']}"
+                     f"｜空/无分 {q['n_empty']}/{q['n_no_score']}")
+            L.append(f"  Δ = hp_us(格) − hp_us(HOLD)，池化：mean {q['d_mean']:+.3f} "
+                     f"sd {q['d_sd']:.3f} min {q['d_min']:+.2f} max {q['d_max']:+.2f}"
+                     f"｜非零率 {q['d_nonzero_rate']*100:.1f}%"
+                     f"｜被选中格 Δ 均值 {q['d_best_mean']:+.3f}")
+            L.append(f"  并列：最大 Δ 不唯一 {q['n_tie_max']} 次 = {q['tie_max_rate']*100:.1f}%；"
+                     f"**全部候选 Δ 相同** {q['n_tie_all']} 次 = {q['tie_all_rate']*100:.1f}%"
+                     f"｜每次决策不同 Δ 值 {q['n_distinct_mean']:.1f}/{q['n_cells_mean']:.1f}"
+                     f"｜Δ 极差/决策 {q['spread_mean']:.2f}")
+            L.append(f"  最佳 Δ > 0（「建这格比 HOLD 好」）的决策占比 "
+                     f"{q['pos_best_rate']*100:.1f}%｜HOLD hp_us@{q['horizon']} 均值 "
+                     f"{q['hold_mean']:.1f}")
+            L.append(f"  **选中格 == 规则首格** {q['n_same_rule']}/{q['n_dec']} = "
+                     f"{q['same_rule_rate']*100:.1f}% "
+                     f"95%CI [{q['same_rule_ci95'][0]*100:.1f}%, "
+                     f"{q['same_rule_ci95'][1]*100:.1f}%]"
+                     + ("  ⇒ >95%：两臂其实在做同一件事" if q["same_rule_rate"] > 0.95 else ""))
+            L.append(f"  单决策 choose_cell：mean {q['t_ms_mean']:.1f} / p50 "
+                     f"{q['t_ms_p50']:.1f} / p95 {q['t_ms_p95']:.1f} / max "
+                     f"{q['t_ms_max']:.1f} ms（其中预筛 {q['t_pre_ms_mean']:.3f} ms、"
+                     f"rollout {q['t_roll_ms_mean']:.1f} ms）｜该臂决策耗时合计 "
+                     f"{q['t_ms_per_game']/1000:.2f} s/局")
     L.append("座位拆分：" + "；".join(
         f"a_seat={k} n={v['n']} A 胜率={v['a_win_rate']*100:.1f}%"
         f"[{v['win_ci95'][0]*100:.1f}%,{v['win_ci95'][1]*100:.1f}%] "
@@ -305,8 +432,10 @@ def report(s: dict) -> str:
 # ══════════════════════════════════════════════════════════════════════════
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--a", default="e3", help=f"挑战臂（{' / '.join(ARMS)}）")
-    ap.add_argument("--b", default="rule", help=f"对照臂（{' / '.join(ARMS)}）")
+    ap.add_argument("--a", default="e3",
+                    help=f"挑战臂（{' / '.join(ARMS + ARMS_EXTRA + ARMS_S1HP)}）")
+    ap.add_argument("--b", default="rule",
+                    help=f"对照臂（{' / '.join(ARMS + ARMS_EXTRA + ARMS_S1HP)}）")
     ap.add_argument("--seeds", type=int, default=64, help="seed 数（每 seed 打 2 局）")
     ap.add_argument("--start-seed", type=int, default=42000)
     ap.add_argument("--workers", type=int, default=2, help="进程数（机器上有别的实验，别超）")
@@ -314,6 +443,9 @@ def main() -> int:
                     help=f"位置网类通道（默认 {C.BUILD_CH} = 建 BASIC；11 = 升级到 HEAVY_PLUS，"
                          "基本不会 fire，只用于证明任务书里的‘类 11’是 op 类型号）")
     ap.add_argument("--no-shadow", action="store_true", help="关掉影子诊断（省 1 次前向/决策点）")
+    ap.add_argument("--no-arm-stats", action="store_true",
+                    help="关掉臂级统计（默认开：只对**有 snapshot() 的臂**生效，"
+                         "`rule`/`e3`/`inc` 的行内容逐字节不变）")
     ap.add_argument("--out", default="training_history/runs/lb_build_landing")
     ap.add_argument("--selftest", action="store_true", help="只跑三臂等价性/差异性证明")
     ap.add_argument("--analyze", nargs="+", default=None,
@@ -355,14 +487,14 @@ def main() -> int:
     jobs = []
     for i in range(a.seeds):
         seed = a.start_seed + i
-        jobs.append((seed, 0, a.a, a.b, a.build_ch, not a.no_shadow))
+        jobs.append((seed, 0, a.a, a.b, a.build_ch, not a.no_shadow, not a.no_arm_stats))
         if not a.single_side:
-            jobs.append((seed, 1, a.a, a.b, a.build_ch, not a.no_shadow))
+            jobs.append((seed, 1, a.a, a.b, a.build_ch, not a.no_shadow, not a.no_arm_stats))
 
     t0 = time.time()
     print(f"[ab] {len(jobs)} 局（{a.seeds} seed × {1 if a.single_side else 2} 座位），"
           f"A={a.a} B={a.b} ch={a.build_ch} workers={a.workers} "
-          f"shadow={not a.no_shadow}", flush=True)
+          f"shadow={not a.no_shadow} arm_stats={not a.no_arm_stats}", flush=True)
     rows: list[dict] = []
     if a.workers <= 1:
         for j in jobs:

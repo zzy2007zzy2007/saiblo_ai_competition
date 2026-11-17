@@ -103,19 +103,33 @@ def enemy_count_grid(state, player: int) -> np.ndarray:
 # ══════════════════════════════════════════════════════════════════════════
 # ② 单流 rollout：clone → 双方 idle 推进 H 回合 → 读我方基地 hp
 # ══════════════════════════════════════════════════════════════════════════
-def rollout_hp_us(st, player: int, horizon: int) -> int:
-    """从 `st`（本回合**还没结算**的决策点）起，双方都 HOLD，推进 `horizon` 回合，
-    返回我方基地 hp。
+def rollout_hp_us_after(st, player: int, horizon: int, ops=()) -> int:
+    """`clone → 落 `ops` → 双方 HOLD 推进 `horizon` 回合 → 读我方基地 hp`。
 
-    推进 `horizon` 次 `advance_round()` = 结算 `horizon` 个完整回合（第一次就结算"落闪电
-    本回合"）。中途终局就停（`hp` 已经定住）。**只 clone，绝不改 `st`**。
+    **与 `rollout_hp_us` 是同一份实现**：后者 = 本函数取 `ops=()`（`docs/plan_build_s1hp_20261117.md` §4）。
+    建塔落点实验（`code/test_match/lb_build_s1hp.py`）要"落一个 op 再 rollout"，就直接复用这一份，
+    不再写第二份 clone/advance 循环。`rollout_hp_us` 的逐位不变由 `lb_build_s1hp.py --verify` 断言。
+
+    推进 `horizon` 次 `advance_round()` = 结算 `horizon` 个完整回合（落子在第一次结算**之前**，
+    即"本回合这步生效"）。中途终局就停（`hp` 已经定住）。**只 clone，绝不改 `st`**。
     """
     s = st.clone()
+    if ops:
+        s.apply_operation_list(int(player), list(ops))
     for _ in range(int(horizon)):
         if s.terminal:
             break
         s.advance_round()
     return int(s.bases[int(player)].hp)
+
+
+def rollout_hp_us(st, player: int, horizon: int) -> int:
+    """从 `st`（本回合**还没结算**的决策点）起，双方都 HOLD，推进 `horizon` 回合，
+    返回我方基地 hp。
+
+    = `rollout_hp_us_after(st, player, horizon, ())`（同一份 clone/advance 循环，不重复实现）。
+    """
+    return rollout_hp_us_after(st, player, horizon, ())
 
 
 # ══════════════════════════════════════════════════════════════════════════

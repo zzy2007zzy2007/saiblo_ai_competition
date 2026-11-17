@@ -167,7 +167,7 @@ def _seat_stat() -> dict:
 
 
 def play_game(seed: int, a_seat: int, arm_a, arm_b, shadow: bool = True,
-              ch: int = BUILD_CH) -> dict:
+              ch: int = BUILD_CH, arm_stats: bool = False) -> dict:
     """一局：A = 挑战臂，B = 对照臂。`a_seat` = A 坐哪个座位。
 
     循环结构与 `lb_lightning_common.play_game` / `fast_arena.play_game` /
@@ -176,6 +176,10 @@ def play_game(seed: int, a_seat: int, arm_a, arm_b, shadow: bool = True,
     `shadow=True`（默认）：**每个决策点**额外算一次「对面那个臂此刻会选哪一格」但**不落子**。
     这是本实验最关键诊断（「两臂在做同一件事吗」）的取样方式：两臂在同**一批真对局状态**
     上配对比较选格，而不是各走各的轨迹。代价 = 每个决策点多 1 次 `choose_cell`。
+
+    `arm_stats=False`（默认）：行内容**逐字节不变**；`True` 时把「有 `snapshot()` 的臂」
+    的每局统计塞进 `A/B` 包（`runs/.../rows.jsonl` 的 `A.arm_stats`）。
+    模块臂（`rule`/`e3`/`inc`）没有 `snapshot` ⇒ **即使打开也不改变它们的行**。
     """
     import time
 
@@ -215,8 +219,12 @@ def play_game(seed: int, a_seat: int, arm_a, arm_b, shadow: bool = True,
                 other = arms[1 - player]
                 cells = legal_cells(state, player, ch)
                 t2 = time.perf_counter()
+                # 影子用「专门给影子用的选格口」：臂可以给一个**统计独立**的实例
+                # （`lb_build_s1hp` 的 `shadow_cell`），这样它的 `snapshot()` 只含真决策。
+                # 模块臂没有这个属性 ⇒ 仍走 `choose_cell`，行为逐字不变。
+                oc_fn = getattr(other, "shadow_cell", None) or other.choose_cell
                 try:
-                    oc = other.choose_cell(state, player, cells)
+                    oc = oc_fn(state, player, cells)
                 except Exception:                       # noqa: BLE001 —— 影子绝不能影响对局
                     oc = None
                 d["shadow_ms"].append((time.perf_counter() - t2) * 1000.0)
@@ -249,7 +257,7 @@ def play_game(seed: int, a_seat: int, arm_a, arm_b, shadow: bool = True,
         ms = np.asarray(d["dec_ms"], dtype=np.float64) if d["dec_ms"] else np.zeros(1)
         sms = np.asarray(d["shadow_ms"], dtype=np.float64) if d["shadow_ms"] else np.zeros(1)
         scar = d["shadow_cells"]
-        return dict(
+        pack = dict(
             seat=int(seat), arm=arms[seat].NAME, coins_end=int(state.coins[seat]),
             builds=len(cells), build_rounds=d["builds"], cells=cells,
             gate_open=int(d["gate_open"]), coins_spent=int(d["coins_spent"]),
@@ -273,6 +281,14 @@ def play_game(seed: int, a_seat: int, arm_a, arm_b, shadow: bool = True,
             bad_cell=int(d["bad_cell"]), engine_reject=int(d["engine_reject"]),
             no_cell=int(d["no_cell"]),
         )
+        if arm_stats:
+            snap = getattr(arms[seat], "snapshot", None)
+            if callable(snap):
+                try:
+                    pack["arm_stats"] = snap()
+                except Exception as exc:                    # noqa: BLE001 —— 统计绝不能影响对局
+                    pack["arm_stats"] = {"error": f"{type(exc).__name__}: {exc}"}
+        return pack
 
     return dict(seed=int(seed), a_seat=a_seat, rounds=int(rounds),
                 hp=[hp[0], hp[1]], winner=winner,
