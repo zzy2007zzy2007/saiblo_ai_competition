@@ -15493,7 +15493,7 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/lb_lightning_s1hp_sweep.py --base rule --hs 8 16 24 32 48 64 --seeds 64 --start-seeds 41000 51000 --workers 3 --s1-topk 24 --out training_history/runs/lb_lightning_s1hp_sweep_vs_rule
   ```
 - **output**: `training_history/runs/20261117_195604_lb_lightning_s1hp_sweep_vs_rule/output.log`
-- **result**: _待填_
+- **result**: **失败（exit 1）**：跑到 H=24 批 1 时 worker 崩在 `NameError: name 't_pre' is not defined` —— 另一个会话正在把 `lb_lightning_s1hp.py` 改成 `my_ai/az_intent/light_s1hp.py` 的单一实现，spawn 出来的 worker 抓到了**半新半旧**的文件。修法：加 `AZAI_S1HP_ARM_DIR` 把臂文件钉到一个固定版本（commit f73d09e），并记 `dose.json` 里的 sha256；重跑见 20:02:38 那条。崩前已跑完的 H=8（29.3% [24.1,35.1]）、H=16（43.4% [37.4,49.5]）与重跑读数一致。
 
 ## 2026-11-17 19:57:20 — lb_build_landing_ab
 
@@ -15515,7 +15515,7 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/lb_lightning_s1hp_sweep.py --base s1hp32 --hs 16 24 48 64 --seeds 64 --start-seeds 41000 51000 --workers 3 --s1-topk 24 --out training_history/runs/lb_lightning_s1hp_sweep_vs_s1hp32
   ```
 - **output**: `training_history/runs/20261117_195606_lb_lightning_s1hp_sweep_vs_s1hp32/output.log`
-- **result**: _待填_
+- **result**: **失败（exit 1）**：同上（并发改写 `lb_lightning_s1hp.py` ⇒ worker import 到半新半旧文件）。崩前 H=16 vs s1hp32 已完成：28.9% [23.7,34.7]、Δhp −7.20±0.86。重跑见 20:02:59 那条。
 
 ## 2026-11-17 20:00:11 — lb_build_landing_ext
 
@@ -15538,3 +15538,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261117_200110_lb_build_landing_off1/output.log`
 - **result**: **补充组 `rule_off1 vs rule`**（首塔刻意后移一档：`(4,9)→(5,9)`，其余与 rule 逐字相同，64 seed × 2 = 128 局）：**50.8%** [42.2,59.3]、Δhp **−0.04±0.67**（se 0.34，符号 +24/−29/=11，二项 p=0.58），重合率 73.3%（设计使然：只差首塔那一格）。⇒ **2026-11 的「首塔选错 −2.4~−4.8 HP」在今天的引擎 + 只建塔协议下不成立**（序内相邻替换零代价）；但同一轮里「战略序是强基线」**成立**（对 inc +3.11±0.69、对 e3 +1.24±0.64）。结论改写为「别把塔放到远离基地的格」，而不是「必须严格按第 1/2/3 位摆」
+
+## 2026-11-17 20:02:38 — lb_lightning_s1hp_sweep_vs_rule
+
+- **commit**: `f73d09e` (dirty: 5 files)
+- **exit**: 0，用时 581s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/lb_lightning_s1hp_sweep.py --base rule --hs 8 16 24 32 48 64 --seeds 64 --start-seeds 41000 51000 --workers 3 --s1-topk 24 --out training_history/runs/lb_lightning_s1hp_sweep_vs_rule
+  ```
+- **output**: `training_history/runs/20261117_200238_lb_lightning_s1hp_sweep_vs_rule/output.log`
+- **result**: **剂量曲线（每点 n=256 = 2 批 × 64 seed × 2 座位，臂文件 sha256=af519fdf…）**：H=8 **29.3%** [24.1,35.1] Δhp −3.93±0.66（并列 95.5%）｜H=16 **43.4%** [37.4,49.5] −1.68±0.78（89.8%）｜H=24 **57.4%** [51.3,63.3] +1.88±0.75（77.6%）｜**H=32 75.0% [69.4,79.9] +7.00±0.78（66.1%）**｜H=48 **74.2%** [68.5,79.2] +7.09±0.93（63.8%）｜H=64 **74.6%** [68.9,79.6] +6.37±0.84（63.0%）。单决策 17.4/36.1/52.2/70.1/107.4/133.4 ms（预筛恒 0.15 ms）；越界（非法格/拒收/apply_fail）全 0。⇒ **H 在 32 饱和**，H>32 只多花算力。见 `docs/lightning_s1hp_h_sweep_20261117.md`
+
+## 2026-11-17 20:02:59 — lb_lightning_s1hp_sweep_vs_s1hp32
+
+- **commit**: `f73d09e` (dirty: 5 files)
+- **exit**: 0，用时 765s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/lb_lightning_s1hp_sweep.py --base s1hp32 --hs 16 24 48 64 --seeds 64 --start-seeds 41000 51000 --workers 3 --s1-topk 24 --out training_history/runs/lb_lightning_s1hp_sweep_vs_s1hp32
+  ```
+- **output**: `training_history/runs/20261117_200259_lb_lightning_s1hp_sweep_vs_s1hp32/output.log`
+- **result**: **头对头（n=256/点）**：s1hp16 **28.9%** [23.7,34.7] Δhp −7.20±0.86｜s1hp24 **37.5%** [31.8,43.6] −4.47±0.90｜s1hp48 **54.3%** [48.2,60.3] +1.00±0.94（符号 +65/−59/=4，p=0.65）｜s1hp64 **52.3%** [46.2,58.4] +0.90±0.87（+72/−48/=8，p=0.035，CI 跨 50%）。⇒ H=32 之后**判不出**差异；H=48/64 的 +1 HP 与 vs-规则的 −0.6/−0.6 HP 方向相反 ⇒ 在噪声里。见 `docs/lightning_s1hp_h_sweep_20261117.md`
