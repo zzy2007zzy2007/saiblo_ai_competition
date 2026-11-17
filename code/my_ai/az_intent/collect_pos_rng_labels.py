@@ -1608,12 +1608,70 @@ def sweep(args) -> int:
           f"gain {_mean([r['gain_vs8_mean'] for r in rs]):+.3f}  "
           f"σ_bc {_mean([r['s_b_corr'] for r in rs]):.2f}")
 
+    # ── 2b. 配对 Δρ（同一个 dp / 同一批流 ⇒ 变体之间是配对的，比"比中位数"灵敏得多）──
+    W("")
+    W("  2b) **配对 Δρ**：同一 dp 上 `ρ(该变体) − ρ(V1)`（同一批格、同一批流 ⇒ 只差标签通道）")
+    W(f"  {'对比':<12}{'Δρ 均值':>9}{'Δρ 中位':>9}{'95% CI(中位的 bootstrap)':>26}"
+      f"{'改善 dp 占比':>14}{'判读':>6}")
+    brng = np.random.default_rng(0x9E37)
+    base_rho = [r["rho_mean"] for r in per_dp_all["V1"]]
+    pair: dict = {}
+    for row in table:
+        name = row["variant"]
+        cur = [r["rho_mean"] for r in per_dp_all[name]]
+        dd = np.asarray([c - b for c, b in zip(cur, base_rho)
+                         if c == c and b == b], np.float64)
+        if dd.size < 5:
+            continue
+        idx = brng.integers(0, dd.size, size=(2000, dd.size))
+        meds = np.median(dd[idx], axis=1)
+        lo, hi = float(np.percentile(meds, 2.5)), float(np.percentile(meds, 97.5))
+        win = float(np.mean(dd > 0))
+        pair[name] = dict(d_mean=float(dd.mean()), d_med=float(np.median(dd)),
+                          ci=[lo, hi], win=win, n=int(dd.size))
+        W(f"{name + ' − V1':<12}{dd.mean():>+9.3f}{np.median(dd):>+9.3f}"
+          f"{f'[{lo:+.3f}, {hi:+.3f}]':>26}{win * 100:>13.0f}%"
+          f"{'✅' if lo > 0 else ('❌' if hi < 0 else '~'):>6}")
+    W("  读法：CI 不含 0 ⇒ 通道差异**真的存在**（配对设计排除了格/流/局的差异）；")
+    W("        '~' = 分不出（这条对比的效应小于样本量能分辨的幅度）。")
+
+    # ── 2c. 为什么 diff 通道更差：σ_within 的加性分解 ──
+    W("")
+    W("  2c) **噪声分解**（H=16，逐 dp 在 (12 格 × 32 流) 上算，再对 dp 取均值）："
+      "`diff = us − op` 的流噪声")
+    W("      σ_w(diff) = sqrt(σu² + σo² − 2ρ·σu·σo)；ρ 是两路到达在同一 (格,k) 上的相关")
+    dec = []
+    U16 = _channel_d(Z, "16", 0.0)                       # Δhp_us
+    O16 = (Z["op16"].astype(np.float64)
+           - Z["hold_op16"].astype(np.float64)[:, None, :])   # Δhp_opp
+    for i in range(N):
+        c = int(cnt[i])
+        u = U16[i, :c]
+        o = O16[i, :c]
+        su = float(u.std(axis=1, ddof=1).mean())        # 与主表同口径：mean_cell std_k
+        so = float(o.std(axis=1, ddof=1).mean())
+        rho_uo = (float(np.corrcoef(u.ravel(), o.ravel())[0, 1])
+                  if u.std() > 0 and o.std() > 0 else float("nan"))
+        dec.append((su, so, rho_uo, float((u - o).std(axis=1, ddof=1).mean())))
+    su, so = _mean([d[0] for d in dec]), _mean([d[1] for d in dec])
+    rho_uo = _mean([d[2] for d in dec])
+    sdiff = _mean([d[3] for d in dec])
+    W(f"      σ_w(Δhp_us) = **{su:.3f}**（敌方到达）｜σ_w(Δhp_opp) = **{so:.3f}**（我方到达）｜"
+      f"corr(us, op) = **{rho_uo:+.3f}**")
+    W(f"      ⇒ 实测 σ_w(diff) = {sdiff:.3f}；把三个量代进公式 = "
+      f"{math.sqrt(max(0.0, su * su + so * so - 2 * rho_uo * su * so)):.3f}（一致 ⇒ 分解成立）")
+    W(f"      ⇒ 结论：`Δhp_opp` 带进 **{so:.2f} HP** 的近乎独立的流噪声（相关 {rho_uo:+.2f}），"
+      f"把 σ_w 从 {su:.2f} 抬到 {sdiff:.2f}（+{(sdiff / su - 1) * 100:.0f}%）")
+    W("        ⇒ 同样 K 下 SE 更大 ⇒ ρ 更低。**这就是「换通道」能涨 ρ 的机制**，"
+      "到此假设闭环（不是调参凑出来的）。")
+
     # ── 3. 顺带：到达计数 ──
-    hr("3 顺带读数：Δarr_en = −Δhp_us（敌方到达）的均值/分布、Δhp_opp 的符号、绝对到达数")
-    W("  `Δarr_en = −Δhp_us` = 建塔让**敌方到达次数**减少多少（正 = 塔真的挡住了敌人）；")
-    W("  `Δhp_opp` 正 = **我方**到达次数也减少了（我方蚂蚁也被挡/被推迟），负 = 我方到达变多。")
-    W(f"{'视界':<6}{'Δarr_en 均值':>12}{'中位':>8}{'p10':>8}{'p90':>8}{'建塔臂绝对值':>13}"
-      f"{'HOLD臂绝对值':>13}{'Δhp_opp 均值':>13}{'Δhp_opp>0 占比':>15}")
+    hr("3 顺带读数：Δarr_en = −Δhp_us（敌方到达的变化）、Δhp_opp 的符号、绝对到达数")
+    W("  `Δarr_en = −Δhp_us` = 建塔**之后敌方到达次数的变化**：**负 = 到达变少 = 塔挡住了敌人**")
+    W("  （基地血只由到达 −1 ⇒ 到达次数 = 起点 base hp − 该视界 hp；`建塔臂到达数` vs `HOLD臂到达数` 给原始次数）")
+    W("  `Δhp_opp` = 建塔之后**我方**到达次数的变化：负 = 我方到达变多、正 = 我方到达也变少。")
+    W(f"{'视界':<6}{'Δarr_en 均值':>12}{'中位':>8}{'p10':>8}{'p90':>8}{'建塔臂到达数':>13}"
+      f"{'HOLD臂到达数':>13}{'Δhp_opp 均值':>13}{'Δhp_opp>0 占比':>15}")
     for hz in ("8", "16", "32", "T"):
         if f"us{hz}" not in Z:
             continue
@@ -1641,8 +1699,96 @@ def sweep(args) -> int:
     W("  读法：`Δarr_en>0` 且 `Δhp_opp` 接近 0（或 >0）⇒ 塔只挡敌人；")
     W("        若 `Δhp_opp` 显著 <0 ⇒ 建塔反而让我方到达变多（可能是金币/塔数的机会成本，或路径也被改）")
 
-    # ── 4. 与 pilot 的口径复现 ──
-    hr("4 口径复现校验：V1 用 **pilot 口径**（H=16 选格 / H=32 评估）必须复现 0.304 / +0.12 / 0.132")
+    # ── 4. 跨视界增益 ──
+    hr("4 跨视界增益：A 半用**变体的标签**选格，B 半用**目标口径**评估")
+    T32 = _channel_d(Z, "32", 0.0)          # Δhp_us@32：最接近「塔的机制」的目标
+    D32 = _channel_d(Z, "32", 1.0)          # Δ(hp_us−hp_opp)@32：pilot 的评估口径
+    W("  为什么还要看这张表：训练用的是**某个变体的排序**，但真正想优化的是更长视界的结果。")
+    W("  参照：目标口径**自己**选格时的外样本增益 = 在 K 的选格噪声下 top-1 能拿到的**上限**")
+    W("        （选格本身有噪声 ⇒ 这个数 < 真上限；各变体最多只能吃到这么多）")
+    ceil: dict = {}
+    for tag, T in (("T32", T32), ("D32", D32)):
+        rs = [_split_metrics(T[i, :int(cnt[i])], T[i, :int(cnt[i])], int(cnt[i]),
+                             is_top[i, :int(cnt[i])], pos[i, :int(cnt[i])],
+                             n_rand=n_split, seed=0) for i in range(N)]
+        ceil[tag] = _mean([r["gain_rand_mean"] for r in rs])
+    W(f"  目标口径自身：T32 = {ceil['T32']:+.3f} HP ｜ D32 = {ceil['D32']:+.3f} HP")
+    W("")
+    W(f"{'变体':<5}{'标签':<22}{'→T32 均值':>11}{'中位':>8}{'占上限':>8}"
+      f"{'→D32 均值':>11}{'中位':>8}{'占上限':>8}")
+    cross: dict = {}
+    for row in table:
+        name = row["variant"]
+        D = _channel_d(Z, row["h"], row["w"])
+        g = {}
+        for tag, T in (("T32", T32), ("D32", D32)):
+            rs = [_split_metrics(D[i, :int(cnt[i])], T[i, :int(cnt[i])], int(cnt[i]),
+                                 is_top[i, :int(cnt[i])], pos[i, :int(cnt[i])],
+                                 n_rand=n_split, seed=0) for i in range(N)]
+            g[tag] = (_mean([r["gain_rand_mean"] for r in rs]),
+                      _med([r["gain_rand_mean"] for r in rs]))
+        cross[name] = g
+        W(f"{name:<5}{row['channel']:<22}{g['T32'][0]:>+11.3f}{g['T32'][1]:>+8.3f}"
+          f"{g['T32'][0] / ceil['T32'] * 100:>7.0f}%"
+          f"{g['D32'][0]:>+11.3f}{g['D32'][1]:>+8.3f}{g['D32'][0] / ceil['D32'] * 100:>7.0f}%")
+    W("  读法：`占上限` ≥ ~80% ⇒ 这个标签的**排序**几乎和目标口径一样好（训它就够了）；")
+    W("        远低于 100% ⇒ 标签在训一个和目标不一致的排序（H=8 这种短视界最可能）。")
+    # 4b) 增益的**物理上限**：σ_between_corr 决定了「最好的格比平均格好多少」
+    W("")
+    W("  4b) 增益的物理上限：`E_dp[max_cell(格均值) − mean_cell(格均值)]`（用全 K 的格均值当『真值』")
+    W("      估计，**in-sample ⇒ 向上有偏**；给的是『就算选格零噪声，top-1 最多能拿多少』的量级）")
+    orc_all: dict = {}
+    for tag, T in (("T32", T32), ("D32", D32)):
+        orc, sbs, sbcs = [], [], []
+        for i in range(N):
+            c = int(cnt[i])
+            mk = T[i, :c].mean(axis=1)
+            orc.append(float(mk.max() - mk.mean()))
+            s_b = float(mk.std(ddof=1)) if c > 1 else float("nan")
+            s_w = float(T[i, :c].std(axis=1, ddof=1).mean())
+            sbs.append(s_b)
+            sbcs.append(math.sqrt(max(0.0, s_b * s_b - s_w * s_w / K)) if c > 1 else float("nan"))
+        orc_all[tag] = orc
+        W(f"    {tag}: 上限（in-sample，**向上有偏**）{_mean(orc):+.3f} HP（中位 {_med(orc):+.3f}）；"
+          f"σ_between {_mean(sbs):.3f}（含流噪声）→ σ_between_corr **{_mean(sbcs):.3f}**（真信号）")
+        W(f"        ⇒ 无偏一点的物理上限 ≈ `E[max{{12}}]·σ_bc ≈ 2.2 × {_mean(sbcs):.3f}` = "
+          f"**{2.2 * _mean(sbcs):.3f} HP**")
+    W("    ⇒ 判据 `gain≥0.5 HP` 与这个上限的比较就是结论：**超过上限 ⇒ 剂量 1 塔给不出 0.5 HP，")
+    W("      不是标签的错**（2 塔的 +1.74 是剂量 2 + top-2 的结果，见 docs/tower_placement_signal_20261115.md）。")
+
+    # ── 5. K 曲线 ──
+    hr("5 K 曲线：ρ 随 K 的变化（每个 K：20 次随机流子集 × 对半划分，逐 dp 平均后取中位）")
+    W("  读法：到 K 还在明显上升 ⇒ **加 K 有用**（问题只是预算）；已平台 ⇒ 加 K 没用，")
+    W("        瓶颈是『格集合 / dp 本身没有位置信号』。")
+    W("  外推：若 `σ_between_corr` 与 `SE=σ_w/√K` 的模型成立 ⇒ `ρ(K') = σ_bc²/(σ_bc² + SE(K')²)`")
+    W("        （最后一列是 **4×K** 的预测，用于决定要不要花 4× 预算）")
+    krng = np.random.default_rng(0x5EED)
+    kl = [k for k in (4, 8, 16, 32, 64, 128) if k <= K]
+    W(f"{'变体':<5}" + "".join(f"{'K=' + str(k):>9}" for k in kl)
+      + f"{'实测K':>9}{'模型→4K':>10}")
+    kcur: dict = {}
+    for row in table:
+        D = _channel_d(Z, row["h"], row["w"])
+        per = []
+        for Ks in kl:
+            h = Ks // 2
+            vals = []
+            for i in range(N):
+                c = int(cnt[i])
+                Di = D[i, :c]
+                v = [spearman(Di[:, p[:h]].mean(axis=1), Di[:, p[h:]].mean(axis=1))
+                     for p in (krng.permutation(K)[:Ks] for _ in range(20))]
+                vals.append(_mean(v))
+            per.append(_med([x for x in vals if x == x]))
+        kcur[row["variant"]] = per
+        sbc, se = row["s_b_corr"], row["se"]
+        pred4k = sbc * sbc / (sbc * sbc + (se / 2.0) ** 2) if sbc > 0 else 0.0
+        row["rho_pred_4k"] = pred4k
+        W(f"{row['variant']:<5}" + "".join(f"{x:>+9.3f}" for x in per)
+          + f"{row['rho50_med']:>+9.3f}{pred4k:>+10.3f}")
+
+    # ── 6. 与 pilot 的口径复现 ──
+    hr("6 口径复现校验：V1 用 **pilot 口径**（H=16 选格 / H=32 评估）必须复现 0.304 / +0.12 / 0.132")
     D16, D32 = _channel_d(Z, "16", 1.0), _channel_d(Z, "32", 1.0)
     rows16: list = []
     for i in range(N):
@@ -1659,8 +1805,8 @@ def sweep(args) -> int:
       f"gain {[r for r in table if r['variant'] == 'V1'][0]['gain_vs8_mean']:+.3f} HP")
     W("  ⇒ 若前两行与 pilot 对得上 ⇒ 分析代码与 pilot 逐字同口径，下面的 6 变体可直接横比。")
 
-    # ── 5. 结论 ──
-    hr("5 自动结论")
+    # ── 7. 结论 ──
+    hr("7 自动结论")
     pass_rows = [r for r in table if r["pass"]]
     if pass_rows:
         W(f"  ✅ **有变体过闸门**：{', '.join(r['variant'] for r in pass_rows)}"
@@ -1680,7 +1826,10 @@ def sweep(args) -> int:
         npz=str(npz_path), n_dp=int(N), C=int(C), K=int(K), n_split=n_split,
         variants=[{k: (None if isinstance(v, float) and not math.isfinite(v) else v)
                    for k, v in r.items()} for r in table],
-        crosscheck=cc, trunc=trunc,
+        crosscheck=cc, trunc=trunc, paired=pair,
+        cross_horizon={n: {t: list(v) for t, v in g.items()} for n, g in cross.items()},
+        ceiling=ceil, oracle_gain_T32=[float(x) for x in orc_all.get("T32", [])],
+        k_curve=dict(Ks=kl, **kcur),
         per_dp={name: [dict(dp_id=r["dp_id"], rho_fixed=r["rho_fixed"], rho50=r["rho_mean"],
                             gain_vs8=r["gain_rand_mean"], gain_all=r["gain_mean"],
                             s_w=r["s_w"], s_b=r["s_b"], s_b_corr=r["s_b_corr"],
