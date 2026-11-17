@@ -15340,3 +15340,58 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
     E 全部 in-sample 捕获率 1.000 ⇒ **数据瓶颈** ⇒ 建议采 192 局。
   - **结论**：`head/full/解冻/β2` 四条全部被数据否掉；**E3（小 CNN + 几何）是赢家**，已入库
     `checkpoints/posnet_rng_smallgeo_20261117.pt`（58,584 参数，235 KB），但搜索侧需 geo wrapper。
+
+## 2026-11-17 15:54:57 — lb_lightning_landing_ab
+
+- **commit**: `c2a9047` (dirty: 2 files)
+- **exit**: 0，用时 15s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_lightning_landing_ab.sh
+  ```
+- **output**: `training_history/runs/20261117_155457_lb_lightning_landing_ab/output.log`
+- **result**: selftest PASS（2 局 1992 个决策点：门控/合法性/op 类型零分叉，52 次两臂选到不同格）。
+  **A(net) 胜率 28.9% (37/128)**，Wilson 95%CI [21.8%, 37.3%]；Δhp(A−B) 配对 **−3.61 ± 1.13 HP**
+  （seed 为单位，符号 +12/−51/=1，二项 p<1e-4）；闪电次数/局 A 12.79 vs B 12.85（差 0.5%，
+  转换率 100%/100%）；击杀/局 A 49.34 vs B 52.57；单局 227 ms。
+  → `docs/lightning_landing_net_vs_rule_20261117.md`
+
+## 2026-11-17 15:57:12 — lb_lightning_landing_ab_rep2
+
+- **commit**: `c2a9047` (dirty: 3 files)
+- **exit**: 0，用时 15s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_lightning_landing_ab.sh
+  ```
+- **output**: `training_history/runs/20261117_155712_lb_lightning_landing_ab_rep2/output.log`
+- **result**: 独立 seed 批次（51000–51063）复现：**A(net) 胜率 36.7% (47/128)**，
+  Wilson 95%CI [28.9%, 45.3%]；Δhp(A−B) **−2.79 ± 1.01**（符号 +12/−48/=4，p<1e-4）；
+  闪电次数/局 12.79 vs 12.77（差 0.2%）；击杀/局 49.48 vs 52.20。⇒ 与第一批同向同量级。
+
+## 2026-11-17 15:59:23 — lb_lightning_landing_analyze_combined
+
+- **commit**: `c2a9047` (dirty: 4 files)
+- **exit**: 0，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/lb_lightning_landing_ab.py --analyze training_history/runs/lb_lightning_landing training_history/runs/lb_lightning_landing_rep2 --out training_history/runs/lb_lightning_landing_combined
+  ```
+- **output**: `training_history/runs/20261117_155923_lb_lightning_landing_analyze_combined/output.log`
+- **result**: 合并两批（256 局 = 128 seed × 2 座位）：**A(net) 胜率 32.8% (84/256)**，
+  Wilson 95%CI **[27.4%, 38.8%]**；Δhp(A−B) **−3.20 ± 0.76 HP**（符号 +24/−99/=5，p<1e-4）。
+  此版本缺座位拆分 CI，见下一条。
+
+## 2026-11-17 16:00:24 — lb_lightning_landing_analyze_combined2
+
+- **commit**: `c2a9047` (dirty: 4 files)
+- **exit**: 0，用时 1s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/lb_lightning_landing_ab.py --analyze training_history/runs/lb_lightning_landing training_history/runs/lb_lightning_landing_rep2 --out training_history/runs/lb_lightning_landing_combined
+  ```
+- **output**: `training_history/runs/20261117_160024_lb_lightning_landing_analyze_combined2/output.log`
+- **result**: 同上，补座位拆分：**a_seat=0** A 胜率 19.5%[13.6%,27.2%] Δhp −5.40±1.06；
+  **a_seat=1** A 胜率 46.1%[37.7%,54.7%] Δhp −1.00±1.06 ⇒ 方向一致但幅度座位依赖
+  （seat 1 单独看跨 50%）。机制：每次闪电击杀 A 3.86 vs B 4.09；命中数/次 2.34 vs 3.15；
+  「击杀多的一方=赢的一方」92.6%；net 落点集中在敌方基地旁 1–2 格，rule 在中盘蚂蚁带。

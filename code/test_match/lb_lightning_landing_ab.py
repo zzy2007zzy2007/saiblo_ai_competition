@@ -102,8 +102,33 @@ def summarize(rows: list[dict]) -> dict:
     def _top(d, k=8):
         return sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))[:k]
 
+    # 机制核对：击杀多的一方是不是赢的一方？座位有没有偏？
+    kills_diff = [r["A"]["kills_lo"] - r["B"]["kills_lo"] for r in rows]
+    agree = sum(1 for r in rows
+                if (r["margin_a"] > 0) == (r["A"]["kills_lo"] > r["B"]["kills_lo"]))
+    seat_split = {}
+    for seat in (0, 1):
+        xs = [r["margin_a"] for r in rows if r["a_seat"] == seat]
+        if xs:
+            w = sum(1 for r in rows if r["a_seat"] == seat and r["win_a"])
+            mm, mh, _ = C.mean_ci(xs)
+            seat_split[str(seat)] = dict(n=len(xs), a_wins=w,
+                                         a_win_rate=w / len(xs),
+                                         win_ci95=list(C.wilson_ci(w, len(xs))),
+                                         mean_margin=mm, margin_ci95_half=mh)
+
     out = dict(
         n_games=n, n_seeds=len(by_seed),
+        kills_per_cast=dict(A=kills_a / max(casts_a, 1e-9), B=kills_b / max(casts_b, 1e-9)),
+        kills_winner_agreement=(agree / n if n else 0.0),
+        margin_a_when_A_kills_more=(float(statistics.mean(
+            [r["margin_a"] for r in rows if r["A"]["kills_lo"] > r["B"]["kills_lo"]])) if any(
+            r["A"]["kills_lo"] > r["B"]["kills_lo"] for r in rows) else 0.0),
+        margin_a_when_B_kills_more=(float(statistics.mean(
+            [r["margin_a"] for r in rows if r["B"]["kills_lo"] > r["A"]["kills_lo"]])) if any(
+            r["B"]["kills_lo"] > r["A"]["kills_lo"] for r in rows) else 0.0),
+        kills_diff_mean=float(statistics.mean(kills_diff)),
+        seat_split=seat_split,
         a_wins=wins, b_wins=loss, draws=draws,
         a_win_rate=(wins / n if n else 0.0),
         win_ci95=[lo, hi],
@@ -167,6 +192,18 @@ def report(s: dict) -> str:
     L.append(f"终局金币： A {s['coins_end_mean']['A']:.0f}   B {s['coins_end_mean']['B']:.0f}")
     L.append(f"选到非法格： {s['bad_cell']}｜引擎拒收： {s['engine_reject']}")
     L.append("")
+    L.append("── ②b 机制核对 ────────────────────────────────────────────────")
+    L.append(f"每次闪电击杀： A {s['kills_per_cast']['A']:.2f}   B {s['kills_per_cast']['B']:.2f}"
+             f"（击杀差 A−B 均值 {s['kills_diff_mean']:+.2f}/局）")
+    L.append(f"「击杀多的一方 = 赢的一方」占比 {s['kills_winner_agreement']*100:.1f}%；"
+             f"A 击杀更多时 Δhp {s['margin_a_when_A_kills_more']:+.2f}，"
+             f"B 击杀更多时 Δhp {s['margin_a_when_B_kills_more']:+.2f}")
+    L.append("座位拆分：" + "；".join(
+        f"a_seat={k} n={v['n']} A 胜率={v['a_win_rate']*100:.1f}%"
+        f"[{v['win_ci95'][0]*100:.1f}%,{v['win_ci95'][1]*100:.1f}%] "
+        f"Δhp={v['mean_margin']:+.2f}±{v['margin_ci95_half']:.2f}"
+        for k, v in s["seat_split"].items()))
+    L.append("")
     L.append("── ③ 落点分布（座位归一，top8） ─────────────────────────────────")
     for arm in ("A", "B"):
         L.append(f"{arm}: 不同格 {s['landing_distinct'][arm]} 个；"
@@ -182,8 +219,30 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=4, help="进程数（机器上已有采集，别超过 12 总数）")
     ap.add_argument("--out", default="training_history/runs/lb_lightning_landing")
     ap.add_argument("--selftest", action="store_true", help="只跑两臂等价性/差异性证明")
+    ap.add_argument("--analyze", nargs="+", default=None,
+                    help="只汇总已有的 rows.jsonl（可给多个目录，例如两次独立 seed 批次合并）")
     ap.add_argument("--single-side", action="store_true", help="只打 A 坐 0（不做座位镜像）")
     a = ap.parse_args()
+
+    if a.analyze:
+        rows = []
+        for d in a.analyze:
+            p = Path(d) / "rows.jsonl"
+            with p.open(encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        rows.append(json.loads(line))
+        print(f"[analyze] {len(rows)} 局，来自：{', '.join(a.analyze)}", flush=True)
+        s = summarize(rows)
+        txt = report(s)
+        print(txt, flush=True)
+        out = Path(a.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "summary_combined.json").write_text(
+            json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
+        (out / "report_combined.txt").write_text(txt + "\n", encoding="utf-8")
+        print(f"\n[analyze] 已写 {out}/summary_combined.json + report_combined.txt", flush=True)
+        return 0
 
     if a.selftest:
         t0 = time.time()
