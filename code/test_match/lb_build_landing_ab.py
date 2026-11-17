@@ -47,21 +47,23 @@ ARMS_EXTRA = ("rule_off1",)             # 补充臂（回答"首塔选错今天�
 # 现算 Δhp 臂（决策时 clone rollout；`docs/plan_build_s1hp_20261117.md`）：
 #   `bs1hp<H>`（K=1）/ `bs1hp<H>K<K>`（K 条 RNG 偏移平均）—— 这两个是**实例**臂，
 #   每局一个新实例（每局统计各自归集），由 `make_arm(spec, seed=...)` 造。
-ARMS_S1HP = ("bs1hp<H>", "bs1hp<H>K<K>")
-_BS1HP_RE = re.compile(r"^bs1hp(\d+)(?:k(\d+))?$")          # bs1hp32 / bs1hp32k8
-_BS1HP_ALT_RE = re.compile(r"^bs1hpk(\d+)x(\d+)$")          # bs1hpk32x8（任务书写法）
+ARMS_S1HP = ("bs1hp<H>", "bs1hp<H>K<K>", "bs1hp<H>sel12")
+_BS1HP_RE = re.compile(r"^bs1hp(\d+)(?:k(\d+))?(sel12)?$")   # bs1hp32 / bs1hp32k8 / bs1hp32sel12
+_BS1HP_ALT_RE = re.compile(r"^bs1hpk(\d+)x(\d+)(sel12)?$")   # bs1hpk32x8（任务书写法）
 
 
 # ══════════════════════════════════════════════════════════════════════════
 # 臂解析
 # ══════════════════════════════════════════════════════════════════════════
 def parse_s1hp_spec(spec: str):
-    """`bs1hp<H>` / `bs1hp<H>K<K>` / `bs1hpK<H>x<K>` → `(horizon, n_off)`；不是 s1hp 臂 ⇒ None。"""
+    """`bs1hp<H>` / `bs1hp<H>K<K>` / `bs1hpK<H>x<K>`，任一可加 `sel12` 后缀（训练语料那 12 格）
+    → `(horizon, n_off, cells_mode)`；不是 s1hp 臂 ⇒ None。"""
     s = spec.strip().lower()
     m = _BS1HP_RE.match(s) or _BS1HP_ALT_RE.match(s)
     if not m:
         return None
-    return int(m.group(1)), int(m.group(2) or 1)
+    mode = "train12" if (s.endswith("sel12")) else "all"
+    return int(m.group(1)), int(m.group(2) or 1), mode
 
 
 def make_arm(spec: str, seed: int = 0):
@@ -81,8 +83,9 @@ def make_arm(spec: str, seed: int = 0):
     hk = parse_s1hp_spec(spec)
     if hk is not None:
         import lb_build_s1hp as m
-        h, k = hk
-        return m.make_arm(horizon=h, n_off=k, topk=m.TOPK_DEFAULT, seed=int(seed))
+        h, k, mode = hk
+        return m.make_arm(horizon=h, n_off=k, topk=m.TOPK_DEFAULT, seed=int(seed),
+                          cells_mode=(m.CELLS_TRAIN12 if mode == "train12" else m.CELLS_ALL))
     raise SystemExit(f"未知臂名 {spec!r}（可选 {' / '.join(ARMS + ARMS_EXTRA + ARMS_S1HP)}）")
 
 

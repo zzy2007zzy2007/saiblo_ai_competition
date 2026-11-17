@@ -76,9 +76,10 @@ TOPK_DEFAULT = int(os.environ.get("AZAI_BS1HP_TOPK", "0"))
 MASK48 = (1 << 48) - 1
 
 
-def arm_name(horizon: int, n_off: int = 1) -> str:
-    """`bs1hp32`（K=1）/ `bs1hp32K8`（K=8）—— 与任务书/驱动里的规格串一致。"""
-    return f"bs1hp{int(horizon)}" + (f"K{int(n_off)}" if int(n_off) > 1 else "")
+def arm_name(horizon: int, n_off: int = 1, cells_mode: str = "all") -> str:
+    """`bs1hp32`（K=1）/ `bs1hp32K8`（K=8）/ `bs1hp32sel12`（训练语料那 12 格）。"""
+    return (f"bs1hp{int(horizon)}" + (f"K{int(n_off)}" if int(n_off) > 1 else "")
+            + ("sel12" if str(cells_mode) == "train12" else ""))
 
 
 DESC = ("clone → apply(11,x,y) → 双方 idle 推进 H 回合 → hp_us，减 HOLD 基线（同起点 CRN）；"
@@ -229,6 +230,42 @@ def score_cells_bs1hp(state, player: int, cells, horizon: int = H_DEFAULT,
 # ══════════════════════════════════════════════════════════════════════════
 # ⑤ 臂本体（一局一个实例 ⇒ 读数可按局归集；K>1 时建实例即开 rng 变体）
 # ══════════════════════════════════════════════════════════════════════════
+# ── 候选格模式 ─────────────────────────────────────────────────────────────
+CELLS_ALL = "all"          # 全部合法格（~31.5 = 己方高地里能建的那些）
+CELLS_TRAIN12 = "train12"  # **与训练语料完全相同的 12 格**：4 posnet-top + 8 均匀随机
+N_CELLS_TRAIN = 12
+N_TOP_TRAIN = 4
+
+
+def train12_cells(state, player: int, seed: int):
+    """跑**采集器自己那份**抽样代码，返回 `([(x,y), ...], meta)`。
+
+    为什么不自己写：`my_ai/az_intent/collect_pos_rng_labels.sample_cells` 就是生成训练语料
+    候选格的那一支（`docs/plan_pos_rng_collect_pilot_20261115.md` §3），
+    `dp_id = s{seed}r{round}p{player}`、`np.random.default_rng(_seed_of(dp_id))`、
+    `n_cells=12, n_top=4`、posnet = 现役 `checkpoints/posnet_A_k5_m32.pt` 的 `action_map[0]`。
+    **直接 import，一行都不重写** ⇒ "同样的 12 格"不是靠复述，是靠同一份代码。
+
+    ⚠️ 它内部用 `probe_rng_reseed.legal_cells`（`intent_decoding=False` + 引擎 dry-run）；
+    对**类 0** 这与本 harness 的 `lb_build_common.legal_cells`（`intent_decoding=True`）等价
+    （`intent_decoding` 只影响超武通道 17-20）——`--verify-sel12` 正面断言两者逐格相同。
+    """
+    from my_ai.az_intent.collect_pos_rng_labels import _seed_of, sample_cells
+    import lb_build_inc as inc                                # 现役 posnet_A_k5_m32
+
+    player = int(player)
+    dp_id = f"s{int(seed)}r{int(state.round_index)}p{player}"
+    am = np.asarray(inc.action_map(state, player), dtype=np.float32)
+    cells, cmeta = sample_cells(state, player, am, N_CELLS_TRAIN, N_TOP_TRAIN,
+                                np.random.default_rng(_seed_of(dp_id)), cls=0)
+    out = [(int(c["x"]), int(c["y"])) for c in cells]
+    meta = dict(dp_id=dp_id, n_legal_sampler=int(cmeta.get("n_legal", 0)),
+                n_top=int(cmeta.get("n_top", 0)), n_rand=int(cmeta.get("n_rand", 0)),
+                all_cells=bool(cmeta.get("all", False)),
+                is_top=[bool(c["is_top"]) for c in cells])
+    return out, meta
+
+
 def _rule_arm():
     """懒加载规则臂（只用来算"与规则首格的重合率"这个诊断，**不参与选格**）。"""
     global _RULE
@@ -242,15 +279,23 @@ _RULE = None
 
 
 class BuildS1HpArm:
-    """`horizon` = H；`n_off` = K 条 RNG 偏移；`topk` = 预筛（`<=0` ⇒ 全部合法格）。"""
+    """`horizon` = H；`n_off` = K 条 RNG 偏移；`topk` = 预筛（`<=0` ⇒ 全部合法格）。
+
+    `cells_mode`：`"all"`（默认，全部合法格）或 `"train12"`（**与训练语料相同的 12 格**，
+    见 `train12_cells`；用来把"多流平均"与"格采样"两个混淆变量拆开）。
+    """
 
     def __init__(self, horizon: int = H_DEFAULT, n_off: int = K_DEFAULT,
-                 topk: int = TOPK_DEFAULT, seed: int = 0, name: str | None = None):
+                 topk: int = TOPK_DEFAULT, seed: int = 0, name: str | None = None,
+                 cells_mode: str = CELLS_ALL):
         self.horizon = int(horizon)
         self.n_off = max(1, int(n_off))
         self.topk = int(topk)
         self.seed = int(seed)
-        self.NAME = name or arm_name(self.horizon, self.n_off)
+        self.cells_mode = str(cells_mode)
+        if self.cells_mode not in (CELLS_ALL, CELLS_TRAIN12):
+            raise SystemExit(f"未知 cells_mode {self.cells_mode!r}")
+        self.NAME = name or arm_name(self.horizon, self.n_off, self.cells_mode)
         self.DESC = DESC
         self.rng_enabled = False
         if self.n_off > 1:
@@ -274,6 +319,8 @@ class BuildS1HpArm:
             d_min=float("inf"), d_max=float("-inf"), d_best_sum=0.0,
             spread_sum=0.0, n_distinct_sum=0,
             hold_sum=0.0, t_ms=[], t_pre_ms=[], t_roll_ms=[], n_rollout=0,
+            # train12 专用：抽样与合法格的对齐情况（0 才是对的口径）
+            n_sampled=0, n_drop_illegal=0, n_top_picked=0,
         )
 
     # ── 统计快照（→ 跨进程回传给驱动）──────────────────────────────────
@@ -287,6 +334,9 @@ class BuildS1HpArm:
         return dict(
             name=self.NAME, horizon=self.horizon, n_off=self.n_off, topk=self.topk,
             seed=self.seed, rng_used=bool(self.rng_enabled),
+            cells_mode=str(self.cells_mode),
+            n_sampled=int(s["n_sampled"]), n_drop_illegal=int(s["n_drop_illegal"]),
+            n_top_picked=int(s["n_top_picked"]),
             n_dec=n, n_empty=int(s["n_empty"]), n_no_score=int(s["n_no_score"]),
             n_scored_cand=int(s["n_scored_cand"]), apply_fail=int(s["apply_fail"]),
             n_cells_mean=(s["n_cells_sum"] / n if n else 0.0),
@@ -328,7 +378,7 @@ class BuildS1HpArm:
         """
         if getattr(self, "_shadow_arm", None) is None:
             self._shadow_arm = BuildS1HpArm(self.horizon, self.n_off, self.topk,
-                                            seed=self.seed)
+                                            seed=self.seed, cells_mode=self.cells_mode)
         return self._shadow_arm.choose_cell
 
     # ── 唯一的决策接口（签名与其它建塔臂逐字相同）──────────────────────
@@ -345,14 +395,37 @@ class BuildS1HpArm:
             s["t_roll_ms"].append(0.0)
             return None
 
+        n_legal_full = int(np.count_nonzero(cells))
+        cand_mask = cells
+        if self.cells_mode == CELLS_TRAIN12:
+            # **与训练语料相同的 12 格**（采集器同一份代码）；再与本 harness 的合法格求交
+            sampled, cmeta = train12_cells(state, player, self.seed)
+            sub = np.zeros(cells.shape, dtype=bool)
+            drop = 0
+            for (x, y) in sampled:
+                if 0 <= x < cells.shape[0] and 0 <= y < cells.shape[1] and cells[x, y]:
+                    sub[x, y] = True
+                else:
+                    drop += 1
+            s["n_sampled"] += len(sampled)
+            s["n_drop_illegal"] += int(drop)
+            s["n_top_picked"] += int(cmeta["n_top"])
+            if not sub.any():
+                s["n_no_score"] += 1
+                s["t_ms"].append((time.perf_counter() - t0) * 1000.0)
+                s["t_pre_ms"].append(0.0)
+                s["t_roll_ms"].append(0.0)
+                return None
+            cand_mask = sub
+
         scores_map, meta = score_cells_bs1hp_with_meta(
-            state, player, cells, horizon=self.horizon, topk=self.topk,
+            state, player, cand_mask, horizon=self.horizon, topk=self.topk,
             n_off=self.n_off, seed=self.seed)
         t_end = time.perf_counter()
         s["apply_fail"] += int(meta["apply_fail"])
         s["n_rollout"] += int(meta["n_rollout"])
         s["hold_sum"] += float(meta["hold_hp"])
-        s["n_cells_sum"] += int(meta["n_legal"])
+        s["n_cells_sum"] += n_legal_full
         s["t_pre_ms"].append(float(meta["t_pre_ms"]))
         s["t_roll_ms"].append(float(meta["t_roll_ms"]))
 
@@ -363,10 +436,11 @@ class BuildS1HpArm:
             return None
 
         # Δ 灌回 (19,19) 分数表（非候选 = -inf），再调与其它臂**同一个**取格函数
+        # ⇒ 只在**候选集**里取最大（`train12` 时就是那 12 格）
         scores = np.full(cells.shape, -np.inf, dtype=np.float64)
         for (x, y), d in scores_map.items():
             scores[x, y] = d
-        cell = C.pick_best_cell(scores, cells)
+        cell = C.pick_best_cell(scores, cand_mask)
 
         dmax = max(ds)
         dmin = min(ds)
@@ -396,9 +470,11 @@ class BuildS1HpArm:
 
 
 def make_arm(horizon: int = H_DEFAULT, n_off: int = K_DEFAULT,
-             topk: int = TOPK_DEFAULT, seed: int = 0) -> BuildS1HpArm:
-    """造一个 (H, K, topk) 指定的臂实例（K>1 时这里会切成 rng-variant 引擎）。"""
-    return BuildS1HpArm(horizon=horizon, n_off=n_off, topk=topk, seed=seed)
+             topk: int = TOPK_DEFAULT, seed: int = 0,
+             cells_mode: str = CELLS_ALL) -> BuildS1HpArm:
+    """造一个 (H, K, topk, cells_mode) 指定的臂实例（K>1 时这里会切成 rng-variant 引擎）。"""
+    return BuildS1HpArm(horizon=horizon, n_off=n_off, topk=topk, seed=seed,
+                        cells_mode=cells_mode)
 
 
 # ── 模块级默认臂（让本文件也能像 rule/e3 一样直接当 arm 模块用；不切 rng）──────
@@ -581,6 +657,101 @@ def engine_digest(seeds=(42000, 42001, 42002), max_rounds: int = C.MAX_ROUNDS) -
     return out
 
 
+def state_hash(st) -> int:
+    """状态指纹（只用于打印/对拍，不参与决策）。"""
+    import hashlib
+    import struct
+    h = hashlib.sha256()
+    h.update(struct.pack("<qqqq", int(st.round_index), int(st.bases[0].hp),
+                         int(st.bases[1].hp), int(st.coins[0])))
+    h.update(struct.pack("<q", int(st.coins[1])))
+    return int(h.hexdigest()[:12], 16)
+
+
+def selftest_train12(seeds=(42000, 42001), rounds=(1, 60, 140, 220)) -> dict:
+    """**`sel12` 口径自检**（三个断言 + 两个读数）：
+
+    1. 采集器的 `probe_rng_reseed.legal_cells(st, pl, 0)` 与本 harness 的
+       `lb_build_common.legal_cells(st, pl)` **逐格相同**（⇒ 抽样的"合法格"与对局的"合法格"同一集合）；
+    2. `lb_build_inc.action_map` 与采集器的 `_pos_forward`（`load_models` + `encode_observation`
+       + `zeros(96)`）**逐元素相同**（⇒ top-4 的打分是同一张网、同一口径）；
+    3. 抽样恒为 `n_top=4 + n_rand=8`、全部落在合法格里、**同一决策点两次抽样完全相同**。
+    """
+    import lb_build_inc as inc
+    from my_ai.az_intent.collect_pos_rng_labels import _pos_forward
+    from probe_rng_reseed import legal_cells as sampler_legal_cells
+    from probe_rng_reseed import load_models
+
+    models = load_models(Path(inc.CKPT))
+    zeros = np.zeros(96)
+    tot = dict(dps=0, legal_sets_equal=0, legal_n_mismatch=0, am_max_abs_diff=0.0,
+               n_top_ok=0, n_rand_ok=0, cells_in_legal=0, cells_out_legal=0,
+               deterministic=0, sampled_n=0, harness_n=0, top_in_legal=0, top_total=0,
+               want_lt12=0, want_sum=0)
+    ex = None
+    for seed in seeds:
+        st = C.new_state(int(seed))
+        for rnd in rounds:
+            while int(st.round_index) < rnd and not st.terminal:
+                for pl in (0, 1):
+                    if st.terminal:
+                        break
+                    ops, _ = C.decide(st, pl, _rule_arm().choose_cell)
+                    C.apply_ops(st, pl, ops)
+                if st.terminal:
+                    break
+                st.advance_round()
+            if st.terminal:
+                break
+            for pl in (0, 1):
+                if not C.build_fireable(st, pl):
+                    # 只在**门控开**（买得起）的决策点上验：`legal_cells` 的位置掩码对塔类
+                    # 本身就含「coins ≥ 造价」⇒ 没钱时合法格是空的（臂也只在门控开时才被调）
+                    tot["gate_closed"] = int(tot.get("gate_closed", 0)) + 1
+                    continue
+                a = sampler_legal_cells(st, pl, 0)
+                b = C.legal_cells_list(st, pl)
+                tot["dps"] += 1
+                tot["legal_sets_equal"] += int(sorted(a) == sorted(b))
+                tot["legal_n_mismatch"] += int(len(a) != len(b))
+                am_inc = np.asarray(inc.action_map(st, pl), dtype=np.float32)
+                am_col = np.asarray(_pos_forward(models, st, pl, zeros), dtype=np.float32)
+                tot["am_max_abs_diff"] = max(tot["am_max_abs_diff"],
+                                             float(np.max(np.abs(am_inc - am_col))))
+                cells, cmeta = train12_cells(st, pl, int(seed))
+                cells2, _ = train12_cells(st, pl, int(seed))
+                # 采集器的规则：`want = min(n_cells, n_legal)`（n_legal 不够就全取）
+                want = min(N_CELLS_TRAIN, int(cmeta["n_legal_sampler"]))
+                n_top = min(N_TOP_TRAIN, want)
+                tot["want_sum"] += want
+                tot["want_lt12"] += int(want < N_CELLS_TRAIN)
+                tot["deterministic"] += int(cells == cells2)
+                tot["sampled_n"] += len(cells)
+                tot["harness_n"] += len(b)
+                tot["n_top_ok"] += int(cmeta["n_top"] == n_top)
+                tot["n_rand_ok"] += int(cmeta["n_rand"] == want - n_top)
+                legal_set = set(b)
+                tot["cells_in_legal"] += sum(1 for c in cells if c in legal_set)
+                tot["cells_out_legal"] += sum(1 for c in cells if c not in legal_set)
+                tot["top_total"] += n_top
+                tot["top_in_legal"] += int(sum(1 for t, c in zip(cmeta["is_top"], cells)
+                                               if t and c in legal_set))
+                if ex is None:
+                    ex = dict(dp_id=cmeta["dp_id"], digest=int(state_hash(st)),
+                              harness_n_legal=len(b), sampler_n_legal=len(a),
+                              cells=cells, is_top=cmeta["is_top"])
+    out = dict(tot)
+    out["am_max_abs_diff"] = float(tot["am_max_abs_diff"])
+    out["example"] = ex
+    out["sampled_mean"] = (tot["sampled_n"] / tot["dps"] if tot["dps"] else 0.0)
+    out["harness_mean"] = (tot["harness_n"] / tot["dps"] if tot["dps"] else 0.0)
+    out["ok"] = bool(tot["dps"] > 0 and tot["legal_sets_equal"] == tot["dps"]
+                     and tot["am_max_abs_diff"] < 1e-5 and tot["deterministic"] == tot["dps"]
+                     and tot["n_top_ok"] == tot["dps"] and tot["n_rand_ok"] == tot["dps"]
+                     and tot["cells_out_legal"] == 0)
+    return out
+
+
 def verify(which: str = "all") -> int:
     """`--verify`：①（rollout 重构等价性，现役 pyd）；`--verify-rng`：②（RNG 零污染，rng 变体）；
     `--verify-engine [--pyd=rng]`：③（引擎等价性的一侧，外部对拍）。
@@ -613,6 +784,13 @@ def verify(which: str = "all") -> int:
     if which == "engine":
         print("[verify ③]", json.dumps(engine_digest(), ensure_ascii=False), flush=True)
         return 0
+    if which == "sel12":
+        r = selftest_train12()
+        print("[verify ④] sel12 口径自检（采集器同一份抽样 / 同一张网）:",
+              json.dumps(r, ensure_ascii=False), flush=True)
+        assert r["ok"], f"sel12 口径与采集器不一致: {r}"
+        print("[verify ④] PASS", flush=True)
+        return 0
     raise SystemExit(f"未知 --verify={which}")
 
 
@@ -641,6 +819,8 @@ def main() -> int:
             verify_mode = "purity"
         elif a == "--verify-engine":
             verify_mode = "engine"
+        elif a == "--verify-sel12":
+            verify_mode = "sel12"
         elif a.startswith("--pyd="):
             pyd = a.split("=", 1)[1]
     if pyd == "rng":
