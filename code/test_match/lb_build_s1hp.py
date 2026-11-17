@@ -649,6 +649,14 @@ def main() -> int:
     if verify_mode:
         return verify(verify_mode)
 
+    # ⚠️ K>1 必须**先**切 rng 变体再建局（建过局就没法换了）⇒ 在 `C.new_state()` 之前做，
+    #    不能等 `BuildS1HpArm.__init__`（那时这局已经建好了）。
+    if n_off > 1:
+        from my_ai.az_intent import rng_engine
+        if not rng_engine.enable(verbose=True):
+            raise SystemExit(f"--k={n_off} 需要 rng-variant 引擎；先跑 "
+                             f"python code/cpp_engine/build_rng_variant.py")
+
     import lb_build_rule as rule_arm
     state = C.new_state(seed)
     while int(state.round_index) < rnd and not state.terminal:
