@@ -15472,3 +15472,69 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261117_195003_lb_lightning_s1hp32_vs_rule_b1_rerun/output.log`
 - **result**: 与 19:42:22 那批（同 seed 41000–41063）**逐局完全相同**（97/128、Δhp +7.48 ± 1.18）⇒ s1hp 臂确定性可复现（clone rollout 不消费主状态 RNG）。本次是重跑：前一次同 seed 的产物因 `OUT` 未设被写进了同名目录，已重跑到独立目录
+
+## 2026-11-17 19:55:56 — lb_build_landing_ab
+
+- **commit**: `8827c90` (dirty: 2 files)
+- **exit**: 4，用时 7s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_build_landing_ab.sh
+  ```
+- **output**: `training_history/runs/20261117_195556_lb_build_landing_ab/output.log`
+- **result**: 失败（7 s 就 exit=4），**不是科学问题、是驱动脚本 bug**：三组配对的组列表用了 `${GROUPS:-默认}`，而 `GROUPS` 是 bash 的**特殊数组**（当前用户的组 id 数组）⇒ 不走默认值、展开成 gid `197121` ⇒ 三组的臂名全变成 `197121`，第一组就 `未知臂名 '197121'`。selftest 本身已 PASS。修法：改名 `PAIRS`（A/B 也改成 `ARM_A/ARM_B`），见 commit `1538628`
+
+## 2026-11-17 19:56:04 — lb_lightning_s1hp_sweep_vs_rule
+
+- **commit**: `e9bedfa` (dirty: 3 files)
+- **exit**: 1，用时 144s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/lb_lightning_s1hp_sweep.py --base rule --hs 8 16 24 32 48 64 --seeds 64 --start-seeds 41000 51000 --workers 3 --s1-topk 24 --out training_history/runs/lb_lightning_s1hp_sweep_vs_rule
+  ```
+- **output**: `training_history/runs/20261117_195604_lb_lightning_s1hp_sweep_vs_rule/output.log`
+- **result**: _待填_
+
+## 2026-11-17 19:57:20 — lb_build_landing_ab
+
+- **commit**: `1538628` (dirty: 4 files)
+- **exit**: 0，用时 73s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_build_landing_ab.sh
+  ```
+- **output**: `training_history/runs/20261117_195720_lb_build_landing_ab/output.log`
+- **result**: **建塔落点真对局 A/B 主批**（`e3 vs rule` 64 seed、`e3 vs inc` 64 seed、`rule vs inc` 32 seed，各 ×2 座位 = 128/128/64 局，workers=2，73 s 全程含 selftest）。A=挑战臂、B=对照臂：`e3 vs rule` **45.3%** [37.0,53.9] Δhp **−0.61±0.92**（n.s.）；`e3 vs inc` **73.4%** [65.2,80.3] Δhp **+2.05±0.73**；`rule vs inc` **78.1%** [66.6,86.5] Δhp **+3.09±0.92**。选格重合率（同决策点同座位影子对照）`e3↔rule` **7.6%**、`e3↔inc` **2.8%**、`rule↔inc` **8.4%** ⇒ 三臂确实在做不同决策，不是同一策略的噪声。建塔次数/局 21.70/20.39、22.95/25.17、21.00/25.94（第三组 21% 是"塔被打掉 ⇒ 造价重置"的反馈；门控→落子恒等式逐位相等、无分叉）。合法性：非法格 0 / 引擎拒收 0 / 门控开但无格 0。单局 236~413 ms，单决策均值 0.26~0.42 ms。详见 `docs/build_landing_ab_20261117.md`
+
+## 2026-11-17 19:56:06 — lb_lightning_s1hp_sweep_vs_s1hp32
+
+- **commit**: `e9bedfa` (dirty: 3 files)
+- **exit**: 1，用时 148s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/lb_lightning_s1hp_sweep.py --base s1hp32 --hs 16 24 48 64 --seeds 64 --start-seeds 41000 51000 --workers 3 --s1-topk 24 --out training_history/runs/lb_lightning_s1hp_sweep_vs_s1hp32
+  ```
+- **output**: `training_history/runs/20261117_195606_lb_lightning_s1hp_sweep_vs_s1hp32/output.log`
+- **result**: _待填_
+
+## 2026-11-17 20:00:11 — lb_build_landing_ext
+
+- **commit**: `e5b2961` (dirty: 4 files)
+- **exit**: 0，用时 58s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_build_landing_ab.sh
+  ```
+- **output**: `training_history/runs/20261117_200011_lb_build_landing_ext/output.log`
+- **result**: **扩展批**（同一驱动，改用全新 seed 段：`e3 vs rule`/`e3 vs inc` 43000–43063、`rule vs inc` 43000–43031，128/128/64 局）。`e3 vs rule` **36.7%** [28.9,45.3] Δhp **−1.87±0.88**（p=0.0032）；`e3 vs inc` **73.4%** [65.2,80.3] Δhp **+2.34±0.77**；`rule vs inc` **76.6%** [64.9,85.3] Δhp **+3.12±1.05**。⇒ 后两组与主批**几乎逐字一致**（+2.05/+2.34、+3.09/+3.12、胜率 73.4%/73.4%）⇒ 引擎与驱动确定性；`e3 vs rule` 出现**批间异质性**（主 −0.61 n.s. vs 扩 −1.87 显著），合并 256 局 = **41.0%** [35.2,47.1]、Δhp **−1.24±0.64**（p=0.0016）。重合率与主批同（7.4%）。合法性全 0
+
+## 2026-11-17 20:01:10 — lb_build_landing_off1
+
+- **commit**: `e5b2961` (dirty: 5 files)
+- **exit**: 0，用时 15s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_build_landing_ab.sh
+  ```
+- **output**: `training_history/runs/20261117_200110_lb_build_landing_off1/output.log`
+- **result**: **补充组 `rule_off1 vs rule`**（首塔刻意后移一档：`(4,9)→(5,9)`，其余与 rule 逐字相同，64 seed × 2 = 128 局）：**50.8%** [42.2,59.3]、Δhp **−0.04±0.67**（se 0.34，符号 +24/−29/=11，二项 p=0.58），重合率 73.3%（设计使然：只差首塔那一格）。⇒ **2026-11 的「首塔选错 −2.4~−4.8 HP」在今天的引擎 + 只建塔协议下不成立**（序内相邻替换零代价）；但同一轮里「战略序是强基线」**成立**（对 inc +3.11±0.69、对 e3 +1.24±0.64）。结论改写为「别把塔放到远离基地的格」，而不是「必须严格按第 1/2/3 位摆」
