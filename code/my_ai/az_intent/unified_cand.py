@@ -60,6 +60,10 @@ from my_ai.decoder import (
     _decode_tower_action,
     upgrade_step,
 )
+# 2026-11-17（`AZAI_CAND_LIGHT_S1HP`）：闪电落点「决策时现算 Δhp_us@H」的**单一实现** ——
+# 与 `code/test_match/lb_lightning_s1hp.py`（A/B 臂）调的是**同一个函数**
+# （`my_ai/az_intent/light_s1hp.py`）。默认路径不调用 ⇒ 零影响。
+from my_ai.az_intent.light_s1hp import score_cells_s1hp_with_meta
 
 # 通道语义（照 `decoder.py`：0-15 塔型 / 16 降级 / 17-20 超武 / 21-22 基地升级 / 23 HOLD）
 HOLD = 23
@@ -186,7 +190,8 @@ class _ClassCells:
 
         2026-11-17：`vals` 由谁提供决定了"名次"的语义 —— 默认 = `action_map[类]`（位置网）；
         `AZAI_CAND_LIGHT_RULE=1` 时类 17 的 `vals` = **半径内敌方蚂蚁数**（见 `enemy_ant_counts`，
-        在 `_reset_decision` 里换），本函数与 `argmax_cell` 一行都不用改。
+        在 `_reset_decision` 里换）；`AZAI_CAND_LIGHT_S1HP=<H>` 时类 17 的 `vals` =
+        **现算 Δhp_us@H**（非候选 = `-inf`）；本函数与 `argmax_cell` 一行都不用改。
 
         并列处理：先用 `np.partition` 定"第 k 大的**值**"（O(n)），值**严格更大**的全排在
         它前面，剩下的第 `k - #greater` 个名额在"值等于第 k 大"的那一撮里按 (x,y) 字典序取
@@ -303,6 +308,27 @@ def light_rule_vals(state, player: int, xs, ys, radius: int | None = None) -> np
     return _counts_to_rank_vals(enemy_ant_counts(state, player, xs, ys, radius=radius))
 
 
+def _s1hp_stat_fields(st: dict) -> dict:
+    """把 `self.light_s1hp`（一笔决策的 s1hp 读数）摊成 `last_stats` 里的 7 个 key。
+
+    默认（`AZAI_CAND_LIGHT_S1HP` 未设）⇒ `h=0`、`ms/argmax/hold_hp=None`、其余 0
+    ⇒ **字段恒存在**（下游无脑读不会 KeyError），且与改动前逐位不变。
+    """
+    st = st or {}
+    arg = st.get("argmax")
+    hold = st.get("hold_hp")
+    ms = st.get("ms")
+    return {
+        "light_s1hp_h": int(st.get("h", 0) or 0),
+        "light_s1hp_ms": (None if ms is None else float(ms)),
+        "light_s1hp_argmax": (list(arg) if arg is not None else None),
+        "light_s1hp_changed": int(st.get("changed", 0) or 0),
+        "light_s1hp_n_scored": int(st.get("n_scored", 0) or 0),
+        "light_s1hp_hold_hp": (None if hold is None else int(hold)),
+        "light_s1hp_apply_fail": int(st.get("apply_fail", 0) or 0),
+    }
+
+
 class UnifiedCandidateGen:
     """方案 D 的候选生成器（**每条候选各跑一次确定性 idle rollout ⇒ 按分取 top-k**）。"""
 
@@ -328,7 +354,9 @@ class UnifiedCandidateGen:
                  resample: bool = False,
                  resample_limit: int = 8,
                  light_prior: float = 0.0,
-                 light_rule: bool = False) -> None:
+                 light_rule: bool = False,
+                 light_s1hp_h: int = 0,
+                 light_s1hp_topk: int = 24) -> None:
         # 2026-11-02（shape_pin）：候选生成模式。
         #   `unified`（默认）= 阶段 1 按 s1 取 top-k（现役统一候选，行为逐位不变）；
         #   `shape_pin` = 阶段 1 结束后**锁定 s1 第一名候选的有序类序列**，只在该序列内按
@@ -424,6 +452,21 @@ class UnifiedCandidateGen:
         #   证据：`docs/lightning_landing_net_vs_rule_20261117.md`（规则落点真对局胜率 67.2%）。
         #   接线读数：`docs/light_rule_wiring_20261117.md`。
         self.light_rule = bool(light_rule)
+        # 2026-11-17（`AZAI_CAND_LIGHT_S1HP=<H>`；**空/0 = 关闭，默认关** ⇒ 现役逐位不变）：
+        #   闪电（类 17）的**格子分值**换成「决策时现算的 Δhp_us@H」——
+        #   `clone(state)` → 双方 idle 推进 H 回合 → 读 `hp_us = bases[player].hp`；
+        #   候选格先按「半径内敌蚁数」预筛 top-K（= 规则臂的分数表，规则 argmax 必在候选里），
+        #   逐候选 `Δ = hp_us(cell) − hp_us(HOLD)`，并列按 (x,y) 字典序。
+        #   **单一实现**：`my_ai/az_intent/light_s1hp.score_cells_s1hp_with_meta`
+        #   （`code/test_match/lb_lightning_s1hp.py` 调的是同一个函数）。
+        #   ⚠️ 只换 `vals`（谁排第一 / 第 k 名），**合法格集合 `xs/ys` 一个都不动**（与 `light_rule`
+        #   同一原则）；其它类仍走 `action_map`。**不调 `set_rng_state`**，只在 clone 上
+        #   `apply/advance` ⇒ 不污染主状态 RNG（证据见 `docs/lightning_s1hp_vs_rule_20261117.md` §2.1）。
+        #   证据：`docs/lightning_s1hp_vs_rule_20261117.md`（`s1hp32` vs 规则 75.0%，Δhp +7.00±0.78）；
+        #   接线读数：`docs/light_s1hp_wiring_20261117.md`。
+        self.light_s1hp_h = max(0, int(light_s1hp_h))
+        # 预筛候选数（默认 24，与 harness 的 `AZAI_S1HP_TOPK` 默认同值）；`<=0` ⇒ 不预筛。
+        self.light_s1hp_topk = int(light_s1hp_topk)
         # 阶段 1 的 rollout 函数（由搜索器注入：`(state, player, bundles) -> np.ndarray`）
         self.rollout_fn = None
         # 缓存：规范化 bundle → [value]（同一 bundle 只算一次；也给阶段 2 复用；**跨形状共享**）
@@ -457,6 +500,14 @@ class UnifiedCandidateGen:
         #   `light_rule_argmax`   = 规则（半径内敌蚁数）的 argmax。见 `_reset_decision`。
         self.light_posnet_argmax = None
         self.light_rule_argmax = None
+        # 2026-11-17（`AZAI_CAND_LIGHT_S1HP`）：闪电落点 = 现算 Δhp 的读数（**只在开的时候填**）：
+        #   `argmax` = Δhp 最大的格（并列按 (x,y) 字典序）、`ms` = 本决策打分墙钟、
+        #   `changed` = 与 posnet argmax 是否不同、`n_scored` = 实际克隆打分的候选数、
+        #   `hold_hp` = HOLD 基线 hp、`apply_fail` = clone 上 `can_apply` 失败的候选数。
+        #   默认（关）⇒ 全 None/0 ⇒ 与改动前逐位不变。
+        self.light_s1hp_argmax = None
+        self.light_s1hp = dict(h=0, ms=None, argmax=None, changed=0, n_scored=0,
+                               hold_hp=None, apply_fail=0)
         # 最近一次 `_decode_group` 的逐槽丢弃统计（2026-11-14，`AZAI_CAND_RESAMPLE` 用；
         # 见 `_decode_group`）。默认视为"完整"，避免任何未经过 decode 的读取拿到脏值。
         self._last_drop: dict = {"n_slots": 0, "kept": 0, "none": 0, "dup": 0, "illegal": 0,
@@ -500,6 +551,49 @@ class UnifiedCandidateGen:
                 # （严格等价，但省掉 `kth_cell` 的并列 lexsort —— 见 `_counts_to_rank_vals`）。
                 vals = light_rule_vals(self.state, self.player, xs, ys)
                 self.light_rule_argmax = _ClassCells(xs, ys, vals).argmax_cell()
+            # 2026-11-17（`AZAI_CAND_LIGHT_S1HP=<H>`；默认 `h=0` ⇒ 这个 `if` 恒不执行、逐位不变）：
+            #   第二个落点接线点，与上面 `light_rule` **同一个位置**（`vals` = 格分值）：
+            #   闪电落点换成「**决策时现算的 Δhp_us@H**」（单一实现在 `light_s1hp.py`）。
+            #   * 候选格集合 `xs/ys` **一个都不动**（只换分值 ⇒ 空间不变，变的是排序）；
+            #   * 非候选格（预筛 top-K 之外 / clone 上 `can_apply` 失败）= `-inf`
+            #     （与 harness 的 `scores` 分数表同口径 ⇒ 游标永远不会选到它们）；
+            #   * 空 dict（门控异常/无合法格，正常不该发生）⇒ 全 `-inf`，**不崩**；
+            #   * 不调 `set_rng_state`；只在 `state.clone()` 上 `apply/advance`
+            #     ⇒ 主状态（含 RNG 流）一个字节都不动。
+            if self.light_s1hp_h > 0 and int(ch) == LIGHTNING_CLS:
+                import time as _time
+                self.light_posnet_argmax = _ClassCells(xs, ys, vals).argmax_cell()  # 变化率基准
+                _t_s1 = _time.perf_counter()
+                _d_by_cell, _s1meta = score_cells_s1hp_with_meta(
+                    self.state, self.player, self.pmask[ch],
+                    horizon=self.light_s1hp_h, topk=self.light_s1hp_topk)
+                _ms = (_time.perf_counter() - _t_s1) * 1000.0
+                _s1vals = np.full(vals.shape, -np.inf, dtype=np.float64)
+                if _d_by_cell:
+                    _pos = {(int(_x), int(_y)): _i
+                            for _i, (_x, _y) in enumerate(zip(xs, ys))}
+                    for (_cx, _cy), _dv in _d_by_cell.items():
+                        _i = _pos.get((int(_cx), int(_cy)))
+                        if _i is not None:
+                            _s1vals[_i] = float(_dv)
+                vals = _s1vals
+                self.light_s1hp_argmax = _ClassCells(xs, ys, vals).argmax_cell()
+                self.light_s1hp = dict(
+                    h=int(self.light_s1hp_h), ms=float(_ms),
+                    argmax=self.light_s1hp_argmax,
+                    changed=int(tuple(self.light_s1hp_argmax)
+                                != tuple(self.light_posnet_argmax)),
+                    n_scored=int(_s1meta["n_scored"]),
+                    hold_hp=int(_s1meta["hold_hp"]),
+                    apply_fail=int(_s1meta["apply_fail"]),
+                )
+                # 耗时保护（用户要求）：> 400 ms/决策 ⇒ 打一条 warning，**但不改行为**。
+                if _ms > 400.0:
+                    print(f"[cand] ⚠️ 闪电 s1hp 单决策耗时 {_ms:.0f} ms > 400 ms "
+                          f"(H={self.light_s1hp_h} 预筛topk={self.light_s1hp_topk} "
+                          f"合法格={int(xs.size)} 已打分={_s1meta['n_scored']} "
+                          f"apply_fail={_s1meta['apply_fail']}) —— 只报警，不改行为",
+                          file=sys.stderr, flush=True)
             self.cells[ch] = _ClassCells(xs, ys, vals)
         # 类池：`class_mask` 为真的类（HOLD=23 恒真 ⇒ 天然在里面）
         self.legal = [c for c in range(min(N_CHANNELS, int(self.cmask.shape[0])))
@@ -895,7 +989,9 @@ class UnifiedCandidateGen:
                                "resample_dup_slots": 0,
                                "light_prior": float(self.light_prior),
                                # 2026-11-17（`AZAI_CAND_LIGHT_RULE`）：字段恒存在，便于下游无脑读
-                               "light_rule": int(bool(self.light_rule))}
+                               "light_rule": int(bool(self.light_rule)),
+                               # 2026-11-17（`AZAI_CAND_LIGHT_S1HP`）：同上（默认 ⇒ None/0）
+                               **_s1hp_stat_fields(self.light_s1hp)}
             return {"bundles": [], "stats": dict(self.last_stats)}
 
         import time as _time
@@ -1182,6 +1278,10 @@ class UnifiedCandidateGen:
                                         != tuple(self.light_posnet_argmax)),
             "light_cand_n": int(light_cand_n),
             "light_cand_posnet_n": int(light_cand_posnet_n),
+            # 2026-11-17（`AZAI_CAND_LIGHT_S1HP=<H>`）：闪电落点「现算 Δhp_us@H」读数。
+            #   默认（关）⇒ `light_s1hp_h=0`、`ms/argmax/hold_hp=None`、`changed=0`、`n_scored=0`
+            #   ⇒ 与改动前逐位不变（这些 key 只多出来、不参与任何决策）。
+            **_s1hp_stat_fields(self.light_s1hp),
             # `q_entries` = Σ_c |Q[c]|：缓存命中**也**计入 Q ⇒ 这个数远大于池大小（命中语义的读数）
             "q_entries": int(sum(len(v) for v in self.Q.values())),
             "keys": keys, "scores": scores,
@@ -1222,11 +1322,20 @@ class UnifiedCandidateGen:
                       f"改动{self.last_stats['light_argmax_changed']} "
                       f"候选同posnet{light_cand_posnet_n}/{light_cand_n})"
                       if self.light_rule else "")
+            # 2026-11-17：闪电落点 s1hp 也只在**开的时候**打（默认关 ⇒ 日志逐字不变）
+            _s1arg = self.light_s1hp_argmax
+            _ls1 = (f" 闪电s1hp落点={self.light_s1hp_h}"
+                    f"(posnet{tuple(_lp_arg) if _lp_arg is not None else None}→"
+                    f"s1hp{tuple(_s1arg) if _s1arg is not None else None} "
+                    f"改动{self.light_s1hp['changed']} "
+                    f"打分{self.light_s1hp['n_scored']}格 "
+                    f"{float(self.light_s1hp['ms'] or 0.0):.0f}ms)"
+                    if self.light_s1hp_h > 0 else "")
             print(f"[cand] gen mode={self.mode} 池={len(picked_out)} 取={len(bundles)} "
                   f"缓存命中={n_dup} 步数={n_steps} 形状={len(self.cursor)}(穷尽{len(self.dead)}) "
                   f"重复类形状={n_rep} 同类型多op={n_multi_same} Q条目={self.last_stats['q_entries']} "
                   f"HOLD={has_hold}(兜底{hold_forced}) 升级={n_upg} 长度分布={sizes} "
-                  f"{p1_ms:.0f} ms{_sp}{_lr}{_rs}{_lp}{_lrule}", file=sys.stderr, flush=True)
+                  f"{p1_ms:.0f} ms{_sp}{_lr}{_rs}{_lp}{_lrule}{_ls1}", file=sys.stderr, flush=True)
         return {"bundles": bundles, "stats": dict(self.last_stats)}
 
 
@@ -1286,6 +1395,11 @@ def make_unified_searcher_class():
                 # 2026-11-17（`AZAI_CAND_LIGHT_RULE=1`；默认 "0"）：闪电(17)的格分值/名次/argmax
                 #   换成「半径内敌方蚂蚁数最多」。只动类 17；**不设 ⇒ 现役逐位不变**。
                 light_rule=_env("AZAI_CAND_LIGHT_RULE", "0").strip() == "1",
+                # 2026-11-17（`AZAI_CAND_LIGHT_S1HP=<H>`；**空/未设 ⇒ 0 = 关**）：闪电(17)的
+                #   格分值换成「决策时现算 Δhp_us@H」（单一实现 `my_ai/az_intent/light_s1hp.py`）。
+                #   `AZAI_CAND_LIGHT_S1HP_TOPK`（默认 24）= 预筛候选数。**不设这两条 ⇒ 现役逐位不变**。
+                light_s1hp_h=_env_int("AZAI_CAND_LIGHT_S1HP", 0),
+                light_s1hp_topk=_env_int("AZAI_CAND_LIGHT_S1HP_TOPK", 24),
             )
             self.cand_gen.k = int(self.k)
             self.cand_gen.verbose = self.cand_verbose
@@ -1331,6 +1445,10 @@ def make_unified_searcher_class():
                             if self.cand_gen.light_prior != 0.0 else "")
                 # 2026-11-17：闪电落点规则（默认关 ⇒ 日志逐字不变）
                 _lrule_disp = (" light_rule=1" if self.cand_gen.light_rule else "")
+                # 2026-11-17：闪电落点 s1hp（默认关 ⇒ 日志逐字不变）
+                _ls1_disp = (f" light_s1hp={int(self.cand_gen.light_s1hp_h)}"
+                             f"(topk={int(self.cand_gen.light_s1hp_topk)})"
+                             if self.cand_gen.light_s1hp_h > 0 else "")
                 print(f"[{self.cand_mode}] engine=flat rollouts={self.rollouts_per_candidate} "
                       f"horizon={self.horizon} batch={self.value_batch} "
                       f"rollout_mode={self.rollout_mode} side={_side_disp} "
@@ -1339,7 +1457,8 @@ def make_unified_searcher_class():
                       f"seed={self.rollout_seed} share_prefix={int(self.rollout_share_prefix)} "
                       f"eval={self.eval_mode} k={self.k} decode={self.cand_gen.decode_mode} "
                       f"leaf_coin_alpha={self.leaf_coin_alpha} "
-                      f"leaf_coin_mode={self.leaf_coin_mode}{_rs_disp}{_lp_disp}{_lrule_disp}",
+                      f"leaf_coin_mode={self.leaf_coin_mode}{_rs_disp}{_lp_disp}{_lrule_disp}"
+                      f"{_ls1_disp}",
                       file=sys.stderr, flush=True)
 
         # ── 类先验打分（2026-11-02，实验 A）：classes → {c: Q(s, a_c)} ────────────────
@@ -1529,10 +1648,17 @@ def make_unified_searcher_class():
             light_chosen_posnet = (-1 if not _light_cells else
                                    int(any(_pa is not None and c == tuple(_pa)
                                            for c in _light_cells)))
+            # 2026-11-17（`AZAI_CAND_LIGHT_S1HP`）：同上，基准 = s1hp 的 Δhp argmax。
+            #   默认关 ⇒ `light_s1hp_argmax is None` ⇒ 恒 -1（只多一个 int 字段，零影响）。
+            _s1a = getattr(self.cand_gen, "light_s1hp_argmax", None)
+            light_chosen_s1hp = (-1 if not _light_cells else
+                                 int(any(_s1a is not None and c == tuple(_s1a)
+                                         for c in _light_cells)))
             self.last_cand_stats.update({"n_cand": n_cand, "has_hold": has_hold,
                                          "n_upg": n_upg, "chosen_upg": chosen_upg,
                                          "chosen_hold": chosen_hold,
                                          "light_chosen_posnet": int(light_chosen_posnet),
+                                         "light_chosen_s1hp": int(light_chosen_s1hp),
                                          "decide_ms": dt_ms})
             if self.cand_verbose:
                 print(f"[cand] mode={self.cand_mode} n_cand={n_cand} 含HOLD={has_hold} 含升级={n_upg} "
@@ -1557,6 +1683,18 @@ def make_unified_searcher_class():
                           f"改动={st.get('light_argmax_changed')} "
                           f"候选同posnet={st.get('light_cand_posnet_n')}/{st.get('light_cand_n')} "
                           f"选中同posnet={int(light_chosen_posnet)}",
+                          file=sys.stderr, flush=True)
+                # 2026-11-17：闪电落点 s1hp 读数只在**开的时候**多打一行（默认关 ⇒ 日志逐字不变）
+                if self.cand_gen.light_s1hp_h > 0:
+                    _s1st = dict(getattr(self.cand_gen, "light_s1hp", {}) or {})
+                    _s1_am = _s1st.get("argmax")
+                    print(f"[cand] 闪电s1hp落点={int(self.cand_gen.light_s1hp_h)}"
+                          f"(topk={int(self.cand_gen.light_s1hp_topk)}) "
+                          f"argmax={tuple(_s1_am) if _s1_am is not None else None} "
+                          f"posnet={tuple(_pa) if _pa is not None else None} "
+                          f"改动={_s1st.get('changed')} 打分={_s1st.get('n_scored')}格 "
+                          f"耗时={float(_s1st.get('ms') or 0.0):.1f}ms "
+                          f"选中同s1hp={int(light_chosen_s1hp)}",
                           file=sys.stderr, flush=True)
                 self._emit_candq(st, res, n_cand)
                 self._emit_candcursor()

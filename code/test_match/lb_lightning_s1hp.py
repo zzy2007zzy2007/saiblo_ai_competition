@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
 """**s1hp 臂**：闪电落点 = **决策时现算的单流 clone rollout Δhp_us@H** 最大的合法格。
 
+⚠️ **实现已抽到 `my_ai/az_intent/light_s1hp.py`（单一实现，部署搜索共用）**：本文件的
+`choose_cell` = 那里的 `score_cells_s1hp_with_meta()` + `C.pick_best_cell`；
+`enemy_count_grid` / `rollout_hp_us` 也直接从那里 import（**行为与原实现逐位相同**，
+before/after 对拍见 `docs/light_s1hp_wiring_20261117.md` §3）。本文件只剩"臂"的壳：
+每局统计、把一个 Δ 表灌回 `(19,19)` 分数表、调 `pick_best_cell`。
+
 一拍 `choose_cell(state, player, cells)`：
 
   1. **HOLD 基线**：`clone(state)` → 双方 idle 推进 `H` 回合 → 读 `hp_us = bases[player].hp`；
@@ -35,6 +41,14 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))      # 让 `import lb_lightning_common` 生效
 import lb_lightning_common as C                                # noqa: E402
+# **单一实现**（部署搜索 `unified_cand` 也 import 这里，见 docs/light_s1hp_wiring_20261117.md）：
+#   `enemy_count_grid`（半径内敌蚁数网格，规则臂的分数表）、`rollout_hp_us`（clone + idle 推进 H）、
+#   `score_cells_s1hp_with_meta`（预筛 top-K + 逐候选 CRN 配对 Δhp_us）。
+from my_ai.az_intent.light_s1hp import (                        # noqa: E402
+    enemy_count_grid,
+    rollout_hp_us,
+    score_cells_s1hp_with_meta,
+)
 
 H_DEFAULT = int(os.environ.get("AZAI_S1HP_H", "32"))
 TOPK_DEFAULT = int(os.environ.get("AZAI_S1HP_TOPK", "24"))
@@ -44,43 +58,8 @@ DESC = ("clone 起点 + 双方 idle 推进 H 回合，取 Δhp_us 最大的合�
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# ① 半径 3 内敌蚁数网格（规则臂的分数表；向量化，逐格 ≡ `C.enemy_ants_in_range`）
+# ① 半径内敌蚁数网格 —— 实现在 `my_ai/az_intent/light_s1hp.py`（单一实现，已 import 到本模块）
 # ══════════════════════════════════════════════════════════════════════════
-def enemy_count_grid(state, player: int) -> np.ndarray:
-    """(19,19) float：每格半径 3 内的**敌方**蚂蚁数。
-
-    与 `lb_lightning_common.enemy_ants_in_range()` **逐格相同**（整数运算，无浮点误差；
-    `verify_enemy_grid()` 在最真对局的每个决策点上正面断言）。
-
-    为什么不用循环：271 格 × 每方 30-100 只蚂蚁的 Python 双重循环是 ~10-20 ms，
-    和整个 rollout 一个量级；向量化后 < 1 ms，让"耗时读数"能被 rollout 主导。
-    """
-    from SDK.utils.constants import MAP_SIZE
-
-    enemy = [(int(a.x), int(a.y)) for a in state.ants
-             if a.player != int(player) and a.is_alive()]
-    grid = np.zeros((MAP_SIZE, MAP_SIZE), dtype=np.float64)
-    if not enemy:
-        return grid
-    ax = np.asarray([p[0] for p in enemy], dtype=np.int64)
-    ay = np.asarray([p[1] for p in enemy], dtype=np.int64)
-    X = np.arange(MAP_SIZE, dtype=np.int64)[:, None, None]       # (19,1,1)
-    Y = np.arange(MAP_SIZE, dtype=np.int64)[None, :, None]       # (1,19,1)
-    DX = np.abs(X - ax[None, None, :])
-    DY = np.abs(Y - ay[None, None, :])
-    half = DY // 2
-    # 官方 `hex_distance`：dy 为奇数时按 x0 在左/右分别减 (y0%2) / (1-y0%2)，
-    # dy 为偶数时统一减 dy//2。这里逐字照搬（x0,y0 = 格子；x1,y1 = 蚂蚁）。
-    base_dx = np.maximum(0, DX - half)
-    dx_east = np.maximum(0, DX - half - (Y % 2))          # x0 > x1 分支
-    dx_west = np.maximum(0, DX - half - (1 - (Y % 2)))    # x0 <= x1 分支
-    dx = np.where((DY % 2) == 1,
-                  np.where(X > ax[None, None, :], dx_east, dx_west),
-                  base_dx)
-    dist = dx + DY
-    return (dist <= C.LIGHTNING_RADIUS).sum(axis=2).astype(np.float64)
-
-
 def verify_enemy_grid(n_states: int = 6, tol: float = 0.0) -> dict:
     """正面断言：`enemy_count_grid` 与 `C.enemy_ants_in_range`（以及规则臂的 `scores`）
     在真局面上**逐格相同**。"""
@@ -120,21 +99,8 @@ def verify_enemy_grid(n_states: int = 6, tol: float = 0.0) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# ② 单流 rollout：clone → 双方 idle 推进 H 回合 → 读我方基地 hp
+# ② 单流 rollout —— 实现在 `my_ai/az_intent/light_s1hp.py`（单一实现，已 import 到本模块）
 # ══════════════════════════════════════════════════════════════════════════
-def rollout_hp_us(st, player: int, horizon: int) -> int:
-    """从 `st`（本回合**还没结算**的决策点）起，双方都 HOLD，推进 `horizon` 回合，
-    返回我方基地 hp。
-
-    推进 `horizon` 次 `advance_round()` = 结算 `horizon` 个完整回合（第一次就结算"落闪电
-    本回合"）。中途终局就停（`hp` 已经定住）。
-    """
-    s = st.clone()
-    for _ in range(int(horizon)):
-        if s.terminal:
-            break
-        s.advance_round()
-    return int(s.bases[int(player)].hp)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -211,40 +177,27 @@ class S1HpArm:
             s["t_roll_ms"].append(0.0)
             return None
 
-        # ── 预筛：规则分数（半径 3 内敌蚁数）top-K，排序与 pick_best_cell 同序
-        grid = enemy_count_grid(state, player)
-        vals = grid[xs, ys]
-        order = np.lexsort((ys, xs, -vals))
-        k = order.size if self.topk <= 0 else min(self.topk, order.size)
-        idx = order[:k]
-        rule_cell = C.pick_best_cell(grid, cells)      # = 规则臂的 choose_cell
-        t_pre = time.perf_counter()
-
-        # ── HOLD 基线（CRN 起点）
-        hold = rollout_hp_us(state, player, self.horizon)
-
-        scores = np.full(cells.shape, -np.inf, dtype=np.float64)
-        ds = []
-        for i in idx:
-            x, y = int(xs[i]), int(ys[i])
-            s2 = state.clone()
-            op = C.make_lightning_op(x, y)
-            if not s2.can_apply_operation(player, op, []):
-                s["apply_fail"] += 1
-                continue
-            s2.apply_operation_list(player, [op])
-            d = float(rollout_hp_us(s2, player, self.horizon) - hold)
-            scores[x, y] = d
-            ds.append(d)
+        # ── 预筛 + 逐候选 Δhp（**单一实现**在 `my_ai/az_intent/light_s1hp.py`）：
+        #   预筛 = 规则分数（半径内敌蚁数）top-K，排序与 `pick_best_cell` 同序
+        #   ⇒ `meta["prescreen"][0]` 就是规则 argmax，**必在候选里**。
+        d_by_cell, meta = score_cells_s1hp_with_meta(state, player, cells,
+                                                     horizon=self.horizon, topk=self.topk)
         t_end = time.perf_counter()
+        s["apply_fail"] += int(meta["apply_fail"])
+        ds = list(meta["deltas"])                       # 顺序 = 预筛顺序（逐位可复现）
+        rule_cell = (tuple(meta["prescreen"][0]) if meta["prescreen"] else None)
 
         if not ds:
             s["n_no_score"] += 1
             s["t_ms"].append((t_end - t0) * 1000.0)
-            s["t_pre_ms"].append((t_pre - t0) * 1000.0)
-            s["t_roll_ms"].append((t_end - t_pre) * 1000.0)
+            s["t_pre_ms"].append(float(meta["t_pre_ms"]))
+            s["t_roll_ms"].append(float(meta["t_roll_ms"]))
             return None
 
+        # Δ 灌回 (19,19) 分数表（非候选 = -inf），再调与其它臂同一个取格函数
+        scores = np.full(cells.shape, -np.inf, dtype=np.float64)
+        for (x, y), d in d_by_cell.items():
+            scores[x, y] = d
         cell = C.pick_best_cell(scores, cells)          # 与其它臂同一个取格函数
         dmax = max(ds)
         s["n_scored_cand"] += len(ds)
@@ -263,8 +216,8 @@ class S1HpArm:
             s["n_same_rule"] += 1
 
         s["t_ms"].append((t_end - t0) * 1000.0)
-        s["t_pre_ms"].append((t_pre - t0) * 1000.0)
-        s["t_roll_ms"].append((t_end - t_pre) * 1000.0)
+        s["t_pre_ms"].append(float(meta["t_pre_ms"]))
+        s["t_roll_ms"].append(float(meta["t_roll_ms"]))
         return cell
 
 
