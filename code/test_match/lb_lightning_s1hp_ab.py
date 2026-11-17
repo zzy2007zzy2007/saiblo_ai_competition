@@ -255,6 +255,7 @@ def main() -> int:
         txt = report(s)
         print(txt, flush=True)
         out = Path(a.out or a.analyze[0])
+        out.mkdir(parents=True, exist_ok=True)
         (out / "summary_combined.json").write_text(
             json.dumps(s, ensure_ascii=False, indent=1), encoding="utf-8")
         (out / "report_combined.txt").write_text(txt + "\n", encoding="utf-8")
