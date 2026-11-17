@@ -23,7 +23,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -32,8 +34,18 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# 测量期把「冻结版 s1hp 臂」放到最前面：同一个文件可能正被别的会话改成
+# `my_ai/az_intent/light_s1hp.py` 的单一实现，worker 若在改写瞬间 import 会拿到
+# 半新半旧的文件（2026-11-17 实测：一次 9 分钟的扫描因此在 2/6 组处崩掉）。
+# 用法：AZAI_S1HP_ARM_DIR=C:\Temp\s1hp_freeze（里面放一份 `lb_lightning_s1hp.py`）。
+_PIN = os.environ.get("AZAI_S1HP_ARM_DIR", "").strip()
+if _PIN:
+    sys.path.insert(0, _PIN)
 import lb_lightning_common as C                                          # noqa: E402
-from lb_lightning_s1hp_ab import _job, summarize_ab                     # noqa: E402
+# ⚠️ 顺序要紧：先在 sys.modules 里钉住 `lb_lightning_s1hp`（它才会从 `_PIN` 目录加载），
+#    再 import `lb_lightning_s1hp_ab`（那个模块 import 时会把 repo 目录插到 sys.path[0]）。
+import lb_lightning_s1hp as _s1                                           # noqa: E402
+from lb_lightning_s1hp_ab import _job, summarize_ab                      # noqa: E402
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -118,6 +130,8 @@ def report(curve: list[dict], base: str, args, elapsed: float) -> str:
     L.append("=" * 132)
     L.append(f"批次起点 {args.start_seeds}，每批 {args.seeds} seed × 2 座位；"
              f"top-K={args.s1_topk}；workers={args.workers}；计时 {elapsed:.0f}s")
+    L.append(f"s1hp 臂文件：{_s1.__file__}")
+    L.append(f"  sha256={hashlib.sha256(Path(_s1.__file__).read_bytes()).hexdigest()}")
     L.append("")
     L.append("── ① 剂量曲线（vs " + base + "）──────────────────────────────────────────"
              "──────────────────────────────────────────────")
@@ -164,6 +178,8 @@ def main() -> int:
 
     out = Path(a.out or f"training_history/runs/lb_lightning_s1hp_sweep_vs_{a.base}")
     out.mkdir(parents=True, exist_ok=True)
+    arm_sha = hashlib.sha256(Path(_s1.__file__).read_bytes()).hexdigest()
+    print(f"[sweep] s1hp 臂实际加载：{_s1.__file__}  sha256={arm_sha[:16]}", flush=True)
     t0 = time.time()
     curve, per_batch = [], {}
     for H in a.hs:
@@ -208,6 +224,7 @@ def main() -> int:
     print("\n" + txt, flush=True)
     (out / "dose.json").write_text(json.dumps(dict(base=a.base, curve=curve,
                                                    per_batch={str(k): v for k, v in per_batch.items()},
+                                                   arm_file=str(_s1.__file__), arm_sha256=arm_sha,
                                                    argv=" ".join(sys.argv)),
                                              ensure_ascii=False, indent=1), encoding="utf-8")
     (out / "dose.txt").write_text(txt + "\n", encoding="utf-8")
