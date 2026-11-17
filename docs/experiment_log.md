@@ -15255,3 +15255,34 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   增益 **+0.498 HP**（判据 0.5，差 0.4%，= 物理上限 0.558 的 90%）、σ_bc 0.25 vs SE/格 0.12、
   配对 Δρ(V3−V1) = **+0.080 [+0.040,+0.082]**。10↔20 局读数逐项重合（ρ 差 ≤0.03）⇒ 结论稳。
   见 `docs/pos_label_channel_sweep_20261115.md`。
+
+## 2026-11-17 11:37:00 — POS_LEAKFIX6（采集器 v4：worker 状态缓存 LRU 上限 + 增量落盘）
+
+- **commit**: 见本轮提交（`collect_pos_rng_labels.py` v4）
+- **exit**: 0，用时 431s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode all --games 6 --k 128 --workers 8 --st-cache 40 --partial-every 100 --out training_history/pos_rng/leakfix6
+  ```
+- **output**: `training_history/runs/20261117_POS_LEAKFIX6/output.log`
+- **result**: **内存泄漏修复验证通过**。旧版 9 进程 RSS 在 ~25 局时 13.4 GB 且线性增长（外推 60 局会 OOM）；
+  新版 8 workers × 6 局 / 133 dp × K=128：**总 RSS 平台 ~2.3 GB**（151 s 2.06 → 331 s 2.31 → 422 s 2.30 GB），
+  `worker 状态缓存≤40/40 淘汰=37 未命中=77`（每 dp 1 次 replay）。
+  增量落盘：100 dp 处写出 1.19 MB `<out>.partial.npz`，`--mode analyze` 能直接读。
+  **LRU 不改结果**：同 20 dp `--st-cache 1` vs `40` 的 `d16/d32/dT/hold*/us32/op32` 全部 bitwise 相同。
+
+## 2026-11-17 11:40:00 — POSNET_RNG_TRAIN20（位置网 v3 训练：Δhp_us@32 × head-only × 软 listwise CE）
+
+- **commit**: 见本轮提交（`train_pos_rng.py` 新增）
+- **exit**: 0，用时 376s（含 6 组 τ×scope 的 5 折 OOF + 嵌套 + in-sample + 天花板）
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_pos_rng.py --data training_history/pos_rng/chan20_k128.npz --out training_history/pos_rng/train_rng20 --taus 0.2,0.5,1.0 --scopes head,full --epochs-head 60 --epochs-full 40 --nested --insample --selfcheck --ceiling-reps 30 --save checkpoints/posnet_rng_k128_20261115.pt
+  ```
+- **output**: `training_history/runs/20261117_POSNET_RNG_TRAIN20/output.log`
+- **result**: 20 局 / 435 dp、按局 5 折 OOF。**主口径 head/τ=0.5 过预注册判据**：
+  捕获率中位 **−0.082（incumbent）→ +0.167**，Δ = **+0.221 CI[+0.133,+0.307]** ✅（门槛 +0.15）；
+  Δρ = **+0.170 CI[+0.121,+0.220]** ✅；**5 折全胜**（+0.125~+0.342）。
+  **full fine-tune 反而更差**（train CE 0.66 vs val 2.67、捕获率 +0.088~+0.140）⇒ **默认口径定为 head-only**。
+  in-sample（同批 dp 训练+评估）只有 ρ 0.210 / 捕获率 0.197 ≈ OOF ⇒ **瓶颈是表示（冻结 trunk 线性读出）+ 数据量**，
+  不是标签噪声（K=64 天花板捕获率 0.874，net 只吃 19%）。见 `docs/posnet_rng_train_20261115.md`。

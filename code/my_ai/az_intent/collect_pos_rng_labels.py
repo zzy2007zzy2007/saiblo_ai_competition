@@ -93,6 +93,7 @@ import multiprocessing as mp
 import sys
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -510,7 +511,13 @@ def rollout_hp(st, player: int, act, rng_state: int, value_hooks: dict | None = 
 # ══════════════════════════════════════════════════════════════════════════
 # 2. worker（**唯一**碰 set_rng_state 的地方在 rollout_hp 里）
 # ══════════════════════════════════════════════════════════════════════════
-_W: dict = {"plans": {}, "st": {}, "models": None, "record_value": False}
+# v4（2026-11-17）：**worker 的 dp 状态缓存必须有上限**。
+#   旧版 `_W["st"]` 是「只进不出」的 dict：每个 worker 会把自己处理过的**每个** dp 的完整
+#   replay 状态都留着（实测 ~2.7 MB/dp）⇒ 内存 ∝ 总 dp 数。60 局（≈1300 dp）跑到第 25 局
+#   就 13.4 GB、线性增长，逼近 31 GB 上限 ⇒ 在 ~45 局附近会 OOM，而 npz 那时还没写盘（全丢）。
+#   现在改成 OrderedDict + LRU（默认 40 个 dp）：同一个 dp 的全部任务是一次 dispatch 派下去的，
+#   所以 40 个远够用；实测 RSS 从「线性增长」变成「平台」。
+_ST_CAP = 40
 
 
 def _value_hook(models, player: int, t_acc: dict):
@@ -532,19 +539,29 @@ def _value_hook(models, player: int, t_acc: dict):
     return _v
 
 
-def _w_init(plans_light: list, ckpt: str, record_value: bool) -> None:
+_W: dict = {"plans": {}, "st": OrderedDict(), "models": None, "record_value": False,
+            "st_cap": _ST_CAP, "st_evict": 0, "st_miss": 0}
+
+
+def _w_init(plans_light: list, ckpt: str, record_value: bool,
+            st_cache: int = _ST_CAP) -> None:
     """子进程初始化（Windows spawn ⇒ 每个 worker 各做一遍）。
 
     ① `rng_engine.enable()` **必须早于第一次建局**（父进程的 `sys.path` 不被继承）；
     ② `rng_engine.available()` 断言两次（模块级 + **一局真局面上**）；
     ③ 值网只在 `--record-value` 时加载一次（默认关 ⇒ worker 完全不碰 torch 前向）；
-    ④ `torch.set_num_threads(1)`（8 workers 各吃 1 核，别互相抢）。
+    ④ `torch.set_num_threads(1)`（8 workers 各吃 1 核，别互相抢）；
+    ⑤ `st_cache` = dp 状态缓存上限（LRU，>0；0/负 = 不限，**会线性吃内存**）。
     """
     bootstrap_rng(verbose=False)
     from my_ai.az_intent import rng_engine
     if not rng_engine.available():
         raise RuntimeError("[worker] ❌ rng_engine 不可用（native_game 不是 rng_build 变体）")
     _W["record_value"] = bool(record_value)
+    _W["st"] = OrderedDict()
+    _W["st_cap"] = int(st_cache)
+    _W["st_evict"] = 0
+    _W["st_miss"] = 0
     if record_value:
         import os
         if os.environ.get("AZAI_TORCH_THREADS") is None:
@@ -553,7 +570,6 @@ def _w_init(plans_light: list, ckpt: str, record_value: bool) -> None:
         torch.set_num_threads(1)
         _W["models"] = load_models(Path(ckpt))
     _W["plans"] = {p["dp_id"]: p for p in plans_light}
-    _W["st"] = {}
     if plans_light:                                  # 在真局面上再断言一次 + 预热
         st0 = _w_state(plans_light[0]["dp_id"])
         if not rng_engine.available(st0):
@@ -561,13 +577,25 @@ def _w_init(plans_light: list, ckpt: str, record_value: bool) -> None:
 
 
 def _w_state(dp_id: str):
-    """worker 内 dp 状态缓存（每个 dp 只 replay 一次；状态只被 `rollout` clone 走）。"""
+    """worker 内 dp 状态缓存（**LRU 上限 `_W["st_cap"]`**；状态只被 `rollout` clone 走）。
+
+    命中 ⇒ `move_to_end`；未命中 ⇒ replay 一次并淘汰最旧的一条。
+    `st_miss / st_evict` 两个计数会随任务回传给父进程（用来证明缓存真的封顶了）。
+    """
     got = _W["st"].get(dp_id)
-    if got is None:
-        seed, rest = dp_id[1:].split("r")
-        rnd, pl = rest.split("p")
-        got = Replayer(int(seed), verbose=False).state_at_decision(int(rnd), int(pl))
-        _W["st"][dp_id] = got
+    if got is not None:
+        _W["st"].move_to_end(dp_id)
+        return got
+    seed, rest = dp_id[1:].split("r")
+    rnd, pl = rest.split("p")
+    got = Replayer(int(seed), verbose=False).state_at_decision(int(rnd), int(pl))
+    _W["st_miss"] = int(_W.get("st_miss", 0)) + 1
+    _W["st"][dp_id] = got
+    cap = int(_W.get("st_cap", _ST_CAP))
+    if cap > 0:
+        while len(_W["st"]) > cap:
+            _W["st"].popitem(last=False)
+            _W["st_evict"] = int(_W.get("st_evict", 0)) + 1
     return got
 
 
@@ -592,7 +620,9 @@ def _w_task(task: tuple) -> dict:
                us={h: int(r["us"][h]) for h in HZ},
                op={h: int(r["op"][h]) for h in HZ},
                term={h: bool(r["term"][h]) for h in HZ},
-               hp={h: int(r["hp"][h]) for h in HZ}, msT=float(r["msT"]))
+               hp={h: int(r["hp"][h]) for h in HZ}, msT=float(r["msT"]),
+               st_n=len(_W["st"]), st_miss=int(_W.get("st_miss", 0)),
+               st_evict=int(_W.get("st_evict", 0)))
     if hooks:
         out["V"] = {h: float(r["V"][h]) for h in VKEYS}
         out["v_ms"] = float(t_acc.get("ms", 0.0))
@@ -827,17 +857,25 @@ def choose_seeds(args) -> list:
 
 
 def run_pipeline(plans: list, args, K: int, record_value: bool) -> tuple:
-    """分发 → 装配。`--workers 1` 走**同一条代码路径**（`pool=None`）。"""
+    """分发 → 装配。`--workers 1` 走**同一条代码路径**（`pool=None`）。
+
+    v4：① 每 `--partial-every` 个 dp **增量落盘** `<out>.partial.npz`（崩溃保险）；
+        ② 打印 worker 的 dp 状态缓存统计（`缓存≤N / 淘汰 / 未命中`）⇒ 证明 LRU 封顶生效。
+    """
     workers = max(1, int(args.workers))
     pool = None
     lp = light_plans(plans)
+    partial_every = int(getattr(args, "partial_every", 100) or 0)
+    st_cache = int(getattr(args, "st_cache", _ST_CAP))
     if workers > 1:
         pool = mp.get_context("spawn").Pool(workers, initializer=_w_init,
-                                            initargs=(lp, str(args.ckpt), bool(record_value)))
+                                            initargs=(lp, str(args.ckpt), bool(record_value),
+                                                      st_cache))
         print(f"[par] spawn Pool × {workers}（每个 worker 自己 enable rng_engine / 断言 / "
-              f"（可选）载值网 / 每个 dp 自己 replay 一次）", flush=True)
+              f"（可选）载值网 / 每个 dp 自己 replay 一次；dp 状态缓存上限 = "
+              f"{st_cache}）", flush=True)
     else:
-        _w_init(lp, str(args.ckpt), bool(record_value))
+        _w_init(lp, str(args.ckpt), bool(record_value), st_cache)
         print("[par] 串行 workers=1（**同一条代码路径**，用于对拍）", flush=True)
     t0 = time.time()
     try:
@@ -848,10 +886,26 @@ def run_pipeline(plans: list, args, K: int, record_value: bool) -> tuple:
             _assemble(plan, res, K, bool(record_value))
             plan["ms"] = [float(r["msT"]) for r in res.values()]
             plan["secs"] = time.time() - td
+            st_n = max((int(r.get("st_n", 0)) for r in res.values()), default=0)
+            st_ev = max((int(r.get("st_evict", 0)) for r in res.values()), default=0)
+            st_mi = max((int(r.get("st_miss", 0)) for r in res.values()), default=0)
             print(f"  [dp {i + 1}/{len(plans)}] {plan['dp_id']} 格={len(plan['cells'])} "
                   f"任务={len(tasks)} 未生效={plan['apply_fail']} "
                   f"rollout 中位={np.median(plan['ms']):.2f} ms  {plan['secs']:.1f}s "
-                  f"累计 {time.time() - t0:.1f}s", flush=True)
+                  f"累计 {time.time() - t0:.1f}s  | worker 状态缓存≤{st_n}/{int(getattr(args, 'st_cache', _ST_CAP))}"
+                  f" 淘汰={st_ev} 未命中={st_mi}", flush=True)
+            # ── 崩溃保险：增量落盘（崩了也能拿 partial 跑 analyze / 训练） ──
+            if partial_every > 0 and ((i + 1) % partial_every == 0) and (i + 1) < len(plans):
+                try:
+                    t1 = time.time()
+                    pmeta = dict(ts=time.strftime("%Y-%m-%d %H:%M:%S"), mode="pos_rng_collect_partial",
+                                 k=K, n_dp=i + 1, total_dp=len(plans), partial=True,
+                                 ckpt=str(args.ckpt), workers=workers)
+                    plans_to_npz(plans[:i + 1], K, Path(str(args.out) + ".partial.npz"), pmeta)
+                    print(f"  [partial] 已写 {str(args.out)}.partial.npz（{i + 1} dp，"
+                          f"{pmeta['npz']['mb']} MB，{time.time() - t1:.1f}s）", flush=True)
+                except Exception as e:                            # noqa: BLE001
+                    print(f"  [partial] ⚠️ 写盘失败（继续跑）：{type(e).__name__}: {e}", flush=True)
     finally:
         if pool is not None:
             pool.close()
@@ -941,12 +995,14 @@ def run_verify(args) -> int:
     tasks = _tasks_for(plans[0], K)
 
     lp = light_plans(plans)
-    _w_init(lp, str(args.ckpt), bool(args.record_value))
+    st_cache = int(getattr(args, "st_cache", _ST_CAP))
+    _w_init(lp, str(args.ckpt), bool(args.record_value), st_cache)
     t0 = time.time()
     res_s = _dispatch(tasks, None, 1)
     t_ser = time.time() - t0
     pool = mp.get_context("spawn").Pool(max(1, int(args.workers)), initializer=_w_init,
-                                        initargs=(lp, str(args.ckpt), bool(args.record_value)))
+                                        initargs=(lp, str(args.ckpt), bool(args.record_value),
+                                                  st_cache))
     try:
         t0 = time.time()
         res_p = _dispatch(tasks, pool, max(1, int(args.workers)))
@@ -1859,6 +1915,10 @@ def main() -> int:
     ap.add_argument("--cells", type=int, default=12, help="每 dp 记录的格数")
     ap.add_argument("--top", type=int, default=4, help="其中 posnet top 的格数")
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--st-cache", type=int, default=_ST_CAP,
+                    help="每个 worker 的 dp 状态缓存上限（LRU；0/负=不限 ⇒ 会线性吃内存，别用）")
+    ap.add_argument("--partial-every", type=int, default=100,
+                    help="每处理 N 个 dp 增量写 <out>.partial.npz（0=关）")
     ap.add_argument("--from-round", type=int, default=150)
     ap.add_argument("--to-round", type=int, default=300)
     ap.add_argument("--min-remain", type=int, default=40)
