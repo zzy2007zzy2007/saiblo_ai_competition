@@ -293,10 +293,16 @@ def _kill_snapshot(s):
 def _kill_parts(snap, after, victim: int, want_dens: bool = False):
     """`(vanished, old, arrivals[, dens])`：`victim` 方在「快照 -> after」这一回合的分量。
 
-    口径与 `az_selfplay._kills_from_snapshot` **逐字一致**（`消失 = 击杀 + 老死(工蚁 age>=65)
-    + 抵达(基地掉血)`）。唯一区别：官方逐回合 `max(0, v-o-a)`，某回合「到达 > 消失」时把负的
-    部分丢掉 => 系统性少算且随到达密度变化。本脚本落盘三个分量 => 事后可同时给官方口径
-    `sum max(0, v-o-a)` 与**只 clamp 一次**的 `max(0, sum v - sum o - sum a)`。
+    口径与 `az_selfplay._kills_from_snapshot` **逐字一致**：
+    `击杀 = max(0, 消失 − 老死(工蚁 age>=65) − 到达)`，其中「到达」用的是
+    **`victim` 自己基地的血量下降**（= 攻方蚂蚁抵达 victim 基地的次数，这是仓库既有口径）。
+
+    ⚠️ 这条会计恒等式里「到达」那一项**概念上混了攻守两侧**（要减的应该是「victim 的蚂蚁抵达
+    **对方**基地」的次数，即攻方基地的掉血），所以这个击杀数的**绝对水平**只能当"量级参考"；
+    真正可用的只有**臂与臂之间的 CRN 配对差**（同一条流、同一回合窗口 ⇒ 口径偏差大体抵消）。
+    本脚本把三量分开落盘，事后可以同时给
+      * 官方口径 `Σ max(0, v−o−a)`（逐回合 clamp，**主口径**）；
+      * 只 clamp 一次 `max(0, Σv − Σo − Σa)`（敏感性对照）。
 
     `want_dens=True` 时多回一个 **快照时刻 `victim` 方存活蚂蚁数** = 场上密度（协同链的必要条件：
     塔拖住蚂蚁 => 场上更密 => AoE 杀更多）。
@@ -381,7 +387,9 @@ def run_feas(args) -> int:
     W("")
     W("## A 边际占比")
     W(f"{'条件':<34}{'点数':>8}{'占比':>9}")
-    for nm, m in (("建塔合法（空格 >= 6）", free >= 6), ("闪电 cd == 0", cd == 0),
+    for nm, m in (("建塔合法（空格 >= 6）", free >= 6),
+                  ("建塔合法且买得起（coins >= 成本）", (free >= 6) & (coins >= cost)),
+                  ("闪电 cd == 0", cd == 0),
                   ("闪电 cd <= 2", cd <= 2), ("闪电 cd <= 6", cd <= 6),
                   ("闪电 cd <= 10", cd <= 10), ("coins >= 90（一发闪电）", coins >= 90),
                   ("coins >= 105（塔 15 + 闪电 90）", coins >= 105),
@@ -482,13 +490,21 @@ def select_dps(rows: list, n_dp: int, n_light: int, bands: int) -> tuple:
     * **plain 池**（`n_dp - n_light` 个）：只有 `建塔合法 ∧ 双方血 >= 15`，**不加任何金币条件**
       => 读数 1/2 与密度必要条件都在这个无偏池上量。
     """
-    base = [c for c in rows if c["free"] >= 6 and c["hpmin"] >= 15]
-    light_pool = [c for c in base if c["coins"] >= 90 and c["cd"] == 0]
-    plain_pool = list(base)
+    # 「建塔合法」必须**含买得起**：`make_position_masks` 只对 `coins >= 建塔成本` 的高地空格置 True
+    base = [c for c in rows if c["free"] >= 6 and c["hpmin"] >= 15
+            and c["coins"] >= c["cost"]]
+    # light 池分两档（**A3' bundle 是主口径，所以优先 strict**）：
+    #   strict：`coins >= 90 + 建塔成本` => 建塔后仍 >=90 => A2/A3/A2B/A3' 全都能放（t3 恒=2）
+    #   loose ：`coins >= 90` 但建塔后要等 <=20 回合才凑够 => A3' 放不出来（has3p 会把它掩掉）
+    light_strict = [c for c in base if c["cd"] == 0 and c["coins"] >= 90 + c["cost"]]
+    light_loose = [c for c in base if c["cd"] == 0 and c["coins"] >= 90]
     used_seed: set = set()
     used_key: set = set()
-    light = _pick(light_pool, int(n_light), int(bands), used_seed, used_key)
-    plain = _pick(plain_pool, int(n_dp) - len(light), int(bands), used_seed, used_key)
+    light = _pick(light_strict, int(n_light), int(bands), used_seed, used_key)
+    if len(light) < int(n_light):        # strict 不够才用 loose 补（并如实记录）
+        light += _pick([c for c in light_loose if c not in light], int(n_light) - len(light),
+                       int(bands), used_seed, used_key)
+    plain = _pick(base, int(n_dp) - len(light), int(bands), used_seed, used_key)
     for c in light:
         c["pool"] = "light"
     for c in plain:
@@ -500,8 +516,12 @@ def select_dps(rows: list, n_dp: int, n_light: int, bands: int) -> tuple:
         return [float(np.percentile([x["coins"] for x in v], p)) for p in (10, 50, 90)] \
             if v else [float("nan")] * 3
 
-    return out, dict(n_rows=len(rows), n_base=len(base), n_light_pool=len(light_pool),
-                     coins_all=_pc(rows), coins_plain=_pc(plain), coins_light=_pc(light))
+    return out, dict(n_rows=len(rows), n_base=len(base),
+                     n_light_pool=len(light_strict), n_light_pool_loose=len(light_loose),
+                     n_light_strict_picked=sum(1 for c in light
+                                               if c["coins"] >= 90 + c["cost"]),
+                     coins_all=_pc(rows), coins_base=_pc(base), coins_plain=_pc(plain),
+                     coins_light=_pc(light))
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -583,9 +603,13 @@ def quick_check(plan: dict, args) -> dict:
         wait_at.append(int(got))
     can_light = bool(int(plan["coins"]) >= LIGHT_COST and int(plan["cd_light"]) == 0)
     can_bundle = bool(int(plan["coins"]) >= LIGHT_COST + int(plan["build_cost"]))
-    light = bool(can_light and can_bundle and min(wait_at) >= 0)
+    n_ok = sum(1 for t in wait_at if t >= 0)
+    # `light` 只要求「A2 + A3 能放」；A3'（bundle）需要 coins >= 90+建塔成本，由 rollout 里
+    # 的 `cast` 实测决定（放不出来就是 cast=-1，分析时按 has3p 掩掉），不在准入处卡死
+    light = bool(can_light and n_ok >= max(1, int(round(0.75 * len(wait_at))))
+                 and len(wait_at) > 0)
     return dict(n_hold=int(n), wait_at=wait_at, can_light=can_light,
-                can_bundle=can_bundle, light=int(light))
+                can_bundle=can_bundle, light=int(light), n_wait_ok=int(n_ok))
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -865,6 +889,7 @@ def analyze(args) -> int:
     N, C, K, T = Z["usA1"].shape
     cnt = Z["cnt"].astype(int)
     valid = np.arange(C)[None, :] < cnt[:, None]
+    NV3 = ~np.broadcast_to(valid[:, :, None], (N, C, K))   # 无效格掩码（3 维，可直接索引）
     dp_ids = [str(s) for s in Z["dp_id"]]
     pool = [str(s) for s in Z["pool"]]
     is_light = Z["light"].astype(bool)
@@ -909,7 +934,8 @@ def analyze(args) -> int:
             W(f"  选择：全库决策点 {sel.get('n_rows')} -> 可用 {sel.get('n_base')}"
               f"（建塔合法 ∧ 双方血>=15）-> light 池 {sel.get('n_light_pool')}")
             W("  **代表性池无偏性自检**（coins p10/p50/p90）：plain "
-              f"{['%.0f' % x for x in sel.get('coins_plain', [])]}  vs 全库 "
+              f"{['%.0f' % x for x in sel.get('coins_plain', [])]}  vs 全部建塔合法点 "
+              f"{['%.0f' % x for x in sel.get('coins_base', [])]}  vs 全库 "
               f"{['%.0f' % x for x in sel.get('coins_all', [])]}  vs light "
               f"{['%.0f' % x for x in sel.get('coins_light', [])]}")
     W(f"  dp {N} 个（{len(set(int(x) for x in Z['seed']))} 局）：plain "
@@ -958,19 +984,19 @@ def analyze(args) -> int:
 
     def _d(arm: str, h: str) -> np.ndarray:
         d = (us_h[arm][h] - us_h["A0"][h][:, None, :]).astype(np.float64)
-        d[~valid[:, :, None]] = np.nan
+        d[NV3] = np.nan
         return d
 
     def _ddiff(arm: str, h: str) -> np.ndarray:
         u = us_h[arm][h] - us_h["A0"][h][:, None, :]
         o = op_h[arm][h] - op_h["A0"][h][:, None, :]
         d = (u - o).astype(np.float64)
-        d[~valid[:, :, None]] = np.nan
+        d[NV3] = np.nan
         return d
 
     def _dnr(arm: str) -> np.ndarray:
         d = (nr[arm] - nr["A0"]).astype(np.float64)
-        d[~valid[:, :, None]] = np.nan
+        d[NV3] = np.nan
         return d
 
     def _per_dp(M: np.ndarray) -> dict:
@@ -1132,7 +1158,7 @@ def analyze(args) -> int:
                    ("[16,32)", slice(16, 32)), ("[0,48)", slice(0, 48))):
         M = dens["A1"][..., sl].mean(axis=-1) - dens["A0"][:, None, ..., sl].mean(axis=-1)
         M = np.asarray(M, np.float64)
-        M[~valid[:, :, None]] = np.nan
+        M[NV3] = np.nan
         c = _contrast(_per_dp(M))
         gain[nm] = c
         W(f"{nm:<12}{_sgn(c['mean'], 3):>14}{_ci_s(c, 'stream', 3):>26}"
@@ -1148,7 +1174,8 @@ def analyze(args) -> int:
             base = arr[is_light] if is_light.any() else arr
             prof = [float(np.nanmean(base[..., s:e])) for s, e in segs6]
         else:
-            tmp = np.where(valid[:, :, None], arr, np.nan)
+            tmp = np.where(np.broadcast_to(valid[:, :, None, None], arr.shape), arr,
+                           np.nan)
             prof = [float(np.nanmean(tmp[is_light][..., s:e])) if is_light.any()
                     else float("nan") for s, e in segs6]
         dens_arm[a] = prof
@@ -1168,14 +1195,24 @@ def analyze(args) -> int:
                ("Δhp_diff@终局", {a: us_h[a]["T"] - op_h[a]["T"] for a in ARMS}),
                ("Δn_rounds", {a: nr[a] for a in ARMS}))
     J["r3"] = {}
+
+    def _bc0(a):
+        """把 A0 的 `(N,K)` 广播成 `(N,1,K)`（`(N,1,K)` 原样返回）。"""
+        return a[:, None, :] if np.ndim(a) == 2 else a
+
+    # 三个 estimand（都用 4 项差，配对后共用噪声抵消）
+    EST = (
+        ("A3'", lambda x: (x["A3P"] - x["A1"]) - (x["A2"] - _bc0(x["A0"])), has3p),
+        ("A3", lambda x: (x["A3"] - x["A1"]) - (x["A2"] - _bc0(x["A0"])), has3),
+        ("matched", lambda x: (x["A3"] - x["A2B"]) - (x["A1"] - _bc0(x["A0"])), has3),
+    )
     W("")
-    W(f"{'价值口径':<16}{'交互臂':<7}{'均值':>9}{'按流 95%CI':>26}{'按 dp 95%CI':>26}"
+    W(f"{'价值口径':<16}{'交互臂':<9}{'均值':>9}{'按流 95%CI':>26}{'按 dp 95%CI':>26}"
       f"{'p_dp':>9}{'同号':>6}{'ndp':>5}")
     for nm, x in METRICS:
-        for tag, A, B, mk in (("A3'", "A3P", "A1", has3p), ("A3", "A3", "A1", has3),
-                              ("A3-A2B", "A3", "A2B", has3)):
-            out_ = np.asarray((x[A] - x[B]) - (x["A2"] - x["A0"]), np.float64)
-            out_[~valid[:, :, None]] = np.nan
+        for tag, fn, mk in EST:
+            out_ = np.asarray(fn(x), np.float64)
+            out_[NV3] = np.nan
             out_[~mk] = np.nan
             c = _contrast(_per_dp(out_))
             J["r3"][f"{nm}|{tag}"] = c
@@ -1192,14 +1229,14 @@ def analyze(args) -> int:
         if arr.ndim == 2:
             arr = arr[:, None, :]
         arr = np.broadcast_to(arr, (N, C, K)).copy()
-        arr[~valid[:, :, None]] = np.nan
+        arr[NV3] = np.nan
         kk[a] = arr
     W(f"  规模自检：前 {KC} 回合击杀（A0）= {float(np.nanmean(kk['A0'])):.2f} 只/流；官方 clamp 口径 = "
       f"{float(np.nanmean(koff['A0'])):.2f}（clamp 少算 "
       f"{float(np.nanmean(kk['A0'])) - float(np.nanmean(koff['A0'])):.2f} 只/流）")
-    for tag, A, B, mk in (("A3'", "A3P", "A1", has3p), ("A3", "A3", "A1", has3)):
-        M = (kk[A] - kk[B]) - (kk["A2"] - kk["A0"])
-        M[~valid[:, :, None]] = np.nan
+    for tag, fn, mk in EST:
+        M = np.asarray(fn(kk), np.float64)
+        M[NV3] = np.nan
         M[~mk] = np.nan
         c = _contrast(_per_dp(M))
         J["r3"][f"kills|{tag}"] = c
@@ -1231,7 +1268,7 @@ def analyze(args) -> int:
         b = csA0 if base == "A0" else _cs(base)
         kk_ = np.maximum(0, _winsum(_cs(arm), t0, t1) - _winsum(b, t0, t1)).astype(np.float64)
         kk_[~mask] = np.nan
-        kk_[~valid[:, :, None]] = np.nan
+        kk_[NV3] = np.nan
         pl_k[tag] = kk_
         c = _contrast({i: kk_[i][np.isfinite(kk_[i])] for i in range(N)
                        if np.isfinite(kk_[i]).any()})
@@ -1246,25 +1283,22 @@ def analyze(args) -> int:
         W(f"    **差（{a_} − {b_}）= {float(np.nanmean(dk)):+.3f} 只/闪电**"
           f"（按 dp {_ci_s(c, 'dp', 3)}，p_dp={_f(c['p_dp'], 4)}{_mark(c['p_dp'])}）")
     W("")
-    W("  ── 3d 机制自检：闪电风暴真的在起作用吗（逐回合击杀差 A2 − A0，分 6 段）──")
-    kv2 = np.maximum(0, Z["vA2"].astype(np.int64) - Z["oA2"].astype(np.int64)
-                     - Z["aA2"].astype(np.int64))
-    kv0 = np.maximum(0, Z["vA0"].astype(np.int64) - Z["oA0"].astype(np.int64)
-                     - Z["aA0"].astype(np.int64))[:, None]
-    kd = (kv2 - kv0)[:, :, :, :36].astype(np.float64)
-    kd[~valid[:, :, None]] = np.nan
+    W("  ── 3d 机制自检：闪电风暴真的在起作用吗（逐回合击杀差 A2 − A0，与 3c 同一口径）──")
+    diff2 = (_cs("A2") - np.broadcast_to(_cs("A0")[:, None], (N, C, K, KC))).astype(np.float64)
+    kd = diff2[:, :, :, :36]
+    kd[np.broadcast_to(valid[:, :, None, None], kd.shape) == 0] = np.nan
     sgs = [(0, 6), (6, 12), (12, 18), (18, 24), (24, 30), (30, 36)]
-    W("    回合: " + "  ".join(f"[{a},{b})={_sgn(float(np.nanmean(kd[:, :, :, a:b])))}"
-                              for a, b in sgs))
-    W("    （`duration=15` => 前 2~3 段应显著 > 0、之后回到 ≈0；若一开始就是 0，说明落点附近没蚂蚁）")
+    W("    **累计击杀差的逐回合增量**的分段均值: "
+      + "  ".join(f"[{a},{b})={_sgn(float(np.nanmean(kd[:, :, :, a:b])))}" for a, b in sgs))
+    W("    （`duration=15` => 前 2~3 段应 > 0、之后回到 ≈0；若一开始就 ≈0，说明落点附近没敌方蚂蚁）")
     J["r3"]["kill_by_round"] = [float(x) for x in np.nanmean(kd, axis=(0, 1, 2))]
 
     # ══════════════════════════════════════════════════════════════════════
     hr("4【读数 4】剂量 / 位置依赖：协同是不是依赖格子")
     # ══════════════════════════════════════════════════════════════════════
     Im = np.asarray((us_h["A3P"]["T"] - us_h["A1"]["T"])
-                    - (us_h["A2"]["T"] - us_h["A0"]["T"]), np.float64)
-    Im[~valid[:, :, None]] = np.nan
+                    - (us_h["A2"]["T"] - us_h["A0"]["T"][:, None, :]), np.float64)
+    Im[NV3] = np.nan
     Im[~has3p] = np.nan
     is_top, pos = Z["is_top"], Z["pos"].astype(np.float64)
     J["r4"] = {}
@@ -1337,8 +1371,8 @@ def analyze(args) -> int:
     if t3l.size and t3l.min() != t3l.max():
         W("  d) 剂量：A3 的放闪电回合 t3 与 interaction 的关系（t3 大 = 塔有更多时间拖住蚂蚁）")
         I3 = np.asarray((us_h["A3"]["T"] - us_h["A1"]["T"])
-                        - (us_h["A2"]["T"] - us_h["A0"]["T"]), np.float64)
-        I3[~valid[:, :, None]] = np.nan
+                        - (us_h["A2"]["T"] - us_h["A0"]["T"][:, None, :]), np.float64)
+        I3[NV3] = np.nan
         I3[~has3] = np.nan
         W(f"{'t3':<10}{'n':>7}{'interaction(A3)':>18}")
         J["r4"]["by_t3"] = {}
@@ -1369,7 +1403,9 @@ def analyze(args) -> int:
     def _verdict(key: str, nd: int = 2) -> str:
         c = J["r3"].get(key) or {}
         if not c.get("n_dp"):
-            return "无数据"
+            return "无数据（该臂全部被跳过）"
+        if c["n_dp"] < 3:
+            return f"**样本不足（只有 {c['n_dp']} 个 dp）=> 无法判定**"
         lo, hi = c.get("lo_dp"), c.get("hi_dp")
         width = (hi - lo) if (np.isfinite(lo) and np.isfinite(hi)) else float("nan")
         if np.isfinite(lo) and lo > 0:
@@ -1386,10 +1422,11 @@ def analyze(args) -> int:
     W("  (2) 协同 interaction：")
     for key, nm in (("Δhp_us@终局|A3'", "A3' 同回合 bundle [主口径]"),
                     ("Δhp_us@终局|A3", "A3 等 t3 回合"),
-                    ("Δhp_us@终局|A3-A2B", "A3 − A2B（纯塔，时点配对）"),
+                    ("Δhp_us@终局|matched", "matched: (A3-A2B)-(A1-A0)"),
                     ("Δhp_diff@终局|A3'", "A3' / hp_diff 口径"),
                     ("Δn_rounds|A3'", "A3' / 存活回合口径"),
-                    ("kills|A3'", "击杀口径 A3'"), ("kills|A3", "击杀口径 A3")):
+                    ("kills|A3'", "击杀口径 A3'"), ("kills|A3", "击杀口径 A3"),
+                    ("kills|matched", "击杀口径 matched")):
         c = J["r3"].get(key) or {}
         if not c.get("n_dp"):
             continue
@@ -1447,19 +1484,40 @@ def _prepare(args, models, target: int, n_light: int) -> tuple:
           f" vs light {['%.0f' % x for x in info['coins_light']]}", flush=True)
     plans: list = []
     used: set = set()
-    cand = list(sel) + [c for c in rows if c not in sel]
+    # 候选顺序：① 选中的 sel（已带 pool）② 备用 light 点（闪电可行）③ 其余（plain）
+    light_all = [c for c in rows if c["free"] >= 6 and c["hpmin"] >= 15
+                 and c["coins"] >= 90 + c["cost"] and c["cd"] == 0]
+    light_all += [c for c in rows if c["free"] >= 6 and c["hpmin"] >= 15
+                  and c["coins"] >= 90 and c["cd"] == 0 and c not in light_all]
+    for c in light_all:
+        c.setdefault("pool", "light")
+    for c in rows:
+        c.setdefault("pool", "plain")
+    picked_keys = {(c["seed"], c["round"], c["player"]) for c in sel}
+    cand = list(sel)
+    # 补齐顺序：sel -> light 补充（配额满了就**便宜地**跳过）-> plain（池子大，多数会被 HOLD 太短筛掉）
+    cand += [c for c in light_all
+             if (c["seed"], c["round"], c["player"]) not in picked_keys]
+    cand += [c for c in rows if (c["seed"], c["round"], c["player"]) not in picked_keys
+             and c["free"] >= 6 and c["hpmin"] >= 15 and c["coins"] >= c["cost"]]
     n_light_have = 0
     tried = 0
+    n_skip_light = 0
     for c in cand:
-        if len(plans) >= target or tried >= target * 10:
+        if len(plans) >= target or tried >= max(200, target * 40):
             break
         key = (c["seed"], c["round"], c["player"])
         if key in used:
+            continue
+        if c["pool"] == "light" and n_light_have >= n_light:
+            n_skip_light += 1          # 配额已满 => 不进 build_plant / quick_check，省时间
             continue
         used.add(key)
         tried += 1
         p = build_plant(c, models, args)
         if p is None:
+            print(f"[plan] x s{c['seed']}r{c['round']}p{c['player']} 选格失败（合法格=0）",
+                  flush=True)
             continue
         q = quick_check(p, args)
         p.update(n_hold=q["n_hold"], light=q["light"], wait_at=q["wait_at"])
@@ -1468,6 +1526,7 @@ def _prepare(args, models, target: int, n_light: int) -> tuple:
                   flush=True)
             continue
         if c["pool"] == "light" and n_light_have >= n_light:
+            n_skip_light += 1
             continue
         if c["pool"] == "light" and not p["light"]:
             print(f"[plan] x {p['dp_id']} light 池但闪电放不出（coins={p['coins']} "
@@ -1481,6 +1540,9 @@ def _prepare(args, models, target: int, n_light: int) -> tuple:
               f"t3={q['wait_at']}", flush=True)
     if not plans:
         raise SystemExit("[run] 一个 dp 都没过预检")
+    print(f"[plan] 试了 {tried} 个候选 -> {len(plans)} 个 dp"
+          f"（light {sum(1 for p in plans if p['light'])} 个；"
+          f"因 light 配额满而跳过 {n_skip_light} 个 light 候选）", flush=True)
     plans.sort(key=lambda p: (p["round"], p["player"]))
     return plans, info
 
@@ -1492,7 +1554,7 @@ def run_all(args) -> int:
     models = load_models(Path(args.ckpt))
     print(f"[model] ckpt={args.ckpt}", flush=True)
     target = int(args.dps)
-    n_light = 0 if args.smoke else int(args.n_light)
+    n_light = max(0, min(int(args.n_light), target))
     t0 = time.time()
     plans, sel_info = _prepare(args, models, target, n_light)
     plan_secs = time.time() - t0
