@@ -15571,3 +15571,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261117_205757_lb_build_s1hp_ab/output.log`
 - **result**: 建塔落点「决策时现算 Δhp」四组各 128 局（paired sides，2 workers，0 平局、0 非法格、0 拒收、36.3 万候选 dry-run 全过）：`bs1hp32 vs rule` **83.6%** [76.2,89.0] Δhp **+4.45±0.98**（同标签下训练成网 `e3 vs rule` 只有 41.0% / −1.24 ⇒ 同一个标签差 **42.6 pt**，与闪电 32.8%→75.0% 同构）；`bs1hp32 vs e3` **92.2%** [86.2,95.7] +7.47±0.88；`bs1hp64 vs rule` 66.4% [57.9,74.0] +2.02±1.10（**H 更长更差**，rollout 撞终局率 12.3%→26.4%、hp 贴 0 占比 7.9%→14.7%）；`bs1hp32K8 vs rule` 66.4% [57.9,74.0] +2.19±0.99（**K=8 显著更差，p≈0.0015** ⇒ 单流噪声不是瓶颈、多偏移平滑把真信号也抹掉：被选中格 Δ +2.22→+1.31）。重合率 4.7%（与 rule 同决策点同座位），Δ 表 63.1% 决策靠字典序破并列、36.5% 候选 Δ 恰好为 0。单决策 169 ms（rule 0.02 ms）、单局 7.8 s。见 `docs/build_s1hp_vs_rule_20261117.md`
+
+## 2026-11-17 22:35:24 — bs1hp_stream_regret_k32
+
+- **commit**: `5570550` (dirty: 4 files)
+- **exit**: 0，用时 248s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_bs1hp_stream_regret.py --dps 40 --k 32 --h 32 --out training_history/runs/bs1hp_stream_regret_k32
+  ```
+- **output**: `training_history/runs/20261117_223524_bs1hp_stream_regret_k32/output.log`
+- **result**: **B1**：逐流中心化后两两 cosine **+0.074**（中位 +0.050，p05/p95 −0.293/+0.444，38.7% 为负；**置换格标签 null −0.000**，噪声带 ±0.182），Spearman +0.072 ⇒ 换一条 RNG 流，格排序几乎重洗。**B2**：留一法 regret（a_avg=argmax(mean_{k≠j}Δ_k) vs a_live=argmax(Δ_j)，都用 j 自己打分）= **+1.338 ± 0.173 HP**（40 dp）；Δ_j[a_live] **+2.515** → Δ_j[a_avg] +1.177 ⇒ **捕获率 29.3%**，且比"随机 8 格取本流最好"（+1.33）还差。σ_within 1.24 / σ_between 0.31（对照语料 1.40/0.29）。见 `docs/bs1hp_confound_decomposition_20261117.md` §3
+
+## 2026-11-17 22:41:50 — bs1hp_stream_regret_k128
+
+- **commit**: `99a6f31` (dirty: 3 files)
+- **exit**: 0，用时 296s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_bs1hp_stream_regret.py --dps 12 --k 128 --h 32 --out training_history/runs/bs1hp_stream_regret_k128
+  ```
+- **output**: `training_history/runs/20261117_224150_bs1hp_stream_regret_k128/output.log`
+- **result**: K=128 × 12 dp 的趋势批：cosine **+0.037**（47.2% 为负）、null −0.003；**regret +1.387 ± 0.299 HP**（没随 K 收敛到 0），Δ_live +2.298 → Δ_avg +0.911，捕获率 23.4%。K 曲线（12 dp）：K=4 **1.682** → 8 **1.652** → 16 **1.617** → 32 **1.498** → 128 **1.387 HP** ⇒ **平台 ~1.4 HP，加流摊不平**。见 `docs/bs1hp_confound_decomposition_20261117.md` §3.3
+
+## 2026-11-17 22:50:56 — bs1hp_sel12
+
+- **commit**: `99a6f31` (dirty: 4 files)
+- **exit**: 0，用时 1230s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_build_s1hp_sel12.sh
+  ```
+- **output**: `training_history/runs/20261117_225056_bs1hp_sel12/output.log`
+- **result**: `bs1hp32sel12`（**采集器同一份代码**抽的 12 格 = 4 posnet-top + 8 均匀；单流、H=32）vs rule：batch1（seed 42000–42063）**70.3%** [61.9,77.5] Δhp **+2.41±0.88**；batch2（43000–43063）73.4% [65.2,80.3] +3.37±0.86；**合并 71.9%** [66.1,77.0] +2.89±0.62（n=256）。**头对头 sel12 vs bs1hp32 = 33.6% [26.0,42.1]、Δhp −2.63±1.03**（win），与 bs1hp32 选同格 42.2%。⇒ **格采样这一维值 −13.3 pt**（83.6%→70.3%），不是主因但不是小事。见 `docs/bs1hp_confound_decomposition_20261117.md` §2
+
+## 2026-11-17 23:14:36 — bs1hp_K8sel12
+
+- **commit**: `f001f44` (dirty: 5 files)
+- **exit**: 0，用时 802s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/lb_build_landing_ab.py --a bs1hp32K8sel12 --b rule --seeds 64 --workers 2 --start-seed 42000 --no-shadow --out training_history/runs/lb_build_bs1hp32K8sel12_vs_rule
+  ```
+- **output**: `training_history/runs/20261117_231436_bs1hp_K8sel12/output.log`
+- **result**: 补上 2×2 的最后一格（K=8 平均 × 语料 12 格）：**46.1%** (59/128) [37.7,54.7]、Δhp **−0.67±0.82**。⇒ 与 E3 的 **45.3%** (58/128) 同分（CI 几乎完全重合）⇒ **"训练成网"这一步只值 −0.8 pt（≈0）**；42pt 全是标签协议：多流 −17.2 pt + 格采样 −13.3 pt + 交互 −7.0 pt（1.1σ，噪声内）。见 `docs/bs1hp_confound_decomposition_20261117.md` §4

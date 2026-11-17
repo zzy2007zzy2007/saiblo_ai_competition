@@ -272,6 +272,8 @@ def aggregate(rows: list[dict], k_cap: int | None = None) -> dict:
                      gain_rand_m_mean=m("b2_gain_rand_m_mean"),
                      gain_rand_m=int(rows[0]["b2_gain_rand_m"]),
                      capture_ratio_mean=m("b2_capture_ratio_mean"),
+                     d_live_best_mean=m("b2_d_live_best_mean"),
+                     d_avg_val_mean=m("b2_d_avg_val_mean"),
                      real_vs_mean_eq=m("mean_all_eq_real"))
     # ── K 曲线（从 D 离线重算；每 dp 内部再用 n_sub 个子集平均）
     curve = {}
@@ -324,6 +326,9 @@ def report(agg: dict) -> str:
              f"{b2['gain_rand_m_mean']:+.3f}")
     L.append(f"  捕获率 gain(a_avg)/gain(a_live) = **{_pct(b2['capture_ratio_mean'])}**"
              f"（100% ⇒ 平均不亏；越低 ⇒ 平均越把信号摊平）")
+    L.append(f"  绝对值：Δ_j[a_live] = **{b2['d_live_best_mean']:+.3f} HP**、"
+             f"Δ_j[a_avg] = {b2['d_avg_val_mean']:+.3f} HP"
+             f"（= 与 `bs1hp32` 的「被选中格 Δ 均值」同口径；两者之差就是上面的 regret）")
     L.append(f"  参照：真实流（不重掷）的 argmax 与「全部 K 条流平均的 argmax」同格率 "
              f"{b2['real_vs_mean_eq']*100:.1f}%")
     L.append("")

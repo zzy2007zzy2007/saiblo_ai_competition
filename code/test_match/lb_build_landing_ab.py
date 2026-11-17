@@ -136,6 +136,10 @@ def _agg_arm_stats(rows: list[dict], arm: str):
     return dict(
         name=ss[0]["name"], horizon=ss[0]["horizon"], n_off=ss[0]["n_off"],
         topk=ss[0]["topk"], rng_used=bool(ss[0].get("rng_used")),
+        cells_mode=str(ss[0].get("cells_mode", "all")),
+        n_sampled_per_dec=((sum(int(s.get("n_sampled", 0)) for s in ss) / n_dec)
+                           if n_dec else 0.0),
+        n_drop_illegal=int(sum(int(s.get("n_drop_illegal", 0)) for s in ss)),
         n_games=len(ss), n_dec=n_dec,
         n_dec_per_game=n_dec / len(ss),
         n_cells_mean=_w("n_cells_mean"), n_rollout=int(sum(int(s["n_rollout"]) for s in ss)),
@@ -397,9 +401,14 @@ def report(s: dict) -> str:
             if not q:
                 continue
             L.append(f"{nm}：H={q['horizon']} K={q['n_off']} topk={q['topk']}"
-                     f"（{q['n_cells_mean']:.1f} 候选/决策 × {q['n_off']} 条偏移 = "
+                     f"｜候选模式 **{q['cells_mode']}**"
+                     f"（{q['d_n']/max(1, q['n_dec']):.1f} 候选/决策"
+                     f"（合法格 {q['n_cells_mean']:.1f}）× {q['n_off']} 条偏移 = "
                      f"{q['n_rollout_per_dec']:.1f} 次 clone-rollout/决策）"
                      f"｜rng偏移={'开' if q['rng_used'] else '关'}")
+            if q["cells_mode"] != "all":
+                L.append(f"  抽样：每决策 {q['n_sampled_per_dec']:.1f} 格、"
+                         f"**越界/不在合法集 {q['n_drop_illegal']} 格**")
             L.append(f"  决策 {q['n_dec']} 次（{q['n_dec_per_game']:.1f}/局）｜"
                      f"候选总数 {q['d_n']}｜apply_fail {q['apply_fail']}"
                      f"｜空/无分 {q['n_empty']}/{q['n_no_score']}")
