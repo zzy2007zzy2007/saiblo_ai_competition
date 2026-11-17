@@ -14,12 +14,27 @@
 **HOLD 基线共用同一批流**（CRN 配对）⇒ `Δ(cell,k) = HP@H(cell,k) − HP@H(HOLD,k)`；
 落盘 `training_history/pos_rng/<tag>.npz`（字段与 `train_pos_rollout.py` 的 loader 对齐）。
 
+v3（2026-11-16）：**分字段落盘 `hp_us` / `hp_opp`**（通道扫描）
+-------------------------------------------------------------
+上一轮 pilot 只存了 `hp_us − hp_opp`（`docs/pos_label_collect_pilot_20261115.md`），闸门未过。
+引擎里**基地血只由「到达」改变**（`game.cpp` 的 `ant_arrive` 段无条件 `set_hp(-1)`）⇒
+`hp_us` 单独就隔离了「**敌方到达**」= 塔的真实机制（挡路/推迟），而 `hp_us − hp_opp` 把
+「我方到达」的独立噪声混了进来。所以要**在同一批 rollout 上**横比 6 个标签通道变体：
+`V1=Δ(us−op)@16 / V2=Δus@16 / V3=Δus@32 / V4=Δus@8 / V5=Δ(us−0.5op)@16 / V6=Δ(us−op)@32`
+（`--mode sweep`）。为了**不重跑多份 rollout**，`rollout_hp()` 在同一条 rollout 里同时记 5 个视界的
+绝对 `hp_us/hp_opp` + 分母 `n_rounds` + `applied`（零额外成本）。
+规格见 `docs/plan_pos_label_channel_sweep_20261115.md`。
+
 复用（**一行逻辑都不复制**）
 --------------------------
 `code/test_match/probe_rng_reseed.py` 的
 `Replayer / bootstrap_rng(rng_engine.enable) / legal_cells / rollout / derive_rng_state / load_models / spearman`。
 并行骨架照抄 `probe_value_vs_hp.py`：粒度 `(dp_id, cls, cell_idx, k)` + `imap_unordered`，
 worker 内先 `rng_engine.enable()`、`available()` 断言两次、值网（可选）只加载一次、`torch.set_num_threads(1)`。
+⚠️ 唯一「复制」的是 `rollout` 的推进控制流（`probe_tower_placement.py:225` 已有同样先例）：
+`probe_rng_reseed.rollout` 只回 `hp_us − hp_opp`，而本轮必须分字段 + 多记 H=8 视界；
+`rollout_hp()` 的控制流与它**逐行相同**，并靠 ①串并行逐位对拍、②与 probe 4 个重叠 dp 逐位对拍、
+③与上一轮 `pilot10.npz` 的 `d16/d32/dT` 逐位对拍 三道闸门守住「同一个 rollout」。
 
 🔴 四条写死的边界
 ----------------
@@ -48,6 +63,10 @@ $env:PYTHONIOENCODING = "utf-8"; $env:AZAI_TORCH_THREADS = "1"
 & $py -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode analyze `
     --out training_history/pos_rng/pilot10
 
+# ③b 通道扫描（6 个标签变体横比；复用同一份 npz，秒级）
+& $py -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode sweep `
+    --out training_history/pos_rng/pilot10
+
 # 冒烟（1 局、2 dp、K=4、串行）
 & $py -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode all --games 1 `
     --max-dp-per-game 2 --k 4 --workers 1 --out training_history/pos_rng/smoke
@@ -57,9 +76,11 @@ $env:PYTHONIOENCODING = "utf-8"; $env:AZAI_TORCH_THREADS = "1"
 ----
 | 文件 | 内容 |
 |---|---|
-| `<out>.npz` | 训练行（`board/stats/player/head/cls/cell/adv/cnt` + `d16/d32/dT/hold*/pos/is_top/...`） |
+| `<out>.npz` | 训练行（`board/stats/player/head/cls/cell/adv/cnt`）+ 分通道字段 `us{H}/op{H}/hold_us{H}/hold_op{H}/nr` + `d{H}/hold{H}/pos/is_top/...` |
 | `<out>.summary.json` | 规模、成本、方向自检、逐 dp 元信息 |
 | `<out>.report.txt` | `--mode analyze` 的四个质量读数（人读） |
+| `<out>.sweep.txt` | `--mode sweep` 的 6 个标签变体对照表（人读） |
+| `<out>.sweep.json` | 同上，机器读（含逐 dp 明细） |
 | `<out>.mem.csv` | 每 2 s 的父子进程 RSS 采样 |
 """
 from __future__ import annotations
@@ -107,6 +128,20 @@ PROBE_DPS = ((9000543, 155, 0), (9000592, 202, 1), (9000426, 244, 0), (9000508, 
 VKEYS = ("16", "32")            # 只有 --record-value 时才取值网（默认关）
 MAIN_H = "16"                   # 建塔主标签视界（§3.2）
 EVAL_H = "32"                   # 评估视界（§3.2）
+# ── v3：分字段通道扫描 ──────────────────────────────────────────────────────
+HZ = ("8", "16", "32", "64", "T")   # 落盘的全部视界（同一条 rollout 的副产品，零额外成本）
+HNUM = (8, 16, 32, 64)              # 对应的回合数（"T" = 终局，不在这里）
+MAXR = 512                          # 与 probe_rng_reseed.MAX_ROUNDS 一致（stage 上限）
+# 6 个标签变体：`(名字, 说明, 通道, 视界, hp_opp 权重)`
+#   通道 "diff" ⇒ us − op；"us" ⇒ 只看 us（= "half" 取 w=0）；"half" ⇒ us − w·op
+VARIANTS = (
+    ("V1", "Δ(hp_us−hp_opp)@16（现基线）", "diff", "16", 1.0),
+    ("V2", "Δhp_us@16（敌方到达）",         "us",   "16", 0.0),
+    ("V3", "Δhp_us@32",                     "us",   "32", 0.0),
+    ("V4", "Δhp_us@8",                      "us",   "8",  0.0),
+    ("V5", "Δ(hp_us−0.5·hp_opp)@16",        "half", "16", 0.5),
+    ("V6", "Δ(hp_us−hp_opp)@32",            "diff", "32", 1.0),
+)
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -382,7 +417,9 @@ def build_plans(seeds: list, args, models) -> list:
                     pos_argmax_xy=[int(gx), int(gy)],
                     pos_argmax_is_legal=bool((int(gx), int(gy)) in set(legal)),
                     pos_argmax_trans_is_legal=bool((int(gy), int(gx)) in set(legal)),
-                    hold={"hp": {h: [] for h in HKEYS}, "V": {h: [] for h in VKEYS}},
+                    hold={"hp": {h: [] for h in HZ}, "us": {h: [] for h in HZ},
+                          "op": {h: [] for h in HZ}, "term": {h: [] for h in HZ},
+                          "nr": [], "V": {h: [] for h in VKEYS}},
                     meta_cells=cmeta,
                 ))
                 got += 1
@@ -404,7 +441,74 @@ def light_plans(plans: list) -> list:
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# 2. worker（**唯一**碰 set_rng_state 的地方在 rollout 里）
+# 1.5 `rollout_hp()`：分字段版 rollout（v3）——**唯一**碰 set_rng_state 的地方
+# ══════════════════════════════════════════════════════════════════════════
+def rollout_hp(st, player: int, act, rng_state: int, value_hooks: dict | None = None) -> dict:
+    """`probe_rng_reseed.rollout` 的**逐行同构**副本，只把记录量换成绝对 HP。
+
+    为什么复制这一个函数（见模块头「复用」一段）：probe 版只回 `hp_us − hp_opp`，
+    而通道扫描必须**分字段** + 多记一个 **H=8** 视界。控制流（clone → set_rng_state →
+    `_cache.clear()` → 落子 → 逐回合 `advance_round()`、在 `n == h` 处记录、提前终局回填）
+    与 probe 版**逐字相同**；差异只有记录哪些量：
+
+    * `us[h] / op[h]`：`bases[player].hp` / `bases[1-player].hp`（**绝对值**）；
+    * `nr`：实际推进的回合数（= probe 的 `n_rounds`，**分母**；提前终局会 < H）；
+    * `term[h]`：该视界是否被提前终局截断；
+    * `hp[h] = us[h] − op[h]`：与 probe 的 `hp` **逐位相同**（三道对拍闸门都用它）。
+
+    「同一个 rollout」由三道闸门保证：①`--mode verify` 串并行逐位、②与 probe 4 个重叠 dp
+    逐位、③与上一轮 `pilot10.npz` 的 `d16/d32/dT` 逐位（`--mode sweep` 会报）。
+    """
+    t0 = time.perf_counter()
+    s = st.clone()
+    g = s._g
+    g.set_rng_state(int(rng_state))
+    s._cache.clear()
+    applied = None
+    if act is not None:
+        before = (len(s.towers), int(s.super_weapon_usage[player]), int(s.coins[player]))
+        s.apply_operation_list(player, [_make_op(act[0], act[1], act[2])])
+        after = (len(s.towers), int(s.super_weapon_usage[player]), int(s.coins[player]))
+        applied = before != after
+    us, op, rd, term = {}, {}, {}, {}
+    V: dict = {}
+    marks = [h for h in HNUM]
+    n = 0
+
+    def _rec(h: int) -> None:
+        hz = str(h)
+        us[hz] = int(s.bases[player].hp)
+        op[hz] = int(s.bases[1 - player].hp)
+        rd[hz] = int(s.round_index)
+        term[hz] = bool(s.terminal)
+        if value_hooks and hz in value_hooks:
+            V[hz] = value_hooks[hz](s)
+
+    while True:
+        if n > 0:
+            for h in list(marks):
+                if n == h:
+                    _rec(h)
+                    marks.remove(h)
+        if s.terminal or n >= MAXR:
+            break
+        s.advance_round()
+        n += 1
+    for h in marks:                      # 提前终局 ⇒ 该视界按终局读（term=True 标注截断）
+        _rec(h)
+    us["T"] = int(s.bases[player].hp)
+    op["T"] = int(s.bases[1 - player].hp)
+    rd["T"] = int(s.round_index)
+    term["T"] = bool(s.terminal)
+    if value_hooks and "T" in value_hooks:
+        V["T"] = value_hooks["T"](s)
+    msT = round((time.perf_counter() - t0) * 1000.0, 4)
+    return dict(us=us, op=op, rd=rd, term=term, nr=int(n), msT=msT, applied=applied, V=V,
+                hp={h: int(us[h]) - int(op[h]) for h in HZ})
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 2. worker（**唯一**碰 set_rng_state 的地方在 rollout_hp 里）
 # ══════════════════════════════════════════════════════════════════════════
 _W: dict = {"plans": {}, "st": {}, "models": None, "record_value": False}
 
@@ -468,7 +572,11 @@ def _w_state(dp_id: str):
 
 
 def _w_task(task: tuple) -> dict:
-    """一个任务 = `(dp_id, cls, cell_idx, k)`；`cell_idx < 0` ⇒ HOLD 基线（cls 恒 0）。"""
+    """一个任务 = `(dp_id, cls, cell_idx, k)`；`cell_idx < 0` ⇒ HOLD 基线（cls 恒 0）。
+
+    返回**分字段**结果（`us/op` 绝对 HP × 5 视界 + `nr` 分母 + `applied` + `hp` 差值），
+    6 个标签变体全部由这些绝对量在父进程离线重算 ⇒ **不重跑多份 rollout**。
+    """
     dp_id, cls, ci, k = task
     cls, ci, k = int(cls), int(ci), int(k)
     p = _W["plans"][dp_id]
@@ -479,9 +587,12 @@ def _w_task(task: tuple) -> dict:
     if _W["record_value"]:
         hook = _value_hook(_W["models"], player, t_acc)
         hooks = {h: hook for h in VKEYS}
-    r = rollout(st, player, act, derive_rng_state(dp_id, k), value_hooks=hooks)
-    out = dict(dp_id=dp_id, cls=cls, ci=ci, k=k, applied=r["applied"],
-               hp={h: int(r["hp"][h]) for h in HKEYS}, msT=float(r["ms"]["T"]))
+    r = rollout_hp(st, player, act, derive_rng_state(dp_id, k), value_hooks=hooks)
+    out = dict(dp_id=dp_id, cls=cls, ci=ci, k=k, applied=r["applied"], nr=int(r["nr"]),
+               us={h: int(r["us"][h]) for h in HZ},
+               op={h: int(r["op"][h]) for h in HZ},
+               term={h: bool(r["term"][h]) for h in HZ},
+               hp={h: int(r["hp"][h]) for h in HZ}, msT=float(r["msT"]))
     if hooks:
         out["V"] = {h: float(r["V"][h]) for h in VKEYS}
         out["v_ms"] = float(t_acc.get("ms", 0.0))
@@ -519,20 +630,32 @@ def _assemble(plan: dict, res: dict, K: int, record_value: bool) -> dict:
     dp_id = plan["dp_id"]
     for k in range(K):
         h = res[(dp_id, CLASS_BUILD, -1, k)]
-        for hz in HKEYS:
+        for hz in HZ:
             plan["hold"]["hp"][hz].append(int(h["hp"][hz]))
+            plan["hold"]["us"][hz].append(int(h["us"][hz]))
+            plan["hold"]["op"][hz].append(int(h["op"][hz]))
+            plan["hold"]["term"][hz].append(bool(h["term"][hz]))
+        plan["hold"]["nr"].append(int(h["nr"]))
         if record_value:
             for hz in VKEYS:
                 plan["hold"]["V"][hz].append(float(h["V"][hz]))
     for ci, c in enumerate(plan["cells"]):
-        c["hp"] = {h: [] for h in HKEYS}
+        c["hp"] = {h: [] for h in HZ}
+        c["us"] = {h: [] for h in HZ}
+        c["op"] = {h: [] for h in HZ}
+        c["term"] = {h: [] for h in HZ}
+        c["nr"] = []
         c["applied"] = []
         if record_value:
             c["V"] = {h: [] for h in VKEYS}
         for k in range(K):
             r = res[(dp_id, CLASS_BUILD, ci, k)]
-            for hz in HKEYS:
+            for hz in HZ:
                 c["hp"][hz].append(int(r["hp"][hz]))
+                c["us"][hz].append(int(r["us"][hz]))
+                c["op"][hz].append(int(r["op"][hz]))
+                c["term"][hz].append(bool(r["term"][hz]))
+            c["nr"].append(int(r["nr"]))
             c["applied"].append(r["applied"])
             if record_value:
                 for hz in VKEYS:
@@ -553,7 +676,13 @@ def _pad2(rows, dtype=np.int16, fill=-1):
 
 
 def plans_to_npz(plans: list, K: int, path: Path, meta: dict) -> dict:
-    """写 npz（训练字段 + 分析字段）。`cell` = **(x, y)**；`cell_yx` 仅供对拍。"""
+    """写 npz（训练字段 + 分析字段 + **v3 分通道字段**）。`cell` = **(x, y)**；`cell_yx` 仅供对拍。
+
+    v3 新增（6 个变体的原料，全部 int16；HOLD 为 `(N, K)`、格为 `(N, C, K)`）：
+    `us{H}/op{H}`（绝对 `hp_us`/`hp_opp`）、`hold_us{H}/hold_op{H}`、`nr/hold_nr`（分母：
+    实际推进回合数）；另存 `term{H}`（截断标志）与 `app_cell`（`applied`，`(N, C)`）。
+    `d{H}/hold{H}` 保留 = `us−op` 的差（与上一轮 pilot npz 逐位对拍用）。
+    """
     N = len(plans)
     C = max((len(p["cells"]) for p in plans), default=1)
     board = np.asarray([p["board"] for p in plans], dtype=np.float16)
@@ -561,9 +690,17 @@ def plans_to_npz(plans: list, K: int, path: Path, meta: dict) -> dict:
     cell = np.full((N, C, 2), -1, np.int16)
     pos = np.full((N, C), np.nan, np.float32)
     is_top = np.zeros((N, C), bool)
-    d = {h: np.zeros((N, C, K), np.int16) for h in HKEYS}
-    adv = {h: np.zeros((N, C), np.float32) for h in HKEYS}
-    hold = {h: np.zeros((N, K), np.int16) for h in HKEYS}
+    d = {h: np.zeros((N, C, K), np.int16) for h in HZ}
+    adv = {h: np.zeros((N, C), np.float32) for h in HZ}
+    hold = {h: np.zeros((N, K), np.int16) for h in HZ}
+    us = {h: np.zeros((N, C, K), np.int16) for h in HZ}
+    op = {h: np.zeros((N, C, K), np.int16) for h in HZ}
+    hold_us = {h: np.zeros((N, K), np.int16) for h in HZ}
+    hold_op = {h: np.zeros((N, K), np.int16) for h in HZ}
+    term = {h: np.zeros((N, C, K), bool) for h in HZ}
+    nr = np.zeros((N, C, K), np.int16)
+    hold_nr = np.zeros((N, K), np.int16)
+    app_cell = np.zeros((N, C), bool)
     cnt = np.zeros(N, np.int16)
     for i, p in enumerate(plans):
         n = len(p["cells"])
@@ -572,12 +709,23 @@ def plans_to_npz(plans: list, K: int, path: Path, meta: dict) -> dict:
             cell[i, j] = (int(c["x"]), int(c["y"]))
             pos[i, j] = float(c["pos"])
             is_top[i, j] = bool(c["is_top"])
-            for h in HKEYS:
-                v = np.asarray(c["hp"][h], np.int32)
-                d[h][i, j] = v - np.asarray(p["hold"]["hp"][h], np.int32)
-                adv[h][i, j] = float(np.mean(d[h][i, j]))
-        for h in HKEYS:
+            app_cell[i, j] = bool(all(bool(a) for a in c["applied"]))
+            nr[i, j] = np.asarray(c["nr"], np.int16)
+            for h in HZ:
+                u = np.asarray(c["us"][h], np.int32)
+                o = np.asarray(c["op"][h], np.int32)
+                us[h][i, j] = u
+                op[h][i, j] = o
+                term[h][i, j] = np.asarray(c["term"][h], bool)
+        hold_nr[i] = np.asarray(p["hold"]["nr"], np.int16)
+        for h in HZ:
             hold[h][i] = np.asarray(p["hold"]["hp"][h], np.int16)
+            hold_us[h][i] = np.asarray(p["hold"]["us"][h], np.int16)
+            hold_op[h][i] = np.asarray(p["hold"]["op"][h], np.int16)
+        for h in HZ:                            # `d` = **配对差**：格子差 − 同一条 k 的 HOLD 差
+            d[h][i, :n] = ((us[h][i, :n].astype(np.int32) - op[h][i, :n].astype(np.int32))
+                           - (hold_us[h][i].astype(np.int32) - hold_op[h][i].astype(np.int32)))
+            adv[h][i, :n] = d[h][i, :n].mean(axis=1)
     # 主标签 per-decision z-score + clip ±3σ（计划 §4 L1；loader 也会做一遍 z，幂等）
     a16 = adv[MAIN_H]
     mu = np.nanmean(a16, axis=1, keepdims=True)
@@ -596,11 +744,19 @@ def plans_to_npz(plans: list, K: int, path: Path, meta: dict) -> dict:
         cell_yx=cell[..., ::-1].copy(),
         n_legal=np.asarray([p["n_legal"] for p in plans], np.int16),
         coins=np.asarray([[int(p["coins"])] for p in plans], np.int16),
+        hp_start=np.asarray([[int(p["hp0"]), int(p["hp1"])] for p in plans], np.int16),
         seed=np.asarray([p["seed"] for p in plans], np.int64),
         round=np.asarray([p["round"] for p in plans], np.int16),
         dp_id=np.asarray([p["dp_id"] for p in plans], dtype="<U28"),
-        **{f"d{h}": d[h] for h in HKEYS},
-        **{f"hold{h}": hold[h] for h in HKEYS},
+        **{f"d{h}": d[h] for h in HZ},
+        **{f"hold{h}": hold[h] for h in HZ},
+        # ── v3 分通道字段（6 个变体的原料）──
+        **{f"us{h}": us[h] for h in HZ},
+        **{f"op{h}": op[h] for h in HZ},
+        **{f"hold_us{h}": hold_us[h] for h in HZ},
+        **{f"hold_op{h}": hold_op[h] for h in HZ},
+        **{f"term{h}": term[h] for h in HZ},
+        nr=nr, hold_nr=hold_nr, app_cell=app_cell,
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, **out)
@@ -803,22 +959,29 @@ def run_verify(args) -> int:
     diffs: list = []
     for key, a in res_s.items():
         b = res_p[key]
-        for hz in HKEYS:
+        for hz in HZ:
+            for fld in ("hp", "us", "op"):
+                n_cmp += 1
+                if int(a[fld][hz]) == int(b[fld][hz]):
+                    n_eq += 1
+                elif len(diffs) < 8:
+                    diffs.append(dict(key=list(key), hz=hz, fld=fld,
+                                      serial=a[fld][hz], parallel=b[fld][hz]))
             n_cmp += 1
-            if int(a["hp"][hz]) == int(b["hp"][hz]):
-                n_eq += 1
-            elif len(diffs) < 8:
-                diffs.append(dict(key=list(key), hz=hz, serial=a["hp"][hz], parallel=b["hp"][hz]))
-        n_cmp += 1
-        n_eq += int(a["applied"] == b["applied"])
+            n_eq += int(bool(a["term"][hz]) == bool(b["term"][hz]))
+            if bool(a["term"][hz]) != bool(b["term"][hz]) and len(diffs) < 8:
+                diffs.append(dict(key=list(key), hz=hz, fld="term",
+                                  serial=a["term"][hz], parallel=b["term"][hz]))
+        n_cmp += 2
+        n_eq += int(a["applied"] == b["applied"]) + int(int(a["nr"]) == int(b["nr"]))
         if a["applied"] != b["applied"] and len(diffs) < 8:
             diffs.append(dict(key=list(key), applied=[a["applied"], b["applied"]]))
     ok = bool(n_cmp and n_cmp == n_eq)
     print(f"\n[verify] 任务={len(tasks)}  (dp,cls,cell,k)={len(res_s)}\n"
           f"         串行 {t_ser:.2f}s / 并行({args.workers}) {t_par:.2f}s = "
           f"{t_ser / max(t_par, 1e-9):.2f}×\n"
-          f"         逐位比较：HP 值 {n_cmp} 项 ⇒ {n_eq}/{n_cmp} 相同  "
-          f"{'✅ 完全一致' if ok else '❌ 有差异'}", flush=True)
+          f"         逐位比较：{n_cmp} 项（hp/us/op × {len(HZ)} 视界 + term + applied + nr）⇒ "
+          f"{n_eq}/{n_cmp} 相同  {'✅ 完全一致' if ok else '❌ 有差异'}", flush=True)
     if diffs:
         print(f"         前几处差异: {json.dumps(diffs, ensure_ascii=False)}", flush=True)
     out = Path(args.out)
@@ -1226,13 +1389,319 @@ def analyze(args) -> int:
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# 6.5 通道扫描（`--mode sweep`）—— 6 个标签变体的横比（v3 的核心产出）
+# ══════════════════════════════════════════════════════════════════════════
+def _channel_d(Z: dict, hz: str, w: float) -> np.ndarray:
+    """`Δ(hp_us − w·hp_opp)@hz`，形状 `(N, C, K)`，**逐 (dp,格,k) 减掉同一条 k 的 HOLD**（CRN）。
+
+    `w=0` ⇒ 只看 `hp_us`（敌方到达）；`w=1` ⇒ 现基线 `hp_us − hp_opp`；`w=0.5` ⇒ 折中。
+    注意 **HOLD 项也带同样的 w**：`Δ` 是「建塔 vs 不建」在**同一条流**上的配对差，
+    所以 `w` 只改变"哪一路到达计数参与配对"，不会引入基线偏移。
+    """
+    us = Z[f"us{hz}"].astype(np.float64)
+    op = Z[f"op{hz}"].astype(np.float64)
+    hus = Z[f"hold_us{hz}"].astype(np.float64)[:, None, :]
+    hop = Z[f"hold_op{hz}"].astype(np.float64)[:, None, :]
+    return (us - w * op) - (hus - w * hop)
+
+
+def _crosscheck_npz(path: Path, Z: dict, out: list) -> dict:
+    """与**上一轮 pilot 的 npz** 逐位对拍（证明「同一批 rollout」：`d16/d32/dT` 必须全等）。"""
+    r: dict = {}
+    if not path.exists():
+        out.append(f"  ⚠️ 找不到旧 npz {path}，跳过「同一批 rollout」逐位对拍")
+        return r
+    try:
+        O = _load_npz(path)
+    except Exception as e:                                     # noqa: BLE001
+        out.append(f"  ⚠️ 旧 npz 读不了（{type(e).__name__}: {e}），跳过对拍")
+        return r
+    if "dp_id" not in O:
+        out.append(f"  ⚠️ 旧 npz 没有 dp_id 字段，跳过对拍")
+        return r
+    od = {str(s): i for i, s in enumerate(O["dp_id"])}
+    nd = {str(s): i for i, s in enumerate(Z["dp_id"])}
+    common = [d for d in nd if d in od]
+    r["n_common_dp"] = len(common)
+    out.append(f"  与 `{path.name}` 的对拍：共同 dp **{len(common)}/{len(Z['dp_id'])}** 个")
+    for hz in ("16", "32", "T"):
+        if f"d{hz}" not in O:
+            continue
+        n = eq = 0
+        ncell_eq = ncell = 0
+        for d in common:
+            i, j = nd[d], od[d]
+            c = int(Z["cnt"][i])
+            co = int(O["cnt"][j])
+            if c != co:
+                out.append(f"    ⚠️ {d} 格数不同（新 {c} / 旧 {co}）")
+                continue
+            a = Z[f"d{hz}"][i, :c].astype(np.int64)
+            b = O[f"d{hz}"][j, :c].astype(np.int64)
+            m = min(a.shape[1], b.shape[1])           # K 不同（冒烟 K=4 vs 正式 K=32）也能对拍
+            a, b = a[:, :m], b[:, :m]
+            ncell += 1
+            ncell_eq += int(np.array_equal(a, b))
+            n += a.size
+            eq += int((a == b).sum())
+        r[f"d{hz}"] = [int(eq), int(n)]
+        r[f"d{hz}_cells_ok"] = [int(ncell_eq), int(ncell)]
+        out.append(f"    HP@{hz:<2} 逐位：**{eq}/{n}** 相同；逐 dp 整块相同 {ncell_eq}/{ncell}")
+    # HOLD 也查（HOLD 的绝对量在旧 npz 里没有，只能查差值）
+    n = eq = 0
+    for hz in ("16", "32", "T"):
+        if f"hold{hz}" not in O:
+            continue
+        for d in common:
+            a = Z[f"hold{hz}"][nd[d]].astype(np.int64)
+            b = O[f"hold{hz}"][od[d]].astype(np.int64)
+            m = min(len(a), len(b))
+            n += m
+            eq += int((a[:m] == b[:m]).sum())
+    r["hold"] = [int(eq), int(n)]
+    out.append(f"    HOLD 逐位：**{eq}/{n}** 相同")
+    ok = all(v[0] == v[1] for k, v in r.items() if isinstance(v, list) and k != "n_common_dp")
+    r["ok"] = bool(ok and common)
+    return r
+
+
+def sweep(args) -> int:
+    """6 个标签变体 × 同一套质量读数（口径与 pilot 逐字一致）。"""
+    out = Path(args.out)
+    npz_path = Path(args.npz) if args.npz else Path(str(out) + ".npz")
+    Z = _load_npz(npz_path)
+    N, C, K = Z["us16"].shape
+    cnt = Z["cnt"].astype(int)
+    is_top, pos = Z["is_top"], Z["pos"]
+    dp_ids = [str(s) for s in Z["dp_id"]]
+    n_split = int(args.n_split)
+    L: list = []
+    W = L.append
+
+    def hr(t, ch="="):
+        W("")
+        W(ch * 120)
+        W(f"=== {t} ===")
+        W(ch * 120)
+
+    W("#" * 120)
+    W("# 位置标签「通道」扫描：6 个变体（同一批 rollout，只重算标签）")
+    W("# 自动生成，勿手改；结论见 docs/pos_label_channel_sweep_20261115.md")
+    W("#" * 120)
+    W(f"# npz={npz_path}  行(dp)={N}  格/行={C}  K={K}  随机划分={n_split} 次")
+    W("# 机制：基地血只由「到达」改变（game.cpp: ant_arrive ⇒ set_hp(-1)）⇒ hp_us = **敌方到达**，")
+    W("#       hp_opp = **我方到达**；Δ 一律是对同一条 k 的 HOLD 做 CRN 配对。")
+
+    # ── 0. 规模 / 对拍 ──
+    hr("0 规模 / 数据完整性 / 与上一轮 pilot 的「同一批 rollout」对拍")
+    W(f"  局数={len(set(int(s) for s in Z['seed']))}  决策点={N}  格×流={N * C * K}  "
+      f"rollout={N * (C + 1) * K}")
+    W(f"  格数: min {cnt.min()} / max {cnt.max()}；合法格数 mean {Z['n_legal'].mean():.1f}；"
+      f"posnet-top 格 {is_top.sum(axis=1).mean():.1f}/{C}")
+    valid = np.arange(C)[None, :] < cnt[:, None]
+    if "app_cell" in Z:
+        W(f"  落子生效（`applied` 全 True）的格占比 "
+          f"**{Z['app_cell'][valid].mean() * 100:.2f}%**"
+          f"（{int((~Z['app_cell'][valid]).sum())}/{int(valid.sum())} 个格没生效）")
+    trunc = {}
+    for hz in ("8", "16", "32"):
+        t = Z[f"term{hz}"][valid[:, :, None].repeat(K, axis=2)]
+        trunc[hz] = float(t.mean()) if t.size else float("nan")
+    if trunc:
+        W("  提前终局截断率（该视界被终局截断的 (格,k) 占比）："
+          + " / ".join(f"H={h} {v * 100:.1f}%" for h, v in trunc.items()))
+    cc = _crosscheck_npz(Path(str(args.pilot_npz)) if args.pilot_npz else
+                         npz_path.with_name("pilot10.npz"), Z, L)
+    if cc.get("ok"):
+        W("  ⇒ ✅ **与上一轮 pilot 是同一批 rollout**（HP 差值逐位相同）⇒ 6 个变体在"
+          "**同一条 rollout** 上算出，零额外 rollout 成本")
+    elif cc:
+        W("  ⇒ ❌ 与旧 npz 有差异（若旧 npz 是不同局/不同 dp，请用 `--pilot-npz` 显式指定）")
+
+    # ── 1. 6 变体主表 ──
+    hr("1 六变体主表（同一套口径：ρ 固定划分 & 50 次随机划分 / 外样本 top-1 增益 / σ 分解 / E[Δ]）")
+    W("  ρ = A 半（k<16）格均值排序 vs B 半排序的 Spearman（**同一变体**）；")
+    W("  gain = A 半选 argmax 格，B 半用**同一变体**评估：gain_vs8 = mean_B Δ[选中] − mean_B Δ[8 随机格]"
+      "（主判据，随机选格期望 0）；gain_all = 减 12 格均值（次口径）；")
+    W("  σ_within = mean_cell std_k(Δ)；σ_between = std_cell(mean_k Δ)；"
+      "σ_between_corr = sqrt(max(0,σ_b²−σ_w²/K))；SE/格 = σ_w/√K；E[Δ] = mean_cell mean_k Δ")
+    W(f"{'变体':<5}{'通道@H':<26}{'ρ固定':>8}{'ρ50中位':>9}{'ρ50均值':>9}{'ρ≥0.4':>7}"
+      f"{'gain_vs8':>10}{'gain中位':>9}{'gain_all':>9}{'σ_w':>7}{'σ_b':>7}{'σ_bc':>7}"
+      f"{'SE/格':>7}{'E[Δ]':>7}{'SNR':>6}{'posnet':>8}")
+
+    table: list = []
+    per_dp_all: dict = {}
+    for (name, desc, chan, hz, w) in VARIANTS:
+        D = _channel_d(Z, hz, w)
+        hz_s = f"Δ{'us' if w == 0 else ('us−op' if w == 1 else f'us−{w}op')}@{hz}"
+        rows: list = []
+        for i in range(N):
+            c = int(cnt[i])
+            d_i = D[i, :c].copy()
+            m = _split_metrics(d_i, d_i, c, is_top[i, :c], pos[i, :c],
+                               n_rand=n_split, seed=0)
+            mean_k = d_i.mean(axis=1)
+            within = d_i.std(axis=1, ddof=1)
+            s_w = float(within.mean())
+            s_b = float(mean_k.std(ddof=1)) if c > 1 else float("nan")
+            s_bc = math.sqrt(max(0.0, s_b * s_b - s_w * s_w / K)) if c > 1 else float("nan")
+            m.update(dp_id=dp_ids[i], s_w=s_w, s_b=s_b, s_b_corr=s_bc,
+                     se=float(s_w / math.sqrt(K)), mean_cell=float(mean_k.mean()),
+                     spread=float(mean_k.max() - mean_k.min()),
+                     flat=bool(float(mean_k.max() - mean_k.min()) <= 0.0))
+            rows.append(m)
+        per_dp_all[name] = rows
+        rhos_f = [r["rho_fixed"] for r in rows if r["rho_fixed"] == r["rho_fixed"]]
+        rhos_m = [r["rho_mean"] for r in rows if r["rho_mean"] == r["rho_mean"]]
+        gs = [r["gain_rand_mean"] for r in rows if r["gain_rand_mean"] == r["gain_rand_mean"]]
+        ga = [r["gain_mean"] for r in rows if r["gain_mean"] == r["gain_mean"]]
+        sbc = _mean([r["s_b_corr"] for r in rows])
+        se = _mean([r["se"] for r in rows])
+        row = dict(
+            variant=name, desc=desc, channel=hz_s, chan=chan, h=hz, w=w,
+            rho_fixed_med=_med(rhos_f), rho50_med=_med(rhos_m), rho50_mean=_mean(rhos_m),
+            rho_ge04=float(np.mean([x >= 0.4 for x in rhos_m])),
+            gain_vs8_mean=_mean(gs), gain_vs8_med=_med(gs),
+            gain_vs8_p10=_q(gs, 10), gain_vs8_p90=_q(gs, 90),
+            gain_vs8_pos_frac=float(np.mean([x > 0 for x in gs])),
+            gain_all_mean=_mean(ga),
+            s_w=_mean([r["s_w"] for r in rows]), s_b=_mean([r["s_b"] for r in rows]),
+            s_b_corr=sbc, se=se, mean_cell=_mean([r["mean_cell"] for r in rows]),
+            snr=float(sbc / se) if se > 0 else float("nan"),
+            gain_pos=_mean([r["gain_pos_rand_fixed"] for r in rows]),
+            flat_frac=float(np.mean([r["flat"] for r in rows])),
+            n=int(len(rows)),
+        )
+        row["rho_ok"] = bool(row["rho50_med"] >= 0.4)
+        row["gain_ok"] = bool(row["gain_vs8_mean"] >= 0.5)
+        row["pass"] = bool(row["rho_ok"] and row["gain_ok"])
+        table.append(row)
+        W(f"{name:<5}{row['channel']:<26}{row['rho_fixed_med']:>+8.3f}{row['rho50_med']:>+9.3f}"
+          f"{row['rho50_mean']:>+9.3f}{row['rho_ge04'] * 100:>6.0f}%"
+          f"{row['gain_vs8_mean']:>+10.3f}{row['gain_vs8_med']:>+9.3f}{row['gain_all_mean']:>+9.3f}"
+          f"{row['s_w']:>7.2f}{row['s_b']:>7.2f}{row['s_b_corr']:>7.2f}{row['se']:>7.2f}"
+          f"{row['mean_cell']:>+7.2f}{row['snr']:>6.2f}{row['gain_pos']:>+8.2f}")
+    W("")
+    W("  判据（预注册，与 pilot 相同）：**ρ≥0.4 且 gain_vs8≥0.5 HP** ⇒ 通道过关、扩规模 + 开始训")
+    W(f"  {'变体':<5}{'ρ50中位':>9}{'gain_vs8':>10}{'σ_bc vs SE/格':>18}{'判据':>8}")
+    for row in table:
+        W(f"  {row['variant']:<5}{row['rho50_med']:>+9.3f}{row['gain_vs8_mean']:>+10.3f}"
+          f"{row['s_b_corr']:>10.2f} vs {row['se']:.2f}{'✅ 通过' if row['pass'] else '❌':>8}")
+
+    # ── 2. 排序 ──
+    hr("2 排序（按 ρ / 按外样本增益）")
+    by_rho = sorted(table, key=lambda r: -r["rho50_med"])
+    by_gain = sorted(table, key=lambda r: -r["gain_vs8_mean"])
+    W("  按 ρ50 中位：" + "  >  ".join(f"{r['variant']}({r['rho50_med']:+.3f})" for r in by_rho))
+    W("  按 gain_vs8：" + "  >  ".join(f"{r['variant']}({r['gain_vs8_mean']:+.3f})" for r in by_gain))
+    best = by_rho[0]
+    W(f"  ⇒ ρ 最优 **{best['variant']} = {best['desc']}**（ρ50 中位 {best['rho50_med']:+.3f}、"
+      f"gain {best['gain_vs8_mean']:+.3f} HP、σ_bc {best['s_b_corr']:.2f} vs SE {best['se']:.2f}）")
+    # 通道族对比（把 3 个视界的 us 通道合起来看）
+    fam: dict = {}
+    for row in table:
+        fam.setdefault(row["chan"], []).append(row)
+    W("")
+    W("  按**通道族**平均（us = 只看敌方到达；diff = 现基线；half = 折中）：")
+    for chan, rs in fam.items():
+        W(f"    {chan:<5} n={len(rs)}  ρ50 中位均值 {_mean([r['rho50_med'] for r in rs]):+.3f}  "
+          f"gain {_mean([r['gain_vs8_mean'] for r in rs]):+.3f}  "
+          f"σ_bc {_mean([r['s_b_corr'] for r in rs]):.2f}")
+
+    # ── 3. 顺带：到达计数 ──
+    hr("3 顺带读数：Δarr_en = −Δhp_us（敌方到达）的均值/分布、Δhp_opp 的符号、绝对到达数")
+    W("  `Δarr_en = −Δhp_us` = 建塔让**敌方到达次数**减少多少（正 = 塔真的挡住了敌人）；")
+    W("  `Δhp_opp` 正 = **我方**到达次数也减少了（我方蚂蚁也被挡/被推迟），负 = 我方到达变多。")
+    W(f"{'视界':<6}{'Δarr_en 均值':>12}{'中位':>8}{'p10':>8}{'p90':>8}{'建塔臂绝对值':>13}"
+      f"{'HOLD臂绝对值':>13}{'Δhp_opp 均值':>13}{'Δhp_opp>0 占比':>15}")
+    for hz in ("8", "16", "32", "T"):
+        if f"us{hz}" not in Z:
+            continue
+        D_us = _channel_d(Z, hz, 0.0)                        # Δhp_us
+        # Δhp_opp：单独的配对差（w=+1 只作用在 op 上）
+        op = Z[f"op{hz}"].astype(np.float64)
+        hop = Z[f"hold_op{hz}"].astype(np.float64)[:, None, :]
+        D_op = op - hop
+        vmask = valid[:, :, None].repeat(K, axis=2)
+        darr = -D_us[vmask]
+        dop = D_op[vmask]
+        # 绝对到达数：起点 base hp − 该视界 hp（= 累计到达次数）
+        if "hp_start" in Z:
+            pl = Z["player"].astype(int)
+            start = np.where(pl[:, None] == 0, Z["hp_start"][:, 0:1], Z["hp_start"][:, 1:2])
+            arr_cell = start[:, :, None] - Z[f"us{hz}"].astype(np.float64)
+            arr_hold = start[:, :, None] - Z[f"hold_us{hz}"].astype(np.float64)[:, None, :]
+            a_c = float(arr_cell[valid].mean())
+            a_h = float(np.broadcast_to(arr_hold, (N, C, K))[valid].mean())
+        else:
+            a_c = a_h = float("nan")
+        W(f"{hz:<6}{darr.mean():>+12.3f}{np.median(darr):>+8.2f}{_q(darr, 10):>+8.2f}"
+          f"{_q(darr, 90):>+8.2f}{a_c:>13.2f}{a_h:>13.2f}{dop.mean():>+13.3f}"
+          f"{np.mean(dop > 0) * 100:>14.0f}%")
+    W("  读法：`Δarr_en>0` 且 `Δhp_opp` 接近 0（或 >0）⇒ 塔只挡敌人；")
+    W("        若 `Δhp_opp` 显著 <0 ⇒ 建塔反而让我方到达变多（可能是金币/塔数的机会成本，或路径也被改）")
+
+    # ── 4. 与 pilot 的口径复现 ──
+    hr("4 口径复现校验：V1 用 **pilot 口径**（H=16 选格 / H=32 评估）必须复现 0.304 / +0.12 / 0.132")
+    D16, D32 = _channel_d(Z, "16", 1.0), _channel_d(Z, "32", 1.0)
+    rows16: list = []
+    for i in range(N):
+        c = int(cnt[i])
+        rows16.append(_split_metrics(D16[i, :c], D32[i, :c], c, is_top[i, :c], pos[i, :c],
+                                      n_rand=n_split, seed=0))
+    W(f"  ρ50 中位 {_med([r['rho_mean'] for r in rows16]):+.3f}"
+      f"（pilot 0.304）｜ρ 固定划分中位 {_med([r['rho_fixed'] for r in rows16]):+.3f}"
+      f"（pilot 0.352）")
+    W(f"  gain_vs8 均值 {_mean([r['gain_rand_mean'] for r in rows16]):+.3f} HP"
+      f"（pilot +0.24）｜中位 {_med([r['gain_rand_mean'] for r in rows16]):+.3f}（pilot +0.12）")
+    W(f"  参考：V1（同视界 16选16评）ρ50 中位 "
+      f"{[r for r in table if r['variant'] == 'V1'][0]['rho50_med']:+.3f}、"
+      f"gain {[r for r in table if r['variant'] == 'V1'][0]['gain_vs8_mean']:+.3f} HP")
+    W("  ⇒ 若前两行与 pilot 对得上 ⇒ 分析代码与 pilot 逐字同口径，下面的 6 变体可直接横比。")
+
+    # ── 5. 结论 ──
+    hr("5 自动结论")
+    pass_rows = [r for r in table if r["pass"]]
+    if pass_rows:
+        W(f"  ✅ **有变体过闸门**：{', '.join(r['variant'] for r in pass_rows)}"
+          f" ⇒ 建议对该变体扩到 20 局确认（`--games 20 --seeds <10局旧+10局新>`）")
+    else:
+        best_g = max(table, key=lambda r: r["gain_vs8_mean"])
+        W(f"  ❌ **没有变体同时过 ρ≥0.4 与 gain≥0.5**（ρ 最高 {by_rho[0]['variant']} "
+          f"{by_rho[0]['rho50_med']:+.3f}；gain 最高 {best_g['variant']} "
+          f"{best_g['gain_vs8_mean']:+.3f} HP）")
+    all_low = all(r["rho50_med"] <= 0.35 for r in table)
+    all_rho = ", ".join(f"{r['variant']}={r['rho50_med']:+.3f}" for r in table)
+    W(f"  所有变体 ρ ≤ 0.35 ？ **{'是' if all_low else '否'}**（{all_rho}）")
+
+    rep = "\n".join(L)
+    Path(str(out) + ".sweep.txt").write_text(rep + "\n", encoding="utf-8")
+    Path(str(out) + ".sweep.json").write_text(json.dumps(dict(
+        npz=str(npz_path), n_dp=int(N), C=int(C), K=int(K), n_split=n_split,
+        variants=[{k: (None if isinstance(v, float) and not math.isfinite(v) else v)
+                   for k, v in r.items()} for r in table],
+        crosscheck=cc, trunc=trunc,
+        per_dp={name: [dict(dp_id=r["dp_id"], rho_fixed=r["rho_fixed"], rho50=r["rho_mean"],
+                            gain_vs8=r["gain_rand_mean"], gain_all=r["gain_mean"],
+                            s_w=r["s_w"], s_b=r["s_b"], s_b_corr=r["s_b_corr"],
+                            se=r["se"], mean_cell=r["mean_cell"], flat=r["flat"])
+                        for r in rows] for name, rows in per_dp_all.items()},
+    ), indent=2, ensure_ascii=False), encoding="utf-8")
+    print(rep, flush=True)
+    return 0
+
+
+# ══════════════════════════════════════════════════════════════════════════
 # 7. main
 # ══════════════════════════════════════════════════════════════════════════
 def main() -> int:
-    ap = argparse.ArgumentParser(description="位置标签采集器 v2（RNG 重掷 × K + HOLD CRN + 并行）")
-    ap.add_argument("--mode", choices=["all", "run", "analyze", "verify"], default="all")
+    ap = argparse.ArgumentParser(description="位置标签采集器 v3（RNG 重掷 × K + HOLD CRN + 并行 + 通道扫描）")
+    ap.add_argument("--mode", choices=["all", "run", "analyze", "verify", "sweep"], default="all")
     ap.add_argument("--out", default=str(DEFAULT_OUT))
-    ap.add_argument("--npz", default=None, help="analyze 时显式指定 npz（默认 <out>.npz）")
+    ap.add_argument("--npz", default=None, help="analyze/sweep 时显式指定 npz（默认 <out>.npz）")
+    ap.add_argument("--pilot-npz", default=None,
+                    help="sweep 对拍用的旧 npz（默认 <out 目录>/pilot10.npz）")
+    ap.add_argument("--n-split", type=int, default=50, help="随机 16/16 划分次数")
     ap.add_argument("--ckpt", default=str(DEFAULT_CKPT), help="posnet（取 top 格 + 方向自检）")
     # 规模
     ap.add_argument("--games", type=int, default=10)
@@ -1258,7 +1727,10 @@ def main() -> int:
         return analyze(args)
     if args.mode == "verify":
         return run_verify(args)
+    if args.mode == "sweep":
+        return sweep(args)
     run_all(args)
+    sweep(args)
     return analyze(args)
 
 
