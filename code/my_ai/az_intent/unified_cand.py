@@ -80,6 +80,12 @@ LIGHTNING_OP = 21
 # 闪电在 **24 类空间**里的通道号（`decoder.CHANNEL_TO_SUPER_WEAPON[17] == LIGHTNING_STORM`）。
 # 2026-11-14（`AZAI_CAND_LIGHT_PRIOR`）：阶段 1 的「闪电高先验」就是往 `Q[LIGHTNING_CLS]` 里种一个值。
 LIGHTNING_CLS = 17
+# 建塔在 **24 类空间**里的通道号 = 0（`decoder.CHANNEL_TO_TOWER_TYPE[0] == BASIC`，
+# 且 `fireable_features._class_costs` 只把"建塔"记到类 0）。
+# ⚠️ 别把它和 `OperationType.BUILD_TOWER = 11`（**op 类型号**）混了 —— 通道号 ≠ op 类型号。
+# 2026-11-17（`AZAI_CAND_BUILD_RULE`）：建塔落点规则接线的判定用这两颗常量。
+BUILD_CLS = 0
+BUILD_OP = 11
 
 
 # ─── 规范化 bundle 键 ────────────────────────────────────────────────────────
@@ -308,6 +314,60 @@ def light_rule_vals(state, player: int, xs, ys, radius: int | None = None) -> np
     return _counts_to_rank_vals(enemy_ant_counts(state, player, xs, ys, radius=radius))
 
 
+# ─── 建塔落点规则（2026-11-17，`AZAI_CAND_BUILD_RULE=1`；默认 0 ⇒ 一个字节都不执行）───────
+# 动因（真对局证据）：`docs/build_landing_ab_20261117.md` —— 只建塔 + HOLD 的真对局 A/B 里，
+# **`STRATEGIC_BUILD_ORDER` 首个合法格**（rule 臂）对现役位置网（inc 臂）**胜率 77.3%
+# [69.4, 83.7]、Δhp +3.11±0.69**（n=128）；E3 小位置网赢现役 +2.20 但仍输规则 −1.24。
+# ⇒ 建塔落点用这张常量表，不用位置网。接线套路与闪电版（`light_rule`）**完全同构**：
+# 只换 `cells[0]` 的 `vals`（格分值），合法格集合与其它类一个字节都不动。
+def build_rule_order(player: int) -> list:
+    """`STRATEGIC_BUILD_ORDER[player]` 的 `(x,y)` 列表（**战略序**；越靠前越优先）。
+
+    只读常量表（35 格；p0 首位是基地格 `(2,9)`、p1 是 `(16,9)`，永远不会合法 ⇒ 实际首位合法格
+    通常是 `(4,9)`/`(14,9)`，与 A/B 臂的落点分布一致）。
+    """
+    from SDK.utils.constants import STRATEGIC_BUILD_ORDER
+    return [(int(c[0]), int(c[1])) for c in STRATEGIC_BUILD_ORDER[int(player)]]
+
+
+def build_rule_vals(player: int, xs, ys, am_vals) -> np.ndarray:
+    """建塔落点的**最终格分值**（规则）= `-(战略序下标)`；不在战略序里的合法格给最低分。
+
+    * 在 `STRATEGIC_BUILD_ORDER[player]` 里 ⇒ `-rank`（越靠前越大）⇒ `argmax_cell` / `kth_cell(0)`
+      就是**战略序第一个合法格**（与 `lb_build_rule.py` 的 `scores()` 同一口径：
+      同一格重复出现时取**最早**的下标，`rank.setdefault`）。
+    * **不在战略序里、却合法的格**（本引擎上罕见：legal 只落在 highland，而战略序 35 格里有
+      2 格不是 highland ⇒ 该分支在实测 dp 上一次都没触发，但必须显式实现）：
+      给**低于任何战略序格**的分数，并且它们之间**保持原有的相对次序** = **`action_map` 降序、
+      并列按 `(x,y)` 字典序** ⇒ 用 `-(L + 1 + 名次)`（L = 战略序长度）。
+      索引来自 `np.nonzero(pmask)` ⇒ 下标升序本身就是 `(x,y)` 字典序，所以 `lexsort` 的次键用下标。
+    * 分值全部**互不相同**（战略序格 `-0..-(L-1)`，后备格 `≤-(L+1)`）⇒ `kth_cell` 不会进并列分支。
+    """
+    order = build_rule_order(player)
+    n_order = len(order)
+    rank: dict = {}
+    for k, cell in enumerate(order):
+        rank.setdefault(cell, k)          # 重复出现 ⇒ 取最早（与 `lb_build_rule._rank` 同口径）
+    x0 = np.asarray(xs, dtype=np.int64).reshape(-1)
+    y0 = np.asarray(ys, dtype=np.int64).reshape(-1)
+    n = int(x0.size)
+    out = np.empty(n, dtype=np.float64)
+    unlisted: list = []
+    for i in range(n):
+        k = rank.get((int(x0[i]), int(y0[i])))
+        if k is None:
+            unlisted.append(i)
+        else:
+            out[i] = -float(k)
+    if unlisted:
+        idx = np.asarray(unlisted, dtype=np.int64)
+        am = np.asarray(am_vals, dtype=np.float64)[idx]
+        order_u = idx[np.lexsort((idx, -am))]      # 主键 = -action_map（降序），次键 = 下标（(x,y) 序）
+        for k, i in enumerate(order_u.tolist()):
+            out[int(i)] = -(float(n_order) + 1.0 + float(k))
+    return out
+
+
 def _s1hp_stat_fields(st: dict) -> dict:
     """把 `self.light_s1hp`（一笔决策的 s1hp 读数）摊成 `last_stats` 里的 7 个 key。
 
@@ -356,7 +416,8 @@ class UnifiedCandidateGen:
                  light_prior: float = 0.0,
                  light_rule: bool = False,
                  light_s1hp_h: int = 0,
-                 light_s1hp_topk: int = 24) -> None:
+                 light_s1hp_topk: int = 24,
+                 build_rule: bool = False) -> None:
         # 2026-11-02（shape_pin）：候选生成模式。
         #   `unified`（默认）= 阶段 1 按 s1 取 top-k（现役统一候选，行为逐位不变）；
         #   `shape_pin` = 阶段 1 结束后**锁定 s1 第一名候选的有序类序列**，只在该序列内按
@@ -467,6 +528,16 @@ class UnifiedCandidateGen:
         self.light_s1hp_h = max(0, int(light_s1hp_h))
         # 预筛候选数（默认 24，与 harness 的 `AZAI_S1HP_TOPK` 默认同值）；`<=0` ⇒ 不预筛。
         self.light_s1hp_topk = int(light_s1hp_topk)
+        # 2026-11-17（`AZAI_CAND_BUILD_RULE=1`；默认 **False ⇒ 现役逐位不变**）：
+        #   建塔（**位置网通道 0** = 建 BASIC；op 类型号 11 是 `BUILD_TOWER`，两者别混）的
+        #   **格子分值/名次/argmax** 换成「`STRATEGIC_BUILD_ORDER[player]` 里的下标取负」
+        #   ⇒ argmax / 游标第 0 名 = **战略序第一个合法格**（`build_rule_vals`）。
+        #   唯一改动点在 `_reset_decision` 里构造 `cells[0]` 的那一行；下游 `argmax_cell` /
+        #   `kth_cell`（位置游标）/ `_shape_pin_topk` 全部自动继承。
+        #   **合法格集合与其它类完全不动**（1-15 升级 / 16 降级 / 17-20 超武 / 21-22 基地升级
+        #   仍走 `action_map`）。证据：`docs/build_landing_ab_20261117.md`（rule 对现役位置网
+        #   胜率 77.3%、Δhp +3.11±0.69）。接线读数：`docs/build_rule_wiring_20261117.md`。
+        self.build_rule = bool(build_rule)
         # 阶段 1 的 rollout 函数（由搜索器注入：`(state, player, bundles) -> np.ndarray`）
         self.rollout_fn = None
         # 缓存：规范化 bundle → [value]（同一 bundle 只算一次；也给阶段 2 复用；**跨形状共享**）
@@ -500,6 +571,12 @@ class UnifiedCandidateGen:
         #   `light_rule_argmax`   = 规则（半径内敌蚁数）的 argmax。见 `_reset_decision`。
         self.light_posnet_argmax = None
         self.light_rule_argmax = None
+        # 2026-11-17（`AZAI_CAND_BUILD_RULE`）：建塔落点的两个 argmax（覆盖率读数用；只读）。
+        #   **只在规则开启时填**（默认 None ⇒ 连一次 `argmax` 都不多算 ⇒ 现役路径零影响）：
+        #   `build_posnet_argmax` = `action_map[0]` 在建塔合法格上的 argmax，
+        #   `build_rule_argmax`   = 规则（战略序首个合法格）。见 `_reset_decision`。
+        self.build_posnet_argmax = None
+        self.build_rule_argmax = None
         # 2026-11-17（`AZAI_CAND_LIGHT_S1HP`）：闪电落点 = 现算 Δhp 的读数（**只在开的时候填**）：
         #   `argmax` = Δhp 最大的格（并列按 (x,y) 字典序）、`ms` = 本决策打分墙钟、
         #   `changed` = 与 posnet argmax 是否不同、`n_scored` = 实际克隆打分的候选数、
@@ -594,6 +671,15 @@ class UnifiedCandidateGen:
                           f"合法格={int(xs.size)} 已打分={_s1meta['n_scored']} "
                           f"apply_fail={_s1meta['apply_fail']}) —— 只报警，不改行为",
                           file=sys.stderr, flush=True)
+            # 2026-11-17（`AZAI_CAND_BUILD_RULE=1`；默认 0 ⇒ 这个 `if` 恒不执行、逐位不变）：
+            #   建塔落点接线点（与上面 `light_rule` **同一个位置**，只换 `ch == 0` 的 `vals`）：
+            #   分值 = `-(STRATEGIC_BUILD_ORDER[player] 下标)` ⇒ argmax / 游标第 0 名 =
+            #   **战略序第一个合法格**。合法格集合 `xs/ys` **一个都不动**；其它类仍走 `action_map`。
+            #   ⚠️ `ch == 0` 是**位置网通道号**（建 BASIC），不是 op 类型号 11（`BUILD_TOWER`）。
+            if self.build_rule and int(ch) == BUILD_CLS:
+                self.build_posnet_argmax = _ClassCells(xs, ys, vals).argmax_cell()  # 覆盖率基准
+                vals = build_rule_vals(self.player, xs, ys, vals)
+                self.build_rule_argmax = _ClassCells(xs, ys, vals).argmax_cell()
             self.cells[ch] = _ClassCells(xs, ys, vals)
         # 类池：`class_mask` 为真的类（HOLD=23 恒真 ⇒ 天然在里面）
         self.legal = [c for c in range(min(N_CHANNELS, int(self.cmask.shape[0])))
@@ -991,7 +1077,9 @@ class UnifiedCandidateGen:
                                # 2026-11-17（`AZAI_CAND_LIGHT_RULE`）：字段恒存在，便于下游无脑读
                                "light_rule": int(bool(self.light_rule)),
                                # 2026-11-17（`AZAI_CAND_LIGHT_S1HP`）：同上（默认 ⇒ None/0）
-                               **_s1hp_stat_fields(self.light_s1hp)}
+                               **_s1hp_stat_fields(self.light_s1hp),
+                               # 2026-11-17（`AZAI_CAND_BUILD_RULE`）：同上（默认 ⇒ 0）
+                               "build_rule": int(bool(self.build_rule))}
             return {"bundles": [], "stats": dict(self.last_stats)}
 
         import time as _time
@@ -1241,6 +1329,18 @@ class UnifiedCandidateGen:
                     if (self.light_posnet_argmax is not None
                             and (int(o[1]), int(o[2])) == tuple(self.light_posnet_argmax)):
                         light_cand_posnet_n += 1
+        # 2026-11-17（`AZAI_CAND_BUILD_RULE`）：建塔候选的**落点覆盖率**读数（只读，同样不改候选）。
+        #   `build_cand_n` / `build_cand_posnet_n` = 进 top-k 的候选里 `op 11`（BUILD_TOWER）的
+        #   条数 / 其中落点 == posnet argmax 的条数（默认 off ⇒ 0/0）。
+        build_cand_n = 0
+        build_cand_posnet_n = 0
+        for b in bundles:
+            for o in b:
+                if int(o[0]) == BUILD_OP:
+                    build_cand_n += 1
+                    if (self.build_posnet_argmax is not None
+                            and (int(o[1]), int(o[2])) == tuple(self.build_posnet_argmax)):
+                        build_cand_posnet_n += 1
         p1_ms = (_time.perf_counter() - t0) * 1000.0
         self.last_stats = {
             "n_pool": len(picked_out), "n_cand": len(bundles), "n_dup": int(n_dup),
@@ -1278,6 +1378,18 @@ class UnifiedCandidateGen:
                                         != tuple(self.light_posnet_argmax)),
             "light_cand_n": int(light_cand_n),
             "light_cand_posnet_n": int(light_cand_posnet_n),
+            # 2026-11-17（`AZAI_CAND_BUILD_RULE=1`）：建塔落点规则读数。默认（off）⇒
+            #   `build_rule=0`、argmax 字段 = None、覆盖率 0/0 ⇒ 与改动前逐位不变。
+            "build_rule": int(bool(self.build_rule)),
+            "build_argmax_posnet": (list(self.build_posnet_argmax)
+                                    if self.build_posnet_argmax is not None else None),
+            "build_argmax_rule": (list(self.build_rule_argmax)
+                                  if self.build_rule_argmax is not None else None),
+            "build_argmax_changed": int(self.build_rule_argmax is not None
+                                        and tuple(self.build_rule_argmax)
+                                        != tuple(self.build_posnet_argmax)),
+            "build_cand_n": int(build_cand_n),
+            "build_cand_posnet_n": int(build_cand_posnet_n),
             # 2026-11-17（`AZAI_CAND_LIGHT_S1HP=<H>`）：闪电落点「现算 Δhp_us@H」读数。
             #   默认（关）⇒ `light_s1hp_h=0`、`ms/argmax/hold_hp=None`、`changed=0`、`n_scored=0`
             #   ⇒ 与改动前逐位不变（这些 key 只多出来、不参与任何决策）。
@@ -1331,11 +1443,22 @@ class UnifiedCandidateGen:
                     f"打分{self.light_s1hp['n_scored']}格 "
                     f"{float(self.light_s1hp['ms'] or 0.0):.0f}ms)"
                     if self.light_s1hp_h > 0 else "")
+            # 2026-11-17：建塔落点规则读数只在**开的时候**打（默认关 ⇒ 日志逐字不变）
+            #   ⚠️ 与闪电同样的坑：建塔类**不可用**（买不起/没有空格）时两个 argmax 是 None
+            #   ⇒ 必须 None-safe，不能无条件 `tuple(...)`。
+            _bp_arg = self.build_posnet_argmax
+            _br_arg = self.build_rule_argmax
+            _brule = (f" 建塔规则落点=1(posnet{tuple(_bp_arg) if _bp_arg is not None else None}→"
+                      f"战略序{tuple(_br_arg) if _br_arg is not None else None} "
+                      f"改动{self.last_stats['build_argmax_changed']} "
+                      f"候选同posnet{build_cand_posnet_n}/{build_cand_n})"
+                      if self.build_rule else "")
             print(f"[cand] gen mode={self.mode} 池={len(picked_out)} 取={len(bundles)} "
                   f"缓存命中={n_dup} 步数={n_steps} 形状={len(self.cursor)}(穷尽{len(self.dead)}) "
                   f"重复类形状={n_rep} 同类型多op={n_multi_same} Q条目={self.last_stats['q_entries']} "
                   f"HOLD={has_hold}(兜底{hold_forced}) 升级={n_upg} 长度分布={sizes} "
-                  f"{p1_ms:.0f} ms{_sp}{_lr}{_rs}{_lp}{_lrule}{_ls1}", file=sys.stderr, flush=True)
+                  f"{p1_ms:.0f} ms{_sp}{_lr}{_rs}{_lp}{_lrule}{_ls1}{_brule}",
+                  file=sys.stderr, flush=True)
         return {"bundles": bundles, "stats": dict(self.last_stats)}
 
 
@@ -1400,6 +1523,10 @@ def make_unified_searcher_class():
                 #   `AZAI_CAND_LIGHT_S1HP_TOPK`（默认 24）= 预筛候选数。**不设这两条 ⇒ 现役逐位不变**。
                 light_s1hp_h=_env_int("AZAI_CAND_LIGHT_S1HP", 0),
                 light_s1hp_topk=_env_int("AZAI_CAND_LIGHT_S1HP_TOPK", 24),
+                # 2026-11-17（`AZAI_CAND_BUILD_RULE=1`；默认 "0"）：建塔（**通道 0**，不是 op 11）
+                #   的格分值/名次/argmax 换成「`STRATEGIC_BUILD_ORDER[player]` 首个合法格」。
+                #   只动类 0；**不设 ⇒ 现役逐位不变**。
+                build_rule=_env("AZAI_CAND_BUILD_RULE", "0").strip() == "1",
             )
             self.cand_gen.k = int(self.k)
             self.cand_gen.verbose = self.cand_verbose
@@ -1449,6 +1576,8 @@ def make_unified_searcher_class():
                 _ls1_disp = (f" light_s1hp={int(self.cand_gen.light_s1hp_h)}"
                              f"(topk={int(self.cand_gen.light_s1hp_topk)})"
                              if self.cand_gen.light_s1hp_h > 0 else "")
+                # 2026-11-17：建塔落点规则（默认关 ⇒ 日志逐字不变）
+                _brule_disp = (" build_rule=1" if self.cand_gen.build_rule else "")
                 print(f"[{self.cand_mode}] engine=flat rollouts={self.rollouts_per_candidate} "
                       f"horizon={self.horizon} batch={self.value_batch} "
                       f"rollout_mode={self.rollout_mode} side={_side_disp} "
@@ -1458,7 +1587,7 @@ def make_unified_searcher_class():
                       f"eval={self.eval_mode} k={self.k} decode={self.cand_gen.decode_mode} "
                       f"leaf_coin_alpha={self.leaf_coin_alpha} "
                       f"leaf_coin_mode={self.leaf_coin_mode}{_rs_disp}{_lp_disp}{_lrule_disp}"
-                      f"{_ls1_disp}",
+                      f"{_ls1_disp}{_brule_disp}",
                       file=sys.stderr, flush=True)
 
         # ── 类先验打分（2026-11-02，实验 A）：classes → {c: Q(s, a_c)} ────────────────
@@ -1654,11 +1783,20 @@ def make_unified_searcher_class():
             light_chosen_s1hp = (-1 if not _light_cells else
                                  int(any(_s1a is not None and c == tuple(_s1a)
                                          for c in _light_cells)))
+            # 2026-11-17（`AZAI_CAND_BUILD_RULE`）：建塔的同一读数（基准 = 建塔 posnet argmax）。
+            #   -1 = 本决策没建塔；0/1 = 建了塔，落点 ≠ / == 网络 argmax 的格子。
+            #   默认 off ⇒ `build_posnet_argmax is None` ⇒ 恒 -1（只多一个 int 字段）。
+            _build_cells = [(int(o[1]), int(o[2])) for o in _ch if int(o[0]) == BUILD_OP]
+            _bpa = getattr(self.cand_gen, "build_posnet_argmax", None)
+            build_chosen_posnet = (-1 if not _build_cells else
+                                   int(any(_bpa is not None and c == tuple(_bpa)
+                                           for c in _build_cells)))
             self.last_cand_stats.update({"n_cand": n_cand, "has_hold": has_hold,
                                          "n_upg": n_upg, "chosen_upg": chosen_upg,
                                          "chosen_hold": chosen_hold,
                                          "light_chosen_posnet": int(light_chosen_posnet),
                                          "light_chosen_s1hp": int(light_chosen_s1hp),
+                                         "build_chosen_posnet": int(build_chosen_posnet),
                                          "decide_ms": dt_ms})
             if self.cand_verbose:
                 print(f"[cand] mode={self.cand_mode} n_cand={n_cand} 含HOLD={has_hold} 含升级={n_upg} "
@@ -1695,6 +1833,16 @@ def make_unified_searcher_class():
                           f"改动={_s1st.get('changed')} 打分={_s1st.get('n_scored')}格 "
                           f"耗时={float(_s1st.get('ms') or 0.0):.1f}ms "
                           f"选中同s1hp={int(light_chosen_s1hp)}",
+                          file=sys.stderr, flush=True)
+                # 2026-11-17：建塔落点规则读数只在**开的时候**多打一行（默认关 ⇒ 日志逐字不变）
+                if self.cand_gen.build_rule:
+                    _bra = self.cand_gen.build_rule_argmax
+                    print(f"[cand] 建塔规则落点=1 "
+                          f"posnet_argmax={tuple(_bpa) if _bpa is not None else None} "
+                          f"战略序首个合法格={tuple(_bra) if _bra is not None else None} "
+                          f"改动={st.get('build_argmax_changed')} "
+                          f"候选同posnet={st.get('build_cand_posnet_n')}/{st.get('build_cand_n')} "
+                          f"选中同posnet={int(build_chosen_posnet)}",
                           file=sys.stderr, flush=True)
                 self._emit_candq(st, res, n_cand)
                 self._emit_candcursor()

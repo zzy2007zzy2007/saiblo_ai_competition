@@ -495,23 +495,30 @@ def _smoke_verdict(rows) -> int:
 # ══════════════════════════════════════════════════════════════════════════
 # 对拍
 # ══════════════════════════════════════════════════════════════════════════
-def diff(a_path: str, b_path: str, expect_diff: bool = False) -> int:
+def diff(a_path: str, b_path: str, expect_diff: bool = False, keys=None) -> int:
+    """逐位对拍两个 dump。`keys=None` ⇒ 用本脚本的 `STRICT_KEYS`
+
+    （建塔版 `probe_build_rule_wiring.py` 复用这个函数，只换自己的严格字段集）。
+    """
+    _keys = tuple(STRICT_KEYS if keys is None else keys)
     A = json.loads(Path(a_path).read_text(encoding="utf-8"))
     B = json.loads(Path(b_path).read_text(encoding="utf-8"))
-    print(f"A = {a_path}  (AZAI_CAND_LIGHT_RULE={A['env'].get('AZAI_CAND_LIGHT_RULE')!r})")
-    print(f"B = {b_path}  (AZAI_CAND_LIGHT_RULE={B['env'].get('AZAI_CAND_LIGHT_RULE')!r})")
+    print(f"A = {a_path}  (AZAI_CAND_LIGHT_RULE={A['env'].get('AZAI_CAND_LIGHT_RULE')!r} "
+          f"AZAI_CAND_BUILD_RULE={A['env'].get('AZAI_CAND_BUILD_RULE')!r})")
+    print(f"B = {b_path}  (AZAI_CAND_LIGHT_RULE={B['env'].get('AZAI_CAND_LIGHT_RULE')!r} "
+          f"AZAI_CAND_BUILD_RULE={B['env'].get('AZAI_CAND_BUILD_RULE')!r})")
     if len(A["rows"]) != len(B["rows"]):
         print(f"❌ 行数不同 {len(A['rows'])} vs {len(B['rows'])}")
         return 1
     n_diff = 0
     for ra, rb in zip(A["rows"], B["rows"]):
-        d = [k for k in STRICT_KEYS if ra.get(k) != rb.get(k)]
-        # 统计字段（新字段）只作信息：改代码前后本来就会多出 `light_*`
+        d = [k for k in _keys if ra.get(k) != rb.get(k)]
+        # 统计字段（新字段）只作信息：改代码前后本来就会多出 `light_*` / `build_*`
         sa, sb = ra.get("stats") or {}, rb.get("stats") or {}
         d_stats = [k for k in sorted(set(sa) | set(sb)) if sa.get(k) != sb.get(k)]
         tag = "同" if not d else "**不同**"
         print(f"  seed={ra['seed']} r={ra['round']} p={ra['player']}: {tag} "
-              f"（严格 {len(STRICT_KEYS)} 字段，差异 {len(d)}：{d[:6]}）", flush=True)
+              f"（严格 {len(_keys)} 字段，差异 {len(d)}：{d[:6]}）", flush=True)
         print(f"      统计字段信息差异：{d_stats[:8]}", flush=True)
         if d:
             for k in d[:6]:
