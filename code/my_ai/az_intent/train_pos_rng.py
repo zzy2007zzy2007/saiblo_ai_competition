@@ -202,129 +202,21 @@ def cell_scores(pos_model, board_t, stats_t, cls_t, cell_t, dev, bs: int = 128) 
     return torch.cat(res).numpy()
 
 
-def build_geo(board: np.ndarray, player: np.ndarray) -> np.ndarray:
-    """**显式几何特征图**（C 臂）：给 1×1 conv 头部补上「平移等变卷积天生表达不了」的量。
-
-    board 通道语义（`Ant-Game/SDK/utils/features.py:161-213`，索引 `[ch, x, y]`）：
-      0 路径 / 1 P0 高地（P0=1.0、P1=0.5）/ 2 P1 高地 / 3 障碍 /
-      4 己方塔 / 5 敌方塔 / 6-9 己方塔属性 / 10-13 蚂蚁 / **14 己方信息素 / 15 敌方信息素**。
-    「己方/敌方」都从**决策者视角**取：己方 = `1+player` 高地，敌方 = `1+(1-player)`。
-
-    返回 `(N, 8, 19, 19)`：
-      0 到己方基地距离/19 ｜ 1 到敌方基地距离/19 ｜ 2 到最近己方塔/19 ｜ 3 到最近敌方塔/19
-      4 半径 2 内己方塔数/4 ｜ 5 半径 2 内敌方塔数/4 ｜ 6 己方信息素 ｜ 7 敌方信息素
-    （无基地/无塔时距离填 1.0，计数为 0）
-    """
-    from scipy.ndimage import distance_transform_edt
-    N = board.shape[0]
-    out = np.zeros((N, 8, 19, 19), np.float32)
-    for i in range(N):
-        b = board[i]
-        p = int(player[i])
-        own_base = b[1 + p] >= 0.99
-        enemy_base = b[1 + (1 - p)] >= 0.49
-        own_tw = b[4] > 0.5
-        enemy_tw = b[5] > 0.5
-
-        def _d(mask):
-            if mask.sum() == 0:
-                return np.full((19, 19), 19.0, np.float32)
-            return distance_transform_edt(~mask).astype(np.float32)
-
-        out[i, 0] = _d(own_base) / 19.0
-        out[i, 1] = _d(enemy_base) / 19.0
-        out[i, 2] = _d(own_tw) / 19.0
-        out[i, 3] = _d(enemy_tw) / 19.0
-        for ch, mask in ((4, own_tw), (5, enemy_tw)):
-            cnt = np.zeros((19, 19), np.float32)
-            xs, ys = np.where(mask)
-            for x, y in zip(xs, ys):
-                cnt[max(0, x - 2):x + 3, max(0, y - 2):y + 3] += 1.0   # 半径 2 邻域计数
-            out[i, ch] = cnt / 4.0
-        out[i, 6] = b[14]
-        out[i, 7] = b[15]
-    return out
-
-
-def build_geo_v2(board: np.ndarray, player: np.ndarray) -> np.ndarray:
-    """**显式几何特征 v2**（C 臂修正版，12 通道）：补上「1×1 读出表达不了」的方位/来袭方向。
-
-    ⚠️ 为什么 v1 的「到己方基地距离」不是主特征：建塔合法的 ~33 格**本身就围绕己方基地**
-    （`docs/static_pos_freq_entropy_20261107.md:33`，高地环）⇒ 这一维在候选格里几乎常数。
-    而且 board 里**没有 base camp 通道**（`Ant-Game/SDK/utils/features.py:161-213` 只有
-    PATH/高地/BARRIER/塔/蚁/双信息素/效果区），基地只能从固定地形的**高地环**间接推出 ⇒
-    「塔该挡哪条路」这种**全局方位**量，平移等变的 1×1 卷积读出天生表达不了。这就是 v2 显式喂的。
-
-    通道（全部以**决策者视角**）：
-      0 到己方基地距离/19 ｜ 1 到敌方基地距离/19
-      2 到最近己方塔/19 ｜ 3 到最近敌方塔/19 ｜ 4 半径 2 己方塔数/4 ｜ 5 半径 2 敌方塔数/4
-      6 己方信息素（board 14 **×1e4**）｜ 7 敌方信息素（board 15 ×1e4）
-      8 **沿「己方基地→敌方基地」轴的投影**/19 ｜ 9 垂直该轴的横向偏移/19
-      10 **沿「己方基地→敌方蚂蚁质心」轴的投影**/19（= 来袭方向；无敌蚁时退化为敌基地方向）
-      11 半径 3 内**敌方蚂蚁血量总和**（board 11 的 7×7 窗口和；= 该侧承受的压力）
-
-    ⚠️ 实测两条数据事实（本轮查出来的）：
-      * 信息素通道在 float16 落盘后**量级只有 ~1e-4**（max 0.001）⇒ 不乘 1e4 时梯度上等于常数 0；
-      * **EMP / 部分效果与状态通道在 60 局语料里全 0**（22/23/26/27、12/16/18）⇒ 别把它们当特征。
-    """
-    from scipy.ndimage import distance_transform_edt
-    N = board.shape[0]
-    out = np.zeros((N, 12, 19, 19), np.float32)
-    gx, gy = np.meshgrid(np.arange(19), np.arange(19), indexing="ij")
-
-    def _centroid(mask):
-        if mask.sum() == 0:
-            return None
-        xs, ys = np.where(mask)
-        return float(xs.mean()), float(ys.mean())
-
-    for i in range(N):
-        b = board[i]
-        p = int(player[i])
-        own_base = b[1 + p] >= 0.99
-        enemy_base = b[1 + (1 - p)] >= 0.49
-        own_tw = b[4] > 0.5
-        enemy_tw = b[5] > 0.5
-
-        def _d(mask):
-            if mask.sum() == 0:
-                return np.full((19, 19), 19.0, np.float32)
-            return distance_transform_edt(~mask).astype(np.float32)
-
-        out[i, 0] = _d(own_base) / 19.0
-        out[i, 1] = _d(enemy_base) / 19.0
-        out[i, 2] = _d(own_tw) / 19.0
-        out[i, 3] = _d(enemy_tw) / 19.0
-        for ch, mask in ((4, own_tw), (5, enemy_tw)):
-            cnt = np.zeros((19, 19), np.float32)
-            xs, ys = np.where(mask)
-            for x, y in zip(xs, ys):
-                cnt[max(0, x - 2):x + 3, max(0, y - 2):y + 3] += 1.0
-            out[i, ch] = cnt / 4.0
-        out[i, 6] = b[14] * 1e4
-        out[i, 7] = b[15] * 1e4
-
-        cb = _centroid(own_base)
-        ce = _centroid(enemy_base)
-        if cb is not None and ce is not None:
-            ux, uy = ce[0] - cb[0], ce[1] - cb[1]
-            nrm = math.hypot(ux, uy) or 1.0
-            ux, uy = ux / nrm, uy / nrm
-            dx, dy = gx - cb[0], gy - cb[1]
-            out[i, 8] = (dx * ux + dy * uy) / 19.0            # 沿敌方向轴的投影
-            out[i, 9] = (dx * (-uy) + dy * ux) / 19.0         # 横向偏移
-            ca = _centroid(b[11] > 0.01) or ce
-            vx, vy = ca[0] - cb[0], ca[1] - cb[1]
-            n2 = math.hypot(vx, vy) or 1.0
-            out[i, 10] = ((dx * (vx / n2)) + (dy * (vy / n2))) / 19.0
-        ants = b[11]
-        acc = np.zeros((19, 19), np.float32)
-        for x in range(19):                                   # 半径 3 内敌方蚂蚁血量
-            for y in range(19):
-                if ants[x, y] > 0:
-                    acc[max(0, x - 3):x + 4, max(0, y - 3):y + 4] += ants[x, y]
-        out[i, 11] = np.clip(acc, 0.0, 5.0) / 5.0
-    return out
+# ══════════════════════════════════════════════════════════════════════════
+# 几何特征：**单一实现在 `pos_geo.py`**（2026-11-17 抽出）
+#   ⇒ 训练脚本与推理 wrapper（`pos_small.py`）引用**同一个函数对象**，
+#     两份实现不会漂移（`train_pos_rng.build_geo_v2 is pos_geo.build_geo_v2`）。
+#   这里只做 re-export，保持本文件的历史调用点（`_bf = build_geo if ... else build_geo_v2`）不变。
+#   ⚠️ 改数值语义只能改 `pos_geo.py`，不许在这里加副本。
+# ══════════════════════════════════════════════════════════════════════════
+from my_ai.az_intent.pos_geo import (  # noqa: E402  (re-export：历史调用点兼容)
+    GEO_V1_CH,
+    GEO_V2_CH,
+    GEO_V2_NAME,
+    assert_geo_spec,
+    build_geo,
+    build_geo_v2,
+)
 
 
 def make_small_posnet(in_ch: int = 28, ch: int = 32, n_conv: int = 6, n_out: int = 24,
@@ -1443,9 +1335,12 @@ def main() -> int:
             "small_net": {k: v.detach().cpu() for k, v in net.state_dict().items()},
             "arch": dict(in_ch=28, ch=args.small_ch, n_conv=args.small_conv, geo_ch=gch,
                          dropout=args.small_dropout),
-            "geo_spec": "build_geo_v2（12 通道；见 code/my_ai/az_intent/train_pos_rng.py）"
+            # ⚠️ 2026-11-17：实现已抽到 `pos_geo.py`（单一实现，训练 = 推理）⇒ 新 ckpt 指向那里。
+            #    旧 ckpt（如 `posnet_rng_smallgeo_20261117.pt`）里的 spec 串写的是 train_pos_rng.py，
+            #    `pos_geo.assert_geo_spec` 只按「函数名 + N 通道」校验 ⇒ 两者都能过。
+            "geo_spec": "build_geo_v2（12 通道；见 code/my_ai/az_intent/pos_geo.py）"
                         if (geo_t is not None and args.geo_ver == 2) else
-                        ("build_geo（8 通道 v1）" if geo_t is not None else "无"),
+                        ("build_geo（8 通道 v1；见 pos_geo.py）" if geo_t is not None else "无"),
             "meta": dict(posrng_data=str(data_path), label=f"Δhp_us@{args.label_h}",
                          tau=tau, epochs=ep, lr=args.lr_scratch, wd=args.weight_decay,
                          beta2=args.beta2, cosine=bool(args.cosine), train_dp=int(N),

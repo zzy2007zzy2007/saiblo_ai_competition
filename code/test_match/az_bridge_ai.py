@@ -1270,6 +1270,20 @@ def build_engine(seed: int, player: int):
         _, _, _vm = load_three_models(ckpt)
         ppf = _make_value_pos_prior(feat, _vm, mode=_pp)
         _log(f"pos_prior={_pp}（根节点位置先验已启用）")
+
+    # ── E3 小位置网（2026-11-17；`AZAI_POS_SMALL_CKPT=<path>`；**默认空 = 一个字节都不执行**）──
+    #   `checkpoints/posnet_rng_smallgeo_20261117.pt` = 58,584 参数的从零小 CNN + 12 张现算几何图
+    #   （`docs/checkpoints.md` §2.13）。它不是三网 ckpt ⇒ 只能走 `pos_prior_fn` 这条**现役注入点**
+    #   （消费方 `bundle_mcts.py:1061`：拿到 net_out 之后、sample_bundle 之前）。
+    #   语义：**只覆盖被钉类（joint 模式 = 全部合法类）的 pos 通道**，其余不动；只在根节点算一次。
+    #   ⚠️ 不设 env ⇒ `ppf` 原样（None 或上面那条）⇒ 现役路径逐位不变（已对拍，见
+    #   `code/test_match/probe_e3_zero_impact.py`）。
+    _ps_ckpt = _env("AZAI_POS_SMALL_CKPT", "")
+    if _ps_ckpt:
+        from my_ai.az_intent.pos_small import prior_from_env as _pos_small_prior
+        ppf = _pos_small_prior(feat, base=ppf)
+        _log(f"pos_small: E3 小位置网覆盖 pos 通道（{_ps_ckpt}；"
+             f"{getattr(ppf, 'pos_small', None)!r}）")
     _kw = dict(
         iterations=int(_env("AZAI_ITERS", "256")),
         max_depth_rounds=int(_env("AZAI_DEPTH", "4")),
