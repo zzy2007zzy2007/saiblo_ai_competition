@@ -450,3 +450,30 @@ c5d059c5cfacc9582ed15c1aef946c62cc85dcf27e4e37493d17501f8fd4984d  posnet_A_k5_m3
 ```
 e87a540183b2a1926e195acf13bba0249020170d3596246cc3cae22ae4842704  posnet_rng_smallgeo_20261117.pt
 ```
+
+
+## 2.14 `checkpoints/v1_terminal_grafted.pt`（2026-11-12，**V₁ terminal 值网嫁接版**）
+
+> 补登记（2026-11-17）：此文件此前长期**未跟踪**，但被 `_value_ab_v1_vs_incumbent.sh` 直接引用 ⇒ 正式入库，
+> 避免脚本指向不存在的文件。
+
+- **来源**：`code/test_match/graft_value_state.py` 把 `training_history/value_retrain_v2/v1_terminal.pt`
+  （terminal 标签、256 局新数据重训）的 **`value_state` 嫁接**到现役 `posnet_A_k5_m32.pt`
+  ⇒ **class/pos/backbone 逐位 = 现役**（单变量 = 只换 value）
+- **用途**：镜像 A/B `value_v1_vs_incumbent_ab_20261111` 的 **A 臂**（B = 现役 `posnet_A_k5_m32.pt`）；
+  脚本 `code/test_match/_value_ab_v1_vs_incumbent.sh`
+- **战绩**：**A 胜率 58.3%（11W-5L）、Δhp(A−B) +4.7**（n=16；Wilson [0.444,0.858]、Δhp t95 [−4.0,+13.3] ⇒ **未显著**）；
+  行为：建塔 −14%、拆塔 −5%、升级 **+58%**、闪电 +21%、击杀 +12%
+  （`docs/audit_seat_and_lightning_k_20261112.md:25/65`、`docs/value_net_retrain_v2_td_bootstrap_20261108.md` §11）
+- ⚠️ **重要教训**：离线探针判 V₁ **更差**（塔价 +0.589→−0.094）而真实对局**更好** ⇒ **离线探针不能当棋力闸门**
+- 校验（2026-11-17 实测，size 6,749,771 B）：
+```
+5e5b7475098d159d21ab4fd2a0bb860c8be35fd56c49d293dc613fc56252d992  v1_terminal_grafted.pt
+```
+
+**同批已归档到备份盘（2026-11-17）**：`abs50_grafted.pt`（sha256 `88a0a2d8…`）、`kgeo50_grafted.pt`（`d8ce0682…`）
+已移到 `F:\2026智能体大赛_新2\checkpoints\`。二者是**已关闭的价值标签轴**产物
+（`abs50` A/B **0-8 / Δhp −15.25**、`kgeo50` **5-3 / +3.62 不显著**，见 `docs/overnight_plan_20261102.md:11`；
+整轴关闭见 `docs/project_history.md:236`）。仍被 `code/test_match/probe_anttower_pricing_fast.py` 的 `ARMS` 引用
+⇒ **重跑那个探针前需先从 F: 拷回**。
+
