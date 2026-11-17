@@ -1212,8 +1212,13 @@ class UnifiedCandidateGen:
             # 2026-11-14：闪电高先验也只在**开的时候**打（默认 0 ⇒ 日志逐字不变）
             _lp = (f" 闪电先验={self.light_prior:+g}" if self.light_prior != 0.0 else "")
             # 2026-11-17：闪电落点规则读数只在**开的时候**打（默认关 ⇒ 日志逐字不变）
-            _lrule = (f" 闪电规则落点=1(posnet{tuple(self.light_posnet_argmax)}→"
-                      f"规则{tuple(self.light_rule_argmax)} "
+            #   ⚠️ 修（2026-11-17）：闪电门控**关着**时 `light_posnet_argmax` / `light_rule_argmax`
+            #   是 None（该决策点根本没有合法闪电格）⇒ 无条件 `tuple(None)` 会抛 TypeError，
+            #   让整个 AI 进程在任何"放不出闪电"的决策点崩掉（sanity 里表现为 round=0 abort）。
+            _lp_arg = self.light_posnet_argmax
+            _lr_arg = self.light_rule_argmax
+            _lrule = (f" 闪电规则落点=1(posnet{tuple(_lp_arg) if _lp_arg is not None else None}→"
+                      f"规则{tuple(_lr_arg) if _lr_arg is not None else None} "
                       f"改动{self.last_stats['light_argmax_changed']} "
                       f"候选同posnet{light_cand_posnet_n}/{light_cand_n})"
                       if self.light_rule else "")
