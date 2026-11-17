@@ -523,6 +523,9 @@ def main() -> int:
     ap.add_argument("--nested", action="store_true", help="额外跑「内层 CV 选 τ」的自动调参口径（外层 holdout 不参与）")
     ap.add_argument("--insample", action="store_true",
                     help="额外跑 in-sample 上界（同一批 dp 训练+评估；看『架构能拟合多少标签』）")
+    ap.add_argument("--null-labels", action="store_true",
+                    help="**零对照**：把标签的行随机置换（破坏 board→label 关联），预期 OOF 捕获率 ≈ 0；"
+                         "用来证明正结果不是评估/loader 的 bug")
     ap.add_argument("--ceiling-reps", type=int, default=30)
     ap.add_argument("--cell-order", choices=["xy", "yx"], default="xy",
                     help="cell 轴序：xy ⇒ am[...,cell[0],cell[1]]（已对拍，默认）；yx 仅用于复验")
@@ -563,6 +566,13 @@ def main() -> int:
     A = make_label(d, args.label_h, args.label_w)          # (N,C) 主评估/训练标签
     Zlab, _, _ = masked_z(A, valid)
     chi2 = selfcheck_label(d, A)
+    SFX = ""
+    if args.null_labels:
+        # 零对照：只置换**训练标签的行**（评估目标 A 不动）⇒ 若 loader/指标有 bug 造出假信号，这里也会「有效果」；
+        # 正确实现下 OOF 捕获率应该 ≈ 0（预期为负，因为 argmax 噪声 + 分母 winner's curse）。
+        _perm = np.random.default_rng(args.seed + 12345).permutation(N)
+        Zlab = Zlab[_perm].copy()
+        SFX = "_null"
 
     W("#" * 118)
     W("# 位置网 v3 训练 / 评估报告（自动生成，勿手改）")
@@ -699,7 +709,7 @@ def main() -> int:
                 W(f"  ── 训练 {scope} τ={tau:g} lr={lr:g} epochs={ep}"
                   f"{'（**主口径**）' if primary else ''} ──")
                 oof, cv = score_cfg(scope, tau, lr, ep, collect_curves=True)
-                key = f"{scope}_tau{tau:g}"
+                key = f"{scope}_tau{tau:g}" + SFX
                 results[key] = oof.astype(np.float32)
                 curves[key] = cv
                 W(f"    完成 {time.time() - t1:.1f}s")
@@ -751,7 +761,7 @@ def main() -> int:
                 oof[te] = sc.scores(te).float().cpu().numpy()
             del sc, pm
             W(f"    fold {fi}: 内层 ρ = {({k: round(v, 4) for k, v in crit.items()})} ⇒ 选 τ={tau_best:g}")
-        results[f"{scope}_nested"] = oof.astype(np.float32)
+        results[f"{scope}_nested" + SFX] = oof.astype(np.float32)
         nest_info = dict(picked=picked, scope=scope, epochs=ep, lr=lr, secs=round(time.time() - t1, 1))
         W(f"    τ 被选中的次数 = {({str(t): sum(1 for p in picked if p['tau'] == t) for t in taus})}"
           f"（{time.time() - t1:.1f}s）")
@@ -763,38 +773,40 @@ def main() -> int:
     # ── 顺带：in-sample（同一批 dp 训练+评估）＝「这个架构最多能拟合多少标签」 ──
     insample: dict = {}
     if args.insample and results:
-        scope = scopes[0]
-        lr = args.lr_head if scope == "head" else args.lr_full
-        ep = args.epochs_head if scope == "head" else args.epochs_full
-        tau = 0.5
-        t1 = time.time()
-        pm = deepcopy(pm0)
-        sc = Scorer(scope, pm, feats, board_t, stats_t, cls_t, cell_t, dev)
-        rng = np.random.default_rng(args.seed)
-        run_epochs(sc, np.arange(N), np.arange(N), Zlab, valid, tau, ep, lr,
-                   args.batch_size, rng, dev, curves=False, tag=f"in-sample {scope}", verbose=0)
-        sc.set_train(False)
-        with torch.no_grad():
-            s_is = sc.scores(np.arange(N)).float().cpu().numpy()
-        a_is = agg_metrics(dp_metrics(s_is, A, valid, r8_mask=R8))
-        key = f"{scope}_tau0.5"
-        a_oof = (agg_metrics(dp_metrics(results[key], A, valid, r8_mask=R8))
-                 if key in results else None)
-        insample = dict(scope=scope, epochs=ep, lr=lr, tau=tau, a12=a_is,
-                        gap=dict(rho_med=a_is["rho"]["med"] - (a_oof["rho"]["med"] if a_oof else float("nan")),
-                                 cap_med=a_is["cap"]["med"] - (a_oof["cap"]["med"] if a_oof else float("nan")),
-                                 cap_mean=a_is["cap"]["mean"] - (a_oof["cap"]["mean"] if a_oof else float("nan"))),
-                        secs=round(time.time() - t1, 1))
         W("")
-        W(f"== 4b in-sample 上界（{scope}，**在全部 435 dp 上训练再评估同一批** ⇒ 乐观，只用来看"
-          f"『这个架构能拟合多少标签』） ==")
-        W(f"  ρ 中位 {a_is['rho']['med']:+.3f} / 捕获率 中位 {a_is['cap']['med']:+.3f} / 均值 "
-          f"{a_is['cap']['mean']:+.3f} / top1 {a_is['hit']['mean'] * 100:.1f}% / HP 增益 "
-          f"{a_is['gain']['mean']:+.3f}（vs OOF: Δρ {insample['gap']['rho_med']:+.3f}、"
-          f"Δ捕获率 {insample['gap']['cap_med']:+.3f}）")
+        W("== 4b in-sample 上界（在全部 dp 上训练再评估同一批 ⇒ 乐观，只看『这个架构能拟合多少标签』） ==")
+        for scope in scopes:
+            key_ref = f"{scope}_tau0.5" + SFX
+            if key_ref not in results:
+                continue
+            lr = args.lr_head if scope == "head" else args.lr_full
+            ep = args.epochs_head if scope == "head" else args.epochs_full
+            tau = 0.5
+            t1 = time.time()
+            pm = deepcopy(pm0)
+            sc = Scorer(scope, pm, feats, board_t, stats_t, cls_t, cell_t, dev)
+            rng = np.random.default_rng(args.seed)
+            run_epochs(sc, np.arange(N), np.arange(N), Zlab, valid, tau, ep, lr,
+                       args.batch_size, rng, dev, curves=False, tag=f"in-sample {scope}", verbose=0)
+            sc.set_train(False)
+            with torch.no_grad():
+                s_is = sc.scores(np.arange(N)).float().cpu().numpy()
+            a_is = agg_metrics(dp_metrics(s_is, A, valid, r8_mask=R8))
+            a_oof = agg_metrics(dp_metrics(results[key_ref], A, valid, r8_mask=R8))
+            insample[scope] = dict(
+                epochs=ep, lr=lr, tau=tau, a12=a_is,
+                gap=dict(rho_med=a_is["rho"]["med"] - a_oof["rho"]["med"],
+                         cap_med=a_is["cap"]["med"] - a_oof["cap"]["med"],
+                         cap_mean=a_is["cap"]["mean"] - a_oof["cap"]["mean"]),
+                secs=round(time.time() - t1, 1))
+            W(f"  {scope:<5} in-sample: ρ 中位 {a_is['rho']['med']:+.3f} / 捕获率 中位 {a_is['cap']['med']:+.3f}"
+              f" / 均值 {a_is['cap']['mean']:+.3f} / top1 {a_is['hit']['mean'] * 100:.1f}% / HP 增益 "
+              f"{a_is['gain']['mean']:+.3f}   ⇒ vs 同配置 OOF：Δρ {insample[scope]['gap']['rho_med']:+.3f}、"
+              f"Δ捕获率 {insample[scope]['gap']['cap_med']:+.3f}")
+            del sc, pm
         W("  读法：in-sample 也接近 0 ⇒ 标签**不是**这些特征的函数（换架构/加数据都没用）；"
-          "in-sample 明显更高 ⇒ 差距在**泛化**（数据量 435 dp），扩数据有用。")
-        del sc, pm
+          "in-sample 明显更高而 OOF 低 ⇒ 差距在**泛化**（数据量）。head≈OOF 且 full≫OOF ⇒ "
+          "「冻结表示读不出信号」+「可训表示学不住」两条同时成立。")
     # ── 结果表 ──
     W("")
     W("== 4 主表（OOF，全部 435 dp；捕获率 = 吃掉多少「最优 vs 平均」） ==")
@@ -841,7 +853,7 @@ def main() -> int:
                   f"{f'[{ci[0]:+.3f},{ci[1]:+.3f}]':>24}{win * 100:>8.0f}%{b['p_perm']:>9.4f}")
 
     # ── 5b 一致性：按折（每折若干局）看主口径；以及 net 与 incumbent 的格排序有多像 ──
-    main_key = f"{scopes[0]}_tau0.5"
+    main_key = f"{scopes[0]}_tau0.5" + SFX
     consist: dict = {}
     if main_key in results:
         S = results[main_key]
@@ -943,7 +955,7 @@ def main() -> int:
           f"incumbent 吃到 {cap_inc / ce64['cap_med'] * 100 if ce64 and ce64['cap_med'] > 0 else float('nan'):.0f}%")
 
     # ── 是否值得存 ckpt（用主口径：scopes[0] × τ=0.5 × 12 格） ──
-    primary_key = f"{scopes[0]}_tau0.5"
+    primary_key = f"{scopes[0]}_tau0.5" + SFX
     saved = ""
     if args.save and primary_key in results:
         v = verdicts[f"{primary_key}|12 格"]
