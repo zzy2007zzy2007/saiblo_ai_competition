@@ -184,6 +184,10 @@ class _ClassCells:
     def kth_cell(self, k: int) -> tuple:
         """名次 k（0-based）对应的格子。**用 `np.argpartition` 取第 k 大，不全排序。**
 
+        2026-11-17：`vals` 由谁提供决定了"名次"的语义 —— 默认 = `action_map[类]`（位置网）；
+        `AZAI_CAND_LIGHT_RULE=1` 时类 17 的 `vals` = **半径内敌方蚂蚁数**（见 `enemy_ant_counts`，
+        在 `_reset_decision` 里换），本函数与 `argmax_cell` 一行都不用改。
+
         并列处理：先用 `np.partition` 定"第 k 大的**值**"（O(n)），值**严格更大**的全排在
         它前面，剩下的第 `k - #greater` 个名额在"值等于第 k 大"的那一撮里按 (x,y) 字典序取
         （那一撮通常很短 ⇒ 不做全排序）。
@@ -205,6 +209,98 @@ class _ClassCells:
             return (int(self.xs[i]), int(self.ys[i]))
         i = int(np.argmax(self.vals))
         return (int(self.xs[i]), int(self.ys[i]))
+
+
+# ─── 闪电落点规则（2026-11-17，`AZAI_CAND_LIGHT_RULE=1`；默认 0 ⇒ 一个字节都不执行）─────
+# 动因（真对局证据）：`docs/lightning_landing_net_vs_rule_20261117.md` —— 只闪电不建塔的
+# 镜像 A/B（n=256）里，**规则臂（半径 3 内敌蚁最多格）胜率 67.2%**，而 incumbent 位置网的
+# `action_map[17]` argmax 只有 32.8%（Wilson [27.4,38.8]%，Δhp −3.20±0.76）。两臂闪电次数
+# 相同（12.79 vs 12.81、转换率 100%）⇒ 差异纯来自**落点**。所以候选生成里类 17 的「格分值 /
+# 名次 / argmax」改用这条规则；**其它类（建塔/升级/降级/18-20/21-22）仍走 posnet**。
+def light_rule_radius() -> int:
+    """闪电半径 = **引擎的** `SUPER_WEAPON_STATS[LIGHTNING_STORM].attack_range`（不硬编码 3）。
+
+    同一条判据见 `Ant-Game/SDK/backend/model.py:411`（`WeaponEffect.in_range`：
+    `hex_distance(self.x, self.y, x, y) <= SUPER_WEAPON_STATS[self.weapon_type].attack_range`）
+    与 `engine.py:_apply_lightning_effect`（伤害步用它筛蚂蚁）。
+    """
+    from SDK.utils.constants import SUPER_WEAPON_STATS, SuperWeaponType
+    return int(SUPER_WEAPON_STATS[SuperWeaponType.LIGHTNING_STORM].attack_range)
+
+
+def _hex_dist_np(x0, y0, x1, y1):
+    """`SDK.utils.geometry.hex_distance` 的**向量化**实现（逐点逐位相等）。
+
+    引擎那版是标量 Python 函数（`geometry.py:21-30`），按 361 格 × 几十只蚂蚁逐对调用会到 ms
+    级；这里按广播算成矩阵。**逐点相等**由 `code/test_match/probe_light_rule_wiring.py` 的
+    自检对 19×19 全格对（130,321 对）正面断言 ⇒ 不是"自己发明的距离口径"。
+    """
+    x0 = np.asarray(x0, dtype=np.int64)
+    y0 = np.asarray(y0, dtype=np.int64)
+    x1 = np.asarray(x1, dtype=np.int64)
+    y1 = np.asarray(y1, dtype=np.int64)
+    dy = np.abs(y0 - y1)
+    adx = np.abs(x0 - x1)
+    half = dy // 2
+    even = np.maximum(0, adx - half)                                # dy 偶
+    p = (y0 % 2).astype(np.int64)                                   # 起点 y 的奇偶（引擎口径）
+    odd = np.maximum(0, adx - half - np.where(x0 > x1, p, 1 - p))   # dy 奇
+    return np.where(dy % 2 == 0, even, odd) + dy
+
+
+def enemy_ant_counts(state, player: int, xs, ys, radius: int | None = None) -> np.ndarray:
+    """逐格数「半径内**敌方**存活蚂蚁数」（闪电规则落点的格子分值；float64 便于直接当 `vals`）。
+
+    * 半径默认 `light_rule_radius()`（= 引擎 `SUPER_WEAPON_STATS[...].attack_range`）；
+    * 蚂蚁取 `state.ants` 里 `player != 我` 且 `is_alive()` 的（与 `engine.py:_apply_lightning_effect`
+      的筛选条件一致：它只对敌方存活蚂蚁判 `effect.in_range`）；
+    * 返回与 `xs/ys` 等长的 float64 数组（值域是**整数**，`int()` 后逐格可比）。
+    """
+    R = light_rule_radius() if radius is None else int(radius)
+    x0 = np.asarray(xs, dtype=np.int64).reshape(-1)
+    y0 = np.asarray(ys, dtype=np.int64).reshape(-1)
+    if x0.size == 0:
+        return np.zeros(0, dtype=np.float64)
+    ants = [(int(a.x), int(a.y)) for a in state.ants
+            if int(a.player) != int(player) and a.is_alive()]
+    if not ants:
+        return np.zeros(int(x0.size), dtype=np.float64)
+    ax = np.asarray([a[0] for a in ants], dtype=np.int64)
+    ay = np.asarray([a[1] for a in ants], dtype=np.int64)
+    d = _hex_dist_np(x0[:, None], y0[:, None], ax[None, :], ay[None, :])
+    return (d <= int(R)).sum(axis=1).astype(np.float64)
+
+
+# 把「并列按 (x,y) 字典序」编码进分数用的步长。见 `_counts_to_rank_vals`：
+# 命中数 ≤ 数百、float64 在 128 附近的 ulp ≈ 2.8e-14 ⇒ 1e-9 的间隔**严格可表示**。
+_TIE_EPS = 1e-9
+
+
+def _counts_to_rank_vals(counts) -> np.ndarray:
+    """整数「命中数」→ **严格无并列**的等价排序分：`count - i × 1e-9`（i = 格在数组里的下标）。
+
+    为什么要这层：`_ClassCells.kth_cell` 在**有并列**时要把整撮并列格 `lexsort` 一遍，而规则
+    分值的并列组极大（典型局面 211/271 个格子都是「0 只」）⇒ 每次取格多花 ≈2 µs、一个决策
+    累计可到 0.3–0.4 ms（`docs/light_rule_wiring_20261117.md` §5.4 的实测）。
+
+    而 `xs/ys` 来自 `np.nonzero(pmask)` ⇒ **本来就是 (x,y) 字典序**，所以把这条并列规则直接
+    编码进分数即可：排序结果与 `(count 降序, (x,y) 升序)` **完全等价**（`count` 是整数、间隔
+    1e-9 ≫ float64 分辨率），但不再产生并列 ⇒ 走 `kth_cell` 的快路径。
+    等价性不靠推理保证：`probe_light_rule_wiring.py --smoke` 对**全部名次**
+    （`kth_cell(0..n-1)`，而不只是 argmax）逐格与「引擎口径的命中数 + (x,y) 字典序」对拍。
+    """
+    c = np.asarray(counts, dtype=np.float64)
+    if c.size <= 1:
+        return c
+    return c - np.arange(c.size, dtype=np.float64) * _TIE_EPS
+
+
+def light_rule_vals(state, player: int, xs, ys, radius: int | None = None) -> np.ndarray:
+    """闪电落点的**最终格分值**（规则）= 半径内敌蚁数 + (x,y) 并列序编码。
+
+    这是 `AZAI_CAND_LIGHT_RULE=1` 时 `cells[17].vals` 的**全部**内容（`_reset_decision` 一行调用）。
+    """
+    return _counts_to_rank_vals(enemy_ant_counts(state, player, xs, ys, radius=radius))
 
 
 class UnifiedCandidateGen:
@@ -231,7 +327,8 @@ class UnifiedCandidateGen:
                  s1_light_reward: float = 0.0,
                  resample: bool = False,
                  resample_limit: int = 8,
-                 light_prior: float = 0.0) -> None:
+                 light_prior: float = 0.0,
+                 light_rule: bool = False) -> None:
         # 2026-11-02（shape_pin）：候选生成模式。
         #   `unified`（默认）= 阶段 1 按 s1 取 top-k（现役统一候选，行为逐位不变）；
         #   `shape_pin` = 阶段 1 结束后**锁定 s1 第一名候选的有序类序列**，只在该序列内按
@@ -317,6 +414,16 @@ class UnifiedCandidateGen:
         #   ⚠️ UCB 的 `n<=0 → +inf` 分支不动 ⇒ 先验只在闪电**被试过 ≥1 次之后**通过 `_q_util`
         #   生效（= "被试一次后更常被再选"，不是"一开始就抢在别的臂前面"）。
         self.light_prior = float(light_prior)
+        # 2026-11-17（`AZAI_CAND_LIGHT_RULE=1`；默认 **False ⇒ 现役逐位不变**）：
+        #   闪电（类 17）的**格子分值/名次/argmax** 换成「半径内敌方蚂蚁数最多」
+        #   （半径 = 引擎 `SUPER_WEAPON_STATS[LIGHTNING_STORM].attack_range`，见
+        #   `light_rule_radius`；并列按 (x,y) 字典序 —— 就是 `_ClassCells` 现成的口径）。
+        #   唯一改动点在 `_reset_decision` 里构造 `cells[17]` 的那一行；下游 `argmax_cell` /
+        #   `kth_cell`（位置游标）/ `_shape_pin_topk` **全部自动继承**，一行不改。
+        #   **其它类完全不动**（仍走 `action_map[ch]`）；HOLD/基地升级本来无位置。
+        #   证据：`docs/lightning_landing_net_vs_rule_20261117.md`（规则落点真对局胜率 67.2%）。
+        #   接线读数：`docs/light_rule_wiring_20261117.md`。
+        self.light_rule = bool(light_rule)
         # 阶段 1 的 rollout 函数（由搜索器注入：`(state, player, bundles) -> np.ndarray`）
         self.rollout_fn = None
         # 缓存：规范化 bundle → [value]（同一 bundle 只算一次；也给阶段 2 复用；**跨形状共享**）
@@ -344,6 +451,12 @@ class UnifiedCandidateGen:
         self._rng = None           # 决策内类采样随机流（由状态指纹种子化）
         self.cache = {}
         self.qnet_z: dict = {}     # 类 → zscore(Q_net(s, a_c))（s1_mix 持久项用）
+        # 2026-11-17（`AZAI_CAND_LIGHT_RULE`）：闪电合法格上的两个 argmax（覆盖率读数用；只读）。
+        #   **只在规则开启时填**（默认 None ⇒ 连一次 `argmax` 都不多算 ⇒ 现役路径零影响）：
+        #   `light_posnet_argmax` = `action_map[17]` 在闪电合法格上的 argmax，
+        #   `light_rule_argmax`   = 规则（半径内敌蚁数）的 argmax。见 `_reset_decision`。
+        self.light_posnet_argmax = None
+        self.light_rule_argmax = None
         # 最近一次 `_decode_group` 的逐槽丢弃统计（2026-11-14，`AZAI_CAND_RESAMPLE` 用；
         # 见 `_decode_group`）。默认视为"完整"，避免任何未经过 decode 的读取拿到脏值。
         self._last_drop: dict = {"n_slots": 0, "kept": 0, "none": 0, "dup": 0, "illegal": 0,
@@ -376,7 +489,18 @@ class UnifiedCandidateGen:
             if not bool(self.pmask[ch].any()):
                 continue
             xs, ys = np.nonzero(self.pmask[ch])
-            self.cells[ch] = _ClassCells(xs, ys, self.AM[ch][xs, ys].astype(np.float64))
+            vals = self.AM[ch][xs, ys].astype(np.float64)
+            # 2026-11-17（`AZAI_CAND_LIGHT_RULE=1`；默认 0 ⇒ 这个 `if` 恒不执行、逐位不变）：
+            #   **本文件里唯一的落点接线点** —— 只换闪电(17)的 `vals`（格分值），
+            #   合法格集合 `xs/ys` 一个都不动 ⇒ 候选/游标/去重的**空间**不变，变的只是
+            #   "哪一格排第一/第 k 名"。`_ClassCells` 的并列按 (x,y) 字典序 ⇒ 规则也是确定性的。
+            if self.light_rule and int(ch) == LIGHTNING_CLS:
+                self.light_posnet_argmax = _ClassCells(xs, ys, vals).argmax_cell()  # 覆盖率基准
+                # 规则分值 = 半径内敌蚁数；`light_rule_vals` 同时把「并列按 (x,y)」编码进分数
+                # （严格等价，但省掉 `kth_cell` 的并列 lexsort —— 见 `_counts_to_rank_vals`）。
+                vals = light_rule_vals(self.state, self.player, xs, ys)
+                self.light_rule_argmax = _ClassCells(xs, ys, vals).argmax_cell()
+            self.cells[ch] = _ClassCells(xs, ys, vals)
         # 类池：`class_mask` 为真的类（HOLD=23 恒真 ⇒ 天然在里面）
         self.legal = [c for c in range(min(N_CHANNELS, int(self.cmask.shape[0])))
                       if bool(self.cmask[c])]
@@ -769,7 +893,9 @@ class UnifiedCandidateGen:
                                "resample_limit": int(self.resample_limit),
                                "resample_n": 0, "resample_hit": 0, "resample_stop": 0,
                                "resample_dup_slots": 0,
-                               "light_prior": float(self.light_prior)}
+                               "light_prior": float(self.light_prior),
+                               # 2026-11-17（`AZAI_CAND_LIGHT_RULE`）：字段恒存在，便于下游无脑读
+                               "light_rule": int(bool(self.light_rule))}
             return {"bundles": [], "stats": dict(self.last_stats)}
 
         import time as _time
@@ -1006,6 +1132,19 @@ class UnifiedCandidateGen:
                 n_multi_same += 1
                 if len(multi_same_examples) < 8:
                     multi_same_examples.append([tuple(int(x) for x in o) for o in b])
+        # 2026-11-17（`AZAI_CAND_LIGHT_RULE`）：候选级**落点覆盖率**读数（只读，不改任何候选）。
+        #   `light_cand_n`        = 进 top-k 的候选里闪电 op 的条数；
+        #   `light_cand_posnet_n` = 其中落点 == **posnet argmax** 的条数
+        #   ⇒「规则把落点搬离网络偏好有多远」的直接读数（默认 off ⇒ 0/0）。
+        light_cand_n = 0
+        light_cand_posnet_n = 0
+        for b in bundles:
+            for o in b:
+                if int(o[0]) == LIGHTNING_OP:
+                    light_cand_n += 1
+                    if (self.light_posnet_argmax is not None
+                            and (int(o[1]), int(o[2])) == tuple(self.light_posnet_argmax)):
+                        light_cand_posnet_n += 1
         p1_ms = (_time.perf_counter() - t0) * 1000.0
         self.last_stats = {
             "n_pool": len(picked_out), "n_cand": len(bundles), "n_dup": int(n_dup),
@@ -1031,6 +1170,18 @@ class UnifiedCandidateGen:
             "resample_hit": int(n_resample_hit),
             "resample_stop": int(n_resample_stop),
             "resample_dup_slots": int(n_resample_dup),
+            # 2026-11-17（`AZAI_CAND_LIGHT_RULE=1`）：闪电落点规则读数。默认（off）⇒
+            #   `light_rule=0`、三个 argmax 字段 = None、覆盖率 0/0 ⇒ 与改动前逐位不变。
+            "light_rule": int(bool(self.light_rule)),
+            "light_argmax_posnet": (list(self.light_posnet_argmax)
+                                    if self.light_posnet_argmax is not None else None),
+            "light_argmax_rule": (list(self.light_rule_argmax)
+                                  if self.light_rule_argmax is not None else None),
+            "light_argmax_changed": int(self.light_rule_argmax is not None
+                                        and tuple(self.light_rule_argmax)
+                                        != tuple(self.light_posnet_argmax)),
+            "light_cand_n": int(light_cand_n),
+            "light_cand_posnet_n": int(light_cand_posnet_n),
             # `q_entries` = Σ_c |Q[c]|：缓存命中**也**计入 Q ⇒ 这个数远大于池大小（命中语义的读数）
             "q_entries": int(sum(len(v) for v in self.Q.values())),
             "keys": keys, "scores": scores,
@@ -1060,11 +1211,17 @@ class UnifiedCandidateGen:
                    if self.resample else "")
             # 2026-11-14：闪电高先验也只在**开的时候**打（默认 0 ⇒ 日志逐字不变）
             _lp = (f" 闪电先验={self.light_prior:+g}" if self.light_prior != 0.0 else "")
+            # 2026-11-17：闪电落点规则读数只在**开的时候**打（默认关 ⇒ 日志逐字不变）
+            _lrule = (f" 闪电规则落点=1(posnet{tuple(self.light_posnet_argmax)}→"
+                      f"规则{tuple(self.light_rule_argmax)} "
+                      f"改动{self.last_stats['light_argmax_changed']} "
+                      f"候选同posnet{light_cand_posnet_n}/{light_cand_n})"
+                      if self.light_rule else "")
             print(f"[cand] gen mode={self.mode} 池={len(picked_out)} 取={len(bundles)} "
                   f"缓存命中={n_dup} 步数={n_steps} 形状={len(self.cursor)}(穷尽{len(self.dead)}) "
                   f"重复类形状={n_rep} 同类型多op={n_multi_same} Q条目={self.last_stats['q_entries']} "
                   f"HOLD={has_hold}(兜底{hold_forced}) 升级={n_upg} 长度分布={sizes} "
-                  f"{p1_ms:.0f} ms{_sp}{_lr}{_rs}{_lp}", file=sys.stderr, flush=True)
+                  f"{p1_ms:.0f} ms{_sp}{_lr}{_rs}{_lp}{_lrule}", file=sys.stderr, flush=True)
         return {"bundles": bundles, "stats": dict(self.last_stats)}
 
 
@@ -1121,6 +1278,9 @@ def make_unified_searcher_class():
                 resample_limit=_env_int("AZAI_CAND_RESAMPLE_LIMIT", 8),
                 # 2026-11-14（`AZAI_CAND_LIGHT_PRIOR`，默认 0.0）：阶段 1 闪电高先验（HP 量纲）。
                 light_prior=_env_float("AZAI_CAND_LIGHT_PRIOR", 0.0),
+                # 2026-11-17（`AZAI_CAND_LIGHT_RULE=1`；默认 "0"）：闪电(17)的格分值/名次/argmax
+                #   换成「半径内敌方蚂蚁数最多」。只动类 17；**不设 ⇒ 现役逐位不变**。
+                light_rule=_env("AZAI_CAND_LIGHT_RULE", "0").strip() == "1",
             )
             self.cand_gen.k = int(self.k)
             self.cand_gen.verbose = self.cand_verbose
@@ -1164,6 +1324,8 @@ def make_unified_searcher_class():
                 # 2026-11-14：闪电高先验同理（默认 0 ⇒ 日志逐字不变）
                 _lp_disp = (f" light_prior={self.cand_gen.light_prior:+g}"
                             if self.cand_gen.light_prior != 0.0 else "")
+                # 2026-11-17：闪电落点规则（默认关 ⇒ 日志逐字不变）
+                _lrule_disp = (" light_rule=1" if self.cand_gen.light_rule else "")
                 print(f"[{self.cand_mode}] engine=flat rollouts={self.rollouts_per_candidate} "
                       f"horizon={self.horizon} batch={self.value_batch} "
                       f"rollout_mode={self.rollout_mode} side={_side_disp} "
@@ -1172,7 +1334,7 @@ def make_unified_searcher_class():
                       f"seed={self.rollout_seed} share_prefix={int(self.rollout_share_prefix)} "
                       f"eval={self.eval_mode} k={self.k} decode={self.cand_gen.decode_mode} "
                       f"leaf_coin_alpha={self.leaf_coin_alpha} "
-                      f"leaf_coin_mode={self.leaf_coin_mode}{_rs_disp}{_lp_disp}",
+                      f"leaf_coin_mode={self.leaf_coin_mode}{_rs_disp}{_lp_disp}{_lrule_disp}",
                       file=sys.stderr, flush=True)
 
         # ── 类先验打分（2026-11-02，实验 A）：classes → {c: Q(s, a_c)} ────────────────
@@ -1353,9 +1515,19 @@ def make_unified_searcher_class():
             _ch = res.chosen_bundle or ()
             chosen_upg = int(any(int(o[0]) == 12 for o in _ch))
             chosen_hold = int(len(_ch) == 0)
+            # 2026-11-17（`AZAI_CAND_LIGHT_RULE`）：本决策**实际落点**是否 == posnet argmax。
+            #   -1 = 本决策没选闪电（分母）；0/1 = 选了闪电，落点 ≠ / == 网络 argmax 的格子。
+            #   只读（不动 `res`/`best`/任何决策量）；默认 off 时 `light_posnet_argmax is None`
+            #   ⇒ 恒 -1，且这行只是两次小循环 ⇒ 对现役数值零影响。
+            _light_cells = [(int(o[1]), int(o[2])) for o in _ch if int(o[0]) == LIGHTNING_OP]
+            _pa = getattr(self.cand_gen, "light_posnet_argmax", None)
+            light_chosen_posnet = (-1 if not _light_cells else
+                                   int(any(_pa is not None and c == tuple(_pa)
+                                           for c in _light_cells)))
             self.last_cand_stats.update({"n_cand": n_cand, "has_hold": has_hold,
                                          "n_upg": n_upg, "chosen_upg": chosen_upg,
                                          "chosen_hold": chosen_hold,
+                                         "light_chosen_posnet": int(light_chosen_posnet),
                                          "decide_ms": dt_ms})
             if self.cand_verbose:
                 print(f"[cand] mode={self.cand_mode} n_cand={n_cand} 含HOLD={has_hold} 含升级={n_upg} "
@@ -1371,6 +1543,15 @@ def make_unified_searcher_class():
                 if st.get("rep_examples"):
                     print(f"[cand] 重复类形状样例={st['rep_examples'][:4]} "
                           f"同类型多op样例={st.get('multi_same_examples', [])[:3]}",
+                          file=sys.stderr, flush=True)
+                # 2026-11-17：闪电落点规则读数只在**开的时候**多打一行（默认关 ⇒ 日志逐字不变）
+                if self.cand_gen.light_rule:
+                    print(f"[cand] 闪电规则落点=1 "
+                          f"posnet_argmax={tuple(_pa) if _pa is not None else None} "
+                          f"规则argmax={tuple(self.cand_gen.light_rule_argmax or ())} "
+                          f"改动={st.get('light_argmax_changed')} "
+                          f"候选同posnet={st.get('light_cand_posnet_n')}/{st.get('light_cand_n')} "
+                          f"选中同posnet={int(light_chosen_posnet)}",
                           file=sys.stderr, flush=True)
                 self._emit_candq(st, res, n_cand)
                 self._emit_candcursor()
