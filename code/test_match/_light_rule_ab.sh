@@ -39,6 +39,17 @@ OUTROOT="${OUTROOT:-match_results/light_rule_vs_incumbent_ab_20261117}"
 ROUNDS_ARG=""
 [ -n "${ROUNDS:-}" ] && ROUNDS_ARG="--rounds $ROUNDS"
 MAX_PY="${MAX_PY:-8}"
+# 2026-11-17：**每个对局占 3 个 python 进程**（`ab_search_modes` 的一个 game 子进程 + 2 个 AI 子进程）
+#   ⇒ 总进程 ≈ JOBS*3 + 1。项目红线是**总进程 ≤16**（历史上 24 并发游戏出过 DPC_WATCHDOG 蓝屏）
+#   ⇒ **JOBS≤5**。JOBS=8 实测 25 个进程，已被杀掉过一次。
+MAX_JOBS="${MAX_JOBS:-5}"
+if [ "$JOBS" -gt "$MAX_JOBS" ]; then
+    cat >&2 <<EOF
+[lr-ab] !! JOBS=$JOBS 会产生约 $((JOBS*3+1)) 个 python 进程，超过总进程上限 16（= JOBS≤5）。
+[lr-ab]    JOBS=8 实测 25 个（历史蓝屏原因）。请用 JOBS=$MAX_JOBS 或更小；确认要强跑就 MAX_JOBS=99。
+EOF
+    exit 4
+fi
 
 if [ "${SKIP_CPU_CHECK:-0}" != "1" ]; then
     _n_py="$(ps -W 2>/dev/null | grep -c -i 'python\.exe' || true)"
