@@ -444,6 +444,17 @@ c5d059c5cfacc9582ed15c1aef946c62cc85dcf27e4e37493d17501f8fd4984d  posnet_A_k5_m3
 - ⚠️ **不是 drop-in ckpt**：架构与三网 ckpt 的 `pos_state` 不同 ⇒ 搜索侧必须配 **geo wrapper**
   （在 pos 前向里从 `obs.board` 现算 12 张图，spec = `build_geo_v2`，单 dp <0.1 ms）＋一个读
   `{"small_net":…, "arch":…, "geo_spec":…}` 的加载口。**在 ② 搜索内落点探针之前不要上镜像 A/B**
+- ✅ **wrapper 已就位（2026-11-17）**：`code/my_ai/az_intent/pos_small.py`（`load_pos_small` /
+  `make_pos_prior_fn`）+ 几何单一实现 `code/my_ai/az_intent/pos_geo.py`（训练/推理同一个函数对象，
+  `assert_geo_spec` 用本 ckpt 的 `geo_spec` 自检）。搜索接线 = `AZAI_POS_SMALL_CKPT=<path>`
+  （**默认空 = 零影响**，`code/test_match/probe_e3_zero_impact.py` 已逐位对拍）。
+  ⚠️ 实测几何单 dp **0.146 ms**（不是 <0.1 ms；相对一次 pos 前向 2.9 ms ≈5%），
+  见 `docs/e3_landing_probe_20261117.md` §7
+- ❌ **② 落点探针已做（2026-11-17）：没过闸门 ⇒ 不上镜像 A/B**。E3 的落点价值**没有**优于 incumbent，
+  闪电类上反向显著（`E3 − incumbent = −1.275 HP，95%CI [−2.070,−0.480]`，n=80 配对）；
+  建塔类 n.s. 且口径量不出（±0.5 HP）。机制：**训练语料的格标签只有建塔类** ⇒ E3 的闪电(17) 通道
+  从未被训练（实测该通道对终点血差的跨格 ρ≈−0.05，incumbent +0.31）。
+  详见 `docs/e3_landing_probe_20261117.md`
 - 同族（**不入库**）：`training_history/pos_rng/posnet_rng_k128_head_20261117.pt`（head-only 臂的三网 ckpt，已被本件取代）、
   `training_history/pos_rng/arm{E1,E2,E3,E4,C,C2,G}.json`（逐臂读数）
 - 校验（2026-11-17 实测）：
