@@ -79,6 +79,12 @@ illegal_cell 0 | engine_reject 0
 （不跑搜索 ⇒ 单局 229 ms）。座位约定：**A = 挑战臂 = net**；`paired sides`
 （每 seed 打 2 局：A 坐 0 / A 坐 1）。不占 GPU（`torch.set_num_threads(1)`、CPU 前向）。
 
+> **为什么不用 `match_via_sdk.py` 当驱动**：它是「外部进程 + 文本协议」的裁判
+> （`docs/protocol_ai_spec.md`），而本实验的两个臂每回合都要用
+> `class_legal_mask` / `make_position_masks`，那需要**引擎的 state 对象**（协议里只有文本快照，
+> 想重建就得以 seed 复现整局，多一层失配风险）。所以按计划里允许的第二条路走**进程内循环**
+> —— 引擎、座位镜像、`advance_round` 语义都与那个裁判**同源**，只是省掉进程边界与序列化。
+
 ## 3. 读数（n = 256 局 = 128 seed × 2 座位，两次独立 seed 批次合并）
 
 | 批次 | seed | 局数 | A(net) 胜率 | Wilson 95%CI | Δhp(A−B) 配对 |
