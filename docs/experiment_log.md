@@ -15395,3 +15395,80 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   **a_seat=1** A 胜率 46.1%[37.7%,54.7%] Δhp −1.00±1.06 ⇒ 方向一致但幅度座位依赖
   （seat 1 单独看跨 50%）。机制：每次闪电击杀 A 3.86 vs B 4.09；命中数/次 2.34 vs 3.15；
   「击杀多的一方=赢的一方」92.6%；net 落点集中在敌方基地旁 1–2 格，rule 在中盘蚂蚁带。
+
+## 2026-11-17 19:42:22 — lb_lightning_s1hp32_vs_rule
+
+- **commit**: `7870ade` (dirty: 2 files)
+- **exit**: 0，用时 72s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_lightning_s1hp_ab.sh s1hp32 rule
+  ```
+- **output**: `training_history/runs/20261117_194222_lb_lightning_s1hp32_vs_rule/output.log`
+- **result**: A(s1hp32) **75.8%** (97/128) [67.7%, 82.4%]，Δhp 配对 **+7.48 ± 1.18**（+60/−4/=0）；与规则同格 13.8%、单决策 70.1 ms、非法格/引擎拒/clone can_apply 失败 全 0。见 `docs/lightning_s1hp_vs_rule_20261117.md`
+
+## 2026-11-17 19:44:01 — lb_lightning_s1hp8_vs_rule
+
+- **commit**: `7870ade` (dirty: 3 files)
+- **exit**: 0，用时 27s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_lightning_s1hp_ab.sh s1hp8 rule
+  ```
+- **output**: `training_history/runs/20261117_194401_lb_lightning_s1hp8_vs_rule/output.log`
+- **result**: A(s1hp8) **29.7%** (38/128) [22.5%, 38.1%]，Δhp 配对 **−3.66 ± 0.89**（+9/−52/=3）；与规则同格 17.9%、最大 Δ 并列率 95.3%、单决策 18.6 ms、非法/拒收 0。见 `docs/lightning_s1hp_vs_rule_20261117.md`
+
+## 2026-11-17 19:44:50 — lb_lightning_s1hp32_vs_s1hp8
+
+- **commit**: `7870ade` (dirty: 3 files)
+- **exit**: 0，用时 83s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_lightning_s1hp_ab.sh s1hp32 s1hp8
+  ```
+- **output**: `training_history/runs/20261117_194450_lb_lightning_s1hp32_vs_s1hp8/output.log`
+- **result**: A(s1hp32) **82.8%** (106/128) [75.3%, 88.4%]，Δhp 配对 **+9.81 ± 1.46**（+61/−2/=1）；两臂与规则同格 11.0% / 17.7%、非法/拒收 0
+
+## 2026-11-17 19:46:45 — lb_lightning_s1hp32_vs_rule_rep2
+
+- **commit**: `7870ade` (dirty: 3 files)
+- **exit**: 0，用时 72s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_lightning_s1hp_ab.sh s1hp32 rule
+  ```
+- **output**: `training_history/runs/20261117_194644_lb_lightning_s1hp32_vs_rule_rep2/output.log`
+- **result**: A(s1hp32) **74.2%** (95/128) [66.0%, 81.0%]，Δhp 配对 **+6.51 ± 1.02**（+57/−3/=4）—— 与批 1 同向同量级；合并 n=256：**75.0% [69.4, 79.9]**、Δhp **+7.00 ± 0.78**
+
+## 2026-11-17 19:47:57 — lb_lightning_s1hp8_vs_rule_rep2
+
+- **commit**: `7870ade` (dirty: 3 files)
+- **exit**: 0，用时 27s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_lightning_s1hp_ab.sh s1hp8 rule
+  ```
+- **output**: `training_history/runs/20261117_194757_lb_lightning_s1hp8_vs_rule_rep2/output.log`
+- **result**: A(s1hp8) **28.9%** (37/128) [21.8%, 37.3%]，Δhp 配对 **−4.20 ± 0.96**（+7/−55/=2）—— 与批 1 同向同量级；合并 n=256：**29.3% [24.1, 35.1]**、Δhp **−3.93 ± 0.66**
+
+## 2026-11-17 19:48:25 — lb_lightning_s1hp32_vs_s1hp8_rep2
+
+- **commit**: `7870ade` (dirty: 3 files)
+- **exit**: 0，用时 82s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_lightning_s1hp_ab.sh s1hp32 s1hp8
+  ```
+- **output**: `training_history/runs/20261117_194825_lb_lightning_s1hp32_vs_s1hp8_rep2/output.log`
+- **result**: A(s1hp32) **79.7%** (102/128) [71.9%, 85.7%]，Δhp 配对 **+9.72 ± 1.30**（+61/−1/=2）—— 与批 1 同向同量级；合并 n=256：**81.2% [76.0, 85.6]**、Δhp **+9.77 ± 0.97**
+
+## 2026-11-17 19:50:03 — lb_lightning_s1hp32_vs_rule_b1_rerun
+
+- **commit**: `7870ade` (dirty: 3 files)
+- **exit**: 0，用时 72s
+- **cmd**:
+  ```bash
+  code/test_match/_lb_lightning_s1hp_ab.sh s1hp32 rule
+  ```
+- **output**: `training_history/runs/20261117_195003_lb_lightning_s1hp32_vs_rule_b1_rerun/output.log`
+- **result**: 与 19:42:22 那批（同 seed 41000–41063）**逐局完全相同**（97/128、Δhp +7.48 ± 1.18）⇒ s1hp 臂确定性可复现（clone rollout 不消费主状态 RNG）。本次是重跑：前一次同 seed 的产物因 `OUT` 未设被写进了同名目录，已重跑到独立目录
