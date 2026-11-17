@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""**位置标签采集器 v2**：RNG 重掷 × K=32 + HOLD 基线（CRN）+ 8 workers —— 建塔（类 0）pilot。
+"""**位置标签采集器 v5**：RNG 重掷 × K + HOLD 基线（CRN）+ 并行 —— 建塔（类 0）/ **闪电（类 17）**。
 
 规格 / 口径（**唯一来源，本脚本不重新讨论**）
 --------------------------------------------
@@ -10,9 +10,45 @@
 
 一句话
 ------
-对每个「建塔合法」的决策点，取 **12 格**（4 = posnet top + 8 = 均匀随机），每格跑 **K=32 条重掷流**，
-**HOLD 基线共用同一批流**（CRN 配对）⇒ `Δ(cell,k) = HP@H(cell,k) − HP@H(HOLD,k)`；
+对每个「该类合法（且能真的执行）」的决策点，取 **12 格**（4 = posnet top + 8 = 均匀随机），
+每格跑 **K=32 条重掷流**，**HOLD 基线共用同一批流**（CRN 配对）⇒ `Δ(cell,k) = HP@H(cell,k) − HP@H(HOLD,k)`；
 落盘 `training_history/pos_rng/<tag>.npz`（字段与 `train_pos_rollout.py` 的 loader 对齐）。
+
+v5（2026-11-17）：**`--cls` 类参数（建塔 0 / 闪电 17）** —— 让闪电通道可采、可训
+------------------------------------------------------------------------------
+v2~v4 把类硬编码成建塔（`cls=0`），但规格一直是「建塔 H=16、**闪电 H=32**」
+（`docs/plan_posnet_retrain_20261115.md` §3.2）⇒ 重训出来的位置网 **闪电通道从没训过**
+（`chan60_k128.npz` 的 `cls` 全是 0）。本版加：
+
+* `--cls {0,17}`（默认 **0**，且默认路径**逐位不变**：同参数下 npz 全数组与旧版相同，
+  见 `docs/pos_label_class17_support_20261117.md`）；
+* 合法格 / 任务构造 / HOLD 基线 / npz 的 `cls` 字段一律用该值：
+  - 建塔：`legal_cells(st, pl, 0)` = 33 个高地格里的可建格（挡塔/钱不够会少）；
+  - **闪电**：`legal_cells(st, pl, 17)` = 271 个「非 VOID」格；任务用
+    `OperationType.USE_LIGHTNING_STORM(21)`（`cls_op()`），落点就是闪电的落点；
+* **dp 过滤按类分开**：建塔 = 合法格非空；**闪电额外要求「此刻放得出来」**
+  （`--require-castable`，闪电自动开、建塔忽略）—— 口径与部署搜索**同一个门控**
+  `sparse_ucb.class_legal_mask(..., "fireable")[17]` ≡ `weapon_cooldowns[·,1]==0 ∧ coins>=90`
+  （由 `my_ai.fireable_features` 算，**不在这里硬编码 90/冷却值**）。
+  为什么必须卡：闪电的位置层合法格是 271 个非 VOID 格，但**放不出来时**引擎会静默丢弃该 op
+  ⇒ 整批标签恒等于 0、`applied` 全 False，纯粹浪费 rollout（v2 的建塔路径没这个问题：建塔的
+  `legal_cells` 本身就按钱过滤过）；
+* `--mode verify/analyze/sweep` 全部跟着 `--cls` 走（`analyze` 头部的类名、方向自检口径按类切换）。
+
+⚠️ 闪电标签的注意点（别照抄建塔的结论）
+----------------------------------------
+1. **闪电的 H 必须重扫**：闪电是**瞬时效果**（一次性 20 点蚁伤 + 半径 3），不是建塔那种
+   「持续挡路、越久越值钱」的机制 ⇒ 建塔的 `H=16`（主标签）/`H=32`（评估）不一定对闪电最优。
+   **直觉上 H=8 该更好**（短视界少掺蚂蚁后续重生的噪声），但**本批实测相反**：H=8 最差
+   （`docs/pos_label_class17_support_20261117.md`：V4=Δus@8 的 ρ50 +0.500 / gain +0.53 HP，
+   而 V2=Δus@16 +0.777/+1.38、V3=Δus@32 +0.770/+2.36）⇒ **别猜、别照抄，用 `--mode sweep`
+   在同一份 npz 上实测**。一次 rollout 就落了 `H=8/16/32/64/T` 五个视界 ⇒ 重扫零额外成本。
+2. **落点语义完全不同**：闪电的「位置」是**半径 3 的 AoE 中心**，价值来自「那一圈里有几只敌蚁」，
+   是**强位置相关**的（不是建塔那种「离我家越近越好」的单调先验）⇒ `pos` 通道（`am[17]`）
+   在闪电上的先验质量要重测（现役 posnet 的 17 通道同样没训过）；
+3. **一局能放的次数很少**（`cost=90` 金币 + 冷却）⇒ 闪电的 dp 天然稀疏，`--games` 要给够；
+4. **HOLD 基线 = 不放闪电**（与建塔同构：`act=None`），CRN 配对口径不变 ⇒ `Δ` 就是
+   「在这个格放一发闪电」的因果效应。
 
 v3（2026-11-16）：**分字段落盘 `hp_us` / `hp_opp`**（通道扫描）
 -------------------------------------------------------------
@@ -70,6 +106,18 @@ $env:PYTHONIOENCODING = "utf-8"; $env:AZAI_TORCH_THREADS = "1"
 # 冒烟（1 局、2 dp、K=4、串行）
 & $py -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode all --games 1 `
     --max-dp-per-game 2 --k 4 --workers 1 --out training_history/pos_rng/smoke
+
+# ④ 闪电（类 17）：`--cls 17` 自动开 `--require-castable`（dp 必须「此刻放得出来」）
+& $py -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode all --cls 17 --games 3 `
+    --k 16 --cells 6 --workers 2 --out training_history/pos_rng/light3
+
+# ④b 闪电的 H 重扫（同一份 npz，秒级）：看 V4(Δhp_us@8) 是否比 V3(@32)/V2(@16) 更好
+& $py -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode sweep `
+    --out training_history/pos_rng/light3
+
+# ⑤ 建塔路径回归（默认 --cls 0 必须与旧版逐位相同）
+& $py -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode run --cls 0 --games 3 `
+    --k 16 --cells 6 --workers 2 --out training_history/pos_rng/cls0_regress
 ```
 
 产物
@@ -90,6 +138,7 @@ import hashlib
 import json
 import math
 import multiprocessing as mp
+import os
 import sys
 import threading
 import time
@@ -106,10 +155,12 @@ for _p in (str(_TEST), str(_REPO / "code"), str(_REPO / "Ant-Game"), str(_REPO /
 
 from probe_rng_reseed import (  # noqa: E402
     CLASS_BUILD,
+    CLASS_LIGHT,
     DEFAULT_CKPT,
     HKEYS,
     HORIZ_LABEL,
     OP_BUILD,
+    OP_LIGHT,
     REPO,
     Replayer,
     bootstrap_rng,
@@ -164,6 +215,55 @@ def _make_op(op_type: int, x: int, y: int):
     from SDK.backend.model import Operation
     from SDK.utils.constants import OperationType
     return Operation(OperationType(int(op_type)), int(x), int(y))
+
+
+# ── v5：类支持（`--cls 0` 建塔 / `--cls 17` 闪电）────────────────────────────
+def cls_op(cls: int) -> int:
+    """类号 → 落子用的 `OperationType`（与 `probe_rng_reseed.OP_BUILD/OP_LIGHT` 同口径）。
+
+    建塔 = `BUILD_TOWER(11)`；闪电 = `USE_LIGHTNING_STORM(21)`。**落格子就是该类的落点**
+    （闪电 = 半径 3 的 AoE 中心，`SUPER_WEAPON_STATS[LIGHTNING_STORM].attack_range`）。
+    """
+    return OP_BUILD if int(cls) == CLASS_BUILD else OP_LIGHT
+
+
+def castable(st, player: int, cls: int) -> bool:
+    """此刻能否**真的执行**类 `cls` —— 与部署搜索**同一个门控**，不另立口径。
+
+    `sparse_ucb.class_legal_mask(state, player, "fireable")[cls]`：
+    * 闪电(17)：`weapon_cooldowns[·, LIGHTNING_STORM] == 0 ∧ coins >= 90`，这两件事由
+      `my_ai.fireable_features` 从引擎状态算（**本脚本不硬编码 90 / 冷却值**）；
+    * 建塔(0)：合法格非空即为真（建塔路径另有 `legal_cells` 的引擎 dry-run 口径，不用这个）。
+
+    为什么闪电必须卡这道：闪电的位置层合法格 = 271 个非 VOID 格，但**放不出来时**引擎对
+    非法 op 是**静默丢弃** ⇒ 每条 rollout 都等价于 HOLD、`Δ` 恒 0、`applied` 全 False。
+    在 dp 层先筛掉 ⇒ 不浪费 rollout，也不会产出一批「全 0 的假标签」。
+    """
+    from my_ai.az_intent.sparse_ucb import class_legal_mask
+    return bool(class_legal_mask(st, int(player), "fireable")[int(cls)])
+
+
+def _need_castable(args) -> bool:
+    """`--require-castable` 的生效规则：**闪电自动开，建塔忽略**（默认路径零变化）。"""
+    cls = int(getattr(args, "cls", CLASS_BUILD) or CLASS_BUILD)
+    return bool(getattr(args, "require_castable", False) or cls != CLASS_BUILD)
+
+
+def _warn_if_class_banned(cls: int) -> None:
+    """`AZAI_BAN_CLASSES` 含 `cls` 时**吼一声**：`castable()` 走的是部署门控（会应用禁类），
+    被禁 ⇒ 每个 dp 都被判成「放不出来」⇒ 一个 dp 都采不到（别误以为是数据/引擎问题）。"""
+    raw = (os.environ.get("AZAI_BAN_CLASSES") or "").strip()
+    if not raw:
+        return
+    banned = set()
+    for tok in raw.split(","):
+        try:
+            banned.add(int(tok))
+        except ValueError:
+            continue
+    if int(cls) in banned:
+        print(f"[cfg] ⚠️ AZAI_BAN_CLASSES={raw!r} 含类 {cls} ⇒ `castable()` 会判它不可用、"
+              f"本批一个 dp 都采不到；采标签前请清掉这个环境变量", flush=True)
 
 
 def _fi(x, nd=2) -> str:
@@ -248,8 +348,14 @@ def game_meta(seed: int) -> dict | None:
 
 
 def scan_candidates(seed: int, rounds: int, from_round: int, to_round: int,
-                    min_remain: int) -> list:
-    """扫一个 replay：返回 `[(round, player, n_legal_build, coins, remain)]`（**只读**）。"""
+                    min_remain: int, cls: int = CLASS_BUILD,
+                    require_castable: bool = False) -> list:
+    """扫一个 replay：返回 `[(round, player, n_legal, coins, remain[, castable])]`（**只读**）。
+
+    `cls=0`（建塔）⇒ 只要 `legal_cells(st, pl, 0)` 非空（**与旧版逐位相同的调用顺序**）；
+    `cls=17`（闪电）⇒ 先过「放得出来」门控（`castable()`，`--require-castable` 自动开），
+    再数 271 个非 VOID 落点。闪电的 op 放不出来时引擎**静默丢弃** ⇒ 不过这道就会采到全 0 标签。
+    """
     rp = Replayer(seed, verbose=False)
     out: list = []
     st = rp.st
@@ -267,11 +373,15 @@ def scan_candidates(seed: int, rounds: int, from_round: int, to_round: int,
             if ops_before is not None and ops_before[1]:
                 st.apply_operation_list(ops_before[0], ops_before[1])
                 ops0 = []                            # 已落地，别重复 apply
-            n_legal = len(legal_cells(st, pl, CLASS_BUILD))
+            if int(cls) != CLASS_BUILD and require_castable and not castable(st, pl, cls):
+                continue
+            n_legal = len(legal_cells(st, pl, cls))
             if n_legal <= 0:
                 continue
             out.append(dict(round=int(r), player=int(pl), n_legal=int(n_legal),
-                            coins=int(st.coins[pl]), remain=remain))
+                            coins=int(st.coins[pl]), remain=remain,
+                            castable=(True if int(cls) != CLASS_BUILD else None)))
+
         if ops0:
             st.apply_operation_list(0, ops0)
         if ops1:
@@ -292,19 +402,21 @@ def select_dps(cands: list, stride: int, max_n: int) -> list:
 
 
 def sample_cells(st, player: int, am: np.ndarray, n_cells: int, n_top: int,
-                 rng: np.random.Generator) -> tuple:
+                 rng: np.random.Generator, cls: int = CLASS_BUILD) -> tuple:
     """**抽样规则**（写进 `docs/plan_pos_rng_collect_pilot_20261115.md` §3）：
 
-    1. `legal = legal_cells(st, player, 0)`（`make_position_masks` + 引擎 dry-run）；
-    2. 按 posnet 分 `(-score, x, y)` 排序取前 `n_top`；
+    1. `legal = legal_cells(st, player, cls)`（`make_position_masks` + 引擎 dry-run）；
+    2. 按 posnet **该类通道**分 `(-score, x, y)` 排序取前 `n_top`；
     3. 余下格均匀**无放回**抽 `n_cells - n_top`；
     4. `n_legal <= n_cells` ⇒ 全取（`is_top` 仍标前 `n_top`）。
+
+    `cls` 只改「哪些格合法」+「用哪条 `action_map` 通道打分」，抽样骨架与建塔完全一致。
     """
-    legal = legal_cells(st, player, CLASS_BUILD)
+    legal = legal_cells(st, player, int(cls))
     n_legal = len(legal)
     if n_legal == 0:
         return [], dict(n_legal=0)
-    sc = {c: float(am[CLASS_BUILD, int(c[0]), int(c[1])]) for c in legal}
+    sc = {c: float(am[int(cls), int(c[0]), int(c[1])]) for c in legal}
     order = sorted(legal, key=lambda c: (-sc[c], c[0], c[1]))
     want = min(int(n_cells), n_legal)
     top = order[:min(int(n_top), want)]
@@ -332,8 +444,14 @@ def build_plans(seeds: list, args, models) -> list:
     """两遍：① 扫候选 → 选 dp；② 单次 replay 到每个选中 dp 即抽格（**顺序推进，不重复 replay**）。
 
     返回的 plan 里有 `board/stats`（父进程用来落 npz）与 `cells`（worker 只需要 `cells_xy`）。
+
+    v5：`args.cls`（0 建塔 / 17 闪电）决定 ①合法格口径 ②posnet 打分通道 ③落子 op 类型
+    ④方向自检的判据（建塔查高地通道 + 塔真的落在 (x,y)；闪电查 op 真的生效）。
+    **默认 `--cls 0` 时调用顺序与旧版逐字相同**（不额外调 `castable()`）。
     """
     zeros = np.zeros(96)
+    cls = int(getattr(args, "cls", CLASS_BUILD) or CLASS_BUILD)
+    require_castable = bool(int(cls) != CLASS_BUILD and _need_castable(args))
     plans: list = []
     for seed in seeds:
         gm = game_meta(seed)
@@ -341,7 +459,7 @@ def build_plans(seeds: list, args, models) -> list:
             print(f"[scan] ⚠️ 缺 replay: seed={seed}", flush=True)
             continue
         cands = scan_candidates(seed, gm["rounds"], args.from_round, args.to_round,
-                               args.min_remain)
+                                args.min_remain, cls=cls, require_castable=require_castable)
         sel = select_dps(cands, args.dp_stride, args.max_dp_per_game)
         force = [d for d in PROBE_DPS if int(d[0]) == int(seed)]
         for (rnd, pl) in [(d[1], d[2]) for d in force]:
@@ -353,8 +471,10 @@ def build_plans(seeds: list, args, models) -> list:
                                 if (c["round"], c["player"]) == (rnd, pl)))
         sel.sort(key=lambda c: (c["round"], c["player"]))
         wanted = {(c["round"], c["player"]) for c in sel}
+        cls_name = "建塔" if cls == CLASS_BUILD else f"闪电(cls={cls})"
         print(f"[scan] seed={seed} 回合={gm['rounds']} 候选={len(cands)} "
-              f"（回合 {args.from_round}–{args.to_round}、剩余≥{args.min_remain}、建塔合法）"
+              f"（回合 {args.from_round}–{args.to_round}、剩余≥{args.min_remain}、{cls_name}合法"
+              f"{'且此刻放得出来' if require_castable else ''}）"
               f" → 选 {len(sel)} 个 dp", flush=True)
         if not wanted:
             continue
@@ -377,34 +497,47 @@ def build_plans(seeds: list, args, models) -> list:
                 dp_id = f"s{seed}r{r}p{pl}"
                 am = _pos_forward(models, st, pl, zeros)
                 cells, cmeta = sample_cells(st, pl, am, args.cells, args.top,
-                                            np.random.default_rng(_seed_of(dp_id)))
+                                            np.random.default_rng(_seed_of(dp_id)), cls=cls)
                 if not cells:
-                    print(f"[dp] ⚠️ {dp_id} 建塔合法格=0（跳过）", flush=True)
+                    print(f"[dp] ⚠️ {dp_id} {cls_name}合法格=0（跳过）", flush=True)
                     continue
                 obs = models["feat"].encode_observation(st, pl, zeros)
-                legal = legal_cells(st, pl, CLASS_BUILD)
-                # ── 方向自检（§4.1 坐标坑）：**不依赖位置网质量**的两条硬检查 ──
-                # ① `board[1+player]` 是己方高地通道（features.py:168-172）⇒ 合法格在该通道上必须=1，
-                #    而**转置**位置应为 0（若两边都=1，说明高地对转置不变，这条检查无鉴别力）；
-                # ② 在 clone 上真的落一次 BUILD，塔必须出现在 **(x, y)**（引擎侧闭环）。
-                hi = 1 + int(pl)
-                B = obs["board"]
-                high_xy = float(np.mean([float(B[hi, int(x), int(y)]) >= 0.99 for (x, y) in legal]))
-                high_yx = float(np.mean([float(B[hi, int(y), int(x)]) >= 0.99 for (x, y) in legal]))
-                landed = 0
-                for c in cells:
-                    s2 = st.clone()
-                    s2.apply_operation_list(pl, [_make_op(OP_BUILD, c["x"], c["y"])])
-                    tw = s2.tower_at(int(c["x"]), int(c["y"]))
-                    landed += int(tw is not None and int(tw.player) == int(pl))
+                legal = legal_cells(st, pl, cls)
+                # ── 方向自检（§4.1 坐标坑）：**不依赖位置网质量**的硬检查 ──
+                # 建塔(0)：① `board[1+player]` 是己方高地通道（features.py:168-172）⇒ 合法格在该通道
+                #   上必须=1，而**转置**位置应为 0（若两边都=1，说明高地对转置不变，这条检查无鉴别力）；
+                #   ② 在 clone 上真的落一次 BUILD，塔必须出现在 **(x, y)**（引擎侧闭环）。
+                # 闪电(17)：合法格 = 271 个非 VOID 格 ⇒ 高地通道检查**无意义**（记 nan）；
+                #   ②换成「clone 上真的放一次闪电 ⇒ (coins, super_weapon_usage) 必须变化」= 落子生效。
+                if cls == CLASS_BUILD:
+                    hi = 1 + int(pl)
+                    B = obs["board"]
+                    high_xy = float(np.mean([float(B[hi, int(x), int(y)]) >= 0.99 for (x, y) in legal]))
+                    high_yx = float(np.mean([float(B[hi, int(y), int(x)]) >= 0.99 for (x, y) in legal]))
+                    landed = 0
+                    for c in cells:
+                        s2 = st.clone()
+                        s2.apply_operation_list(pl, [_make_op(cls_op(cls), c["x"], c["y"])])
+                        tw = s2.tower_at(int(c["x"]), int(c["y"]))
+                        landed += int(tw is not None and int(tw.player) == int(pl))
+                else:
+                    high_xy = high_yx = float("nan")
+                    landed = 0
+                    for c in cells:
+                        s2 = st.clone()
+                        b4 = (int(s2.coins[pl]), int(s2.super_weapon_usage[pl]))
+                        s2.apply_operation_list(pl, [_make_op(cls_op(cls), c["x"], c["y"])])
+                        after4 = (int(s2.coins[pl]), int(s2.super_weapon_usage[pl]))
+                        landed += int(after4 != b4)
                 # 位置网分数（信息性：现役建塔先验几乎是平的，别拿它当方向判据）
-                p_legal = float(np.mean([float(am[CLASS_BUILD, x, y]) for (x, y) in legal]))
-                p_trans = float(np.mean([float(am[CLASS_BUILD, y, x]) for (x, y) in legal]))
-                gx, gy = np.unravel_index(int(np.argmax(am[CLASS_BUILD])),
-                                          am[CLASS_BUILD].shape)
+                p_legal = float(np.mean([float(am[cls, x, y]) for (x, y) in legal]))
+                p_trans = float(np.mean([float(am[cls, y, x]) for (x, y) in legal]))
+                gx, gy = np.unravel_index(int(np.argmax(am[cls])), am[cls].shape)
                 plans.append(dict(
                     dp_id=dp_id, seed=int(seed), round=int(r), player=int(pl),
                     rounds=int(gm["rounds"]), remain=int(gm["rounds"] - r),
+                    cls=int(cls),
+                    castable=(bool(castable(st, pl, cls)) if cls != CLASS_BUILD else None),
                     n_legal=int(cmeta["n_legal"]), coins=int(st.coins[pl]),
                     n_towers=int(len(st.towers)), n_ants=int(len(st.ants)),
                     hp0=int(st.bases[0].hp), hp1=int(st.bases[1].hp),
@@ -600,17 +733,23 @@ def _w_state(dp_id: str):
 
 
 def _w_task(task: tuple) -> dict:
-    """一个任务 = `(dp_id, cls, cell_idx, k)`；`cell_idx < 0` ⇒ HOLD 基线（cls 恒 0）。
+    """一个任务 = `(dp_id, cls, cell_idx, k)`；`cell_idx < 0` ⇒ HOLD 基线（`act=None`，不落子）。
+
+    `cls`（0 建塔 / 17 闪电）只用来选 `OperationType`（`cls_op()`）；HOLD 两类同构
+    （= 不放该动作）⇒ 闪电的 HOLD 就是「这一回合不放闪电」，与建塔 CRN 口径一致。
 
     返回**分字段**结果（`us/op` 绝对 HP × 5 视界 + `nr` 分母 + `applied` + `hp` 差值），
     6 个标签变体全部由这些绝对量在父进程离线重算 ⇒ **不重跑多份 rollout**。
+    `applied` 的判据是 `(len(towers), super_weapon_usage, coins)` 是否变化 ⇒
+    建塔/闪电**同一个口径**（闪电生效 ⇒ `super_weapon_usage+1` 且 `coins−90`）。
     """
     dp_id, cls, ci, k = task
     cls, ci, k = int(cls), int(ci), int(k)
     p = _W["plans"][dp_id]
     st = _w_state(dp_id)
     player = int(p["player"])
-    act = None if ci < 0 else (OP_BUILD, int(p["cells"][ci][0]), int(p["cells"][ci][1]))
+    # `cls` 决定落子 op 类型（0=BASIC 塔 / 17=闪电），落点仍取 `cells[ci]`
+    act = None if ci < 0 else (cls_op(cls), int(p["cells"][ci][0]), int(p["cells"][ci][1]))
     hooks, t_acc = None, {}
     if _W["record_value"]:
         hook = _value_hook(_W["models"], player, t_acc)
@@ -631,10 +770,14 @@ def _w_task(task: tuple) -> dict:
 
 
 def _tasks_for(plan: dict, K: int) -> list:
-    """一个 dp 的全部任务：HOLD 基线 + 每格 × K 条流（顺序无关）。"""
-    out = [(plan["dp_id"], CLASS_BUILD, -1, k) for k in range(K)]
+    """一个 dp 的全部任务：HOLD 基线（`act=None`，两类同构）+ 每格 × K 条流（顺序无关）。
+
+    `cls` 随任务走（worker 用它选 op 类型）；默认 `--cls 0` 时 = 旧版的 `CLASS_BUILD`。
+    """
+    cls = int(plan.get("cls", CLASS_BUILD) or CLASS_BUILD)
+    out = [(plan["dp_id"], cls, -1, k) for k in range(K)]
     for ci in range(len(plan["cells"])):
-        out += [(plan["dp_id"], CLASS_BUILD, ci, k) for k in range(K)]
+        out += [(plan["dp_id"], cls, ci, k) for k in range(K)]
     return out
 
 
@@ -658,8 +801,9 @@ def _dispatch(tasks: list, pool, workers: int) -> dict:
 def _assemble(plan: dict, res: dict, K: int, record_value: bool) -> dict:
     """按 k 顺序填回 plan（⇒ 与派发顺序无关、与串行逐位一致）。"""
     dp_id = plan["dp_id"]
+    cls = int(plan.get("cls", CLASS_BUILD) or CLASS_BUILD)
     for k in range(K):
-        h = res[(dp_id, CLASS_BUILD, -1, k)]
+        h = res[(dp_id, cls, -1, k)]
         for hz in HZ:
             plan["hold"]["hp"][hz].append(int(h["hp"][hz]))
             plan["hold"]["us"][hz].append(int(h["us"][hz]))
@@ -679,7 +823,7 @@ def _assemble(plan: dict, res: dict, K: int, record_value: bool) -> dict:
         if record_value:
             c["V"] = {h: [] for h in VKEYS}
         for k in range(K):
-            r = res[(dp_id, CLASS_BUILD, ci, k)]
+            r = res[(dp_id, cls, ci, k)]
             for hz in HZ:
                 c["hp"][hz].append(int(r["hp"][hz]))
                 c["us"][hz].append(int(r["us"][hz]))
@@ -766,7 +910,9 @@ def plans_to_npz(plans: list, K: int, path: Path, meta: dict) -> dict:
         # ── 训练字段（与 train_pos_rollout.py 的 loader 对齐）──
         board=board, stats=stats,
         player=np.asarray([p["player"] for p in plans], np.int8),
-        head=np.zeros(N, np.int8), cls=np.full(N, CLASS_BUILD, np.int16),
+        head=np.zeros(N, np.int8),
+        # `cls` = 本批采的类（0 建塔 / 17 闪电）；默认 0 ⇒ 与旧版 `np.full(N, 0)` **逐位相同**
+        cls=np.asarray([int(p.get("cls", CLASS_BUILD) or CLASS_BUILD) for p in plans], np.int16),
         cell=cell, adv=adv[MAIN_H].astype(np.float32), cnt=cnt,
         # ── 分析字段 ──
         adv32=adv[EVAL_H].astype(np.float32), advT=adv["T"].astype(np.float32),
@@ -815,8 +961,12 @@ def _summary(plans: list, meta: dict) -> dict:
     s["rounds"] = dict(mean=float(np.mean([p["round"] for p in plans])),
                        min=int(min(p["round"] for p in plans)),
                        max=int(max(p["round"] for p in plans)))
-    # 方向自检（V2）：**不依赖位置网质量**的两条硬检查
+    # 方向自检（V2）：**不依赖位置网质量**的硬检查（口径随类切换，见 `build_plans`）
+    cls = int(plans[0].get("cls", CLASS_BUILD) or CLASS_BUILD) if plans else CLASS_BUILD
+    s["cls"] = int(cls)
+    s["cls_name"] = "建塔" if cls == CLASS_BUILD else f"闪电(cls={cls})"
     s["orient"] = dict(
+        cls=int(cls),
         highland_xy=float(np.mean([p["highland_xy"] for p in plans])),
         highland_yx=float(np.mean([p["highland_yx"] for p in plans])),
         landed_xy=float(np.mean([p["landed_xy"] for p in plans])),
@@ -825,8 +975,13 @@ def _summary(plans: list, meta: dict) -> dict:
         argmax_is_legal=float(np.mean([p["pos_argmax_is_legal"] for p in plans])),
         argmax_trans_is_legal=float(np.mean([p["pos_argmax_trans_is_legal"] for p in plans])),
     )
+    if cls != CLASS_BUILD:
+        cands = [bool(p["castable"]) for p in plans if p.get("castable") is not None]
+        s["castable"] = dict(n=len(cands), frac=float(np.mean(cands)) if cands else float("nan"))
     s["dp_meta"] = [dict(dp_id=p["dp_id"], seed=p["seed"], round=p["round"],
-                         player=p["player"], n_legal=p["n_legal"], coins=p["coins"],
+                         player=p["player"], cls=int(p.get("cls", cls) or cls),
+                         castable=p.get("castable"),
+                         n_legal=p["n_legal"], coins=p["coins"],
                          remain=p["remain"], n_cells=len(p["cells"]),
                          n_top=sum(1 for c in p["cells"] if c["is_top"]),
                          apply_fail=p.get("apply_fail", 0),
@@ -917,14 +1072,21 @@ def run_all(args) -> dict:
     t_all = time.time()
     K = int(args.k)
     record_value = bool(args.record_value)
+    cls = int(getattr(args, "cls", CLASS_BUILD) or CLASS_BUILD)
+    require_castable = _need_castable(args)
+    _warn_if_class_banned(cls)
     rng_info = bootstrap_rng(verbose=True)
     models = load_models(Path(args.ckpt))
     print(f"[model] ckpt={args.ckpt}  record_value={record_value}", flush=True)
 
     seeds = choose_seeds(args)
     print(f"[cfg] 局数={len(seeds)} 种子={seeds}\n"
-          f"      K={K}  格/决策={args.cells}（top={args.top}+随机）  主标签 H={MAIN_H}、"
-          f"评估 H={EVAL_H}  workers={args.workers}  记录V={record_value}", flush=True)
+          f"      cls={cls}（{'建塔' if cls == CLASS_BUILD else '闪电'}）  "
+          f"主标签 H={MAIN_H}、评估 H={EVAL_H}\n"
+          f"      K={K}  格/决策={args.cells}（top={args.top}+随机）  "
+          f"workers={args.workers}  记录V={record_value}  "
+          f"require_castable={require_castable}"
+          f"{'（闪电自动开）' if cls != CLASS_BUILD else '（建塔忽略）'}", flush=True)
     mp_ = MemSampler(Path(str(args.out) + ".mem.csv"))
     mp_.start()
     t_plan = time.time()
@@ -934,6 +1096,7 @@ def run_all(args) -> dict:
         raise SystemExit("[run] ❌ 没抽到任何 dp")
     meta = dict(ts=time.strftime("%Y-%m-%d %H:%M:%S"), mode="pos_rng_collect",
                 ckpt=str(args.ckpt), k=K, cells=int(args.cells), top=int(args.top),
+                cls=int(cls), require_castable=bool(require_castable),
                 main_h=MAIN_H, eval_h=EVAL_H, record_value=record_value,
                 workers=int(args.workers), seeds=seeds,
                 cfg=dict(from_round=int(args.from_round), to_round=int(args.to_round),
@@ -962,12 +1125,18 @@ def run_all(args) -> dict:
                                                 encoding="utf-8")
     print(f"\n[out] npz={meta['npz']['path']} ({meta['npz']['mb']} MB)  行={summ['n_rows']} "
           f"dp={summ['n_dp']}  rollout={summ['n_rollouts']}  未生效={summ['apply_fail']}\n"
-          f"      rollout 中位={meta['rollout_ms']['median']} ms  "
-          f"plan={meta['plan_secs']}s  dispatch={meta['dispatch_secs']}s  "
-          f"总={meta['secs']}s  峰值RSS={mem['peak_rss_mb']} MB / {mem['peak_nproc']} 进程\n"
-          f"      方向自检: 合法格在高地通道=1 的比率={summ['orient']['highland_xy']:.2%} "
-          f"(转置位置 {summ['orient']['highland_yx']:.2%})；落 BUILD 命中 (x,y) 比率="
-          f"{summ['orient']['landed_xy']:.2%}", flush=True)
+          f"      cls={cls}（{summ['cls_name']}）  合法格 n_legal 均值={summ['n_legal']['mean']:.1f}  "
+          f"rollout 中位={meta['rollout_ms']['median']} ms\n"
+          f"      plan={meta['plan_secs']}s  dispatch={meta['dispatch_secs']}s  "
+          f"总={meta['secs']}s  峰值RSS={mem['peak_rss_mb']} MB / {mem['peak_nproc']} 进程", flush=True)
+    if cls == CLASS_BUILD:
+        print(f"      方向自检: 合法格在高地通道=1 的比率={summ['orient']['highland_xy']:.2%} "
+              f"(转置位置 {summ['orient']['highland_yx']:.2%})；落 BUILD 命中 (x,y) 比率="
+              f"{summ['orient']['landed_xy']:.2%}", flush=True)
+    else:
+        print(f"      落子自检: 「此刻可放」的 dp 占比={summ.get('castable', {}).get('frac', float('nan')):.2%}；"
+              f"落点真的生效（coins/super_weapon_usage 变化）的格占比={summ['orient']['landed_xy']:.2%}；"
+              f"n_legal={summ['n_legal']['mean']:.1f}（闪电=非 VOID 格，~271）", flush=True)
     return summ
 
 
@@ -975,19 +1144,26 @@ def run_all(args) -> dict:
 # 5. 串并行逐位对拍（`--mode verify`）
 # ══════════════════════════════════════════════════════════════════════════
 def run_verify(args) -> int:
-    """同 1 dp × N 格 × K 流（含 HOLD），串行 vs 并行逐个 `(dp,cls,cell,k,视界)` 比较。"""
+    """同 1 dp × N 格 × K 流（含 HOLD），串行 vs 并行逐个 `(dp,cls,cell,k,视界)` 比较。
+
+    v5：也跟 `--cls` 走（闪电用同一个 dp，合法格是 271 个非 VOID 格）。注意 `--verify-dp`
+    对闪电必须是一个**此刻放得出来**的 dp，否则会抽不到格（打印「没抽到 dp」）。
+    """
     K = int(args.verify_k)
     seed, rnd, pl = (int(x) for x in str(args.verify_dp).split(","))
+    cls = int(getattr(args, "cls", CLASS_BUILD) or CLASS_BUILD)
+    _warn_if_class_banned(cls)
     bootstrap_rng(verbose=True)
     models = load_models(Path(args.ckpt))
     args.cells = int(args.verify_cells)
     args.top = max(1, int(args.verify_cells) // 2)
     dp_id = f"s{seed}r{rnd}p{pl}"
-    print(f"[verify] dp={dp_id}  格={args.cells}（top={args.top}）  K={K}  "
+    print(f"[verify] dp={dp_id}  格={args.cells}（top={args.top}）  K={K}  cls={cls}  "
           f"workers={args.workers}", flush=True)
     plans = build_plans([seed], _Namespace(from_round=rnd, to_round=rnd, min_remain=0,
                                           dp_stride=1, max_dp_per_game=1, cells=args.cells,
-                                          top=args.top), models)
+                                          top=args.top, cls=cls,
+                                          require_castable=_need_castable(args)), models)
     plans = [p for p in plans if p["dp_id"] == dp_id] or plans
     if not plans:
         print("[verify] ❌ 没抽到 dp", flush=True)
@@ -1134,11 +1310,17 @@ def analyze(args) -> int:
     def hr(t, ch="="):
         W(""); W(ch * 120); W(f"=== {t} ==="); W(ch * 120)
 
+    # ── 类（v5）：0 建塔 / 17 闪电 —— 头部文案与「方向/落子自检」口径都按类切换 ──
+    npz_cls = int(Z["cls"][0]) if "cls" in Z else CLASS_BUILD
+    cls_name = "建塔 类0" if npz_cls == CLASS_BUILD else f"闪电 类{npz_cls}"
+
     W("#" * 120)
-    W("# 位置标签采集器 pilot（建塔 类0，RNG 重掷 × K + HOLD CRN）—— 四个质量读数")
-    W("# 自动生成，勿手改；结论见 docs/pos_label_collect_pilot_20261115.md")
+    W(f"# 位置标签采集器 pilot（{cls_name}，RNG 重掷 × K + HOLD CRN）—— 四个质量读数")
+    W("# 自动生成，勿手改；建塔结论见 docs/pos_label_collect_pilot_20261115.md，"
+      "闪电见 docs/pos_label_class17_support_20261117.md")
     W("#" * 120)
-    W(f"# npz={npz_path}  行(dp)={N}  格/行={C}  K={K}  主标签=HP@{MAIN_H}  评估=HP@{EVAL_H}")
+    W(f"# npz={npz_path}  行(dp)={N}  格/行={C}  K={K}  主标签=HP@{MAIN_H}  评估=HP@{EVAL_H}  "
+      f"cls={npz_cls}")
 
     # ── 0. 规模与元信息 ──
     hr("0 规模 / 成本 / 方向自检")
@@ -1158,14 +1340,26 @@ def analyze(args) -> int:
           f"峰值 RSS {s.get('mem', {}).get('peak_rss_mb')} MB / "
           f"{s.get('mem', {}).get('peak_nproc')} 进程  未生效 {s.get('apply_fail')}")
         o = s.get("orient") or {}
-        W(f"  方向自检（§4.1 坐标坑）：合法格在 `board[己方高地]` 通道上=1 的比例 "
-          f"{o.get('highland_xy', 0) * 100:.1f}%（**转置**位置 {o.get('highland_yx', 0) * 100:.1f}%）；"
-          f"clone 上落 BUILD 后塔真的在 (x,y) 的比例 {o.get('landed_xy', 0) * 100:.1f}%")
-        ok_orient = (o.get("highland_xy", 0) >= 0.999 and o.get("landed_xy", 0) >= 0.999)
-        W(f"    ⇒ {'✅ `cell` 存 (x,y) 与 `board/action_map` 的 `[x][y]` 轴序一致' if ok_orient else '⚠️ 方向可疑，先查轴序'}")
+        if npz_cls == CLASS_BUILD:
+            W(f"  方向自检（§4.1 坐标坑）：合法格在 `board[己方高地]` 通道上=1 的比例 "
+              f"{o.get('highland_xy', 0) * 100:.1f}%（**转置**位置 {o.get('highland_yx', 0) * 100:.1f}%）；"
+              f"clone 上落 BUILD 后塔真的在 (x,y) 的比例 {o.get('landed_xy', 0) * 100:.1f}%")
+            ok_orient = (o.get("highland_xy", 0) >= 0.999 and o.get("landed_xy", 0) >= 0.999)
+            W(f"    ⇒ {'✅ `cell` 存 (x,y) 与 `board/action_map` 的 `[x][y]` 轴序一致' if ok_orient else '⚠️ 方向可疑，先查轴序'}")
+        else:
+            c_ = s.get("castable") or {}
+            W(f"  落子自检（闪电）：合法格 = 非 VOID 格（n_legal 均值 "
+              f"{Z['n_legal'].mean():.1f}，≈271）；「此刻可放」的 dp 占比 "
+              f"{c_.get('frac', float('nan')) * 100:.1f}%（n={c_.get('n')}）；"
+              f"clone 上落闪电后 (coins, super_weapon_usage) 真的变化的格占比 "
+              f"{o.get('landed_xy', 0) * 100:.1f}%")
+            ok_orient = o.get("landed_xy", 0) >= 0.999
+            W(f"    ⇒ {'✅ 落点真的生效（不是全 0 假标签）' if ok_orient else '⚠️ 落子没生效 ⇒ 先查合法格/门控口径'}"
+              f"；闪电是**AoE 中心** ⇒ 高地通道/转置那套建塔自检对闪电**无意义**（不报）")
         W(f"    （信息性）现役 posnet 在合法格上的均分 {o.get('pos_legal_mean'):+.3f} vs 转置 "
           f"{o.get('pos_trans_mean'):+.3f}；全盘 argmax 落在合法格 {o.get('argmax_is_legal', 0) * 100:.1f}%"
-          f" —— 建塔先验几乎是平的，**别拿它当方向判据**")
+          f" —— {'建塔' if npz_cls == CLASS_BUILD else '闪电'}先验"
+          f"{'几乎是平的，**别拿它当方向判据**' if npz_cls == CLASS_BUILD else '同样**没训过**，质量要重测'}")
 
     # ── 1. split-half ρ ──
     hr(f"1【读数1】每决策 split-half ρ：A 半（k<{K // 2}）格均值排序 vs B 半排序，Spearman")
@@ -1259,6 +1453,9 @@ def analyze(args) -> int:
 
     # ── 4. 与 probe 的重叠对拍 ──
     hr("4【读数4】与已有探针的重叠对拍（同一 dp / 同一条流 ⇒ 必须**逐位相同**）")
+    if npz_cls != CLASS_BUILD:
+        W(f"  （本 npz 是类 {npz_cls} ⇒ 探针的落点是**建塔**格，格集合不相交；只有 HOLD 基线可比，"
+          f"而 HOLD = 不放该动作、两类同构 ⇒ 若 HOLD 逐位相同也说明状态/流口径没漂）")
     if not PREV_VS_HP.exists():
         W(f"  ⚠️ 找不到 {PREV_VS_HP}，跳过")
     else:
@@ -1542,11 +1739,17 @@ def sweep(args) -> int:
 
     W("#" * 120)
     W("# 位置标签「通道」扫描：6 个变体（同一批 rollout，只重算标签）")
-    W("# 自动生成，勿手改；结论见 docs/pos_label_channel_sweep_20261115.md")
+    W("# 自动生成，勿手改；建塔结论见 docs/pos_label_channel_sweep_20261115.md，"
+      "闪电见 docs/pos_label_class17_support_20261117.md")
     W("#" * 120)
-    W(f"# npz={npz_path}  行(dp)={N}  格/行={C}  K={K}  随机划分={n_split} 次")
+    npz_cls = int(Z["cls"][0]) if "cls" in Z else CLASS_BUILD
+    W(f"# npz={npz_path}  行(dp)={N}  格/行={C}  K={K}  随机划分={n_split} 次  cls={npz_cls}")
     W("# 机制：基地血只由「到达」改变（game.cpp: ant_arrive ⇒ set_hp(-1)）⇒ hp_us = **敌方到达**，")
     W("#       hp_opp = **我方到达**；Δ 一律是对同一条 k 的 HOLD 做 CRN 配对。")
+    if npz_cls != CLASS_BUILD:
+        W(f"# ⚠️ 类 {npz_cls}（闪电）：`V1/V6(diff)` 仍可看，但闪电的因果路径是「瞬时 AoE 杀蚁」"
+          f"⇒ 主看 **`V2=Δhp_us@16` / `V3=Δhp_us@32` / `V4=Δhp_us@8`** 三个 us 通道、"
+          f"用这张表的 K 曲线 + σ 分解判「闪电的 H 该取几」")
 
     # ── 0. 规模 / 对拍 ──
     hr("0 规模 / 数据完整性 / 与上一轮 pilot 的「同一批 rollout」对拍")
@@ -1566,8 +1769,12 @@ def sweep(args) -> int:
     if trunc:
         W("  提前终局截断率（该视界被终局截断的 (格,k) 占比）："
           + " / ".join(f"H={h} {v * 100:.1f}%" for h, v in trunc.items()))
-    cc = _crosscheck_npz(Path(str(args.pilot_npz)) if args.pilot_npz else
-                         npz_path.with_name("pilot10.npz"), Z, L)
+    if npz_cls != CLASS_BUILD:
+        W(f"  （类 {npz_cls} ⇒ 跳过与建塔 pilot 的「同一批 rollout」逐位对拍：动作不同，d 必然不同）")
+        cc = {}
+    else:
+        cc = _crosscheck_npz(Path(str(args.pilot_npz)) if args.pilot_npz else
+                             npz_path.with_name("pilot10.npz"), Z, L)
     if cc.get("ok"):
         W("  ⇒ ✅ **与上一轮 pilot 是同一批 rollout**（HP 差值逐位相同）⇒ 6 个变体在"
           "**同一条 rollout** 上算出，零额外 rollout 成本")
@@ -1900,7 +2107,8 @@ def sweep(args) -> int:
 # 7. main
 # ══════════════════════════════════════════════════════════════════════════
 def main() -> int:
-    ap = argparse.ArgumentParser(description="位置标签采集器 v3（RNG 重掷 × K + HOLD CRN + 并行 + 通道扫描）")
+    ap = argparse.ArgumentParser(
+        description="位置标签采集器 v5（RNG 重掷 × K + HOLD CRN + 并行 + 通道扫描；--cls 0 建塔 / 17 闪电）")
     ap.add_argument("--mode", choices=["all", "run", "analyze", "verify", "sweep"], default="all")
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--npz", default=None, help="analyze/sweep 时显式指定 npz（默认 <out>.npz）")
@@ -1908,6 +2116,14 @@ def main() -> int:
                     help="sweep 对拍用的旧 npz（默认 <out 目录>/pilot10.npz）")
     ap.add_argument("--n-split", type=int, default=50, help="随机 16/16 划分次数")
     ap.add_argument("--ckpt", default=str(DEFAULT_CKPT), help="posnet（取 top 格 + 方向自检）")
+    # ── 类（v5）：0 = 建塔（默认，逐位不变）/ 17 = 闪电 ──
+    ap.add_argument("--cls", type=int, default=CLASS_BUILD, choices=[CLASS_BUILD, CLASS_LIGHT],
+                    help="采哪一类的落点标签：0=建塔（默认，合法格=高地格；H=16 主标签）、"
+                         "17=闪电（合法格=271 个非 VOID 格；瞬时效果 ⇒ H 必须重扫，"
+                         "本批实测 H=8 反而最差、16/32 更好）")
+    ap.add_argument("--require-castable", action="store_true",
+                    help="dp 必须「此刻真的放得出来」（口径 = sparse_ucb.class_legal_mask(..., "
+                         "'fireable')[cls]）；**闪电自动开，建塔忽略**")
     # 规模
     ap.add_argument("--games", type=int, default=10)
     ap.add_argument("--seeds", default="", help="逗号分隔的局种子（覆盖 --games 的选择）")
