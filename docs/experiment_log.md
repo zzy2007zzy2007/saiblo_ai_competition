@@ -15198,3 +15198,60 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   读数：跨流相关 0.543、排序一致 ρ 中位 0.803、标定 b = 0.07~0.54（V 被压 2~4 倍）、
   闪电位置偏差 `b_opp` = −0.99/−0.74/−0.61 HP/1σ（t = −10.1/−11.0/−11.7）、
   外样本 `gain` HP 全面胜出（只有终局打平）⇒ **标签继续用 `HP@H`**。
+
+## 2026-11-17 00:03:15 — POS_RNG_PILOT10
+
+- **commit**: `79786e7` (dirty: 2 files)
+- **exit**: 0，用时 240s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode all --workers 8 --out training_history/pos_rng/pilot10
+  ```
+- **output**: `training_history/runs/20261117_000315_POS_RNG_PILOT10/output.log`
+- **result**: **闸门未过**：split-half ρ 中位 **0.304**（判据 ≥0.4）、外样本 top-1 增益 中位 **+0.12 HP**
+  （判据 ≥0.5）、`σ_between_corr = 0.132` vs `SE/格 = 0.151` ⇒ **单格标签贴噪声底**；
+  与 probe 4 个重叠 dp 逐位相同（采集器可信）。归因：标签 `Δ(hp_us−hp_opp)` 把「我方到达」的独立噪声混了进来
+  ⇒ 改进 (a) 换 `Δhp_us` 通道。见 `docs/pos_label_collect_pilot_20261115.md`。
+
+## 2026-11-17 10:06:05 — POS_CHAN_SWEEP10
+
+- **commit**: `927d3c2` (dirty: 3 files)
+- **exit**: 0，用时 180s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode all --workers 8 --out training_history/pos_rng/chan10
+  ```
+- **output**: `training_history/runs/20261117_100605_POS_CHAN_SWEEP10/output.log`
+- **result**: 6 个标签通道变体（同一批 rollout，只重算标签）ρ50 中位：
+  V1 Δ(us−op)@16 **0.304** / V2 Δus@16 **0.374** / V3 Δus@32 **0.398** / V4 Δus@8 **0.424** /
+  V5 Δ(us−0.5op)@16 **0.362** / V6 Δ(us−op)@32 **0.280**；增益 +0.214 ~ +0.402。
+  **配对 Δρ(V2−V1) = +0.064 [+0.032,+0.069] 显著**；噪声分解 σ_w(us)=0.703 / σ_w(op)=0.456 / corr=+0.015
+  ⇒ 相减把 σ_w 抬到 0.856（+22%）。K 曲线显示 **ρ 到 K=32 仍在陡升** ⇒ 下一步扩 K=128。
+  与 `pilot10.npz` 的 d16/d32/dT **81024/81024 逐位相同**（证明是同一批 rollout）。
+
+## 2026-11-17 10:19:28 — POS_CHAN_K128
+
+- **commit**: `927d3c2` (dirty: 4 files)
+- **exit**: 0，用时 640s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode all --workers 8 --k 128 --out training_history/pos_rng/chan10_k128
+  ```
+- **output**: `training_history/runs/20261117_101928_POS_CHAN_K128/output.log`
+- **result**: 同一批 10 局，K 从 32 提到 128（成本 171s → 621s）：ρ50 中位
+  V1 0.562 / V2 0.642 / **V3 0.662** / V4 0.628 / V5 0.622 / V6 0.545 ⇒ **全部 ≥0.4**；
+  V3 增益 **+0.488 HP**（物理上限 2.2·σ_bc = 0.540 的 90%）、SNR 1.99 ⇒ **真正的瓶颈是 K**。
+
+## 2026-11-17 10:31:10 — POS_CHAN_K128_G20
+
+- **commit**: `927d3c2` (dirty: 4 files)
+- **exit**: 0，用时 1196s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode all --workers 8 --k 128 --games 20 --seeds 9000400,9000401,9000421,9000426,9000438,9000443,9000463,9000476,9000484,9000508,9000510,9000518,9000531,9000543,9000552,9000557,9000573,9000592,9000594,9000595 --out training_history/pos_rng/chan20_k128
+  ```
+- **output**: `training_history/runs/20261117_103110_POS_CHAN_K128_G20/output.log`
+- **result**: 20 局 / **435 dp** 确认：**V3 = Δhp_us@32 最佳**，ρ50 中位 **0.680**（判据 0.4 ✅）、
+  增益 **+0.498 HP**（判据 0.5，差 0.4%，= 物理上限 0.558 的 90%）、σ_bc 0.25 vs SE/格 0.12、
+  配对 Δρ(V3−V1) = **+0.080 [+0.040,+0.082]**。10↔20 局读数逐项重合（ρ 差 ≤0.03）⇒ 结论稳。
+  见 `docs/pos_label_channel_sweep_20261115.md`。

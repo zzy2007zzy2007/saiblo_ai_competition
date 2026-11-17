@@ -1,8 +1,8 @@
 # 计划：位置标签「通道」扫描（分字段落盘 `hp_us`/`hp_opp` × 6 个标签变体）
 
 日期：2026-11-16
-状态：**已实现并跑完 10 局**（脚本 `code/my_ai/az_intent/collect_pos_rng_labels.py`，
-结果 `docs/pos_label_channel_sweep_20261115.md`）
+状态：**已实现并跑完**（10 局 × K=32 → 10 局 × K=128 → 20 局 × K=128 确认；
+结果 `docs/pos_label_channel_sweep_20261115.md`，脚本 `code/my_ai/az_intent/collect_pos_rng_labels.py`）
 上一轮（**失败点已定位，本文件不重复论证**）：`docs/pos_label_collect_pilot_20261115.md`
 ⇒ split-half ρ 中位 **0.304**（判据 ≥0.4）、外样本 top-1 增益 **+0.12 HP**（判据 ≥0.5）、
 `σ_between_corr = 0.132` 而 `SE/格 = 0.151` ⇒ **单格标签贴噪声底**；改进优先级 **(a) 换标签通道**。
