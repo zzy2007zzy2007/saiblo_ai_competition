@@ -15291,3 +15291,52 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   （捕获率中位 0.127~0.167、Δ捕获率 +0.173~+0.221、Δρ +0.164~+0.170）。
 - **in-sample 两档对照**（最关键诊断）：head in-sample ρ 0.210 / 捕获率 0.197 ≈ OOF（表示瓶颈）；
   full in-sample ρ 0.909 / 捕获率 1.000 / top1 96.8% 但 OOF 只有 0.138 / 0.088（数据瓶颈）⇒ 扩数据主要看 full 臂。
+
+## 2026-11-17 12:48:00 — POS_CHAN60_K128_FIXED（采集器 v4 修复后重跑 60 局 × K=128）
+
+- **commit**: 见本轮提交
+- **exit**: 0，用时 4171s（dispatch 4148s）
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/collect_pos_rng_labels.py --mode all --workers 8 --k 128 --games 60 \
+    --seeds 9000400,…,9000595（= 20 局那 20 个 + 从剩余 172 局均匀取 40 个） \
+    --st-cache 40 --partial-every 100 --out training_history/pos_rng/chan60_k128
+  ```
+- **output**: `training_history/runs/20261117_POS_CHAN60_K128/output.log`
+- **result**: **60 局 / 1375 dp / K=128 落地（16.1 MB）**，`未生效=0`、方向自检 100%/100%；
+  **峰值 RSS 3088 MB / 9 进程**（旧版同规模 25 局就 13.4 GB 线性增长 ⇒ 会 OOM；LRU 修复有效）。
+  partial 每 100 dp 正常落盘（最后一份 1300 dp / 15.3 MB）。标签质量与 20 局几乎重合：
+  **V3(Δus@32) ρ50 中位 0.666 / gain_vs8 +0.494**（20 局 0.680/+0.498）⇒ **标签质量由 K 与视界决定，dp 数只影响泛化**。
+
+## 2026-11-17 13:00:55 — POSNET_RNG_TRAIN60（60 局重训 + B/C/E 臂扫描）
+
+- **commit**: 见本轮提交
+- **exit**: 0，用时 709s（60 局：3 τ × head/full 5 折 + 嵌套 + in-sample + 天花板）
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_pos_rng.py --data training_history/pos_rng/chan60_k128.npz \
+    --out training_history/pos_rng/train_rng60 --taus 0.2,0.5,1.0 --scopes head,full --epochs-head 60 --epochs-full 40 \
+    --nested --insample --selfcheck --ceiling-reps 30 --save checkpoints/posnet_rng_k128_20261115.pt
+  ```
+- **output**: `training_history/runs/20261117_POSNET_RNG_TRAIN60/output.log`
+- **result**: 20 局 → 60 局：**head 一点不涨**（捕获率 0.167 → 0.148、ρ 0.182 → 0.161，in-sample 仍 ≈ OOF ⇒ 表示瓶颈）；
+  **full 明显涨**（0.088 → 0.173、ρ 0.138 → 0.189，in-sample 仍 1.000 ⇒ 数据瓶颈）。主口径 Δ vs incumbent =
+  **+0.224 [+0.169,+0.283]**、Δρ **+0.203 [+0.168,+0.241]**（仍过判据、5 折全胜、3 种切分全过）。
+
+## 2026-11-17 14:35:00 — POSNET_ABC_E（β2/解冻/几何特征/从零小 CNN 四组臂）
+
+- **commit**: 见本轮提交
+- **exit**: 0（每臂 30-70s），共 14 个臂
+- **cmd**: `train_pos_rng.py` 的多臂调用；汇总见 `docs/posnet_rng_train_20261115.md` §18
+- **output**: `training_history/pos_rng/arm{H1,H2,U1,U2,U3,U4,C,C2,G,E1,E2,E3,E4}.{log,json,report.txt}`
+- **result**（60 局，按局 5 折 OOF，捕获率中位 / ρ 中位 / in-sample 捕获率）：
+  - **β2 无关**：H1（β2=.999）0.148 / H2（β2=.9）0.132；U1 0.138 / U2 0.139；
+  - **解冻无收益**：U1/U2 0.138/0.139（in-sample 0.34），**U3 0.120（in-sample 0.898）、U4 0.061（in-sample 1.000）**
+    ⇒ 容量上去、泛化下来；
+  - **几何特征（C）**：C2（trunk+12 张几何图，~1900 参）**0.221 / ρ 0.218**；**geo-only（312 参！）0.203 / ρ 0.245**，
+    且 in-sample ≈ OOF ⇒ **位置价值几乎就是 12 个几何量的函数**；
+  - **从零小 CNN（E）**：E1（55k）**0.282 / ρ 0.280**、E2（126k）0.273 / 0.294、**E3（58k + 几何）0.364 / ρ 0.252 / top1 28.2%**、
+    E4（128k + 几何）0.339 / 0.252；E3 的 Δ vs incumbent 捕获率 **+0.345 [+0.289,+0.404]**；
+    E 全部 in-sample 捕获率 1.000 ⇒ **数据瓶颈** ⇒ 建议采 192 局。
+  - **结论**：`head/full/解冻/β2` 四条全部被数据否掉；**E3（小 CNN + 几何）是赢家**，已入库
+    `checkpoints/posnet_rng_smallgeo_20261117.pt`（58,584 参数，235 KB），但搜索侧需 geo wrapper。

@@ -120,3 +120,27 @@ commit：仓库身份 `zzy2007zzy2007`，trailer 带 `Co-authored-by: dsh-agent`
 6. **别用 MSE/Pearson**、**别用值网 recall** ⇒ 损失/指标已锁；
 7. **ckpt 单变量**：只写 `pos_state`，`class_state`/`value_state` 逐位断言不变；
 8. **K 抽样噪声** ⇒ 训练用全 K=128 均值，评估也用全 K 均值（不是同一条流的子集），天花板单独用 split-half 估。
+
+---
+
+## 7. 本轮追加的臂（2026-11-17，计划外；由父会话/用户批准，判据与 B 相同）
+
+B（β2 / 解冻）、C（显式几何特征）、E（从零小 CNN）三组臂在**跑之前**追加，判据统一为：
+**OOF 捕获率 ≥ 0.20 且 in-sample−OOF gap 收窄且不塌缩**（塌缩判别 = `pattern_std` 明显 >0、`ρ vs incumbent` <1）。
+
+| 臂 | 训练范围 | 为什么要它 |
+|---|---|---|
+| **B** | head × β2∈{0.999,0.9}；解冻最后 1~2 个 resblock × β2 | 排除「β2 塌缩」与「容量档位」两个替代解释 |
+| **C** | head + **8/12 张显式几何特征图**（零初始化并入 1×1 conv）；另有 geo-only 消融 | 1×1 读出平移等变 ⇒ 表达不了「到基地/敌基地方位」；board 没有 base camp 通道 |
+| **E** | **从零训的位置专用小 CNN**（4-6 层 × 32-64 ch，55-128 k 参数，不带 class/value 头） | head（1552）in-sample 只有 0.168、full（4.5 M）OOF 只有 0.173 ⇒ 中间档从没试过；且预训练 trunk 是**为 class/value 训的** |
+| E2 | 小 CNN + C 的几何通道（拼在输入） | 从零训时几何通道最自然的接法 |
+
+**E 的特有判读规则（预注册）**：若 E 出现 **in-sample ≫ OOF**（in-sample >0.5 而 OOF <0.2）⇒ **容量够了、数据不够**
+⇒ 明确建议上 D（扩数据），不自己加数据。
+
+**实现补充**（写进 `train_pos_rng.py`，都是可复用的开关）：
+`--beta2/--beta1`（显式 Adam betas）、`--unfreeze-blocks N`（带冻结前缀缓存）、`--lr-trunk`、`--weight-decay`、
+`--early-stop`（按折 val CE；报告里固定 epoch 与早停**两列都给**，因为早停是用 holdout 选点、偏乐观）、
+`--geo-feats/--geo-ver {1,2}/--geo-only`、`--scopes scratch` + `--small-ch/--small-conv/--small-dropout/--epochs-scratch/--lr-scratch/--cosine`、
+`--save-small`（小 CNN 单文件落盘，因为架构与 `pos_state` 不同）、`torch.manual_seed`（dropout 可复现）。
+多臂汇总用 `code/my_ai/az_intent/report_pos_rng_arms.py`。

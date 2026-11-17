@@ -28,6 +28,7 @@
 | `posnet_r1.pt` | `training_history/vprior/posnet_r1.pt` | 6.4 MB | **位置先验线的"第一次可复现提升"**（打 `rule_v4` **21.1% → 35.2%**、复现 oracle 收益的 **86%**，见 `experiment_log.md` 的 `vprior_r1_eval`）——**A/A1/B 的祖先**，血统不可无 |
 | `posnet_A_k5_m32_fireable_m1.pt` | `training_history/fireable_v1/ckpt/S_m1.pt` | 6.8 MB | **66 维 stats（42+24 fireable）值网**：A 的零初始化扩宽 + 只训 stats 支路；值网自己长出了"cd==0 时 90 币台阶"（7.83×，cd==0 组 21.26×）。**必须配 `AZAI_FEAT_FIREABLE=1`**。见 §2.12 / `docs/fireable_retrain_20261107.md` |
 | `qmlp_leaf_stats42_search.pt` | `training_history/qmlp_leaf/model_qmlp_42+24_search.pt` | **105 KB** | **小 MLP Q 网（`stats42 + action24 → 128 → 128 → 1`，25,217 参数、无 board CNN）**，标签 = 搜索 Q（`leaf_mean`），留出 20 局 val R² = 0.9354 / 决策内 R²_内 = +0.2048。部署用法：`AZAI_QMLP_LEAF_K=λ`（+ `AZAI_QMLP_CKPT` 指它，默认就是本路径）⇒ 叶子 `+= λ × Σ 路径动作 Q`。见 `docs/qmlp_leaf_stats42_20261115.md` / `docs/plan_qmlp_leaf_20261115.md` |
+| `posnet_rng_smallgeo_20261117.pt` | `train_pos_rng.py --scopes scratch --small-ch 32 --small-conv 6 --geo-feats --geo-ver 2 --save-small`（全量 1375 dp 重训） | **235 KB** | **位置网 v3 的候选（E3 臂）**：**从零训的位置专用小 CNN（6 层 ×32 ch，58,584 参数）+ 12 张现算几何特征图**，标签 = `Δhp_us@32`（K=128）。留出（60 局按局 5 折 OOF）**捕获率中位 +0.364 / ρ +0.252 / top1 28.2%**，而 incumbent 是 **−0.119 / −0.060 / 9.1%**、head-only 臂是 +0.148 / +0.161 ⇒ **好 2.4×**。⚠️ 架构与 `pos_state` **不同** ⇒ 搜索侧要配 **geo wrapper** 才能用（见 §2.13 与 `docs/posnet_rng_train_20261115.md` §15） |
 
 > 上面"是什么"是按**文件名 + 预注册命名 + 用法**写的简要定位；细节看各自的 `docs/prereg_*.md`。
 >
@@ -56,6 +57,7 @@ a790dad06d211c971aa0cd6d39babbc12f74cf6ee83b0eff216d744582772aa5  posnet_A1_km1_
 fb2553e558fe6b201d2232680291b791505388655caf894e21991bbfd6c4c265  posnet_r1.pt
 c5d059c5cfacc9582ed15c1aef946c62cc85dcf27e4e37493d17501f8fd4984d  posnet_A_k5_m32_fireable_m1.pt
 fba555fc0cb68789facbc550668270f6c6cb29aa87bf00bafd06c9e0080a1c72  qmlp_leaf_stats42_search.pt
+e87a540183b2a1926e195acf13bba0249020170d3596246cc3cae22ae4842704  posnet_rng_smallgeo_20261117.pt
 EOF
 ```
 
@@ -426,3 +428,25 @@ ace2fc3b07816e32ec178c0acf41fd2a4f70920ab39eebc729276bd7aae3298c  qnet_terminal.
 c5d059c5cfacc9582ed15c1aef946c62cc85dcf27e4e37493d17501f8fd4984d  posnet_A_k5_m32_fireable_m1.pt
 ```
 
+
+## 2.13 `checkpoints/posnet_rng_smallgeo_20261117.pt`（2026-11-17，位置网 v3 的 **E3 臂**）
+
+- **来源**：`code/my_ai/az_intent/train_pos_rng.py --scopes scratch --small-ch 32 --small-conv 6 --geo-feats --geo-ver 2 --save-small checkpoints/posnet_rng_smallgeo_20261117.pt`
+  （数据 `training_history/pos_rng/chan60_k128.npz`：60 局 / 1375 dp / 12 格 / K=128；标签 `Δhp_us@32`；全量重训，无早停）
+- **架构**：`make_small_posnet(in_ch=28, ch=32, n_conv=6, geo_ch=12, dropout=0.1)` = 6 层 3×3 conv(32) + 1×1 → 24 通道，
+  **58,584 参数**；输入 = 28 通道 board **+ 12 张现算几何图**（`build_geo_v2`：到己/敌基地距离、到最近己/敌塔距离、
+  半径 2 己/敌塔数、己/敌信息素×1e4、沿「己基→敌基」轴投影、横向偏移、沿「己基→敌蚁质心」轴投影、半径 3 内敌蚁血量）
+- **口径**：类内 per-decision z-score + clip±3σ 的**软 listwise CE（τ=0.5）**、Adam lr 1e-3 / wd 1e-3 / cosine / 30 epoch / dropout 0.1
+- **留出读数**（60 局按局 5 折 OOF，12 格口径）：**捕获率中位 +0.364**（均值 +0.322）、**ρ 中位 +0.252**、top1 **28.2%**、
+  分位 0.750、HP 增益 **+0.238**；incumbent `posnet_A_k5_m32` 同口径是 **−0.119 / −0.060 / 9.1% / 0.458 / −0.030**；
+  配对 Δ 捕获率 **+0.345 [+0.289,+0.404]**、Δρ **+0.283 [+0.245,+0.325]**（按局 cluster bootstrap）
+- **in-sample**：ρ 0.600 / 捕获率 **1.000** / top1 87.6% ⇒ **容量足够、数据不足**（该扩数据，见 `docs/posnet_rng_train_20261115.md` §16）
+- ⚠️ **不是 drop-in ckpt**：架构与三网 ckpt 的 `pos_state` 不同 ⇒ 搜索侧必须配 **geo wrapper**
+  （在 pos 前向里从 `obs.board` 现算 12 张图，spec = `build_geo_v2`，单 dp <0.1 ms）＋一个读
+  `{"small_net":…, "arch":…, "geo_spec":…}` 的加载口。**在 ② 搜索内落点探针之前不要上镜像 A/B**
+- 同族（**不入库**）：`training_history/pos_rng/posnet_rng_k128_head_20261117.pt`（head-only 臂的三网 ckpt，已被本件取代）、
+  `training_history/pos_rng/arm{E1,E2,E3,E4,C,C2,G}.json`（逐臂读数）
+- 校验（2026-11-17 实测）：
+```
+e87a540183b2a1926e195acf13bba0249020170d3596246cc3cae22ae4842704  posnet_rng_smallgeo_20261117.pt
+```
