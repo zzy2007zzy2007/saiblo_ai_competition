@@ -40,7 +40,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lb_build_common as C                                        # noqa: E402
 from lb_lightning_landing_ab import _binom_two_sided               # noqa: E402
 
-ARMS = ("e3", "rule", "inc")
+ARMS = ("e3", "rule", "inc")            # 任务书的三臂
+ARMS_EXTRA = ("rule_off1",)             # 补充臂（回答"首塔选错今天还成立吗"）
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -57,7 +58,10 @@ def make_arm(spec: str):
     if spec == "inc":
         import lb_build_inc as m
         return m
-    raise SystemExit(f"未知臂名 {spec!r}（可选 {' / '.join(ARMS)}）")
+    if spec == "rule_off1":
+        import lb_build_rule_off1 as m
+        return m
+    raise SystemExit(f"未知臂名 {spec!r}（可选 {' / '.join(ARMS + ARMS_EXTRA)}）")
 
 
 # ══════════════════════════════════════════════════════════════════════════
