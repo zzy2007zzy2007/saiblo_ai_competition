@@ -979,8 +979,9 @@ def analyze_judges(rows: dict, K: int) -> str:
         d_hr = np.array(acc["HP@32"]) - np.array(acc["随机"])
         d_vr = np.array(acc["V(s32)"]) - np.array(acc["随机"])
         L.append("")
-        L.append(f"  配对差（同一 split 上）HP−V = {_ci(d_hv, 3)}；"
-                 f"HP−随机 = {_ci(d_hr, 3)}；V−随机 = {_ci(d_vr, 3)}")
+        L.append(f"  配对差（同一 split 上）HP−V = {np.mean(d_hv):+.3f} ± {1.96 * _se(list(d_hv)):.3f}；"
+                 f"HP−随机 = {np.mean(d_hr):+.3f} ± {1.96 * _se(list(d_hr)):.3f}；"
+                 f"V−随机 = {np.mean(d_vr):+.3f} ± {1.96 * _se(list(d_vr)):.3f}（n={len(d_hv)}）")
         # 逐 dp 排名
         win = {k: 0 for k in ("HP@32", "V(s32)", "随机")}
         for p in plans:
