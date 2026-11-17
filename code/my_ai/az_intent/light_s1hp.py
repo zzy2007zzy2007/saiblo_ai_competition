@@ -32,6 +32,13 @@ HOLD 基线与每个候选都从**同一个 clone 起点**出发 ⇒ **天然 CR
   before/after 对拍保证（见文档 §3）。
 * `code/my_ai/az_intent/unified_cand.py`（部署搜索的阶段 1 候选生成，env
   `AZAI_CAND_LIGHT_S1HP=<H>`）—— 只换类 17 的 `_ClassCells.vals`，候选格集合不动。
+* `code/my_ai/az_intent/unified_cand.py`（**同一处**，env `AZAI_CAND_BUILD_S1HP=<H>`）——
+  建塔（**通道 0** / op **11**）的 `cells[0].vals`。走的是**同一份** `score_cells_s1hp_with_meta`，
+  只是传 `make_op=make_build_op` + `prescreen=False`（建塔只有 ~31.5 个合法格，不需要预筛）。
+  证据：`docs/build_s1hp_vs_rule_20261117.md`（`bs1hp32` vs 规则 83.6%、Δhp +4.45）；
+  接线读数：`docs/build_s1hp_wiring_20261117.md`。
+* `code/test_match/lb_build_s1hp.py`（建塔 A/B 臂）—— 只用 `rollout_hp_us(_after)` +
+  `candidate_cells`，落子 op 与"要不要多偏移平均"是它自己的两件事。
 """
 from __future__ import annotations
 
@@ -58,6 +65,18 @@ def make_lightning_op(x: int, y: int):
     from SDK.backend.model import Operation
     from SDK.utils.constants import OperationType
     return Operation(OperationType.USE_LIGHTNING_STORM, int(x), int(y))
+
+
+def make_build_op(x: int, y: int):
+    """`Operation(BUILD_TOWER=11, x, y)`（建塔版打分用的落子 op，**不是**闪电的 21）。
+
+    ⚠️ `BUILD_TOWER` 是 **op 类型号 11**；位置网里的**建塔类是通道 0**（`CLASS_BUILD`）——
+    两者别混（这是已经出过一次事故的坑，见 `docs/build_s1hp_vs_rule_20261117.md` §1.1）。
+    与 `lb_build_common.make_build_op` 同一个表达式（那边是 harness 的共享内核）。
+    """
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import OperationType
+    return Operation(OperationType.BUILD_TOWER, int(x), int(y))
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -136,17 +155,26 @@ def rollout_hp_us(st, player: int, horizon: int) -> int:
 # ③ 打分本体（预筛 + 逐候选 CRN 配对 rollout）
 # ══════════════════════════════════════════════════════════════════════════
 def score_cells_s1hp_with_meta(state, player: int, cells, horizon: int = H_DEFAULT,
-                               topk: int = TOPK_DEFAULT):
+                               topk: int = TOPK_DEFAULT, make_op=None,
+                               prescreen: bool = True):
     """逐格 Δhp 打分（带体检读数）。
 
-    * `cells`：(MAP_SIZE, MAP_SIZE) bool 的**合法格掩码**（闪电位置掩码）；
+    * `cells`：(MAP_SIZE, MAP_SIZE) bool 的**合法格掩码**（闪电位置掩码 / 建塔位置掩码）；
     * `horizon`：H 回合（双方 idle）；
-    * `topk`：预筛候选数（`<=0` ⇒ 不预筛，全部合法格都算）。
+    * `topk`：预筛候选数（`<=0` ⇒ 不预筛，全部合法格都算）；
+    * `make_op`：**落子 op 的构造函数** `(x, y) -> Operation`。默认 `None` = `make_lightning_op`
+      （闪电 = op 21，**默认行为逐位不变**）；建塔传 `make_build_op`（op 11）。
+      别把「op 类型号」和「位置网类通道号」混了（建塔：op **11** / 通道 **0**）。
+    * `prescreen`：要不要先按「半径内敌蚁数」预筛 top-K。默认 `True`（闪电口径，**行为不变**）；
+      建塔只有 ~31.5 个合法格 + 规则臂是战略序（与敌蚁数无关）⇒ 传 `False` 直接
+      **全部合法格都算、候选顺序 = `(x,y)` 字典序**（还省掉一次 `enemy_count_grid`）。
+      ⚠️ `prescreen=False` 时 `meta["prescreen"]` = 全部合法格，
+      `meta["prescreen"][0] == pick_best_cell(...)` 那条恒等式**不再成立**（只对预筛口径成立）。
 
     返回 `(scores, meta)`：
 
-    * `scores`：`{(x, y): float(Δhp_us)}`，**只含**预筛 top-K 里在 clone 上 `can_apply`
-      通过的格，**插入顺序 = 预筛顺序**；空 dict ⇒ 一格都没打上分；
+    * `scores`：`{(x, y): float(Δhp_us)}`，**只含**候选里在 clone 上 `can_apply`
+      通过的格，**插入顺序 = 候选顺序**；空 dict ⇒ 一格都没打上分；
     * `meta`：`dict(h=, topk=, n_legal=, n_prescreen=, n_scored=, apply_fail=,
       hold_hp=, deltas=[...], prescreen=[(x,y),...], cells_empty=, t_pre_ms=, t_roll_ms=)`
       —— 给 harness 的每局统计与探针用（`t_pre_ms` = 预筛 `grid+lexsort` 的墙钟，
@@ -155,6 +183,7 @@ def score_cells_s1hp_with_meta(state, player: int, cells, horizon: int = H_DEFAU
     `meta["prescreen"][0]` == `lb_lightning_common.pick_best_cell(grid, cells)`
     （= 规则臂的 choose_cell）：两者是**同一个表达式** `np.lexsort((ys, xs, -vals))[0]`
     —— 主键 `-count`、次 `x`、再 `y` ⇒ 规则 argmax 恒在候选里、且就是预筛第 0 名。
+    （仅 `prescreen=True` 的口径；建塔用 `prescreen=False`。）
 
     ⚠️ 主状态一个字节都不动：只有 `state.clone()` 的副本被 `apply/advance`。
     """
@@ -163,25 +192,33 @@ def score_cells_s1hp_with_meta(state, player: int, cells, horizon: int = H_DEFAU
     player = int(player)
     horizon = int(horizon)
     topk = int(topk)
+    _make_op = make_lightning_op if make_op is None else make_op
     mask = np.asarray(cells, dtype=bool)
     xs, ys = np.nonzero(mask)
     meta = dict(h=horizon, topk=topk, n_legal=int(xs.size), n_prescreen=0, n_scored=0,
                 apply_fail=0, hold_hp=0, deltas=[], prescreen=[],
-                cells_empty=bool(xs.size == 0), t_pre_ms=0.0, t_roll_ms=0.0)
+                cells_empty=bool(xs.size == 0), t_pre_ms=0.0, t_roll_ms=0.0,
+                prescreen_on=bool(prescreen))
     if xs.size == 0:
         return {}, meta
 
     t_pre0 = _time.perf_counter()
 
-    # ── 预筛：规则分数（半径内敌蚁数）top-K，排序与 `pick_best_cell` 同序
-    #   （主键 -count，次 x，再 y ⇒ `np.lexsort` 的最后一个 key 是主键）
-    grid = enemy_count_grid(state, player)
-    vals = grid[xs, ys]
-    order = np.lexsort((ys, xs, -vals))
-    k = order.size if topk <= 0 else min(topk, order.size)
-    idx = order[:k]
-    meta["n_prescreen"] = int(idx.size)
-    meta["prescreen"] = [(int(xs[i]), int(ys[i])) for i in idx]
+    if not prescreen:
+        # ── 不预筛（建塔口径）：候选 = **全部合法格**，顺序 = `np.nonzero` 的 (x,y) 字典序
+        idx = np.arange(xs.size, dtype=np.int64)
+        meta["n_prescreen"] = int(idx.size)
+        meta["prescreen"] = [(int(xs[i]), int(ys[i])) for i in idx]
+    else:
+        # ── 预筛：规则分数（半径内敌蚁数）top-K，排序与 `pick_best_cell` 同序
+        #   （主键 -count，次 x，再 y ⇒ `np.lexsort` 的最后一个 key 是主键）
+        grid = enemy_count_grid(state, player)
+        vals = grid[xs, ys]
+        order = np.lexsort((ys, xs, -vals))
+        k = order.size if topk <= 0 else min(topk, order.size)
+        idx = order[:k]
+        meta["n_prescreen"] = int(idx.size)
+        meta["prescreen"] = [(int(xs[i]), int(ys[i])) for i in idx]
     meta["t_pre_ms"] = (_time.perf_counter() - t_pre0) * 1000.0
 
     # ── HOLD 基线（CRN 起点；从**同一个** state clone ⇒ 与每个候选同一条 RNG 流）
@@ -193,7 +230,7 @@ def score_cells_s1hp_with_meta(state, player: int, cells, horizon: int = H_DEFAU
     for i in idx:
         x, y = int(xs[i]), int(ys[i])
         s2 = state.clone()
-        op = make_lightning_op(x, y)
+        op = _make_op(x, y)
         if not s2.can_apply_operation(player, op, []):
             meta["apply_fail"] = int(meta["apply_fail"]) + 1
             continue
@@ -206,13 +243,16 @@ def score_cells_s1hp_with_meta(state, player: int, cells, horizon: int = H_DEFAU
 
 
 def score_cells_s1hp(state, player: int, cells, horizon: int = H_DEFAULT,
-                     topk: int = TOPK_DEFAULT) -> dict:
-    """纯函数版：`{(x, y): Δhp_us}`（只含预筛 top-K 里 `can_apply` 通过的格）。
+                     topk: int = TOPK_DEFAULT, make_op=None,
+                     prescreen: bool = True) -> dict:
+    """纯函数版：`{(x, y): Δhp_us}`（只含候选里 `can_apply` 通过的格）。
 
     单一实现 = `score_cells_s1hp_with_meta`（这里只是丢掉 meta）；部署搜索用这个，
     harness 用带 meta 的那个（它要每局的 Δ 分布/tie/apply_fail 统计）。
+    `make_op` / `prescreen` 原样透传（建塔：`make_op=make_build_op, prescreen=False`）。
     """
-    return score_cells_s1hp_with_meta(state, player, cells, horizon=horizon, topk=topk)[0]
+    return score_cells_s1hp_with_meta(state, player, cells, horizon=horizon, topk=topk,
+                                      make_op=make_op, prescreen=prescreen)[0]
 
 
 def argmax_cell(xs, ys, vals):
