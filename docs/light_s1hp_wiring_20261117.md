@@ -128,6 +128,7 @@ seed=9000000 r=116/128/163/165/219/223/224/264/266/267/307（p=0/0/1/0/0/0/1/1/0
 |---|---|
 | **harness 抽 helper 前后**（旧实现 = `git show HEAD:code/test_match/lb_lightning_s1hp.py` 存成 `_tmp/s1hp_ref_impl.py`，新实现 = import helper）：两个 `S1HpArm(32,24)` 在同一局面 clone 上 `choose_cell` | **选中格 11/11 逐位相同**；`snapshot()` 里除计时外**全部**统计（`n_dec/n_scored_cand/apply_fail/n_same_rule/n_tie_max/n_tie_all/d_mean/d_sd/d_min/d_max/d_best_mean/d_nonzero/d_n`）**11/11 逐位相同** |
 | **`light_rule` 路径未受影响**：`probe_light_rule_wiring.py --rule`（K=48/1024）改动前的 dump vs 改动后 | 严格 9 字段 **11/11 dp 差异 0**（只有 `p1_ms` 计时噪声） |
+| **A/B 驱动 `lb_lightning_s1hp_ab.py --selftest`**（重构后复跑，12.9 s） | `decisions 2020 / fired 56 / same8 12 / same32 8 / diff_8_32 46 / illegal 0 / reject 0 / apply_fail 0` —— 与上游文档 §2.4 记的**逐项相同**（`same_rate` 21.4% / 14.3%、"46/56 次 H=8 与 H=32 不同"）；`ms_mean` 20.8 / 75.0（上游 19.3 / 70.0，差的是机器负载） |
 
 ## 4. 开启后的冒烟（`AZAI_CAND_LIGHT_S1HP=32`，11 个真 dp）
 
