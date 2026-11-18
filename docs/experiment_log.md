@@ -16071,3 +16071,113 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261118_171110_m3b_eval_lam01repro/output.log`
 - **result**: **λ=0.1 臂 64 局评测（同一批 seed，paired）**：**45/64 = 70.3%（Wilson 58.2–80.1%）、Δhp +4.22 ± 1.04**、座位 0 20/32（+2.28）/座位 1 25/32（+6.16）、452 s。出招 HOLD 74.1%/建 10.8%/拆 11.5%/闪电 2.6%。⚠️ 与历史同配置读数（39/64 = 60.9%）差 9.4pp ⇒ **训练随机性 > λ 效应 ⇒ 一次消融分不出 6pp**；结论写『不显著、沿用 λ=0.1』。
+
+## 2026-11-18 17:24:39 — ppo_v3_m3a_main64
+
+- **commit**: `9edb15f` (dirty: 2 files)
+- **exit**: 1，用时 1913s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m3b_lam01/iter0010.pt --iters 40 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --ckpt-every 10 --seed 0 --profile --row-out-dir training_history/ppo_v3_m3a_rows --out-dir training_history/ppo_v3_m3a_main
+  ```
+- **output**: `training_history/runs/20261118_172439_ppo_v3_m3a_main64/output.log`
+- **result**: _待填_
+
+## 2026-11-18 17:56:44 — m3a_eval_iter0030
+
+- **commit**: `9edb15f` (dirty: 3 files)
+- **exit**: 0，用时 320s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m3a_main/iter0010.pt --games 32 --workers 8 --policy-mode sample --pos-source s1hp --seed0 7000000 --json match_results/m3a_iter0030_s1hp_64.json
+  ```
+- **output**: `training_history/runs/20261118_175644_m3a_eval_iter0030/output.log`
+- **result**: _待填_
+
+## 2026-11-18 18:02:06 — m3a_eval_iter0040
+
+- **commit**: `9edb15f` (dirty: 3 files)
+- **exit**: 0，用时 470s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m3a_main/iter0020.pt --games 32 --workers 8 --policy-mode sample --pos-source s1hp --seed0 7000000 --json match_results/m3a_iter0040_s1hp_64.json
+  ```
+- **output**: `training_history/runs/20261118_180206_m3a_eval_iter0040/output.log`
+- **result**: _待填_
+
+## 2026-11-18 18:09:56 — m3a_eval_iter0050
+
+- **commit**: `9edb15f` (dirty: 3 files)
+- **exit**: 0，用时 389s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m3a_main/iter0030.pt --games 32 --workers 8 --policy-mode sample --pos-source s1hp --seed0 7000000 --json match_results/m3a_iter0050_s1hp_64.json
+  ```
+- **output**: `training_history/runs/20261118_180956_m3a_eval_iter0050/output.log`
+- **result**: _待填_
+
+## 2026-11-18 18:16:26 — m3a_eval_iter0060
+
+- **commit**: `9edb15f` (dirty: 3 files)
+- **exit**: 0，用时 432s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m3a_main/iter0040.pt --games 32 --workers 8 --policy-mode sample --pos-source s1hp --seed0 7000000 --json match_results/m3a_iter0060_s1hp_64.json
+  ```
+- **output**: `training_history/runs/20261118_181626_m3a_eval_iter0060/output.log`
+- **result**: _待填_
+
+## 2026-11-18 18:26:09 — m3a_eval_iter0040_catalog
+
+- **commit**: `9edb15f` (dirty: 3 files)
+- **exit**: 0，用时 220s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m3a_main/iter0020.pt --games 32 --workers 8 --policy-mode sample --pos-source catalog --seed0 7000000 --json match_results/m3a_iter0040_catalog_64.json
+  ```
+- **output**: `training_history/runs/20261118_182609_m3a_eval_iter0040_catalog/output.log`
+- **result**: _待填_
+
+## 2026-11-18 18:42:01 — ppo_v3_m4_g1
+
+- **commit**: `2d09b57` (dirty: 3 files)
+- **exit**: 0，用时 514s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m3a_main/iter0040.pt --iters 10 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --gamma 1.0 --ckpt-every 10 --seed 0 --profile --row-out-dir training_history/ppo_v3_m4_rows --out-dir training_history/ppo_v3_m4_g1
+  ```
+- **output**: `training_history/runs/20261118_184201_ppo_v3_m4_g1/output.log`
+- **result**: **M4 臂 A（γ=1.0 对照，10 iter × 64 局，从 m3a_main/iter0040.pt = 有效 iter60 续训）**：548,116 决策；rollout 1633 决策/秒、update 20,548 步/秒、50 s/iter；闸门 10/10 无非 FAIL。**G_raw_std = 4.80-5.98**；分段 advantage（剧内三等分、归一化后）mean +0.02/-0.00/-0.02、**std 1.20/1.00/0.70（早期方差明显更大）**。行为：HOLD 57.0→64.5%、降级 19.8→16.0%、coins p50 86→94、p90 155→161、entropy 0.49-0.55。新增读数 dmg_dealt_per_game 46.5-47.6、hp_net_per_round -0.109~-0.113。
+
+## 2026-11-18 18:50:43 — ppo_v3_m4_g098
+
+- **commit**: `2d09b57` (dirty: 3 files)
+- **exit**: 0，用时 484s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m3a_main/iter0040.pt --iters 10 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --gamma 0.98019867 --ckpt-every 10 --seed 0 --profile --row-out-dir training_history/ppo_v3_m4_rows --out-dir training_history/ppo_v3_m4_g098
+  ```
+- **output**: `training_history/runs/20261118_185043_ppo_v3_m4_g098/output.log`
+- **result**: **M4 臂 B（γ=0.98019867，同 ckpt/同 seed/同一切，只差 γ）**：546,238 决策；同吞吐（50 s/iter）；闸门 10/10 无非 FAIL。**G_raw_std = 2.06-2.35（γ=1 是 4.80-5.98 ⇒ 回报方差降 2.4×）**；分段 advantage std **0.95/1.00/1.03（各段均匀，早期大方差被抹平）**、mean +0.01/-0.00/-0.01（无系统偏移）。行为与 γ=1 分道：HOLD 稳在 53-59%（γ=1 升到 64.5%）、降级 19.8→23.0%（γ=1 降到 16.0%）、coins p50 83-86、entropy 0.55-0.59 ⇒ **γ<1 抑制了 HOLD 漂移**。
+
+## 2026-11-18 19:02:57 — m4_eval_g1
+
+- **commit**: `2d09b57` (dirty: 3 files)
+- **exit**: 0，用时 334s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m4_g1/iter0010.pt --games 32 --workers 8 --policy-mode sample --pos-source s1hp --seed0 7000000 --json match_results/m4_g1_iter70_s1hp_64.json
+  ```
+- **output**: `training_history/runs/20261118_190257_m4_eval_g1/output.log`
+- **result**: **γ=1 臂 iter70 评测（64 局 paired、s1hp、seed0=7000000）**：43/64 = 67.2%（Wilson 55.0-77.4%）、Δhp +4.69 ± 1.27；座位 0 68.8%（+5.75）/座位 1 65.6%（+3.62）；出招 HOLD 60.0%/降级 18.4%/建 16.1%/闪电 2.7%；局长 胜 797 / 负 819（一样长）。
+
+## 2026-11-18 19:08:33 — m4_eval_g098
+
+- **commit**: `2d09b57` (dirty: 3 files)
+- **exit**: 0，用时 398s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m4_g098/iter0010.pt --games 32 --workers 8 --policy-mode sample --pos-source s1hp --seed0 7000000 --json match_results/m4_g098_iter70_s1hp_64.json
+  ```
+- **output**: `training_history/runs/20261118_190833_m4_eval_g098/output.log`
+- **result**: **γ=0.98 臂 iter70 评测（同一批 64 seed，paired）**：**48/64 = 75.0%（Wilson 63.2-84.0%）、Δhp +5.11 ± 1.27**；座位 0 68.8%（+2.72）/座位 1 81.2%（+7.50）；出招 HOLD 49.2%/降级 23.7%/建 20.8%/闪电 2.6%；局长 胜 826 / 负 805。**配对（γ0.98 − γ1）= +0.42 ± 1.75（阈值 3.50）⇒ 不可分辨、逐局 31:31**；与 iter60 起点配对 +0.20 ± 1.78（38:26）⇒ 按预注册判据**沿用 γ=1.0**，但 γ<1 的方差收益（G_std 5.3→2.1、分段 advantage 方差均匀化、抑制 HOLD 漂移）是真的且可复现。
