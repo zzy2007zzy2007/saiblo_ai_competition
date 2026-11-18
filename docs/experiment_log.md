@@ -15686,3 +15686,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261118_103009_ppo_action_var_decomp/output.log`
 - **result**: **换动作解释**决策点内**结果方差的 14.25%（主样本 50 dp，95%CI [6.36%,20.54%]；K=16 复核 15.24%）；ALL(62) 27.71%；闪电可放的 12 dp 50.00%；去掉闪电 dp 只有 7.93%**。**前置 survey**：round 100-400 的 19890 个决策点里 **65.4% 只有 HOLD 一个合法类**（什么都买不起），34.6% 一口气有 16-20 个合法类（双峰）⇒ 全体决策点口径 ≈ 34.6% × 14.25% = **4.9%**（落进「1~5% ⇒ 需要巨大 batch」那档；每决策点 signal:noise ≈ 0.17:1、sd 比 0.41）。**按类**：nested 分解里「闪电(op=21) vs 其它」解释 **90.4% 的动作信号**（19/19 个 dp 符号为正，均值 +3.56 HP ≈ 2 个噪声 sd）；「建塔 vs 其它」占 29.2%；「HOLD vs 非HOLD」只占 6.9%（HOLD 反而最不敏感）；建塔/升级/降级的单动作效应 <0.6 HP（|z|<0.5）。**分层**：round 100-200 **5.36%**（CI [0,9.3%]）/ 200-300 **28.57%**（CI [11.9%,42.5%]）/ 300-400 **12.47%**（CI [3.7%,21.8%]）；座位 p0 15.20% vs p1 13.14%（对称）。**视界扫描**：信号 sd 1 回合 0.08 → H=8 0.33 → H=16 0.63 → H=32 1.07 → 终局 1.13 HP，但**信号占比恒定在 13-16%、sd 比反而从 0.44 升到 0.62 ⇒ 截断不改善信噪比、只丢信号 ⇒ γ=1、反对截断**（把 `ppo_design_20261117.md` §5.1.1 的猜测变成数字）。**与 qnet 先验对照**：同口径（op 类型 one-hot、**不去 dp 均值**）单步 Δhp 的 R² = **0.5594%**（≈ 复现 qnet 的 R²(A)=1e-4 量级），但去掉 dp 均值后是 **18.36%（单步）/ 26.39%（G）** ⇒ qnet 的 R²(A)=0.0001 不是「动作不重要」，是「局面方差淹没动作方差」（84% 的 G 方差在 dp 之间；单步 Δhp 还有 77.3% 恰好为 0、48/62 个 dp 的噪声方差为 0 ⇒ 单步比值不可用，只报绝对值）。**卫生**：重放校验 62/62 通过（hp_us/hp_opp/coins 逐字段对拍 dump）、串并行（1 vs 2 worker）逐位相同、**撞 512 回合上限 0/2976 = 0%**（自然终局 100%，平均推进 77.5 回合）、落子生效 100%、恒等式 |V−(S+N)| ≤ 3.6e-15、pooled ANOVA F=3.97 (df 310,2604) p≈2e-83 η²=0.321、每 dp M=6 全部凑满（「第一个合法格」规则会把动作集塌成 3.32 个不同 op ⇒ 随机槽改用随机格，已记录）。详见 `docs/ppo_action_variance_decomp_20261117.md`。
+
+## 2026-11-18 11:52:40 — ppo_v3_m1_smoke
+
+- **commit**: `d2c5165` (dirty: 2 files)
+- **exit**: 0，用时 111s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/smoke_ppo_v3_m1.py --groups AB --workers 8
+  ```
+- **output**: `training_history/runs/20261118_115240_ppo_v3_m1_smoke/output.log`
+- **result**: **首次冒烟，暴露了 BN/train 模式的真 bug**（已被 `ppo_v3_m1_smoke2` 取代）：骨干是 BatchNorm（`posnet_A_k5_m32.pt` 的 `no_bn=False`）⇒ train 模式下 rollout 的单样本前向用本 batch 统计量、update 的 2048 样本前向用另一套 ⇒ `logp_old` 与重算差 **1.88e-02**、`ratio@epoch0 = 2.06e-02` ⇒ **闸门 1 FAIL**（顺带发现 board 存 float16 也会掉到 4.5e-6）。修法：采集入口强制 `policy.eval()` + board 原样 float32。其余读数正常：8 局 3932 决策 / 13.2 s / 非法 0 / engine cpp_native。
+
+## 2026-11-18 11:56:06 — ppo_v3_m1_smoke2
+
+- **commit**: `d2c5165` (dirty: 5 files)
+- **exit**: 0，用时 162s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/smoke_ppo_v3_m1.py --groups AB --workers 8 --scale-games 16
+  ```
+- **output**: `training_history/runs/20261118_115606_ppo_v3_m1_smoke2/output.log`
+- **result**: **M1 冒烟通过（闸门 6 PASS / 2 N/A）**。A 组（catalog）8 局 **3932 决策**（491.5/局、回合 239-254、**8/8 自然终局 0 截断**）/ 串行 **13.2 s = 297 决策/秒** / HOLD 47.25% / `class_hist`：建塔 964(24.5%)、降级 914(23.2%)、HOLD 1858、偏转 61、闪避 73、升级 60、**闪电 2(0.05%)、EMP 0** / 非法 0 / engine 全 `cpp_native`；耗时分解 = **前向 74.5%(2396 µs/决策)** > 编码 13.8%(444) > aux 4.9%(158) > 位置 2.4%(77) > advance 2.1%(69) > 可用集 2.0%(65) > 引擎 0.2%(6)。`update(epochs=4)` 28.2 s（单线程），30 字段齐；闸门：**ratio@epoch0 2.38e-07 PASS / clip_frac 0 PASS / approx_kl 0.00118 PASS / ratio_p99 1.095 PASS / entropy 0.796 PASS / decoder 100% PASS**（explained_var、HOLD%-基线两条 N/A）；座位 `adv_mean ±0.041` 符号相反、imbalance 0%、`seat_eff_same_sign=False`。约束②证据：eval 模式 64 行复算 **1.19e-07**（单样本 0.0），train 模式 **7.1e-3/1.5e-2**（= P1 bug 的量化）；float16 列 epoch0 **4.53e-6 ❌** vs float32 **2.38e-7 ✅**（= P2）。采集 r_eff 与 `aux_for_buffer` **max|Δ| = 0.0**。并行：8 局 8 workers 与串行 **board+stats sha256 8/8 相同、cls/round/r_env 8/8 逐位、logp Δ=0**，但 wall 21.6 s（**spawn 冷启动 ~18 s ⇒ 短批次无加速**）；32 局探针 20.2 s = **785 决策/秒（630 ms/局 vs 串行 1605 ms）⇒ ~2.5×**。B 组（s1hp，2 局）：1000 决策 / **27.9 s（27.9 ms/决策）**，位置层占 **87.7%**（229 次建塔 × ~106 ms），p50 3.38 / p95 124 / max 154 ms，非法 0、engine cpp_native。附带读数：`update` 在 8 线程下 1 epoch 2.0 s（1945 决策/秒）vs 1 线程 9.4 s ⇒ M2 训练进程别锁单线程；board 40.4 KB/决策 ⇒ 64 局/iter ≈ 1.27 GB。详见 `docs/ppo_v3_m1_20261118.md`。
