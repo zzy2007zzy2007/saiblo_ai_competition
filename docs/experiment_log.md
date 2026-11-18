@@ -15708,3 +15708,124 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261118_115606_ppo_v3_m1_smoke2/output.log`
 - **result**: **M1 冒烟通过（闸门 6 PASS / 2 N/A）**。A 组（catalog）8 局 **3932 决策**（491.5/局、回合 239-254、**8/8 自然终局 0 截断**）/ 串行 **13.2 s = 297 决策/秒** / HOLD 47.25% / `class_hist`：建塔 964(24.5%)、降级 914(23.2%)、HOLD 1858、偏转 61、闪避 73、升级 60、**闪电 2(0.05%)、EMP 0** / 非法 0 / engine 全 `cpp_native`；耗时分解 = **前向 74.5%(2396 µs/决策)** > 编码 13.8%(444) > aux 4.9%(158) > 位置 2.4%(77) > advance 2.1%(69) > 可用集 2.0%(65) > 引擎 0.2%(6)。`update(epochs=4)` 28.2 s（单线程），30 字段齐；闸门：**ratio@epoch0 2.38e-07 PASS / clip_frac 0 PASS / approx_kl 0.00118 PASS / ratio_p99 1.095 PASS / entropy 0.796 PASS / decoder 100% PASS**（explained_var、HOLD%-基线两条 N/A）；座位 `adv_mean ±0.041` 符号相反、imbalance 0%、`seat_eff_same_sign=False`。约束②证据：eval 模式 64 行复算 **1.19e-07**（单样本 0.0），train 模式 **7.1e-3/1.5e-2**（= P1 bug 的量化）；float16 列 epoch0 **4.53e-6 ❌** vs float32 **2.38e-7 ✅**（= P2）。采集 r_eff 与 `aux_for_buffer` **max|Δ| = 0.0**。并行：8 局 8 workers 与串行 **board+stats sha256 8/8 相同、cls/round/r_env 8/8 逐位、logp Δ=0**，但 wall 21.6 s（**spawn 冷启动 ~18 s ⇒ 短批次无加速**）；32 局探针 20.2 s = **785 决策/秒（630 ms/局 vs 串行 1605 ms）⇒ ~2.5×**。B 组（s1hp，2 局）：1000 决策 / **27.9 s（27.9 ms/决策）**，位置层占 **87.7%**（229 次建塔 × ~106 ms），p50 3.38 / p95 124 / max 154 ms，非法 0、engine cpp_native。附带读数：`update` 在 8 线程下 1 epoch 2.0 s（1945 决策/秒）vs 1 线程 9.4 s ⇒ M2 训练进程别锁单线程；board 40.4 KB/决策 ⇒ 64 局/iter ≈ 1.27 GB。详见 `docs/ppo_v3_m1_20261118.md`。
+
+## 2026-11-18 12:43:50 — ppo_v3_m2a_5iter
+
+- **commit**: `a7c3c2d` (dirty: 2 files)
+- **exit**: 1，用时 183s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 5 --games-per-iter 32 --workers 8 --aux-lambda 0.1 --train-scope head --device cuda --warm-start-head --warm-probe 8 --ckpt-roundtrip --ckpt-every 5 --out-dir training_history/ppo_v3_m2a
+  ```
+- **output**: `training_history/runs/20261118_124350_ppo_v3_m2a_5iter/output.log`
+- **result**: _待填_
+
+## 2026-11-18 12:48:02 — ppo_v3_m2a_memprobe
+
+- **commit**: `a7c3c2d` (dirty: 4 files)
+- **exit**: 1，用时 134s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 4 --games-per-iter 32 --workers 8 --device cuda --train-scope head --warm-start-head --row-out-dir training_history/ppo_v3_m2a_rows --ckpt-every 0 --out-dir training_history/ppo_v3_m2a_memprobe
+  ```
+- **output**: `training_history/runs/20261118_124802_ppo_v3_m2a_memprobe/output.log`
+- **result**: _待填_
+
+## 2026-11-18 12:56:40 — ppo_v3_m2a_5iter_final
+
+- **commit**: `a7c3c2d` (dirty: 6 files)
+- **exit**: 1，用时 150s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 5 --games-per-iter 32 --workers 8 --aux-lambda 0.1 --train-scope head --device cuda --warm-start-head --warm-probe 8 --ckpt-roundtrip --ckpt-every 5 --row-out-dir training_history/ppo_v3_m2a_rows --out-dir training_history/ppo_v3_m2a_final
+  ```
+- **output**: `training_history/runs/20261118_125640_ppo_v3_m2a_5iter_final/output.log`
+- **result**: _待填_
+
+## 2026-11-18 13:01:37 — ppo_v3_m2a_5iter_v2
+
+- **commit**: `a7c3c2d` (dirty: 6 files)
+- **exit**: 1，用时 171s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 5 --games-per-iter 32 --workers 8 --aux-lambda 0.1 --train-scope head --device cuda --warm-start-head --warm-probe 8 --ckpt-roundtrip --ckpt-every 5 --row-out-dir training_history/ppo_v3_m2a_rows --out-dir training_history/ppo_v3_m2a_v2
+  ```
+- **output**: `training_history/runs/20261118_130137_ppo_v3_m2a_5iter_v2/output.log`
+- **result**: _待填_
+
+## 2026-11-18 13:10:00 — ppo_v3_m2a_g32
+
+- **commit**: `a5ba734` (dirty: 6 files)
+- **exit**: 1，用时 42s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 2 --games-per-iter 32 --workers 8 --aux-lambda 0.1 --train-scope head --device cuda --warm-start-head --profile --ckpt-every 0 --row-out-dir training_history/ppo_v3_m2a_rows --out-dir training_history/ppo_v3_m2a_g32
+  ```
+- **output**: `training_history/runs/20261118_131000_ppo_v3_m2a_g32/output.log`
+- **result**: 首次跑 32 局时 `--profile` 因 `masked_log_softmax` 未导入而崩（exit 1），已修；重跑见 `20261118_131313_ppo_v3_m2a_g32`。
+
+## 2026-11-18 13:13:13 — ppo_v3_m2a_g32
+
+- **commit**: `a5ba734` (dirty: 6 files)
+- **exit**: 0，用时 79s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 2 --games-per-iter 32 --workers 8 --aux-lambda 0.1 --train-scope head --device cuda --warm-start-head --profile --ckpt-every 0 --row-out-dir training_history/ppo_v3_m2a_rows --out-dir training_history/ppo_v3_m2a_g32
+  ```
+- **output**: `training_history/runs/20261118_131313_ppo_v3_m2a_g32/output.log`
+- **result**: **32 局 × 2 iter（首次带 --profile 的完整跑）**：16976/17228 决策、buffer 691/701 MB、rollout 11.1/25.4 s、update 5.6/5.5 s、吞吐 1524/678 决策/秒；update 分解见 docs。
+
+## 2026-11-18 13:14:37 — ppo_v3_m2a_g64
+
+- **commit**: `a5ba734` (dirty: 6 files)
+- **exit**: 0，用时 193s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 3 --games-per-iter 64 --workers 8 --aux-lambda 0.1 --train-scope head --device cuda --warm-start-head --profile --ckpt-every 0 --row-out-dir training_history/ppo_v3_m2a_rows --out-dir training_history/ppo_v3_m2a_g64
+  ```
+- **output**: `training_history/runs/20261118_131437_ppo_v3_m2a_g64/output.log`
+- **result**: _待填_
+
+## 2026-11-18 13:26:19 — ppo_v3_m2a_g32
+
+- **commit**: `a5ba734` (dirty: 6 files)
+- **exit**: 0，用时 107s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 3 --games-per-iter 32 --workers 8 --aux-lambda 0.1 --train-scope head --device cuda --warm-start-head --profile --ckpt-every 0 --row-out-dir training_history/ppo_v3_m2a_rows --out-dir training_history/ppo_v3_m2a_g32
+  ```
+- **output**: `training_history/runs/20261118_132619_ppo_v3_m2a_g32/output.log`
+- **result**: **32 局 × 3 iter 对照**：17.0-18.2k 决策/iter、buffer 691-740 MB、rollout 10.6/10.8/**32.2** s、update 5.5-6.1 s、吞吐 1609/1601/565 决策/秒、RSS 峰 4.8 GB、worker 4.4 GB。clip_frac 0.0027-0.0048 / approx_kl 0.0009-0.0029（都比 64 局低：固定 minibatch=2048 时 32 局只有 32-36 步/iter、64 局有 68-80 步 ⇒ 同一 iter 内策略走得更远，**不是不稳定**）。
+
+## 2026-11-18 13:28:07 — ppo_v3_m2a_g64
+
+- **commit**: `a5ba734` (dirty: 6 files)
+- **exit**: 0，用时 175s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 3 --games-per-iter 64 --workers 8 --aux-lambda 0.1 --train-scope head --device cuda --warm-start-head --profile --ckpt-every 0 --row-out-dir training_history/ppo_v3_m2a_rows --out-dir training_history/ppo_v3_m2a_g64
+  ```
+- **output**: `training_history/runs/20261118_132807_ppo_v3_m2a_g64/output.log`
+- **result**: **64 局 × 3 iter 对照**（含新机制诊断）：33.8-35.7k 决策/iter、buffer 1376-1452 MB、rollout 22.3/**36.3/35.3** s、update 11.1-11.7 s、吞吐 1514/945/1012 决策/秒。机制诊断：**P(拆|{H,拆})=0.476/0.414/0.439**（n=7679-9056，该状态频率 22.7/26.4/20.6%）、P(建|{H,建})=0.377/0.376/0.317、建 −20.9 + 拆 +21.2 = 净 +0.3~1.2 金币、P(闪电|可放)=0.061/0.070/0.102（可放占比 7.4-8.0%）、coins p50 47→50、coins≥90 占比 9.6→12.1%。update 分解（2048 minibatch）：CNN 前向 158-161 ms / 头前向 0 ms / 前向+反向+step 163-164 ms。
+
+## 2026-11-18 13:31:05 — ppo_v3_m2a_g128_collect
+
+- **commit**: `a5ba734` (dirty: 6 files)
+- **exit**: 0，用时 83s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 1 --games-per-iter 128 --workers 8 --device cuda --train-scope head --warm-start-head --profile --collect-only --ckpt-every 0 --row-out-dir training_history/ppo_v3_m2a_rows --out-dir training_history/ppo_v3_m2a_g128
+  ```
+- **output**: `training_history/runs/20261118_133105_ppo_v3_m2a_g128_collect/output.log`
+- **result**: **128 局上限测试（只采集，不 update）**：68,164 决策 / buffer **2773 MB** / rollout 50.3 s（worker busy 36.7 + IPC 6.6）；主进程 RSS 737→**6941**→4683 MB、8 worker 合计 4485 MB、显存 reserved 468 MB ⇒ 峰值约 **12 GB**（机器 33.5 GB / 可用 19 GB）**不换页 ⇒ 安全上限定 128**（64 更适合作操作点：iter 48 s vs 90 s）。
+
+## 2026-11-18 13:33:20 — ppo_v3_m2a_5x64
+
+- **commit**: `a5ba734` (dirty: 6 files)
+- **exit**: 0，用时 265s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 5 --games-per-iter 64 --workers 8 --aux-lambda 0.1 --train-scope head --device cuda --warm-start-head --profile --ckpt-roundtrip --ckpt-every 5 --row-out-dir training_history/ppo_v3_m2a_rows --out-dir training_history/ppo_v3_m2a_5x64
+  ```
+- **output**: `training_history/runs/20261118_133320_ppo_v3_m2a_5x64/output.log`
+- **result**: **M2a 主读数（5 iter × 64 局 = 180,092 决策）**：wall 240.5 s = **749 决策/秒**（rollout 151.7 s / update 57.8 s / epoch0 20.5 s）；每 iter buffer 1376→1584 MB（决策/局 528→608）；update **12,200 决策/秒**（GPU，4 epoch × 17-20 chunk）；**闸门 6 PASS + 1 N/A**（hold_pct 无可信基线 ⇒ 按 §5.4 只记录不判）：ratio@epoch0(CPU 1024 行) 3.6e-7~7.2e-7 / clip_frac 0.0055-0.0219 / approx_kl 0.0022-0.0043 / ratio_p99 1.13-1.20 / entropy 0.94→0.88 / 非法 0；GPU 全 buffer 的 epoch0 偏差 2.0e-5~7.8e-5（诊断列：CPU(rollout)-vs-GPU(update) 数值差，不是 B1）。**策略确实在学**：固定 128 dp 探针上闪电 P|legal **0.065→0.143（2.2×，全 24 类最大）**、HOLD 探针 0.55→0.45；rollout 侧 HOLD% 50.8→60.2、闪电/局 2.58→7.52、**P(闪电|可放) 6.1%→14.0%**、coins p90 90→108、coins≥90 占比 9.9%→18.4%；**P(拆|{H,拆})=0.41-0.48**（该状态频率 22.7%→13.6%）、建 −20.9 + 拆 +21.2 = 净 +0.3~1.5 金币（循环在金币上中性 ⇒ advantage≈0，学不动是信息缺失）。ckpt 往返 5 项全 True、logits 逐位（encoder_hash fec9a5be7ca05a64）。内存：主进程峰 7.4 GB + 8 worker 4.7 GB + 显存 0.36 GB。update 分解：CNN 前向 146-159 ms / 头前向 0 ms / 前向+反向+step 154-164 ms（2048 minibatch）⇒ **update 的 97% 是冻结 CNN 的前向**。详见 `docs/ppo_v3_m2a_20261118.md`。

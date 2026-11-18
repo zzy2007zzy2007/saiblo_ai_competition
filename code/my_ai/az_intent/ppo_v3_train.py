@@ -823,7 +823,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "games_per_iter": int(args.games_per_iter), "workers": int(args.workers),
         "warm_start": (warm_info or {}).get("top"), "warm_probe": probe,
         "ckpt_roundtrip": rt,
-        "gates_all_pass": {k: all(bool(l["gates"][k]) for l in logs) for k in GATE_SPEC},
+        "gates_all_pass": {k: ("FAIL" if any(l["gates"][k] is False for l in logs)
+                               else ("N/A" if all(l["gates"][k] is None for l in logs) else "PASS"))
+                           for k in GATE_SPEC},
     }
     with open(out_dir / "summary.json", "w", encoding="utf-8") as fh:
         json.dump(summary, fh, ensure_ascii=False, indent=1)
