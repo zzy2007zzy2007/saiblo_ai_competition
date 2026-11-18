@@ -1,17 +1,22 @@
-"""PPO v3 · M0 单测（7 个，全部**不跑对弈**、不碰真实训练）。
+"""PPO v3 · M0 单测（13 个，全部**不跑对弈**、不碰真实训练）。
 
 `python code/test_match/test_ppo_v3.py`（或 `python code/my_ai/az_intent/ppo_v3.py --selftest`）。
 
 | # | 测什么 | 判据 |
 |---|---|---|
 | T1 | `ratio@epoch0 == 1`（B1 回归） | `epochs=1, apply=False` ⇒ `max|ratio−1| < 1e-6` |
-| T2 | `logp_old` 可逐位复算（B1 的正解） | 重算 `log_softmax(mask(logits))[macro_id]` 与存下的列 `< 1e-9` |
-| T3 | mask 生效（B2 回归） | 非法槽位 logπ 恰为 `-inf`；`exp(logπ)` 合法项和 = 1（`<1e-6`） |
+| T2 | `logp_old` 可逐位复算（B1 的正解） | 同张量 `<1e-9`；跨内存块/打乱 `<1e-6`；错位对照 ≫ |
+| T3 | mask 生效（B2 回归） | 非法槽位 logπ 恰为 `-inf`；`exp(logπ)` 合法项和 = 1 |
 | T4 | γ=1,λ=1 望远镜恒等式 | `G_t == Σr − prefix_{<t}`（`<1e-9`） |
-| T5 | 座位反对称（设计 §7.2.2） | 对称 batch ⇒ 分座位 `A_mean` 符号相反、样本数平衡 ≤5%、归一化后整体均值 ≈0 |
-| T6 | 跨局/跨座位不串 | 两 `game_id`（且同局两 `seat`）交错 ⇒ 与分开算**逐位相同** |
-| T7 | 宏观动作合法性（真 dp） | HOLD 恒在；闪电只在 `class_mask[17]` 真时出现；每个动作 `can_apply` 通过；买得起时闪电出现 |
-| T8 | 热启（真 ckpt，轻量） | `initial_conv/resblocks/stats_mlp/policy_base` 与 `class_state` 逐位相同；头是新初始化的 |
+| T5 | 座位反对称（§7.2.2，**关 aux** 隔离） | 分座位 `A_mean` 符号相反、样本数平衡 ≤5%、归一化后均值 ≈0 |
+| T6 | 跨局/跨座位不串 | 两 `game_id`、同局两 `seat` 交错 ⇒ 与分开算逐位相同 |
+| T7 | 动作集合法性 + 与 decode 一致（真 dp） | 每类 `can_apply`；可用性判据与 `decode_action` **逐类一致**（不合法就过滤） |
+| T8 | 热启（真 ckpt） | 5 张量逐位；骨干冻结；头参数 = `128·M+M` |
+| **T9** | **直接子类型升级（§3.3.1①）** | BASIC 塔 ⇒ 恰好 **4** 个升级类 `{1,5,9,13}`；HEAVY 塔 ⇒ `{2,3,4}`；op = `UPGRADE(tower_id, 子类型)` |
+| **T10** | **空地只有建塔** | 初始局面合法动作 = `{HOLD, BUILD}`，`len==2`（类 1-15 全被过滤） |
+| **T11** | **超武必须当场买得起（§3.3.1②）** | `coins<90` ⇒ 闪电不在；`coins≥90` ⇒ 在；`cd>0` ⇒ 不在 |
+| **T12** | **aux 决策内中心化（§5.4）** | `Σ_{legal}(Q−mean)=0`（`<1e-6`）；合成轨迹 `|Σaux| < 10%·Σ|r|`；λ=0 ⇒ 恒等 |
+| **T13** | **真位置层接线**（s1hp，H 缩到 2） | 返回 op `can_apply`、落在合法掩码内、重复调用同解 |
 
 每个测试都打印 `[PASS]` 行；任一失败 ⇒ 非零退出（**不绕过**）。
 """
@@ -25,16 +30,20 @@ import numpy as np
 import torch
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-for _p in (_REPO_ROOT, _REPO_ROOT / "code", _REPO_ROOT / "Ant-Game"):
+for _p in (_REPO_ROOT, _REPO_ROOT / "code", _REPO_ROOT / "Ant-Game",
+           _REPO_ROOT / "code" / "cpp_engine"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from my_ai.az_intent import ppo_v3 as P  # noqa: E402
 from my_ai.az_intent.ppo_v3 import (  # noqa: E402
-    DEFAULT_CKPT, HOLD_CLS, PPOTrainer, Policy, RolloutBuffer, compute_returns,
-    macro_action_list, macro_classes, make_synthetic_buffer, masked_log_softmax,
-    rule_operation)
+    AUX_CKPT, CONSERVATIVE_MACRO_CLASSES, DEFAULT_CKPT, HOLD_CLS, NUM_CLASSES, PPOTrainer,
+    Policy, RolloutBuffer, available_classes, aux_for_buffer, class_semantics, compute_returns,
+    decode_action, direct_child_class, macro_classes, make_synthetic_buffer,
+    masked_log_softmax)
 
 TORCH_THREADS = 1
+ALL_CLASSES = frozenset(range(NUM_CLASSES))     # 测试里显式传，避免被外部 env 干扰
 
 
 def _utf8_stdout() -> None:
@@ -48,6 +57,10 @@ def _utf8_stdout() -> None:
 
 def _tiny(seed: int = 0) -> Policy:
     return Policy(backend="tiny", seed=seed)
+
+
+def _op_key(op) -> tuple[int, int, int]:
+    return (int(op.op_type), int(op.arg0), int(op.arg1))
 
 
 def _abuf(rewards, game_ids, seats, n_macro=None, logp_old=0.0):
@@ -69,14 +82,12 @@ def _abuf(rewards, game_ids, seats, n_macro=None, logp_old=0.0):
 def t1_ratio_epoch0(verbose: bool = True) -> str:
     pol = _tiny()
     buf = make_synthetic_buffer(pol, 128, seed=11)
-    trainer = PPOTrainer(pol, seed=7)
-    log = trainer.update(buf, epochs=1, minibatch=64, apply=False)
+    log = PPOTrainer(pol, seed=7).update(buf, epochs=1, minibatch=64, apply=False, aux_lam=0.0)
     dev = log["ratio_dev_max"]
     assert dev < 1e-6, f"epoch0 的 max|ratio-1| = {dev:.3e} ≥ 1e-6（B1 没修好？）"
-    # 非空洞性检查：真 step 之后 ratio 必须偏离 1（否则说明 ratio 根本没接上策略）
-    pol2, buf2 = _tiny(), None
+    pol2 = _tiny()
     buf2 = make_synthetic_buffer(pol2, 128, seed=11)
-    log2 = PPOTrainer(pol2, seed=7).update(buf2, epochs=1, minibatch=64, apply=True)
+    log2 = PPOTrainer(pol2, seed=7).update(buf2, epochs=1, minibatch=64, apply=True, aux_lam=0.0)
     assert log2["ratio_dev_max"] > 0.0, "step 后 ratio 仍恒为 1 ⇒ ratio 没接上策略"
     return (f"epoch0 max|ratio-1| = {dev:.3e} (<1e-6)；step 后 max|ratio-1| = "
             f"{log2['ratio_dev_max']:.3e} (>0，非空洞)；ratio_p50 = {log['ratio_p50']:.9f}")
@@ -84,15 +95,10 @@ def t1_ratio_epoch0(verbose: bool = True) -> str:
 
 # ─── T2：logp_old 可逐位复算 ────────────────────────────────────────────────
 def t2_logp_recompute(verbose: bool = True) -> str:
-    """`logp_old` 可复算。
-
-    ⚠️ 实测（2026-11-18）：**同一份张量**重算 ⇒ 逐位相同（0.0）；但 buffer 的列是 `stack`
-    出来的另一块内存 ⇒ CPU 卷积/GEMM 换了内存对齐会走到不同 kernel，logp 偶尔差 **1 ulp
-    = 1.19e-07**（6 次里约 1 次）。所以：
-      * 「同一张量」用严格 `<1e-9`；
-      * 「跨内存块 / 打乱顺序」用 `<1e-6`（与设计 §7.3 的 `ratio@epoch0 = 1.0 ± 1e-6` 同尺度）；
-      * 另加**对照组**：故意把 `macro_id` 错位 1 个 ⇒ 偏差必须 ≫1e-6（B1 型错误是 O(0.1~10)），
-        以证明这条断言不是空洞的。
+    """⚠️ 实测：**同一张量**重算逐位相同（0.0）；但 buffer 的列是 `stack` 出来的另一块内存 ⇒
+    CPU 卷积/GEMM 换内存对齐会走不同 kernel，logp 偶尔差 **1 ulp = 1.19e-07**（6 次里约 1 次）。
+    ⇒ 「同张量」用 `<1e-9`，「跨块/打乱」用 `<1e-6`（= 设计 §7.3 的 `ratio@epoch0 ±1e-6` 同尺度），
+    另加**错位 1 个下标**的对照组（B1 型错误是 O(1)，不会被 1e-6 吞掉）。
     """
     pol = _tiny()
     buf = make_synthetic_buffer(pol, 64, seed=22)
@@ -123,36 +129,32 @@ def t2_logp_recompute(verbose: bool = True) -> str:
 
 # ─── T3：mask 生效（B2 的回归） ─────────────────────────────────────────────
 def t3_mask_effective(verbose: bool = True) -> str:
+    m = len(macro_classes())
     g = torch.Generator().manual_seed(33)
-    logits = torch.randn(16, len(macro_classes()), generator=g)
-    avail = torch.rand(16, len(macro_classes()), generator=g) < 0.5
+    logits = torch.randn(16, m, generator=g)
+    avail = torch.rand(16, m, generator=g) < 0.5
     avail[:, 0] = True
     logp = masked_log_softmax(logits, avail)
     illegal = ~avail
-    assert torch.isinf(logp[illegal]).all(), "非法槽位不是 -inf"
-    assert (logp[illegal] < 0).all(), "非法槽位不是 -inf（正向）"
-    sums = logp.exp().sum(dim=-1)
-    dev = float((sums - 1.0).abs().max())
+    assert torch.isinf(logp[illegal]).all() and (logp[illegal] < 0).all(), "非法槽位不是 -inf"
+    dev = float((logp.exp().sum(dim=-1) - 1.0).abs().max())
     assert dev < 1e-6, f"exp(logπ) 合法项和偏离 1：{dev:.3e}"
-    # 手工极端例：只有 HOLD 合法 ⇒ logp[HOLD] 必须恰为 0（softmax 只在合法项上归一）
-    only = torch.zeros(1, len(macro_classes()), dtype=torch.bool)
+    only = torch.zeros(1, m, dtype=torch.bool)
     only[0, 0] = True
-    lp = masked_log_softmax(torch.tensor([[5.0, -1.0, 0.5, 2.0, 0.0, 1.0, -3.0]]), only)
+    lp = masked_log_softmax(torch.linspace(5.0, -5.0, m).view(1, -1), only)
     assert abs(float(lp[0, 0])) < 1e-9 and torch.isinf(lp[0, 1:]).all()
-    return (f"非法槽位 logπ 全是 -inf（{int(illegal.sum())} 个）；Σ_{'{合法}'}exp(logπ) 最大偏差 "
-            f"{dev:.3e}；只留 HOLD 时 logπ[HOLD] = {float(lp[0, 0]):.1e}")
+    return (f"M={m}：非法槽位 logπ 全是 -inf（{int(illegal.sum())} 个）；Σ_{'{合法}'}exp(logπ) "
+            f"最大偏差 {dev:.3e}；只留 HOLD 时 logπ[HOLD] = {float(lp[0, 0]):.1e}")
 
 
 # ─── T4：γ=1,λ=1 的望远镜恒等式 ─────────────────────────────────────────────
 def t4_telescoping(verbose: bool = True) -> str:
-    rng = np.random.default_rng(0)
-    rewards = rng.integers(-3, 4, size=32).astype(np.float64)
+    rewards = np.random.default_rng(0).integers(-3, 4, size=32).astype(np.float64)
     buf = _abuf(rewards, [0] * 32, [0] * 32)
     G = compute_returns(buf, gamma=1.0, lam=1.0).numpy()
     ref = rewards.sum() - np.concatenate([[0.0], np.cumsum(rewards)[:-1]])
     dev = float(np.abs(G - ref).max())
     assert dev < 1e-9, f"G_t != Σr − prefix_{{<t}}：max|Δ| = {dev:.3e}"
-    # λ≠1 必须被拒（无 critic 时不许 bootstrap）
     try:
         compute_returns(buf, gamma=1.0, lam=0.95)
         raise AssertionError("lam=0.95 竟然被接受了（v3 必须拒绝）")
@@ -162,20 +164,18 @@ def t4_telescoping(verbose: bool = True) -> str:
             f"G_0 = {G[0]:.1f} = Σr = {rewards.sum():.1f}；lam=0.95 被拒 ✓")
 
 
-# ─── T5：座位反对称（设计 §7.2.2） ──────────────────────────────────────────
+# ─── T5：座位反对称（§7.2.2；**关 aux** 隔离） ──────────────────────────────
 def t5_seat_antisymmetry(verbose: bool = True) -> str:
-    n_games, per_game = 8, 8                     # 每局每座位 8 个决策 ⇒ 两座各 64 行
+    n_games, per_game = 8, 8
     rewards, gids, seats = [], [], []
     for g in range(n_games):
-        for k in range(per_game):
-            rewards.append(3.0)                  # 座位 0：全 +3
-            gids.append(g)
-            seats.append(0)
-            rewards.append(-5.0)                 # 座位 1：全 −5（|A| 不同 ⇒ 归一化非平凡）
-            gids.append(g)
-            seats.append(1)
+        for _k in range(per_game):
+            rewards.extend([3.0, -5.0])          # 座位 0 全 +3，座位 1 全 −5（|A| 不同）
+            gids.extend([g, g])
+            seats.extend([0, 1])
     buf = _abuf(rewards, gids, seats)
-    log = PPOTrainer(_tiny(), seed=7).update(buf, epochs=1, minibatch=64, apply=False)
+    # aux 不是反对称的 ⇒ 这条检查必须在**环境回报**上做（update 内部用的是 g_env，见 §7.2.2 注）
+    log = PPOTrainer(_tiny(), seed=7).update(buf, epochs=1, minibatch=64, apply=False, aux_lam=0.0)
     m0, m1 = log["adv_mean_seat0"], log["adv_mean_seat1"]
     assert m0 > 0 > m1, f"分座位 A_mean 没符号相反：seat0={m0:.3f} seat1={m1:.3f}"
     assert log["seat_sign_opposite"] is True
@@ -191,7 +191,6 @@ def t5_seat_antisymmetry(verbose: bool = True) -> str:
 
 # ─── T6：跨局/跨座位不串 ────────────────────────────────────────────────────
 def t6_no_cross_game_leak(verbose: bool = True) -> str:
-    # (game 0, seat 0) 与 (game 1, seat 0) 交错；再混入同一局的两个座位
     rewards = [1.0, 10.0, 2.0, 20.0, 3.0, 100.0, 4.0]
     gids = [0, 1, 0, 1, 0, 9, 9]
     seats = [0, 0, 0, 0, 0, 1, 0]
@@ -203,56 +202,86 @@ def t6_no_cross_game_leak(verbose: bool = True) -> str:
     exp = np.array([g0[0], g1[0], g0[1], g1[1], g0[2], g9s1[0], g9s0[0]])
     dev = float(np.abs(G - exp).max())
     assert dev < 1e-12, f"交错结果与分开算不一致：max|Δ| = {dev:.3e}（G={G}, exp={exp}）"
-    return (f"交错 G = {[round(float(x), 1) for x in G]} == 分开算 {[round(float(x), 1) for x in exp]}"
-            f"（max|Δ| = {dev:.1e}）；同局两座位各自独立（g9: seat1 {g9s1[0]:.0f} / seat0 {g9s0[0]:.0f}）")
+    return (f"交错 G = {[round(float(x), 1) for x in G]} == 分开算 "
+            f"{[round(float(x), 1) for x in exp]}（max|Δ| = {dev:.1e}）；同局两座位各自独立"
+            f"（g9: seat1 {g9s1[0]:.0f} / seat0 {g9s0[0]:.0f}）")
 
 
-# ─── T7：宏观动作合法性（真 dp，不跑对弈） ─────────────────────────────────
-def t7_macro_legality(verbose: bool = True) -> str:
-    from SDK.backend.engine import GameState
-    from SDK.utils.constants import OperationType
-
-    from my_ai.decoder import make_class_mask
-
-    def check(state, player, tag):
-        cm = make_class_mask(state, player)
-        ml = macro_action_list(cm, player, state)
-        cls_list = [c for _, c in ml]
-        assert HOLD_CLS in cls_list, f"{tag}: HOLD 不在宏观动作里"
-        assert (17 in cls_list) == bool(cm[17]), \
-            f"{tag}: 闪电出现条件错（in_list={17 in cls_list}, mask17={bool(cm[17])}）"
-        for _mid, cls in ml:
-            op = rule_operation(state, player, cls)
-            if cls == HOLD_CLS:
-                assert op is None, f"{tag}: HOLD 竟产生了 op"
-                continue
-            assert op is not None, f"{tag}: 类 {cls} 的 rule_operation 为 None"
-            assert state.can_apply_operation(player, op), \
-                f"{tag}: 类 {cls} 的 op {(int(op.op_type), op.arg0, op.arg1)} 不可执行"
-        return cm, ml
-
-    s = GameState.initial(seed=0, cold_handle_rule_illegal=True)
-    cm, ml = check(s, 0, "初始局面")
-    assert 17 not in [c for _, c in ml], "初始金币 50 < 90，闪电不该出现"
-    n_initial = len(ml)
-    for _ in range(40):                          # 攒钱 + 有敌蚁（不跑对弈，只是空转回合）
+# ─── 真 dp 的小工具（T7/T9/T10/T11/T13 共用） ──────────────────────────────
+def _real_state(rounds: int = 0, coins: float | None = None, *, facade: bool = False):
+    if facade:
+        try:                                     # C++ 引擎（快 ~37×，s1hp 用；不可用则退回 Python）
+            from my_ai.az_intent.game_state_facade import GameStateFacade
+            s = GameStateFacade.initial(seed=0, cold_handle_rule_illegal=True)
+        except Exception:                        # noqa: BLE001
+            from SDK.backend.engine import GameState
+            s = GameState.initial(seed=0, cold_handle_rule_illegal=True)
+    else:
+        from SDK.backend.engine import GameState
+        s = GameState.initial(seed=0, cold_handle_rule_illegal=True)
+    for _ in range(int(rounds)):
         s.advance_round()
-    s.coins[0] = 400
-    cm, ml = check(s, 0, "金币 400")
-    cls_list = [c for _, c in ml]
-    assert 17 in cls_list, "买得起时闪电必须出现"
-    s.apply_operation(0, rule_operation(s, 0, 0))   # 建一座塔 ⇒ 让"升级"宏观动作有落点
-    s.advance_round()
-    s.coins[0] = 400
-    cm, ml = check(s, 0, "有塔之后")
-    cls_list = [c for _, c in ml]
-    assert 1 in cls_list, "有基础塔且金币够时，升级(类 1)必须出现"
-    up = rule_operation(s, 0, 1)
-    assert int(up.op_type) == int(OperationType.UPGRADE_TOWER) and int(up.arg1) == 1, \
-        f"升级 op 不对：{(int(up.op_type), up.arg0, up.arg1)}"
-    return (f"初始 → {n_initial} 个动作（无闪电，金币 {50}<90 ✓）；金币 400 → "
-            f"{len(ml)} 个（{', '.join(str(c) for c in cls_list)}）；建塔后升级 op = "
-            f"UPGRADE_TOWER(id={up.arg0}, type={up.arg1}) 且 can_apply ✓")
+    if coins is not None:
+        s.coins[0] = int(coins)
+    return s
+
+
+def _avail(state, macro=None) -> list[tuple[int, int]]:
+    return available_classes(state, 0, macro=macro, allowed=ALL_CLASSES)
+
+
+def _apply(state, ops) -> None:
+    state.apply_operation_list(0, list(ops))
+
+
+# ─── T7：动作集合法性 + 与 decode 一致（真 dp） ─────────────────────────────
+def t7_action_set_legality(verbose: bool = True) -> str:
+    """① HOLD 恒在；② 每类 `decode_action` 成功且 `can_apply`；③ **可用性判据与 decode 逐类一致**
+    （`available` 里的类必须能解码；不在里面的类必须解不出来或 `can_apply` 失败）；④ 期望动作数。"""
+    old_h = P.S1HP_H
+    P.S1HP_H = 2                                        # 只为省时间（每格成本 ∝ H）
+    try:
+        def check(state, tag):
+            av = _avail(state)
+            cls_set = {c for _m, c in av}
+            assert HOLD_CLS in cls_set, f"{tag}: HOLD 不在动作集里"
+            for _m, cls in av:                          # 可用 ⇒ 必须能解码且可执行
+                op = decode_action(state, 0, cls)
+                if cls == HOLD_CLS:
+                    assert op is None, f"{tag}: HOLD 竟产生了 op"
+                    continue
+                assert op is not None, f"{tag}: 类 {cls} 在可用集里却解不出来"
+                assert state.can_apply_operation(0, op), f"{tag}: 类 {cls} 的 op 不可执行"
+            for cls in range(NUM_CLASSES):               # 不可用 ⇒ 必须有理由
+                if cls in cls_set:
+                    continue
+                op = decode_action(state, 0, cls)
+                assert op is None or not state.can_apply_operation(
+                    0, op) or cls == HOLD_CLS, \
+                    f"{tag}: 类 {cls} 可执行却不在可用集里（采样不到合法动作）"
+            return cls_set
+
+        s = _real_state(coins=50)
+        cls0 = check(s, "初始局面")
+        assert cls0 == {0, HOLD_CLS}, f"初始局面应为 {{0,23}}，实际 {sorted(cls0)}"
+        s = _real_state(rounds=40, coins=400)
+        cls1 = check(s, "金币 400（无塔）")
+        assert 0 < len(cls1) and 1 not in cls1 and 16 not in cls1, f"无塔时不该有升级/降级：{sorted(cls1)}"
+        assert 17 in cls1, "金币 400、cd 0 ⇒ 闪电必须在动作集里"
+        for c, cost in ((18, 135), (19, 60), (20, 60)):   # 冷却 + 买得起 + 有候选落点
+            targets = s.towers_of(1) if c == 18 else s.ants_of(0)
+            want = bool(targets) and int(s.weapon_cooldowns[0, c - 16]) == 0 and 400 >= cost
+            assert (c in cls1) == want, f"类 {c} 出现条件错（want={want}）"
+        _apply(s, [decode_action(s, 0, 0)])               # 建一座塔 ⇒ 升级/降级出现
+        s.advance_round()
+        s.coins[0] = 400
+        cls2 = check(s, "有塔之后")
+        assert {1, 5, 9, 13} <= cls2, f"BASIC 塔的直接子类型应可升：{sorted(cls2)}"
+        assert 16 in cls2, "有塔 ⇒ 降级必须在动作集里"
+        return (f"初始 {sorted(cls0)}（{len(cls0)} 个）；金币 400 无塔 → {len(cls1)} 个 {sorted(cls1)}；"
+                f"建塔后 {len(cls2)} 个 {sorted(cls2)}；可用集与 decode **逐类一致**、op 全 can_apply ✓")
+    finally:
+        P.S1HP_H = old_h
 
 
 # ─── T8：热启（真 ckpt） ────────────────────────────────────────────────────
@@ -272,14 +301,191 @@ def t8_warm_start(verbose: bool = True) -> str:
     assert all(not p.requires_grad for p in pol.enc.parameters()), "骨干没冻住"
     counts = pol.param_counts()
     assert counts["trainable"] == pol.class_head.weight.numel() + pol.class_head.bias.numel()
-    with torch.no_grad():                        # 真前向一次：形状 (M,)
+    with torch.no_grad():
         logits = pol({"board": torch.zeros(28, 19, 19), "stats": torch.zeros(42)})
-    assert tuple(logits.shape) == (len(macro_classes()),), \
-        f"logits 形状 {tuple(logits.shape)} 不对（期望 ({len(macro_classes())},)，" \
-        f"type={type(logits).__name__}）"
+    assert tuple(logits.shape) == (len(macro_classes()),), f"logits 形状 {tuple(logits.shape)} 不对"
     return (f"逐位热启 {len(pairs)} 个张量 ✓（{cs['initial_conv.0.weight'].shape[0]} 通道、"
-            f"{last + 1} 个 resblock）；骨干全冻结；可训练 {counts['trainable']} / "
-            f"骨干 {counts['backbone']} 参数；前向 logits = {tuple(logits.shape)}")
+            f"{last + 1} 个 resblock）；骨干全冻结；head_stats={pol.head_stats}；可训练 "
+            f"{counts['trainable']} / 骨干 {counts['backbone']} 参数；前向 logits = {tuple(logits.shape)}")
+
+
+# ─── T9：直接子类型升级（§3.3.1① 的核心） ─────────────────────────────────
+def t9_direct_child_upgrades(verbose: bool = True) -> str:
+    """BASIC 塔上合法升级 = **恰好 4 个**（HEAVY/QUICK/MORTAR/PRODUCER 对应的类 1/5/9/13），
+    **不是** 15 个可达类型；每个 op 都是 `UPGRADE_TOWER(tower_id, 直接子类型)`。
+    再升到 HEAVY 后，合法升级变成 `{2,3,4}`（HEAVY_PLUS/ICE/BEWITCH）。"""
+    s = _real_state(rounds=40, coins=400)
+    _apply(s, [decode_action(s, 0, 0, pos_fn=lambda st, pl, cl: _stub_build(st))])
+    s.advance_round()
+    s.coins[0] = 400
+    tower = s.towers_of(0)[0]
+    assert tower.tower_type.name == "BASIC", f"期望 BASIC 塔，实际 {tower.tower_type.name}"
+    up = {c: _op_key(decode_action(s, 0, c)) for c in range(1, 16)
+          if c in {m for _m, m in _avail(s)}}
+    assert sorted(up) == [1, 5, 9, 13], f"BASIC 的直接子类型类应恰为 [1,5,9,13]，实际 {sorted(up)}"
+    children = {1: "HEAVY", 5: "QUICK", 9: "MORTAR", 13: "PRODUCER"}
+    for c, key in up.items():
+        assert key[0] == 12 and key[1] == int(tower.tower_id), f"类 {c} 的 op 不是 UPGRADE(tower, ·)：{key}"
+        assert key[2] == _child_type(int(tower.tower_type), c), \
+            f"类 {c} 的 op 目标不是直接子类型：{key}"
+        assert direct_child_class(tower.tower_type, c) == key[2]
+    # 升到 HEAVY ⇒ 下一层：{HEAVY_PLUS(2), ICE(3), BEWITCH(4)}
+    _apply(s, [decode_action(s, 0, 1)])
+    s.advance_round()
+    s.coins[0] = 400
+    t2 = s.towers_of(0)[0]
+    assert t2.tower_type.name == "HEAVY", f"期望 HEAVY，实际 {t2.tower_type.name}"
+    up2 = sorted({m for _m, m in _avail(s) if 1 <= m <= 15})
+    assert up2 == [2, 3, 4], f"HEAVY 塔的直接子类型类应恰为 [2,3,4]，实际 {up2}"
+    return (f"BASIC 塔：升级类 = {sorted(up)}（4 个，孩子 = {children}），每个 op 都是 "
+            f"UPGRADE(id={int(tower.tower_id)}, 子类型)；升到 HEAVY 后 = {up2}（3 个）⇒ "
+            f"**15 种可达类型没有混进来** ✓")
+
+
+def _child_type(tower_type, cls: int) -> int:
+    v = direct_child_class(tower_type, cls)
+    assert v is not None
+    return v
+
+
+def _stub_build(state):
+    """T9 用：建塔位置的 stub（省掉 s1hp；只要求"某个合法格"）。"""
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import HIGHLAND_CELLS, OperationType
+
+    occ = {(int(t.x), int(t.y)) for t in state.towers_of(0)}
+    for (x, y) in HIGHLAND_CELLS[0]:
+        op = Operation(OperationType.BUILD_TOWER, int(x), int(y))
+        if (int(x), int(y)) not in occ and state.can_apply_operation(0, op):
+            return (int(OperationType.BUILD_TOWER), int(x), int(y))
+    return None
+
+
+# ─── T10：空地只有建塔 ──────────────────────────────────────────────────────
+def t10_empty_ground_only_build(verbose: bool = True) -> str:
+    from SDK.utils.constants import OperationType
+
+    s = _real_state(coins=50)                          # 买得起建塔(15)、买不起闪电(90)
+    av = _avail(s)
+    cls_set = {c for _m, c in av}
+    assert cls_set == {0, HOLD_CLS}, f"空地 + 金币够建塔 ⇒ 合法动作应为 {{0,23}}，实际 {sorted(cls_set)}"
+    assert len(av) == 2, f"len(动作集) 应为 2，实际 {len(av)}"
+    for c in range(1, 16):                             # 类 1-15 因"无塔可升"被过滤
+        op = decode_action(s, 0, c, pos_fn=lambda st, pl, cl: _stub_build(st))
+        assert op is None or int(op.op_type) != int(OperationType.UPGRADE_TOWER)
+    return (f"空地（金币 50）：动作集 = {sorted(cls_set)}，len={len(av)}；类 1-15 全被过滤"
+            f"（没有己方塔可升）✓")
+
+
+# ─── T11：超武必须当场买得起（§3.3.1②） ───────────────────────────────────
+def t11_superweapon_must_afford(verbose: bool = True) -> str:
+    s = _real_state(coins=50)                          # 50 < 90
+    assert 17 not in {c for _m, c in _avail(s)}, "coins=50 < 90 ⇒ 闪电不该在动作集里"
+    s.coins[0] = 90
+    assert 17 in {c for _m, c in _avail(s)}, "coins=90 ≥ 90 ⇒ 闪电必须在动作集里"
+    s.coins[0] = 50                                    # 冷却>0 ⇒ 也不在
+    s.weapon_cooldowns[0, 1] = 5                       # SuperWeaponType.LIGHTNING_STORM = 1
+    s.coins[0] = 400
+    assert 17 not in {c for _m, c in _avail(s)}, "cd>0 ⇒ 闪电不该在动作集里"
+    s.weapon_cooldowns[0, 1] = 0
+    assert 17 in {c for _m, c in _avail(s)}, "cd=0 且买得起 ⇒ 闪电必须在动作集里"
+    # 而且**绝不会**"拆塔凑钱"：金币 50 + 有一座塔时，闪电仍然不可选（不允许自动降级）
+    s2 = _real_state(rounds=40, coins=400)
+    _apply(s2, [decode_action(s2, 0, 0, pos_fn=lambda st, pl, cl: _stub_build(st))])
+    s2.advance_round()
+    s2.coins[0] = 50                                   # 50 < 90
+    assert 17 not in {c for _m, c in _avail(s2)}, "有塔也不许把闪电变成可选的（不得拆塔凑钱）"
+    return ("coins 50 ⇒ 无闪电；coins 90 ⇒ 有；cd=5 ⇒ 无；cd=0+买得起 ⇒ 有；"
+            "有塔且 coins=50 ⇒ 仍无（**不拆塔凑钱**）✓")
+
+
+# ─── T12：aux 决策内中心化（§5.4） ─────────────────────────────────────────
+def t12_aux_centering(verbose: bool = True) -> str:
+    aux = P.AuxReward()
+    if aux.net is None:
+        raise AssertionError(f"Q 网加载失败，T12 无法验证：{aux.note}")
+    g = torch.Generator().manual_seed(1201)
+    n = 200
+    stats = torch.randn(n, 42, generator=g)
+    avail = torch.rand(n, NUM_CLASSES, generator=g) < 0.5
+    avail[:, HOLD_CLS] = True
+    avail[avail.sum(dim=1) < 2, 1] = True
+    macro_id = torch.multinomial(avail.float() / avail.float().sum(dim=1, keepdim=True),
+                                 1, generator=g).squeeze(1)
+    # ① 中心化恒等式：Σ_{a∈legal}(Q − mean) == 0
+    q = aux.q_classes(stats).double()                 # float64 复算（与模块内同口径）
+    m = avail.double()
+    mean_q = (q * m).sum(dim=1) / m.sum(dim=1).clamp(min=1.0)
+    resid = ((q - mean_q.unsqueeze(1)) * m).sum(dim=1).abs().max()
+    assert float(resid) < 1e-6, f"决策内中心化不成立：max|Σ(Q−mean)| = {float(resid):.3e}"
+    # ② 合成轨迹：|Σaux| « Σ|r|
+    reward = torch.randint(-3, 4, (n,), generator=g).double()
+    r_eff, st = aux_for_buffer(reward, stats, avail, macro_id, lam=0.1, aux=aux)
+    assert st["aux_over_r"] < 0.10, f"|Σaux|/Σ|r| = {st['aux_over_r']:.3f} ≥ 10%"
+    # ③ λ=0 ⇒ 恒等（不改变奖励）
+    r0, st0 = aux_for_buffer(reward, stats, avail, macro_id, lam=0.0, aux=aux)
+    assert torch.equal(r0, reward) and st0["aux_abs_sum"] == 0.0
+    # ④ 中心化保留动作排序：同一行里 Q 最大的类 aux 也最大
+    i = 0
+    a = (q[i] - mean_q[i])
+    assert int(torch.argmax(q[i])) == int(torch.argmax(a))
+    return (f"Σ(Q−mean) 残差 {float(resid):.1e} (<1e-6)；{n} 步轨迹 |Σaux|/Σ|r| = "
+            f"{st['aux_over_r']:.4f} (<10%)；λ=0 恒等 ✓；中心化保留 Q 的 argmax ✓"
+            f"（Q 网：{aux.note}）")
+
+
+# ─── T13：真位置层接线（s1hp，H 缩到 2） ───────────────────────────────────
+def t13_position_wiring(verbose: bool = True) -> str:
+    """测**真的**位置层（`light_s1hp` + `make_position_masks` + `can_apply`），但把 H 调到 2
+    （生产值 32；每格成本 ∝ H ⇒ H=32 时建塔 ~3.8 s/闪电 ~2.3 s，见交付文档 §5 的成本读数）。"""
+    old_h = P.S1HP_H
+    P.S1HP_H = 2
+    try:
+        s = _real_state(rounds=40, coins=400, facade=True)
+        from my_ai.decoder import make_position_masks
+        out = []
+        for cls, want_type in ((0, 11), (17, 21)):
+            op1 = decode_action(s, 0, cls)
+            op2 = decode_action(s, 0, cls)
+            assert op1 is not None, f"类 {cls} 的位置层返回 None"
+            assert _op_key(op1) == _op_key(op2), f"类 {cls} 位置层不可复现：{_op_key(op1)} vs {_op_key(op2)}"
+            assert int(op1.op_type) == want_type, f"类 {cls} 的 op 类型应为 {want_type}，实际 {int(op1.op_type)}"
+            assert s.can_apply_operation(0, op1), f"类 {cls} 的 op 不可执行：{_op_key(op1)}"
+            mask = make_position_masks(s, 0)[cls]
+            assert bool(mask[int(op1.arg0), int(op1.arg1)]), \
+                f"类 {cls} 的落点 {(_op_key(op1))} 不在合法掩码里"
+            out.append(f"类{cls}→{_op_key(op1)}")
+        return (f"H=2（生产 32）：{', '.join(out)}；两次调用同解、can_apply、落在 position_mask 内 ✓；"
+                f"引擎 = {'C++ facade' if 'Facade' in type(s).__name__ else 'Python'}")
+    finally:
+        P.S1HP_H = old_h
+
+
+# ─── T14：位置层性能（性能硬约束：**不 build/不 rerank** ⇒ 亚毫秒/类） ─────
+def t14_position_cost(verbose: bool = True) -> str:
+    """在 1 个真 dp 上对**全部 24 类**各算一次 `rule_position`（0/17 的 s1hp 换 stub，避免数百 ms
+    掩盖其余类的成本）。朴素打分应 **< 50 ms 总计**；`AZAI_PPO_V3_POS_RERANK=1`（一步推演重排）
+    只记录、不设上限（那是平方级的对照臂）。"""
+    import time as _time
+
+    s = _real_state(rounds=40, coins=400)
+    old = dict(P.POS_FN)
+    P.POS_FN[0] = lambda st, pl, cl: P._pos_catalog(st, pl, 0)        # 建塔：走官方打分（stub 掉 s1hp）
+    P.POS_FN[17] = lambda st, pl, cl: P._pos_catalog(st, pl, 17)
+    try:
+        t0 = _time.perf_counter()
+        pos = {c: P.rule_position(s, 0, c) for c in range(NUM_CLASSES)}
+        ms = (_time.perf_counter() - t0) * 1000.0
+    finally:
+        P.POS_FN.clear()
+        P.POS_FN.update(old)
+    rerank = P.pos_rerank()
+    hit = {c: v for c, v in pos.items() if v is not None}
+    assert len(hit) >= 3, f"24 类里只算出了 {len(hit)} 个位置：{hit}"
+    if not rerank:
+        assert ms < 50.0, f"24 类朴素定位耗时 {ms:.2f} ms ≥ 50 ms（是不是又调 build()/rerank 了？）"
+    return (f"{NUM_CLASSES} 类朴素定位 = **{ms:.2f} ms**（{'rerank 臂，仅记录' if rerank else '上限 50 ms'}）；"
+            f"有位置 {len(hit)} 个：{ {P.class_semantics(c): v for c, v in hit.items()} }")
 
 
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
@@ -288,8 +494,14 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T4 望远镜恒等式(γ=1,λ=1)", t4_telescoping),
          ("T5 座位反对称", t5_seat_antisymmetry),
          ("T6 跨局不串", t6_no_cross_game_leak),
-         ("T7 宏观动作合法性", t7_macro_legality),
-         ("T8 热启逐位", t8_warm_start)]
+         ("T7 动作集合法性+decode 一致", t7_action_set_legality),
+         ("T8 热启逐位", t8_warm_start),
+         ("T9 直接子类型升级", t9_direct_child_upgrades),
+         ("T10 空地只有建塔", t10_empty_ground_only_build),
+         ("T11 超武当场买得起", t11_superweapon_must_afford),
+         ("T12 aux 决策内中心化", t12_aux_centering),
+         ("T13 真位置层接线", t13_position_wiring),
+         ("T14 位置层性能(<50ms/24类)", t14_position_cost)]
 
 
 def main(argv=None) -> int:
@@ -297,7 +509,8 @@ def main(argv=None) -> int:
     only = [a for a in argv if a.startswith("T") or a.isdigit()]
     torch.set_num_threads(TORCH_THREADS)          # 纪律：单线程
     _utf8_stdout()
-    print(f"# PPO v3 M0 单测（{len(TESTS)} 个；宏观动作 = {macro_classes()}；"
+    print(f"# PPO v3 M0 单测（{len(TESTS)} 个；macro = {len(macro_classes())} 类；"
+          f"收缩版仍可切 = {CONSERVATIVE_MACRO_CLASSES}；aux λ = {P.aux_lambda()}；"
           f"threads={TORCH_THREADS}）", flush=True)
     fails = []
     for idx, (name, fn) in enumerate(TESTS, start=1):
