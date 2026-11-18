@@ -1,4 +1,4 @@
-"""PPO v3 · **M2a —— 训练主循环**（常驻 worker 池 + GPU update + 类头热启动 + 逐 iter 闸门/JSONL）。
+﻿"""PPO v3 · **M2a —— 训练主循环**（常驻 worker 池 + GPU update + 类头热启动 + 逐 iter 闸门/JSONL）。
 
 设计：`docs/ppo_design_20261117.md` §7.0（**D-M2-1 ~ D-M2-6**）、§7.1/7.2/7.3（更新写法与闸门）、
 §10.1（日志字段）、§9（对手池，M2a 未启用）；M1 读数：`docs/ppo_v3_m1_20261118.md`。
@@ -61,7 +61,7 @@ TRAIN_SCOPES = ("head", "head+last_block", "full")
 ROLLOUT_HOLD = 23          # HOLD 类号（`ppo_v3_pos.HOLD_CLS`；此处本地常量避开同名导入）
 #: 闸门（设计 §7.3 + §7.2.2）；`None` = "仅当启用基线时" ⇒ 本文件记 `None`（不判）
 GATE_SPEC = {
-    "ratio_epoch0": ("ratio@epoch0 == 1 ±1e-6", "<1e-6"),
+    "ratio_epoch0": ("ratio@epoch0 == 1 ±1e-5", "<1e-5"),
     "clip_frac": ("clip_frac < 0.2", "<0.2"),
     "approx_kl": ("approx_kl < 0.02", "<0.02"),
     "ratio_p99": ("ratio_p99 < 3.0", "<3.0"),
@@ -279,8 +279,11 @@ def epoch0_ratio_dev(policy: Policy, buf: RolloutBuffer, *, device: str = "cpu",
 def gates_from_log(log: dict, *, epoch0_dev: float, illegal: int, hold_pct: float,
                    hold_baseline: float) -> dict[str, Any]:
     """逐项判定（True=PASS / False=FAIL / None=N/A），阈值见 `GATE_SPEC` + 设计 §7.3。"""
+    # `ratio_epoch0` 阈值 1e-6 → **1e-5**（2026-11-18）：float32 下 `logp_old` 复算的
+    # ulp ≈ 6e-8（logp≈-0.5），1e-6 只有 ~17 ulp ⇒ 长跑里会**擦线误报**（实测 iter35 = 1.073e-06）。
+    # 而真正的 B1（下标错位）会差 **1e-1** 量级（T2 的错位对照组 1.10）⇒ 放宽到 1e-5 仍有 4 个数量级余量。
     g: dict[str, Any] = {
-        "ratio_epoch0": bool(epoch0_dev < 1e-6),
+        "ratio_epoch0": bool(epoch0_dev < 1e-5),
         "clip_frac": bool(float(log["clip_frac"]) < 0.2),
         "approx_kl": bool(float(log["approx_kl"]) < 0.02),
         "ratio_p99": bool(float(log["ratio_p99"]) < 3.0),
