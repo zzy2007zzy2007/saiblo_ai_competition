@@ -16280,3 +16280,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261118_232019_m6_k2_buildonly/output.log`
 - **result**: **M6 仅建塔 K=2（只对 BUILD 放开多动作，隔离『多建塔』单一因素）**：49/64 = **76.6%**（64.9–85.3%）、Δhp +8.11 ± 1.26；**配对 vs K=1 = −0.67 ± 1.65（t=−0.41，不可分辨），独赢 7:12**。op/回合 0.373、Δ 建塔 +857、Δ 降级 +768（隔离 BUILD 后降级仍被带动：建塔要钱 ⇒ 策略更常选降级）；HOLD 68.5%；买不起提前停 4.3%；回合耗时 p95 312 ms。⇒ **『多建塔』单独也不赚**。
+
+## 2026-11-18 23:49:59 — m8_build_decision
+
+- **commit**: `37e9d62` (dirty: 2 files)
+- **exit**: 0，用时 189s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/analyze_build_decision.py --ckpt training_history/ppo_v3_m5_long/iter0200.pt --games 6 --workers 4 --pos-source s1hp --json match_results/m8_build_decision.json
+  ```
+- **output**: `training_history/runs/20261118_234959_m8_build_decision/output.log`
+- **result**: **M8 建塔/拆塔决策分析（只读，12 局 vs rv4、4,843 决策、PPO 胜 11/12）**：① **条件比例分布极宽** —— `P(建塔|建塔合法)` 均值 0.162、**p10/p50/p90 = 0.005/0.066/0.473**；`P(拆塔|拆塔合法)` 0.350、**0.008/0.213/0.875** ⇒ **有强择时**（不是固定比例）；`P(闪电|可放)` 0.959（≈有就放）；只有 HOLD 合法时 P(HOLD)=1.0000 ✓。② 分桶：建塔随 coins 下降（0.67→0.10）、随塔数上升、残血更建塔；拆塔随 coins **上升**（0.20→0.60）、随塔数**下降**（1 塔 0.49 → 3 塔 0.11）、**对 hp 不敏感**。③ 线性头系数：`d(建)` top = `cd_us_LIGHT +0.508`、`tower_level_sum +0.342`、`base_arc_coverage −0.303`、`hp_us/50 −0.190`；**`coins_us/300` 只有 +0.1375**；**方差分解 Var(w·emb)=98.0% vs Var(w·stats)=22.1%（2Cov −20.0%）⇒ 建塔决策几乎全靠棋盘 embedding**；`d(拆)` 则是 stats 48.6% / emb 36.6%（top `tower_level_sum +0.430`、`coins_us +0.039`）。⇒ 建塔靠『看图』、拆塔靠『算账』；金币不是主因。文档 `docs/ppo_v3_m8_build_decision_20261118.md`。
