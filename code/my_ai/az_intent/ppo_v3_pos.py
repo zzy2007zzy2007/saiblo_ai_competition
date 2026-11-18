@@ -1,0 +1,525 @@
+"""PPO v3 · **位置层 + 可用动作集**（M1 的采集器 `collect_game_policy` 直接 import 本模块）。
+
+从 `ppo_v3.py` 拆出来的（设计 §3.3.1/§3.3.2 + 性能硬约束）；`ppo_v3.py` 只留训练器/aux/日志。
+
+## 这份模块负责两件事
+
+1. **可用动作集**（`available_classes`）：**精确且便宜**地判定"此刻哪些类真的有可执行实例"
+   —— 只做等价于 `can_apply` 的检查，**完全不碰位置层**（位置层很贵，见下）。HOLD 恒在。
+2. **类 → op**（`rule_position` / `decode_action`）：分层给落点，**只给被采到的那一个类算**
+   （绝不 24 类全算）。
+
+## 位置分层（设计 §3.3.2）
+
+| 类 | 位置来源 | 代码 |
+|---|---|---|
+| **0 建塔 / 17 闪电** | `light_s1hp` 决策时**现算 Δhp**（H=32；真对局建塔 83.6% / 闪电 75.0%） | `_pos_build` / `_pos_lightning` |
+| 1-15 升级 / 16 降级 / 18-20 超武 | 官方 `ActionCatalog` 的**候选生成器朴素打分** argmax（**不 build、不 rerank**） | `_pos_catalog` |
+| 21/22 | 无位置 | — |
+
+⚠️ **`POS_SOURCE` 默认 `s1hp`，但"catalog vs s1hp"从未直接比过**（我们只比过 s1hp vs 战略序 /
+vs 敌蚁最多）⇒ **这是未验证的默认值**；`AZAI_PPO_V3_POS_SOURCE=catalog` 是 M2 的对照臂之一。
+
+## 引擎硬约束（**不许静默降级**）
+
+`s1hp` 的成本随引擎差 **37×**（实测：建塔/闪电 H=32 = **C++ facade 107/67 ms** vs **Python 引擎
+3812/2278 ms**）⇒ 走 s1hp 时**只接受 C++ 引擎**（`GameStateFacade`）。检测到 Python 引擎 ⇒
+`assert_fast_engine` **直接 raise**（`AZAI_PPO_V3_ALLOW_PY_ENGINE=1` 仅供单测/小调试，会打 warning）。
+M1 的采集器必须用 `GameStateFacade`。
+
+## 合法性 vs 排序（重要口径）
+
+**合法性只看 `can_apply`**。官方候选生成器里的门槛（`_downgrade_candidates` 的 `pressure > 1.5`、
+`_superweapon_candidates` 的 `_*_value > 阈值`、闪电要求 `enemy_ants or enemy_towers`）是
+**ranking 过滤器，不是 legality** ⇒ 门槛把位置全筛掉时，`_pos_legal_fallback` 回退到"第一个
+`can_apply` 通过的合法实例"（否则"可用集说可选、decode 说 None"会让 rollout 采到不可执行动作）。
+
+## 注入点（单测用）
+
+* `rule_position(..., pos_fn=...)` / 模块级 `POS_FN[cls] = fn`：按类替换位置层；
+* 模块级 `S1HP_H`：s1hp 的视界（单测调到 2 以省时间；生产 32）。
+"""
+from __future__ import annotations
+
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+import numpy as np
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+for _p in (_REPO_ROOT, _REPO_ROOT / "Ant-Game", _REPO_ROOT / "code"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+# ─── 常量 ───────────────────────────────────────────────────────────────────
+NUM_CLASSES = 24                      # 0-22 动作类 + 23 = HOLD（= decoder.NUM_CLASSES）
+HOLD_CLS, BUILD_CLS, DOWNGRADE_CLS = 23, 0, 16
+SUPER_WEAPON_CLASSES = (17, 18, 19, 20)
+TUPGRADE_CLASSES = tuple(range(1, 16))
+BASE_UPGRADE_CLASSES = (21, 22)
+MACRO_ENV, CLASSES_ENV = "AZAI_PPO_V3_MACRO", "AZAI_PPO_V3_CLASSES"
+POS_SOURCE_ENV, POS_RERANK_ENV = "AZAI_PPO_V3_POS_SOURCE", "AZAI_PPO_V3_POS_RERANK"
+#: 第三道防线：单次位置层耗时超过这个数就 raise（facade H=32 实测 107/67 ms；Python 引擎 3812 ms）
+POS_MAX_MS = float(os.environ.get("AZAI_PPO_V3_POS_MAX_MS", "500"))
+DEFAULT_MACRO_CLASSES = tuple(range(NUM_CLASSES))          # 设计 §3.5 方案 B：全部 24 类
+CONSERVATIVE_MACRO_CLASSES = (HOLD_CLS, BUILD_CLS, 17, 18, 19, 20, 1)   # M2 对照臂
+#: s1hp 的视界（设计 §3.3.2 = H32）。**单测可把本模块属性调小**（每格成本 ∝ H）。
+S1HP_H = int(os.environ.get("AZAI_PPO_V3_S1HP_H", os.environ.get("AZAI_S1HP_H", "32")))
+CLASS_SHORT: dict[int, str] = {        # 24 类短名（语义全表见交付文档 §1）
+    0: "BUILD_BASIC", 1: "UP_HEAVY", 2: "UP_HEAVY_PLUS", 3: "UP_ICE", 4: "UP_BEWITCH",
+    5: "UP_QUICK", 6: "UP_QUICK_PLUS", 7: "UP_DOUBLE", 8: "UP_SNIPER", 9: "UP_MORTAR",
+    10: "UP_MORTAR_PLUS", 11: "UP_PULSE", 12: "UP_MISSILE", 13: "UP_PRODUCER_FAST",
+    14: "UP_PRODUCER_SIEGE", 15: "UP_PRODUCER_MEDIC", 16: "DOWNGRADE", 17: "LIGHTNING",
+    18: "EMP", 19: "DEFLECTOR", 20: "EVASION", 21: "UP_BASE_SPEED", 22: "UP_BASE_ANT",
+    23: "HOLD"}
+
+# ─── 1. 动作空间开关（默认全部 24 类） ──────────────────────────────────────
+def class_semantics(cls: int) -> str:
+    if not 0 <= int(cls) < NUM_CLASSES:
+        raise ValueError(f"类号越界：{cls}（合法 0..{NUM_CLASSES - 1}）")
+    return CLASS_SHORT[int(cls)]
+
+def _parse_class_list(raw: str, env: str) -> tuple[int, ...]:
+    """`"23,0,17"` → `(23,0,17)`；越界/重复/缺 HOLD 全部崩（不静默降级成默认集）。"""
+    parts = [p.strip() for p in str(raw).replace(";", ",").split(",") if p.strip()]
+    if not parts:
+        raise ValueError(f"{env} 是空串；不设置即为默认")
+    out: list[int] = []
+    for p in parts:
+        try:
+            c = int(p)
+        except ValueError as exc:
+            raise ValueError(f"{env}: 无法解析类号 {p!r}（要逗号分隔整数）") from exc
+        if not 0 <= c < NUM_CLASSES:
+            raise ValueError(f"{env}: 类号 {c} 越界（要 0..{NUM_CLASSES - 1}）")
+        if c in out:
+            raise ValueError(f"{env}: 类号 {c} 重复（{out}）")
+        class_semantics(c)
+        out.append(c)
+    if HOLD_CLS not in out:
+        raise ValueError(f"{env}: 必须含 HOLD({HOLD_CLS})，否则回合无兜底动作")
+    return tuple(out)
+
+def macro_classes() -> tuple[int, ...]:
+    """logits 的**槽位序**（默认全部 24 类；`AZAI_PPO_V3_MACRO` 可切收缩版做对照）。"""
+    raw = os.environ.get(MACRO_ENV, "").strip()
+    return _parse_class_list(raw, MACRO_ENV) if raw else tuple(DEFAULT_MACRO_CLASSES)
+
+def allowed_classes() -> frozenset[int]:
+    """允许进入动作集的类（`AZAI_PPO_V3_CLASSES`，默认全 24）。"""
+    raw = os.environ.get(CLASSES_ENV, "").strip()
+    return frozenset(_parse_class_list(raw, CLASSES_ENV)) if raw else frozenset(range(NUM_CLASSES))
+
+# ─── 2. 塔型 ↔ 类号（直接子类型用；PRODUCER 没有通道 ⇒ 归 13，与 qnet_action 同口径） ──
+_TOWER_TYPE_TO_CLASS: dict[int, int] | None = None
+
+def tower_type_to_class() -> dict[int, int]:
+    """`TowerType` 值 → 类号。与 `qnet_action._tower_type_to_class` **同口径**。"""
+    global _TOWER_TYPE_TO_CLASS
+    if _TOWER_TYPE_TO_CLASS is None:
+        from SDK.utils.constants import TowerType
+        from my_ai.decoder import CHANNEL_TO_TOWER_TYPE
+
+        m = {int(t): int(c) for c, t in CHANNEL_TO_TOWER_TYPE.items()}
+        m.setdefault(int(TowerType.PRODUCER), 13)   # PRODUCER 无位置网通道 ⇒ 归 13（官方同口径）
+        _TOWER_TYPE_TO_CLASS = m
+    return _TOWER_TYPE_TO_CLASS
+
+def direct_child_types(tower_type: Any) -> tuple[int, ...]:
+    """`TOWER_UPGRADE_TREE[current]` 的**直接子类型**（"关掉意图解码"的关键）。"""
+    from SDK.utils.constants import TOWER_UPGRADE_TREE
+
+    return tuple(int(t) for t in TOWER_UPGRADE_TREE.get(tower_type, ()))
+
+def direct_child_class(tower_type: Any, cls: int) -> int | None:
+    """若 `cls` 是 `tower_type` 的直接子类型所对应的类 ⇒ 返回该子类型值，否则 `None`。"""
+    m = tower_type_to_class()
+    for child in direct_child_types(tower_type):
+        if m.get(child) == int(cls):
+            return int(child)
+    return None
+
+# ─── 3. 位置层（0/17 用 s1hp；其余用官方候选生成器的**朴素打分**；可注入） ──
+_CATALOG: Any = None
+
+def _catalog() -> Any:
+    """官方 `ActionCatalog`（只读 import；懒加载 + 缓存）。**只用它的候选生成器**，不调 `build()`。"""
+    global _CATALOG
+    if _CATALOG is None:
+        from SDK.utils.actions import ActionCatalog
+
+        _CATALOG = ActionCatalog(max_actions=96)
+    return _CATALOG
+
+def pos_source() -> str:
+    """`AZAI_PPO_V3_POS_SOURCE`：`s1hp`（默认）| `catalog`（对照臂）。
+
+    ⚠️ **`catalog` vs `s1hp` 从未直接比过**（只比过 s1hp vs 战略序 / vs 敌蚁最多）⇒ s1hp 作为默认
+    是**未验证的选择**，M2 要把它当一个对照臂（`AZAI_PPO_V3_POS_SOURCE=catalog`）。
+    """
+    raw = os.environ.get(POS_SOURCE_ENV, "s1hp").strip().lower()
+    if raw not in ("s1hp", "catalog"):
+        raise ValueError(f"{POS_SOURCE_ENV} 只能是 s1hp/catalog，收到 {raw!r}")
+    return raw
+
+def pos_rerank() -> bool:
+    """`AZAI_PPO_V3_POS_RERANK=1`：走 `build(rerank=True)` 的"一步推演重排"（**对照臂，默认关**）。
+
+    它把成本从"亚毫秒/类"抬到平方级（`SDK/utils/actions.py:234-262`；实测 24 类 = 4079 ms vs 1 ms）。
+    """
+    return os.environ.get(POS_RERANK_ENV, "0").strip().lower() in ("1", "on", "true", "yes")
+
+def engine_tag(state: Any) -> str:
+    """引擎标签（与 `replay.json` 的 `"engine"` 字段同口径）：`cpp_native` | `python_sdk`。"""
+    return "cpp_native" if type(state).__name__ == "GameStateFacade" else "python_sdk"
+
+def assert_cpp_engine(state: Any, *, what: str = "rollout") -> None:
+    """**正确性红线（硬 raise，无逃生口）**：只允许 C++ 引擎（`GameStateFacade` / `cpp_native`）。
+
+    为什么是"正确性"而不是"性能"：`CLAUDE.md` 明确 *官方 python 引擎实现的有些问题、c++ 引擎是对的、
+    以官方 c++ 引擎源码为准* ⇒ **Python 引擎产出的 rollout 不可信**（不只是慢）。
+    （附带读数：H=32 建塔/闪电 = C++ 107/67 ms vs Python 3812/2278 ms ⇒ 37×/34×，所以"慢"也是它的症状。）
+
+    ⚠️ **地雷**：`code/my_ai/az_intent/az_selfplay.py` 的 `native_engine` **默认 False**
+    （`make_initial_state:281` / `collect_game:499` / `_collect_and_save:758` / `collect_games_parallel:1060`）
+    ⇒ 任何人忘传参数就静默用了 Python 引擎。所以 M1 的采集器：**别依赖 `collect_game` 的默认值**，
+    直接构造 `GameStateFacade`，并在入口调本函数。
+    """
+    if engine_tag(state) == "cpp_native":
+        return
+    raise RuntimeError(
+        f"{what} 必须用 C++ 引擎（GameStateFacade）—— 检测到 {type(state).__name__}。"
+        f"官方 Python 引擎有已知实现问题（CLAUDE.md），它的 rollout 不可信；"
+        f"另：H=32 的 s1hp 在 Python 引擎上 3812/2278 ms vs C++ 107/67 ms（37×）。"
+        f"修法：`GameStateFacade.initial(...)`，或 `make_initial_state(..., native_engine=True)`。")
+
+def _position_mask(state: Any, player: int) -> np.ndarray:
+    from my_ai.decoder import make_position_masks
+
+    return make_position_masks(state, int(player))
+
+def _check_slow(t0: float, what: str) -> None:
+    """第三道防线：单次位置层 > `POS_MAX_MS` ⇒ raise（facade H=32 实测 107/67 ms，Python 引擎 3812 ms）。
+
+    这是"引擎选错了 / H 设太大"的早期警报，避免带着不可信/极慢的配置跑完整 rollout。
+    """
+    ms = (time.perf_counter() - t0) * 1000.0
+    if ms > POS_MAX_MS:
+        raise RuntimeError(
+            f"{what} 单次耗时 {ms:.0f} ms > {POS_MAX_MS:.0f} ms ⇒ 几乎肯定是引擎选错（应为 C++ facade）"
+            f"或 s1hp 视界太大（当前 S1HP_H={S1HP_H}）。实测参考：facade H=32 = 107/67 ms。")
+
+def _pos_build(state: Any, player: int, cls: int = 0) -> tuple[int, int, int] | None:
+    """建塔落点：`s1hp`（决策时现算 Δhp，H=32）——**证据**：真对局 83.6% vs 战略序。"""
+    from my_ai.az_intent.light_s1hp import make_build_op, score_cells_s1hp
+    from SDK.utils.constants import OperationType
+
+    assert_cpp_engine(state, what="建塔 s1hp")
+    t0 = time.perf_counter()
+    cells = _position_mask(state, player)[BUILD_CLS]
+    scores = score_cells_s1hp(state, player, cells, horizon=S1HP_H,
+                              make_op=make_build_op, prescreen=False)
+    _check_slow(t0, "建塔 s1hp")
+    if not scores:
+        return None
+    (x, y), _v = max(scores.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))
+    return (int(OperationType.BUILD_TOWER), int(x), int(y))     # op=11，不是通道 0
+
+def _pos_lightning(state: Any, player: int, cls: int = 17) -> tuple[int, int, int] | None:
+    """闪电落点：`s1hp`（H=32，预筛 top-K=24）——**证据**：真对局 75.0% vs 敌蚁最多。"""
+    from my_ai.az_intent.light_s1hp import score_cells_s1hp
+    from SDK.utils.constants import OperationType
+
+    assert_cpp_engine(state, what="闪电 s1hp")
+    t0 = time.perf_counter()
+    scores = score_cells_s1hp(state, player, _position_mask(state, player)[17], horizon=S1HP_H)
+    _check_slow(t0, "闪电 s1hp")
+    if not scores:
+        return None
+    (x, y), _v = max(scores.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))
+    return (int(OperationType.USE_LIGHTNING_STORM), int(x), int(y))
+
+def _op_to_pos(op: Any) -> tuple[int, int, int]:
+    """`Operation` → `(op_type, arg0, arg1)`（超武/建塔的 arg 就是格；升级是 id+子类型）。"""
+    return (int(op.op_type), int(op.arg0), int(op.arg1))
+
+def _op_class(op: Any) -> int | None:
+    """`Operation` → 它对应**哪个类**（把官方候选反投影回 24 类，与 `qnet_action.encode_ops` 同口径）。"""
+    from SDK.utils.constants import OperationType
+
+    t = int(op.op_type)
+    if t == int(OperationType.BUILD_TOWER):
+        return BUILD_CLS
+    if t == int(OperationType.UPGRADE_TOWER):
+        return tower_type_to_class().get(int(op.arg1))
+    if t == int(OperationType.DOWNGRADE_TOWER):
+        return DOWNGRADE_CLS
+    m = {int(OperationType.USE_LIGHTNING_STORM): 17, int(OperationType.USE_EMP_BLASTER): 18,
+         int(OperationType.USE_DEFLECTOR): 19, int(OperationType.USE_EMERGENCY_EVASION): 20,
+         int(OperationType.UPGRADE_GENERATION_SPEED): 21,
+         int(OperationType.UPGRADE_GENERATED_ANT): 22}
+    return m.get(t)
+
+def _pos_super_fallback(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
+    """18-20 的兜底：官方候选生成器带**启发式门槛**（`_*_value > 阈值`）⇒ 门槛没过时它不给 bundle。
+    那是"值不值得"不是"合不合法"，所以用同一批 `_*_value` 直接 argmax（无门槛）。"""
+    from SDK.utils.constants import OperationType
+
+    cat = _catalog()
+    if int(cls) == 18:
+        cells = [(int(t.x), int(t.y)) for t in state.towers_of(1 - int(player))]
+        score, op_type = cat._emp_value, OperationType.USE_EMP_BLASTER
+    else:
+        cells = [(int(a.x), int(a.y)) for a in state.ants_of(int(player))]
+        score = cat._deflector_value if int(cls) == 19 else cat._evasion_value
+        op_type = (OperationType.USE_DEFLECTOR if int(cls) == 19
+                   else OperationType.USE_EMERGENCY_EVASION)
+    if not cells:
+        return None
+    x, y = max(sorted(cells), key=lambda xy: score(state, int(player), xy[0], xy[1]))
+    return (int(op_type), int(x), int(y))
+
+def _bundles_for_class(state: Any, player: int, cls: int) -> list[Any]:
+    """**直接调对应类的候选生成器**（朴素打分、无 rerank）：不碰 `build()` 的组合候选/去重/重排。"""
+    cat = _catalog()
+    if cls == BUILD_CLS:
+        return cat._build_candidates(state, int(player))
+    if cls in TUPGRADE_CLASSES:
+        return cat._upgrade_candidates(state, int(player))
+    if cls == DOWNGRADE_CLS:
+        return cat._downgrade_candidates(state, int(player))
+    if cls in SUPER_WEAPON_CLASSES:
+        return cat._superweapon_candidates(state, int(player))   # 每武器已内置"格 argmax"
+    return []
+
+def _pos_legal_fallback(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
+    """官方候选生成器**没给候选**时的兜底：取"第一个 `can_apply` 通过的合法实例"。
+
+    为什么需要：`_downgrade_candidates` 有 `pressure > 1.5` 的门、`_superweapon_candidates` 有
+    `_*_value > 阈值` 的门 —— 那是**ranking 过滤器**（"值不值得"），**不是 legality**。若因此返回 None，
+    就会出现"可用集说可选、decode 却说 None" ⇒ rollout 采到不可执行动作（违反 B3）。
+    """
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import HIGHLAND_CELLS, OperationType
+
+    cls, player = int(cls), int(player)
+    if cls == BUILD_CLS:
+        for (x, y) in HIGHLAND_CELLS[player]:
+            op = Operation(OperationType.BUILD_TOWER, int(x), int(y))
+            if state.can_apply_operation(player, op):
+                return _op_to_pos(op)
+        return None
+    if cls in TUPGRADE_CLASSES:                     # 直接子类型（关闭意图解码）
+        for t in state.towers_of(player):
+            child = direct_child_class(t.tower_type, cls)
+            if child is None:
+                continue
+            op = Operation(OperationType.UPGRADE_TOWER, int(t.tower_id), int(child))
+            if state.can_apply_operation(player, op):
+                return _op_to_pos(op)
+        return None
+    if cls == DOWNGRADE_CLS:
+        for t in state.towers_of(player):
+            op = Operation(OperationType.DOWNGRADE_TOWER, int(t.tower_id))
+            if state.can_apply_operation(player, op):
+                return _op_to_pos(op)
+        return None
+    if cls in SUPER_WEAPON_CLASSES:
+        return _pos_super_fallback(state, player, cls)
+    return None
+
+def _pos_catalog(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
+    """官方朴素打分 argmax（默认路径）；`pos_rerank()` 时改走 `build(rerank=True)`（对照臂）。"""
+    if pos_rerank():
+        bundles = _catalog().build(state, int(player), rerank=True)
+    else:
+        bundles = _bundles_for_class(state, player, cls)
+    best: tuple[float, Any] | None = None
+    for bundle in bundles:
+        if not bundle.operations:            # `build()` 的 hold bundle 是空的（rerank 臂会碰到）
+            continue
+        op = bundle.operations[0]
+        if _op_class(op) != int(cls):
+            continue
+        if best is None or bundle.score > best[0]:
+            best = (float(bundle.score), op)
+    return _op_to_pos(best[1]) if best is not None else _pos_legal_fallback(state, player, cls)
+
+#: 可注入的位置层（默认空 = 按 `pos_source()`/`POS_RERANK` 分派）。测试按类塞 stub 用。
+POS_FN: dict[int, Callable[..., Any]] = {}
+
+def rule_position(state: Any, player: int, cls: int,
+                  pos_fn: Callable[..., Any] | None = None) -> tuple[int, int, int] | None:
+    """类 → `(op_type, arg0, arg1)`（**确定性**；HOLD/21/22 或无落点 ⇒ `None`）。
+
+    分层见模块 docstring。`pos_fn` / `POS_FN[cls]`：**可注入**（单测塞 stub ⇒ 不跑 s1hp，秒级）。
+
+    ⚠️ 返回**引擎 op 口径**（建塔 op=11 而位置网通道=0）；`arg0/arg1` 随 op 变：建塔/超武 =
+    `(x,y)`；升级 = `(tower_id, **直接子类型**)`；降级 = `(tower_id,-1)`；基地升级 = `(-1,-1)`。
+    ⚠️ **贵**（s1hp 建塔/闪电 H=32：C++ 107/67 ms、Python 3812/2278 ms）⇒ **只给"被采到的类"调一次**。
+    """
+    cls, player = int(cls), int(player)
+    if cls == HOLD_CLS:
+        return None
+    if cls in BASE_UPGRADE_CLASSES:
+        from SDK.utils.constants import OperationType
+
+        op = (OperationType.UPGRADE_GENERATION_SPEED if cls == 21
+              else OperationType.UPGRADE_GENERATED_ANT)
+        return (int(op), -1, -1)
+    fn = pos_fn if pos_fn is not None else POS_FN.get(cls)
+    if fn is not None:
+        return fn(state, player, cls)
+    if pos_source() == "s1hp" and cls == BUILD_CLS:
+        return _pos_build(state, player, cls)
+    if pos_source() == "s1hp" and cls == 17:
+        return _pos_lightning(state, player, cls)
+    return _pos_catalog(state, player, cls)
+
+def _pos_to_operation(pos: tuple[int, int, int] | None) -> Any:
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import OperationType
+
+    if pos is None:
+        return None
+    op_type, a0, a1 = pos
+    if op_type in (int(OperationType.DOWNGRADE_TOWER),
+                   int(OperationType.UPGRADE_GENERATION_SPEED),
+                   int(OperationType.UPGRADE_GENERATED_ANT)):
+        return Operation(OperationType(op_type), a0)     # 无第二参数
+    return Operation(OperationType(op_type), a0, a1)     # 建塔/超武 =(x,y)；升级 =(id, 子类型)
+
+def decode_action(state: Any, player: int, cls: int,
+                  pos_fn: Callable[..., Any] | None = None) -> Any:
+    """**只给一个类**算位置并解码成 `Operation`（rollout 里只对"被采到的类"调一次）。
+
+    合法性（§3.3.1）：① 升级必须是**直接子类型**；② 超武必须**当场买得起**（`can_apply` 查金币，
+    `intent_decoding=False` 语义，**不拆塔凑钱**）。返回 `None` = 该类此刻没有可执行实例
+    （rollout 应走 `step_decision`，它会直接炸而不是静默计数）。
+    """
+    op = _pos_to_operation(rule_position(state, player, cls, pos_fn=pos_fn))
+    if op is None:
+        return None
+    return op if state.can_apply_operation(int(player), op) else None
+
+# ─── 4. 可用动作集（**精确且便宜**：不跑 s1hp/不碰 catalog） ────────────────
+def available_classes(state: Any, player: int, *, macro: Sequence[int] | None = None,
+                      allowed: frozenset[int] | None = None) -> list[tuple[int, int]]:
+    """`[(macro_id, cls)]`：**只列此刻真有可执行实例的类**（HOLD 恒在）。
+
+    判定**不用位置层、也不碰官方候选生成器**（否则每决策 24 次 s1hp = 几秒）：逐类做等价的廉价检查
+    （建塔：有空高地格且买得起；升级：有己方塔的**直接子类型**类号吻合且 `can_apply`；
+    降级/基地升级：`can_apply`；超武：cd==0 + 金币够 + 有候选目标）⇒ **与 `decode_action` 的成功条件一致**
+    （`step_decision` 在生产代码里守着这条）。
+    """
+    from SDK.utils.constants import (HIGHLAND_CELLS, SUPER_WEAPON_STATS, OperationType,
+                                     SuperWeaponType)
+    from SDK.backend.model import Operation
+
+    player = int(player)
+    cls_list = tuple(macro or macro_classes())
+    allow = allowed_classes() if allowed is None else frozenset(int(c) for c in allowed)
+    towers = list(state.towers_of(player))
+    coins = int(state.coins[player])
+    out: list[tuple[int, int]] = []
+    for macro_id, cls in enumerate(cls_list):
+        cls = int(cls)
+        if cls not in allow:
+            continue
+        if cls == HOLD_CLS:
+            out.append((int(macro_id), cls))
+            continue
+        if cls == BUILD_CLS:                                     # 有空格 + 买得起 + 能落子
+            if coins < int(state.build_tower_cost(state.tower_count(player))):
+                continue
+            if any(state.can_apply_operation(player, Operation(OperationType.BUILD_TOWER, x, y))
+                   for (x, y) in HIGHLAND_CELLS[player]):
+                out.append((int(macro_id), cls))
+            continue
+        if cls in TUPGRADE_CLASSES:                               # 直接子类型（**关意图解码**）
+            if any(direct_child_class(t.tower_type, cls) is not None
+                   and state.can_apply_operation(
+                       player, Operation(OperationType.UPGRADE_TOWER, int(t.tower_id),
+                                         int(direct_child_class(t.tower_type, cls))))
+                   for t in towers):
+                out.append((int(macro_id), cls))
+            continue
+        if cls == DOWNGRADE_CLS:
+            if any(state.can_apply_operation(
+                    player, Operation(OperationType.DOWNGRADE_TOWER, int(t.tower_id)))
+                   for t in towers):
+                out.append((int(macro_id), cls))
+            continue
+        if cls in SUPER_WEAPON_CLASSES:              # 冷却 + **当场买得起** + 得有候选落点
+            sw = SuperWeaponType(cls - 16)
+            # 闪电只需要"冷却好 + 买得起"（s1hp 在任意非 VOID 格都能放）；18-20 还要有候选目标
+            targets = (state.towers_of(1 - player) if cls == 18
+                       else (state.ants_of(player) if cls in (19, 20) else [True]))
+            if (bool(targets) and int(state.weapon_cooldowns[player, sw]) == 0
+                    and coins >= int(SUPER_WEAPON_STATS[sw].cost)):
+                out.append((int(macro_id), cls))
+            continue
+        if cls in BASE_UPGRADE_CLASSES:                           # 引擎判级+金币
+            op_type = (OperationType.UPGRADE_GENERATION_SPEED if cls == 21
+                       else OperationType.UPGRADE_GENERATED_ANT)
+            if state.can_apply_operation(player, Operation(op_type)):
+                out.append((int(macro_id), cls))
+            continue
+        raise ValueError(f"类号 {cls} 没有可用性规则（不该发生）")
+    return out
+
+def macro_action_list(class_mask: Any = None, player: int = 0, state: Any = None,
+                      macro_classes_: Sequence[int] | None = None) -> list[tuple[int, int]]:
+    """规格兼容的入口（`class_mask` 参数保留但不使用：可用性由 `available_classes` 精确判定）。"""
+    return available_classes(state, player, macro=macro_classes_)
+
+# ─── 5. rollout 单步 + B3 守卫（生产代码里的断言，不只在单测） ──────────────
+class DecodeMismatchError(RuntimeError):
+    """采样到的类在 `available_classes` 里、却 `decode_action` 解不出来 —— B3 的守卫。"""
+
+def dp_snapshot(state: Any, player: int, cls: int, av: Sequence[tuple[int, int]]) -> dict[str, Any]:
+    """决策点快照（只读、便宜）：给异常/日志用，不放进 buffer。"""
+    player = int(player)
+    snap: dict[str, Any] = {"player": player, "cls": int(cls),
+                            "avail": [int(c) for _m, c in av],
+                            "engine": engine_tag(state),          # 与 replay.json 的 "engine" 同口径
+                            "round": getattr(state, "round_index", -1)}
+    try:
+        snap["coins"] = [int(c) for c in state.coins]
+        snap["towers"] = [(int(t.tower_id), t.tower_type.name, int(t.x), int(t.y))
+                          for t in state.towers_of(player)]
+        snap["n_ants"] = [len(state.ants_of(0)), len(state.ants_of(1))]
+        snap["cd"] = [int(x) for x in np.asarray(state.weapon_cooldowns[player]).ravel()]
+    except Exception as exc:                    # noqa: BLE001 —— 快照失败不能掩盖原错误
+        snap["snapshot_error"] = f"{type(exc).__name__}: {exc}"
+    return snap
+
+def step_decision(state: Any, player: int, cls: int, *, av: Sequence[tuple[int, int]] | None = None,
+                  macro: Sequence[int] | None = None, allowed: frozenset[int] | None = None,
+                  pos_fn: Callable[..., Any] | None = None) -> tuple[Any, dict[str, Any]]:
+    """**rollout 的单步**（M1 的采集器就用这个）：`(op, dp 快照)`；不合法 ⇒ 抛异常 + 快照。
+
+    B3 的守卫（生产代码，不只是单测）：采样到的类必须 **①** 在 `available_classes` 里、
+    **②** `decode_action` 能给出 `can_apply` 通过的 op。任一不满足 ⇒ `DecodeMismatchError`，
+    **宁可在采集时炸，也不要把不可执行的动作算进 logπ**。
+
+    ⚠️ **不增加成本**：`av`/`decode` 本来就是 rollout 的必需品 ⇒ 这里只多一次 `in` 判断（实测 ≈0）；
+    传入 `av` 可避免重算一遍可用集。
+    """
+    assert_cpp_engine(state, what="rollout（step_decision）")   # 正确性红线：只许 cpp_native
+    av = list(av) if av is not None else available_classes(state, player, macro=macro, allowed=allowed)
+    cls_set = {int(c) for _m, c in av}
+    snap = dp_snapshot(state, player, cls, av)
+    if int(cls) not in cls_set:
+        raise DecodeMismatchError(
+            f"类 {cls}（{class_semantics(cls)}）不在可用集 {sorted(cls_set)} 里 ⇒ 采样到了非法动作；"
+            f"dp 快照 = {snap}")
+    op = decode_action(state, player, int(cls), pos_fn=pos_fn)
+    if op is None and int(cls) != HOLD_CLS:
+        raise DecodeMismatchError(
+            f"类 {cls}（{class_semantics(cls)}）在可用集里，但 decode_action 返回 None ⇒ "
+            f"可用性与位置层不一致（B3）；dp 快照 = {snap}")
+    return op, snap

@@ -22,6 +22,7 @@
 """
 from __future__ import annotations
 
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -36,11 +37,12 @@ for _p in (_REPO_ROOT, _REPO_ROOT / "code", _REPO_ROOT / "Ant-Game",
         sys.path.insert(0, str(_p))
 
 from my_ai.az_intent import ppo_v3 as P  # noqa: E402
+from my_ai.az_intent import ppo_v3_pos as POS  # noqa: E402 —— 位置层/可用集（已拆成独立模块）
 from my_ai.az_intent.ppo_v3 import (  # noqa: E402
     AUX_CKPT, CONSERVATIVE_MACRO_CLASSES, DEFAULT_CKPT, HOLD_CLS, NUM_CLASSES, PPOTrainer,
-    Policy, RolloutBuffer, available_classes, aux_for_buffer, class_semantics, compute_returns,
-    decode_action, direct_child_class, macro_classes, make_synthetic_buffer,
-    masked_log_softmax)
+    Policy, RolloutBuffer, assert_cpp_engine, available_classes, aux_for_buffer,
+    class_semantics, compute_returns, decode_action, direct_child_class, engine_tag,
+    macro_classes, make_synthetic_buffer, masked_log_softmax, step_decision)
 
 TORCH_THREADS = 1
 ALL_CLASSES = frozenset(range(NUM_CLASSES))     # 测试里显式传，避免被外部 env 干扰
@@ -238,8 +240,8 @@ def _apply(state, ops) -> None:
 def t7_action_set_legality(verbose: bool = True) -> str:
     """① HOLD 恒在；② 每类 `decode_action` 成功且 `can_apply`；③ **可用性判据与 decode 逐类一致**
     （`available` 里的类必须能解码；不在里面的类必须解不出来或 `can_apply` 失败）；④ 期望动作数。"""
-    old_h = P.S1HP_H
-    P.S1HP_H = 2                                        # 只为省时间（每格成本 ∝ H）
+    old_h = POS.S1HP_H
+    POS.S1HP_H = 2                                        # 只为省时间（每格成本 ∝ H）
     try:
         def check(state, tag):
             av = _avail(state)
@@ -261,10 +263,10 @@ def t7_action_set_legality(verbose: bool = True) -> str:
                     f"{tag}: 类 {cls} 可执行却不在可用集里（采样不到合法动作）"
             return cls_set
 
-        s = _real_state(coins=50)
+        s = _real_state(coins=50, facade=True)          # 引擎红线：s1hp 只许 C++ facade
         cls0 = check(s, "初始局面")
         assert cls0 == {0, HOLD_CLS}, f"初始局面应为 {{0,23}}，实际 {sorted(cls0)}"
-        s = _real_state(rounds=40, coins=400)
+        s = _real_state(rounds=40, coins=400, facade=True)
         cls1 = check(s, "金币 400（无塔）")
         assert 0 < len(cls1) and 1 not in cls1 and 16 not in cls1, f"无塔时不该有升级/降级：{sorted(cls1)}"
         assert 17 in cls1, "金币 400、cd 0 ⇒ 闪电必须在动作集里"
@@ -281,7 +283,7 @@ def t7_action_set_legality(verbose: bool = True) -> str:
         return (f"初始 {sorted(cls0)}（{len(cls0)} 个）；金币 400 无塔 → {len(cls1)} 个 {sorted(cls1)}；"
                 f"建塔后 {len(cls2)} 个 {sorted(cls2)}；可用集与 decode **逐类一致**、op 全 can_apply ✓")
     finally:
-        P.S1HP_H = old_h
+        POS.S1HP_H = old_h
 
 
 # ─── T8：热启（真 ckpt） ────────────────────────────────────────────────────
@@ -438,10 +440,25 @@ def t12_aux_centering(verbose: bool = True) -> str:
 def t13_position_wiring(verbose: bool = True) -> str:
     """测**真的**位置层（`light_s1hp` + `make_position_masks` + `can_apply`），但把 H 调到 2
     （生产值 32；每格成本 ∝ H ⇒ H=32 时建塔 ~3.8 s/闪电 ~2.3 s，见交付文档 §5 的成本读数）。"""
-    old_h = P.S1HP_H
-    P.S1HP_H = 2
+    old_h = POS.S1HP_H
+    POS.S1HP_H = 2
     try:
+        # ① 正确性红线：Python 引擎必须 raise（不是 warning 后继续）
+        py = _real_state(rounds=5, coins=400)            # Python SDK 引擎
+        assert engine_tag(py) == "python_sdk", f"引擎标签错：{engine_tag(py)}"
+        try:
+            assert_cpp_engine(py)
+            raise AssertionError("Python 引擎竟然通过了 assert_cpp_engine（正确性红线破了）")
+        except RuntimeError as exc:
+            assert "GameStateFacade" in str(exc), f"raise 的理由不对：{exc}"
+        try:                                             # s1hp 层也必须直接炸（不是慢跑）
+            POS.rule_position(py, 0, 0)
+            raise AssertionError("Python 引擎上的 s1hp 没 raise")
+        except RuntimeError:
+            pass
         s = _real_state(rounds=40, coins=400, facade=True)
+        assert engine_tag(s) == "cpp_native", f"引擎标签错：{engine_tag(s)}"
+        assert_cpp_engine(s)                             # facade ⇒ 通过
         from my_ai.decoder import make_position_masks
         out = []
         for cls, want_type in ((0, 11), (17, 21)):
@@ -456,9 +473,9 @@ def t13_position_wiring(verbose: bool = True) -> str:
                 f"类 {cls} 的落点 {(_op_key(op1))} 不在合法掩码里"
             out.append(f"类{cls}→{_op_key(op1)}")
         return (f"H=2（生产 32）：{', '.join(out)}；两次调用同解、can_apply、落在 position_mask 内 ✓；"
-                f"引擎 = {'C++ facade' if 'Facade' in type(s).__name__ else 'Python'}")
+                f"engine = {engine_tag(s)}；Python 引擎被 assert_cpp_engine 直接拒 ✓")
     finally:
-        P.S1HP_H = old_h
+        POS.S1HP_H = old_h
 
 
 # ─── T14：位置层性能（性能硬约束：**不 build/不 rerank** ⇒ 亚毫秒/类） ─────
@@ -469,16 +486,16 @@ def t14_position_cost(verbose: bool = True) -> str:
     import time as _time
 
     s = _real_state(rounds=40, coins=400)
-    old = dict(P.POS_FN)
-    P.POS_FN[0] = lambda st, pl, cl: P._pos_catalog(st, pl, 0)        # 建塔：走官方打分（stub 掉 s1hp）
-    P.POS_FN[17] = lambda st, pl, cl: P._pos_catalog(st, pl, 17)
+    old = dict(POS.POS_FN)
+    POS.POS_FN[0] = lambda st, pl, cl: POS._pos_catalog(st, pl, 0)  # 建塔：官方打分（stub s1hp）
+    POS.POS_FN[17] = lambda st, pl, cl: POS._pos_catalog(st, pl, 17)
     try:
         t0 = _time.perf_counter()
         pos = {c: P.rule_position(s, 0, c) for c in range(NUM_CLASSES)}
         ms = (_time.perf_counter() - t0) * 1000.0
     finally:
-        P.POS_FN.clear()
-        P.POS_FN.update(old)
+        POS.POS_FN.clear()
+        POS.POS_FN.update(old)
     rerank = P.pos_rerank()
     hit = {c: v for c, v in pos.items() if v is not None}
     assert len(hit) >= 3, f"24 类里只算出了 {len(hit)} 个位置：{hit}"
@@ -486,6 +503,46 @@ def t14_position_cost(verbose: bool = True) -> str:
         assert ms < 50.0, f"24 类朴素定位耗时 {ms:.2f} ms ≥ 50 ms（是不是又调 build()/rerank 了？）"
     return (f"{NUM_CLASSES} 类朴素定位 = **{ms:.2f} ms**（{'rerank 臂，仅记录' if rerank else '上限 50 ms'}）；"
             f"有位置 {len(hit)} 个：{ {P.class_semantics(c): v for c, v in hit.items()} }")
+
+
+# ─── T15：动作空间不变量（aux 不许影响动作集/位置；采样必须可解码 = B3 守卫） ──
+def t15_action_space_invariants(verbose: bool = True) -> str:
+    """① `aux λ=0` 与 `λ=0.5` 时，多个真 dp 上的 `available_classes` 与 `rule_position` **逐位相同**
+    （aux 只改奖励，不许影响动作空间/位置）；
+    ② `step_decision`（**生产代码**里的 B3 守卫）：采样到不在可用集的类 ⇒ `DecodeMismatchError`
+    且带 dp 快照（含 engine 标签）；正常类 ⇒ 返回可执行 op。"""
+    old_h = POS.S1HP_H
+    POS.S1HP_H = 2                                       # 只让 s1hp 便宜；不影响断言
+    try:
+        dps = [_real_state(rounds=r, coins=c, facade=True) for r, c in
+               ((0, 50), (5, 400), (40, 400), (80, 400), (120, 250))]   # 5 个真 dp
+        sig = {}
+        for lam in ("0", "0.5"):                         # ① aux 不许影响动作空间/位置
+            os.environ[P.AUX_ENV] = lam
+            sig[lam] = [(tuple(POS.available_classes(st, 0)),
+                         tuple(POS.rule_position(st, 0, c) for c in range(NUM_CLASSES)))
+                        for st in dps]
+        os.environ.pop(P.AUX_ENV, None)
+        assert sig["0"] == sig["0.5"], "aux λ 改变了可用集或落点（aux 不许碰动作空间）"
+        st = dps[2]
+        av = POS.available_classes(st, 0)
+        cls_set = {c for _m, c in av}
+        off = next((c for c in range(NUM_CLASSES) if c not in cls_set and c != HOLD_CLS), None)
+        assert off is not None, f"这个 dp 上所有类都可用，选不出对照类：{sorted(cls_set)}"
+        try:                                             # ② B3 守卫
+            step_decision(st, 0, off, av=av)
+            raise AssertionError(f"采样到不在可用集的类 {off} 竟没抛异常（B3 守卫失效）")
+        except P.DecodeMismatchError as exc:
+            assert "dp 快照" in str(exc) and "cpp_native" in str(exc), f"异常没带快照/engine：{exc}"
+        good = next(c for _m, c in av if c != HOLD_CLS)   # ③ 正常类 ⇒ 可执行 op
+        op, snap = step_decision(st, 0, good, av=av)
+        assert op is not None and st.can_apply_operation(0, op), f"正常类 {good} 没解出可执行 op"
+        assert snap["engine"] == "cpp_native" and snap["cls"] == good
+        return (f"λ=0 vs λ=0.5：{len(dps)} 个真 dp × 24 类的 avail/落点**逐位相同** ✓；"
+                f"越界采样（类 {off}）→ DecodeMismatchError（含 dp 快照 + engine=cpp_native）✓；"
+                f"正常类 {good} → {_op_key(op)} 可执行 ✓")
+    finally:
+        POS.S1HP_H = old_h
 
 
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
@@ -501,7 +558,8 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T11 超武当场买得起", t11_superweapon_must_afford),
          ("T12 aux 决策内中心化", t12_aux_centering),
          ("T13 真位置层接线", t13_position_wiring),
-         ("T14 位置层性能(<50ms/24类)", t14_position_cost)]
+         ("T14 位置层性能(<50ms/24类)", t14_position_cost),
+         ("T15 动作空间不变量(aux 无关+B3 守卫)", t15_action_space_invariants)]
 
 
 def main(argv=None) -> int:
