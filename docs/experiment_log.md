@@ -15895,3 +15895,135 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261118_135629_ppo_v3_m2a_eval_iter5_sample/output.log`
 - **result**: **5 iter 后 vs rule_v4：16 局 paired 仍 0 胜、但 Δhp 从 −29.31 改善到 −23.88 ± 1.56（+5.4 HP，约 2.7σ）**；出招 HOLD 70.4% / 建塔 13.1% / 降级 12.9% / **闪电 1.6%（基线 0.3%，5×）** ⇒ 与探针（闪电 P|legal 0.065→0.143）和 P(闪电|可放) 6.1%→14.0% 三方一致。胜率仍 0/16（5 iter 只有 18 万决策 ≈ M2 规模的 1/6），符合预期。
+
+## 2026-11-18 14:03:55 — ppo_v3_m2b
+
+- **commit**: `54e4f3c` (dirty: 2 files)
+- **exit**: 1，用时 3155s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --iters 60 --games-per-iter 64 --workers 8 --aux-lambda 0.1 --train-scope head --device cuda --warm-start-head --profile --ckpt-every 10 --minibatch 4096 --cuda-empty-cache 1 --out-dir training_history/ppo_v3_m2b --row-out-dir training_history/ppo_v3_m2b_rows
+  ```
+- **output**: `training_history/runs/20261118_140355_ppo_v3_m2b/output.log`
+- **result**: _待填_
+
+## 2026-11-18 15:40:31 — ppo_v3_m2c_bb20
+
+- **commit**: `00b8c9d` (dirty: 7 files)
+- **exit**: 0，用时 1350s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 20 --games-per-iter 64 --workers 8 --aux-lambda 0.1 --arch bb --train-scope head --device cuda --warm-start-head --minibatch 4096 --profile --ckpt-roundtrip --ckpt-every 5 --row-out-dir training_history/ppo_v3_m2c_rows --out-dir training_history/ppo_v3_m2c_bb
+  ```
+- **output**: `training_history/runs/20261118_154031_ppo_v3_m2c_bb20/output.log`
+- **result**: **bb 臂 20 iter（64 局/iter、minibatch 4096、catalog）：878,550 决策 / iter_wall 1321 s。** rollout **1003 决策/秒**（43.8 s/iter）、update **3099 决策/秒**（14.2 s/iter）、epoch0 96 s；端到端 **665 决策/秒**（66 s/iter）⇒ 10^6 决策 ≈ 25 min。可训 **3,096** 参数（总 556,409、BN 13 个）；主进程 RSS 峰 9,072 MB、worker 4,576 MB、显存 reserved 717 MB。行为：HOLD% 50.5→**76.8%**、建塔 22.6→9.7%、降级 21.6→9.6%、闪电/局 2.6→**20.6**、entropy 0.959→0.595（HOLD 坍缩明显）。闸门 20/20 iter 无非 FAIL（hold_pct 仍 N/A）。单 4096-minibatch：CNN 前向 315 ms、前向+反向+step 329 ms。
+
+## 2026-11-18 16:03:02 — ppo_v3_m2c_small20
+
+- **commit**: `9c9709f` (dirty: 3 files)
+- **exit**: 1，用时 8s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 20 --games-per-iter 64 --workers 8 --aux-lambda 0.1 --arch small --device cuda --warm-start-head --minibatch 4096 --profile --ckpt-roundtrip --ckpt-every 5 --row-out-dir training_history/ppo_v3_m2c_rows --out-dir training_history/ppo_v3_m2c_small
+  ```
+- **output**: `training_history/runs/20261118_160302_ppo_v3_m2c_small20/output.log`
+- **result**: 首跑失败（8 s，exit 1）：`policy_stats_dim` 只认 `enc.stats_mlp`，而 small 没有 stats_mlp ⇒ TypeError。已修（small 用 `enc.STATS_DIM`），重跑见 20261118_160328。
+
+## 2026-11-18 16:03:28 — ppo_v3_m2c_small20
+
+- **commit**: `082ee9c` (dirty: 3 files)
+- **exit**: 0，用时 807s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --iters 20 --games-per-iter 64 --workers 8 --aux-lambda 0.1 --arch small --device cuda --warm-start-head --minibatch 4096 --profile --ckpt-roundtrip --ckpt-every 5 --row-out-dir training_history/ppo_v3_m2c_rows --out-dir training_history/ppo_v3_m2c_small
+  ```
+- **output**: `training_history/runs/20261118_160328_ppo_v3_m2c_small20/output.log`
+- **result**: **small 臂 20 iter（56,136 参数、零 BN、全量可训）：874,910 决策 / iter_wall 792 s。** rollout **1,620 决策/秒**（27.0 s/iter）、update **5,131 决策/秒**（8.5 s/iter）、epoch0 29 s；端到端 **1,104 决策/秒**（40 s/iter）⇒ 10^6 决策 ≈ 15 min ⇒ **比 bb 快 1.66×（rollout/update/epoch0 三处都快）**。主进程 RSS 峰 9,045 MB、显存 reserved 363 MB。行为：HOLD% 35.7→**63.6%**、建塔 30.5→16.7%、降级 29.3→16.3%、闪电/局 2.8→20.6、entropy 0.926→0.677（**空转/坍缩都比 bb 轻**）。闸门 20/20 iter 无非 FAIL；GPU/CPU 的 epoch0 数值差 9.5e-7~3.1e-5（bb 是 2.1e-5~1.2e-4，**无 BN 后小 3-4 倍**）。单 4096-minibatch：CNN 前向 50 ms、前向+反向+step 188 ms。
+
+## 2026-11-18 16:17:22 — m2c_eval_bb_iter0005_catalog
+
+- **commit**: `082ee9c` (dirty: 3 files)
+- **exit**: 0，用时 66s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2c_bb/iter0005.pt --games 8 --workers 8 --policy-mode sample --pos-source catalog --json training_history/ppo_v3_m2c_eval/bb_iter0005_catalog.json
+  ```
+- **output**: `training_history/runs/20261118_161722_m2c_eval_bb_iter0005_catalog/output.log`
+- **result**: bb × iter5 × catalog：0/16（0.0%，Wilson 0-19%），Δhp −23.19±1.75。
+
+## 2026-11-18 16:18:29 — m2c_eval_small_iter0005_catalog
+
+- **commit**: `082ee9c` (dirty: 3 files)
+- **exit**: 0，用时 54s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2c_small/iter0005.pt --games 8 --workers 8 --policy-mode sample --pos-source catalog --json training_history/ppo_v3_m2c_eval/small_iter0005_catalog.json
+  ```
+- **output**: `training_history/runs/20261118_161829_m2c_eval_small_iter0005_catalog/output.log`
+- **result**: small × iter5 × catalog：0/16（0.0%，0-19%），Δhp −26.50±1.97。
+
+## 2026-11-18 16:19:24 — m2c_eval_bb_iter0010_catalog
+
+- **commit**: `082ee9c` (dirty: 3 files)
+- **exit**: 0，用时 74s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2c_bb/iter0010.pt --games 8 --workers 8 --policy-mode sample --pos-source catalog --json training_history/ppo_v3_m2c_eval/bb_iter0010_catalog.json
+  ```
+- **output**: `training_history/runs/20261118_161924_m2c_eval_bb_iter0010_catalog/output.log`
+- **result**: bb × iter10 × catalog：1/16（6.2%，1-28%），Δhp −16.81±2.36。
+
+## 2026-11-18 16:20:38 — m2c_eval_small_iter0010_catalog
+
+- **commit**: `082ee9c` (dirty: 3 files)
+- **exit**: 0，用时 59s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2c_small/iter0010.pt --games 8 --workers 8 --policy-mode sample --pos-source catalog --json training_history/ppo_v3_m2c_eval/small_iter0010_catalog.json
+  ```
+- **output**: `training_history/runs/20261118_162038_m2c_eval_small_iter0010_catalog/output.log`
+- **result**: small × iter10 × catalog：0/16（0.0%，0-19%），Δhp −19.44±2.04。
+
+## 2026-11-18 16:21:38 — m2c_eval_bb_iter0020_catalog
+
+- **commit**: `082ee9c` (dirty: 3 files)
+- **exit**: 0，用时 84s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2c_bb/iter0020.pt --games 8 --workers 8 --policy-mode sample --pos-source catalog --json training_history/ppo_v3_m2c_eval/bb_iter0020_catalog.json
+  ```
+- **output**: `training_history/runs/20261118_162138_m2c_eval_bb_iter0020_catalog/output.log`
+- **result**: bb × iter20 × catalog：0/16（0.0%，0-19%），Δhp **−11.88±1.73**（较 iter5 改善 +11.3 HP）。
+
+## 2026-11-18 16:23:03 — m2c_eval_small_iter0020_catalog
+
+- **commit**: `082ee9c` (dirty: 3 files)
+- **exit**: 0，用时 86s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2c_small/iter0020.pt --games 8 --workers 8 --policy-mode sample --pos-source catalog --json training_history/ppo_v3_m2c_eval/small_iter0020_catalog.json
+  ```
+- **output**: `training_history/runs/20261118_162303_m2c_eval_small_iter0020_catalog/output.log`
+- **result**: small × iter20 × catalog：**3/16（18.8%，Wilson 6.6-43.0%）**，Δhp **−9.38±2.57**（较 iter5 改善 **+17.1 HP，斜率比 bb 陡**）。
+
+## 2026-11-18 16:24:29 — m2c_eval_bb_iter0020_s1hp
+
+- **commit**: `082ee9c` (dirty: 3 files)
+- **exit**: 0，用时 126s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2c_bb/iter0020.pt --games 8 --workers 8 --policy-mode sample --pos-source s1hp --json training_history/ppo_v3_m2c_eval/bb_iter0020_s1hp.json
+  ```
+- **output**: `training_history/runs/20261118_162429_m2c_eval_bb_iter0020_s1hp/output.log`
+- **result**: bb × iter20 × **s1hp 位置**：6/16（37.5%，18.5-61.4%），Δhp **−0.56±2.22** ⇒ 位置带来 +37.5pp / +11.3 HP。
+
+## 2026-11-18 16:26:36 — m2c_eval_small_iter0020_s1hp
+
+- **commit**: `082ee9c` (dirty: 3 files)
+- **exit**: 0，用时 140s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2c_small/iter0020.pt --games 8 --workers 8 --policy-mode sample --pos-source s1hp --json training_history/ppo_v3_m2c_eval/small_iter0020_s1hp.json
+  ```
+- **output**: `training_history/runs/20261118_162636_m2c_eval_small_iter0020_s1hp/output.log`
+- **result**: **small × iter20 × s1hp：12/16 = 75.0%（Wilson 50.5-89.8%），Δhp +5.25±2.08** ⇒ 2×2 里唯一 Δhp 为正的格；位置给 small 带来 +56.2pp / +14.6 HP，架构在 s1hp 下再 +37.5pp / +5.8 HP（**两者叠加**）。⚠️ 这是 catalog 训练 + s1hp 评测，违反设计 R4 的口径一致性，不可直接部署。
