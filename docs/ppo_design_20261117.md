@@ -288,13 +288,45 @@ for mb in chunks(idx_all, MINIBATCH):
 ### 7.2 损失与超参
 
 ```python
-adv = normalize(A[mb])
+# b ≡ 0（默认无 critic）⇒ A = G（未中心化的 MC 回报）
+A = G
+# 归一化：**不是**为了"满足零均值"（常数不影响梯度期望，见 §7.2.1），
+# 而是①去掉共模噪声 ②统一尺度
+A = (A - A.mean()) / (A.std() + 1e-8)
+
 ratio = exp(logp_new - logp_old[mb])
-l_pi = -min(ratio*adv, clip(ratio, 1-EPS, 1+EPS)*adv)   # EPS = 0.2
-l_v  = Huber(V_new, G[mb], delta=2.0)
-ent  = entropy(log_softmax(masked_logits))
-loss = l_pi + 0.5*l_v - ENT_COEF*ent
+l_pi  = -min(ratio*A[mb], clip(ratio, 1-EPS, 1+EPS)*A[mb])   # EPS = 0.2
+ent   = entropy(log_softmax(masked_logits))
+loss  = l_pi - ENT_COEF*ent          # 默认**无** value 损失项（v3 不训 critic）
 ```
+
+### 7.2.1 为什么归一化（以及它不是正确性要求）
+
+- **政策梯度不要求 advantage 零均值**：`E[∇log π] = 0` ⇒ 加/减任意常数**不改变梯度期望**，只是方差问题；
+- **归一化真正解决两件事**：
+  1. **去共模**：若整局领先，所有 `G ≈ +3`，则 `∇logπ·G ≈ 3·∇logπ`——期望为 0 但**方差很大**，
+     把"动作之间的差异"淹掉；减去均值能去掉这块的主体；
+  2. **统一尺度**：`G` 的量纲是 HP，一局可能 +50（横扫）也可能 +2（险胜）⇒ 同 lr 下等效步长差 25 倍；
+  3. 除 std 相当于给 lr 做自适应。
+- **代价/收益**：训练一个好的基线只能把 advantage 标准差降 **7%**（实测 43 维基线 `R²_residual=0.139`；
+  现役值网只有 0.070）⇒ **不值得为此训 critic**（§5.3.2），但 batch 归一化是免费的。
+
+### 7.2.2 **座位平衡检查（必做）**：血量差是**反对称**的
+
+```
+D_p0 = hp1 − hp0 ;  D_p1 = −D_p0          # 恒反对称
+G_p0(t) = D_p0 − d_p0(t) ;  G_p1(t) = −G_p0(t)   # 同一时刻精确互为相反数
+```
+⇒ 只要 batch **同时含两个座位且数量平衡**，`mean(G) ≈ 0` 自动成立；
+**"后手优势"不会让后手的 A 系统性偏高**——它表现为 `E[D_p1] > 0` 与 `E[D_p0] < 0`，是同一件事的两面。
+
+**因此禁止"按座位分开归一化"**：那会把每个座位各自减均值，**抹掉"P1 平均占优"这个信息**
+（而座位信息本来就在观测里，board/stats 是玩家相对编码，共享策略可以条件化它）。
+
+**必须记录/断言的诊断**（在归一化**之前**统计）：
+- `A_mean_seat0`、`A_mean_seat1`：两者应**符号相反**（若同号 ⇒ 数据或符号口径出错，立刻停）；
+- `|n_seat0 − n_seat1| / n_total < 5%`（自对弈/paired-sides 天然满足；不满足说明样本丢失或截断偏斜）；
+- `A_std_seat0 / A_std_seat1`（远离 1 说明两侧的决策杠杆差异大，值得记录）。
 
 | 超参 | 初值 | 说明 |
 |---|---|---|
