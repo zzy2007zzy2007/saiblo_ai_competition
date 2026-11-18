@@ -598,6 +598,86 @@ def t16_available_implies_decodable():
             f"覆盖类 = {sorted(by_cls)}；含超武 {sorted(c for c in by_cls if c in (17, 18, 19, 20))}")
 
 
+def t17_small_arch() -> str:
+    """T17 **小参数量 CNN（`arch="small"`，M2c）**：零 BN + train/eval 一致 + 梯度到 conv。
+
+    为什么重要：`bb` 是"冻结 4.5M 骨干 + 只训 3k 头"，表达力被锁死；`small` 从零训（~56k 参数、
+    **零 BatchNorm**）⇒ M1 的 **P1**（BN 在 rollout 单样本 / update 2048 样本两套统计量 ⇒ `logp_old`
+    对不上）**从架构上消失**，不再依赖"永远 eval + 冻结 BN"这条纪律。
+
+    断言（5 条，全部实测）：
+    1. 参数总量 ∈ [4e4, 9e4]（报实测值）；
+    2. `BatchNorm*` 模块数 **== 0**；
+    3. **`train()` 与 `eval()` 的 logits 逐位相同**（`max|Δ| == 0.0`）—— 注意必须在
+       **`dropout=0`** 的变体上断言：带 `Dropout2d(0.1)` 时 train 模式会产生**随机掩码**（那是
+       Dropout 的语义，不是 BN 的统计量不一致）；我们**管线永远 eval**（D-M2-4b）⇒ 两者等价。
+       同时报 `dropout=0.1` 的 train/eval 差值作为"dropout 只在 train"的对照。
+    4. small 架构下跑一次 `update`：`ratio@epoch0 = 1 ± 1e-6`；
+    5. 梯度确实流到 **第一个 conv 的权重**（`.grad` 非 None 且 `abs().sum() > 0`）。
+    """
+    from my_ai.az_intent.ppo_v3_arch import count_bn, make_small_net
+    from my_ai.az_intent.ppo_v3 import Policy, PPOTrainer, make_synthetic_buffer
+
+    torch.manual_seed(0)
+    pol = Policy(arch="small", seed=0)                     # 生产配置：dropout=0.1、head_stats=True
+    counts = pol.param_counts()
+    n_total = int(counts["total"])
+    assert 4e4 <= n_total <= 9e4, f"small 参数量 {n_total} 不在 [4e4, 9e4]"
+    n_bn = count_bn(pol)
+    assert n_bn == 0, f"small 架构里竟然有 {n_bn} 个 BatchNorm"
+    n_tr = int(sum(p.numel() for p in pol.parameters() if p.requires_grad))
+    assert n_tr == n_total, f"small 应该全量可训：{n_tr} ≠ {n_total}"
+
+    # ③ train/eval 逐位（dropout=0 变体；另报 dropout=0.1 的对照）
+    g = torch.Generator().manual_seed(5)
+    board = torch.randn(8, 28, 19, 19, generator=g)
+    stats = torch.randn(8, 42, generator=g)
+    p0 = Policy(arch="small", seed=0, small_dropout=0.0).eval()
+    with torch.no_grad():
+        l_eval = p0({"board": board, "stats": stats})
+        l_eval2 = p0({"board": board, "stats": stats})
+    p0.train()
+    with torch.no_grad():
+        l_train = p0({"board": board, "stats": stats})
+    d_train_eval = float((l_eval - l_train).abs().max())
+    d_eval_twice = float((l_eval - l_eval2).abs().max())
+    assert d_eval_twice == 0.0, f"eval 两次不一致：{d_eval_twice:.3e}"
+    assert d_train_eval == 0.0, (f"dropout=0 时 train/eval 应逐位相同，实测 {d_train_eval:.3e}"
+                                 f"（BN 的统计量不一致会表现成这里非 0）")
+    pd = Policy(arch="small", seed=0, small_dropout=0.1).eval()
+    with torch.no_grad():
+        ld_eval = pd({"board": board, "stats": stats})
+    pd.train()
+    with torch.no_grad():
+        ld_train = pd({"board": board, "stats": stats})
+    d_dropout = float((ld_eval - ld_train).abs().max())
+
+    # ④ small 下跑一次 update ⇒ ratio@epoch0 == 1
+    pol.eval()
+    buf = make_synthetic_buffer(pol, 128, seed=11)
+    log = PPOTrainer(pol, seed=7).update(buf, epochs=1, minibatch=64, apply=False, aux_lam=0.0)
+    assert log["ratio_dev_max"] < 1e-6, f"small 的 ratio@epoch0 = {log['ratio_dev_max']:.3e} ≥ 1e-6"
+
+    # ⑤ 梯度流到第一个 conv（真 backward，取小 batch 省时间）
+    for p in pol.parameters():
+        p.grad = None
+    pol.train()                                            # 只为让 dropout 也参与（梯度更真）
+    with torch.no_grad():
+        pol.class_head.bias.add_(0.0)
+    out = pol({"board": board[:4], "stats": stats[:4]})
+    out.sum().backward()
+    pol.eval()
+    conv0 = pol.enc.body[0].weight
+    gsum = 0.0 if conv0.grad is None else float(conv0.grad.abs().sum())
+    assert conv0.grad is not None and gsum > 0, f"第一个 conv 没拿到梯度（grad={conv0.grad}）"
+
+    return (f"参数 {n_total}（骨干 {counts['backbone']}、头 {pol.head_in}→24；全量可训 {n_tr}）、"
+            f"**BN 模块 {n_bn} 个**；dropout=0 时 train-vs-eval max|Δ| = {d_train_eval:.1e}"
+            f"（eval 两次 = {d_eval_twice:.1e}）；dropout=0.1 时 train-vs-eval = {d_dropout:.2e}"
+            f"（= Dropout 的随机掩码，管线永远 eval 故不用它）；small 的 ratio@epoch0 = "
+            f"{log['ratio_dev_max']:.1e}；第一个 conv 的 |grad| 和 = {gsum:.3e}（梯度确实到 conv）")
+
+
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T2 logp_old 逐位可复算", t2_logp_recompute),
          ("T3 mask 生效", t3_mask_effective),
@@ -613,7 +693,8 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T13 真位置层接线", t13_position_wiring),
          ("T14 位置层性能(<50ms/24类)", t14_position_cost),
          ("T15 动作空间不变量(aux 无关+B3 守卫)", t15_action_space_invariants),
-         ("T16 可用⇒可解码(B3 不变式)", t16_available_implies_decodable)]
+         ("T16 可用⇒可解码(B3 不变式)", t16_available_implies_decodable),
+         ("T17 小 CNN(arch=small, 零BN)", t17_small_arch)]
 
 
 def main(argv=None) -> int:

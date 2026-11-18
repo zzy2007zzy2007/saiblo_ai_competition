@@ -478,15 +478,19 @@ def count_python_processes() -> int:
 
 
 def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None) -> dict[str, Any]:
-    """从 Policy 实例反推重建它所需的规格（给 worker 用）。
+    """从 Policy 实例反推重建它所需的规格（给 worker / ckpt 用）。
 
     `ckpt_path`：热启用的三网 ckpt（`Policy` 自己不存这个字段 ⇒ 显式传；不给也行，因为
     `backbone` 里已经带全了架构，worker 会用 `AntWarNetwork(**backbone)` 重建后 `strict=True`
     加载 state_dict）。
+
+    **M2c**：多了 `arch`（`bb` | `small`）与 `n_params`。老 spec/ckpt 没有 `arch` ⇒ 默认 `bb`
+    （**不会读错架构**：`small` 的 state_dict 键名完全不同，`strict=True` 会立刻报错）。
     """
     enc = policy.enc
+    arch = str(getattr(policy, "arch", "bb"))
     backbone = None
-    if str(getattr(policy, "backend", "full")) == "full":
+    if arch == "bb" and str(getattr(policy, "backend", "full")) == "full":
         backbone = {"num_resblocks": int(getattr(enc, "num_resblocks", 6)),
                     "num_heads": int(getattr(enc, "num_heads", 1)),
                     "latent_dim": int(getattr(enc, "LATENT_DIM", 64)),
@@ -494,7 +498,10 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None) -
                     "gn": bool(getattr(enc, "gn", False)),
                     "gn_groups": int(getattr(enc, "gn_groups", 8)),
                     "stats_dim": int(getattr(enc, "STATS_DIM", 42))}
-    return {"backend": str(getattr(policy, "backend", "full")),
+    return {"arch": arch,
+            "n_params": int(sum(p.numel() for p in policy.parameters())),
+            "small": (dict(getattr(policy, "small_kw", None) or {}) if arch == "small" else None),
+            "backend": str(getattr(policy, "backend", "full")),
             "ckpt_path": (None if ckpt_path is None else str(ckpt_path)),
             "backbone": backbone,
             "macro": [int(c) for c in policy.macro_classes],
@@ -516,12 +523,19 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
     import torch.nn as nn
 
     device = str(spec.get("device", "cpu"))
-    pol = Policy(spec.get("macro"), ckpt_path=spec.get("ckpt_path"),
-                 warm_start=bool(spec.get("ckpt_path")), head_stats=bool(spec.get("head_stats", True)),
+    arch = str(spec.get("arch") or "bb")          # 老 spec 没有 arch ⇒ bb（不会读错）
+    small = spec.get("small") or {}
+    pol = Policy(spec.get("macro"),
+                 # `small` 从零训 ⇒ 不吃任何 ckpt 权重（类头 bias 的热启动走 ppo_v3_warm）
+                 ckpt_path=(None if arch == "small" else spec.get("ckpt_path")),
+                 warm_start=(False if arch == "small" else bool(spec.get("ckpt_path"))),
+                 head_stats=bool(spec.get("head_stats", True)),
                  backend=str(spec.get("backend", "full")),
-                 stats_dim=int(spec.get("stats_dim", 42)), device=device, seed=seed)
+                 stats_dim=int(spec.get("stats_dim", 42)), device=device, seed=seed,
+                 arch=arch, small_ch=small.get("ch"), small_conv=small.get("n_conv"),
+                 small_dropout=small.get("dropout"))
     backbone = spec.get("backbone")
-    if backbone is not None and pol.backend == "full" and spec.get("ckpt_path") is None:
+    if backbone is not None and arch == "bb" and pol.backend == "full" and spec.get("ckpt_path") is None:
         from my_ai.network import AntWarNetwork
 
         enc = AntWarNetwork(num_resblocks=int(backbone["num_resblocks"]),

@@ -51,6 +51,7 @@ from my_ai.az_intent import ppo_v3_warm as W                         # noqa: E40
 from my_ai.az_intent.ppo_v3 import (                                # noqa: E402
     DEFAULT_CKPT, NUM_CLASSES, PPOTrainer, Policy, RolloutBuffer, compute_returns,
     masked_log_softmax)
+from my_ai.az_intent.ppo_v3_arch import count_bn as bn_count                 # noqa: E402
 from my_ai.az_intent.ppo_v3_pos import (                            # noqa: E402
     DOWNGRADE_CLS, POS_SOURCE_ENV, class_semantics, pos_source)
 
@@ -107,15 +108,23 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
 
     * `head`：只训 `class_head`（D-M2-4 默认）；
     * `head+last_block`：+ `enc.resblocks[-1]` 的非归一化参数；
-    * `full`：+ 整个骨干的非归一化参数（`lr_backbone` 生效；解冻判据见 §7.0 D-M2-4c）。
+    * `full`：+ 整个骨干的非归一化参数（`lr_backbone` 生效；解冻判据见 §7.0 D-M2-4c）；
+    * **M2c `arch="small"`：强制 `full`**（小 CNN 从零训 ⇒ 没有"冻骨干"这回事，也没有 BN 可冻）。
     """
+    arch = str(getattr(policy, "arch", "bb"))
+    if arch == "small" and scope != "full":
+        print(f"[train] ⚠️ arch=small 从零训 ⇒ train_scope 强制 full（收到 {scope}）", flush=True)
+        scope = "full"
     if scope not in TRAIN_SCOPES:
         raise ValueError(f"--train-scope 只能是 {TRAIN_SCOPES}，收到 {scope!r}")
     for p in policy.parameters():
         p.requires_grad_(False)
     for p in policy.class_head.parameters():
         p.requires_grad_(True)
-    if scope in ("head+last_block", "full") and hasattr(policy.enc, "resblocks"):
+    if arch == "small":
+        for p in policy.enc.parameters():          # 小骨干全量可训（内部**没有** BN）
+            p.requires_grad_(True)
+    elif scope in ("head+last_block", "full") and hasattr(policy.enc, "resblocks"):
         blocks = policy.enc.resblocks[-1:] if scope == "head+last_block" else policy.enc.resblocks
         for blk in blocks:
             for p in blk.parameters():
@@ -127,7 +136,8 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
     bn = freeze_bn(policy)                          # ← 必须在设完 requires_grad 之后（关掉 BN 的 γ/β）
     assert_bn_frozen(policy)
     tr = [p for p in policy.parameters() if p.requires_grad]
-    return {"train_scope": scope, "trainable_params": int(sum(p.numel() for p in tr)),
+    return {"train_scope": scope, "arch": arch,
+            "trainable_params": int(sum(p.numel() for p in tr)),
             "n_tensors": len(tr), **bn}
 
 
@@ -150,6 +160,9 @@ def save_ckpt(path: str | os.PathLike, policy: Policy, *, meta: dict[str, Any],
     torch.save({"format": CKPT_FORMAT,
                 "policy_state": {k: v.detach().cpu() for k, v in policy.state_dict().items()},
                 "spec": C.policy_spec(policy, ckpt_path=meta.get("ckpt_path")),
+                # **M2c**：arch 单独平铺一份（便于人看/便于旧代码识别；真源仍是 spec["arch"]）
+                "arch": str(getattr(policy, "arch", "bb")),
+                "n_params": int(sum(p.numel() for p in policy.parameters())),
                 "train_scope": meta.get("train_scope"),
                 "aux_lambda": meta.get("aux_lambda"),
                 "head_stats": bool(getattr(policy, "head_stats", True)),
@@ -169,9 +182,13 @@ def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
     pol = C.build_policy(blob["spec"], blob["policy_state"], seed=0)
     pol.to(torch.device(device))
     pol.device = torch.device(device)               # 让 `PPOTrainer` 默认拿到同一 device
+    # 老 ckpt 没有 spec["arch"] ⇒ build_policy 默认 bb；train_scope 也按 ckpt 恢复
     configure_train_scope(pol, str(blob.get("train_scope") or "head"))
     meta = {k: blob.get(k) for k in ("train_scope", "aux_lambda", "head_stats",
-                                     "encoder_hash", "iter", "log", "warm_prior")}
+                                     "encoder_hash", "iter", "log", "warm_prior", "arch",
+                                     "n_params")}
+    meta["arch"] = str(getattr(pol, "arch", meta.get("arch") or "bb"))
+    meta["n_params"] = int(sum(p.numel() for p in pol.parameters()))
     meta["spec"] = blob["spec"]
     meta["opt_state"] = blob.get("opt_state")
     return pol, meta
@@ -495,6 +512,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--max-rounds", type=int, default=512)
     ap.add_argument("--aux-lambda", type=float, default=0.1)
     ap.add_argument("--train-scope", default="head", choices=TRAIN_SCOPES)
+    ap.add_argument("--arch", default="bb", choices=("bb", "small"),
+                    help="bb = 冻结大骨干 + 3k 头（M2a 现状）；small = **从零训的小 CNN**"
+                         "（~56k 参数、零 BN，M2c；train_scope 自动 full）")
+    ap.add_argument("--small-ch", type=int, default=None, help="small 的通道数（默认 32）")
+    ap.add_argument("--small-conv", type=int, default=None, help="small 的卷积层数（默认 6）")
+    ap.add_argument("--small-dropout", type=float, default=None, help="small 的 Dropout2d（默认 0.1）")
     ap.add_argument("--device", default="auto", help="auto|cpu|cuda")
     ap.add_argument("--threads", type=int, default=8, help="训练进程的 torch 线程（GPU 上无所谓）")
     ap.add_argument("--out-dir", default=str(_REPO_ROOT / "training_history" / "ppo_v3_m2a"))
@@ -554,21 +577,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     torch.manual_seed(int(args.seed))
     np.random.seed(int(args.seed))
 
-    # ① 策略（热启骨干 + 新头）
+    # ① 策略（`--arch bb`：热启大骨干 + 新头；`--arch small`：**从零训的小 CNN**，零 BN）
     if args.resume:
         policy, resume_meta = load_ckpt(args.resume, device=str(device))
         print(f"[train] 续训 {args.resume}（iter {resume_meta.get('iter')}，"
-              f"scope {resume_meta.get('train_scope')}，λ {resume_meta.get('aux_lambda')}）", flush=True)
+              f"arch {resume_meta.get('arch')}，scope {resume_meta.get('train_scope')}，"
+              f"λ {resume_meta.get('aux_lambda')}）", flush=True)
     else:
         policy = Policy(ckpt_path=args.ckpt, warm_start=True, head_stats=True,
-                        seed=int(args.seed), device=str(device))
+                        seed=int(args.seed), device=str(device), arch=str(args.arch),
+                        small_ch=args.small_ch, small_conv=args.small_conv,
+                        small_dropout=args.small_dropout)
         resume_meta = {}
     torch.set_num_threads(int(args.threads))         # Policy 构造里可能改过
     scope_info = configure_train_scope(policy, str(args.train_scope))
     policy.to(device)
     policy.device = device
+    from my_ai.az_intent.ppo_v3_arch import count_bn
     print(f"[train] device={dev_name}；threads={torch.get_num_threads()}；"
-          f"POS_SOURCE={pos_source()}；scope={scope_info}", flush=True)
+          f"POS_SOURCE={pos_source()}；scope={scope_info}；"
+          f"params={policy.param_counts()}；BN 模块数={count_bn(policy)}", flush=True)
 
     # ② 类头热启动（D-M2-5）+ **热启动前后对照**（同 seed，各 `--warm-probe` 局）
     #    ③ 常驻 worker 池（D-M2-3）：**worker 永远 CPU**（单线程采样，GPU 留给 update）
@@ -701,6 +729,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "probe": _probe_rec(policy, probe_set, device=str(device)),
                 "engine": sorted({s["engine"] for s in stats}),
                 "pos_source": pos_source(), "train_scope": args.train_scope,
+                "arch": str(getattr(policy, "arch", "bb")),
+                "n_params": int(sum(p.numel() for p in policy.parameters())),
+                "trainable_params": int(sum(p.numel() for p in policy.parameters()
+                                            if p.requires_grad)),
+                "bn_modules": int(bn_count(policy)),
                 "lambda": float(args.aux_lambda), "aux_mode": log.get("aux_mode"),
                 "head_stats": bool(policy.head_stats), "device": dev_name,
                 # 奖励/回报

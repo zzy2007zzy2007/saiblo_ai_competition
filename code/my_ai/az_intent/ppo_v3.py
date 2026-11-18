@@ -181,26 +181,55 @@ class Policy(nn.Module):
                  ckpt_path: str | os.PathLike | None = None, warm_start: bool | None = None,
                  backbone_trainable: bool = False, head_stats: bool = True,
                  backend: str = "full", stats_dim: int = 42,
+                 arch: str = "bb", small_ch: int | None = None, small_conv: int | None = None,
+                 small_dropout: float | None = None,
                  device: str = "cpu", seed: int = 0):
         super().__init__()
+        from my_ai.az_intent.ppo_v3_arch import ARCHS, make_small_net
+
         self.macro_classes = tuple(int(c) for c in (macro_classes_ or macro_classes()))
         self.n_macro = len(self.macro_classes)
         self.head_stats, self.backend = bool(head_stats), str(backend)
+        self.arch = str(arch).lower()
+        if self.arch not in ARCHS:
+            raise ValueError(f"arch 只能是 {ARCHS}，收到 {arch!r}")
         if self.backend not in ("full", "tiny"):
             raise ValueError(f"backend 只能是 full/tiny，收到 {backend!r}")
-        warm = (self.backend == "full") if warm_start is None else bool(warm_start)
-        if warm and self.backend == "tiny":
-            raise ValueError("tiny backend 不支持热启（单测不需要）")
         self.device = torch.device(device)
-        if self.backend == "tiny":
-            self.hidden, self.enc = 16, _TinyBackbone(stats_dim=stats_dim, latent=16)
+        if self.arch == "small":
+            # 从零训的小 CNN：**零 BN**、参数全可训、不吃 ckpt（热启只热"类头 bias"，走 ppo_v3_warm）
+            self.enc = make_small_net(stats_dim=stats_dim, ch=small_ch, n_conv=small_conv,
+                                      dropout=small_dropout)
+            self.hidden = int(self.enc.LATENT_DIM)
+            self.small_kw = {"ch": int(self.enc.ch), "n_conv": int(self.enc.n_conv),
+                             "dropout": float(self.enc.dropout_p), "stats_dim": int(stats_dim)}
+            if ckpt_path is not None and warm_start:
+                import sys as _sys
+
+                print(f"[Policy] ⚠️ arch=small 从零训 ⇒ 忽略 ckpt_path={ckpt_path} 的骨干权重"
+                      f"（类头 bias 的热启动走 ppo_v3_warm）", file=_sys.stderr, flush=True)
+            backbone_trainable = True          # 小骨干**全量可训**
         else:
-            self.enc = self._build_full_backbone(ckpt_path if warm else None, stats_dim)
-            self.hidden = int(getattr(self.enc, "LATENT_DIM"))
-        if not backbone_trainable:
-            for p in self.enc.parameters():
-                p.requires_grad_(False)
-        self.class_head = nn.Linear(self.hidden * (2 if self.head_stats else 1), self.n_macro)
+            self.small_kw = None
+            warm = (self.backend == "full") if warm_start is None else bool(warm_start)
+            if warm and self.backend == "tiny":
+                raise ValueError("tiny backend 不支持热启（单测不需要）")
+            if self.backend == "tiny":
+                self.hidden, self.enc = 16, _TinyBackbone(stats_dim=stats_dim, latent=16)
+            else:
+                self.enc = self._build_full_backbone(ckpt_path if warm else None, stats_dim)
+                self.hidden = int(getattr(self.enc, "LATENT_DIM"))
+            if not backbone_trainable:
+                for p in self.enc.parameters():
+                    p.requires_grad_(False)
+        # 头输入宽度：`bb/tiny` 的 stats 支路是**投影后的** hidden 维；`small` 是**原始 stats**
+        # （42 维，不做 MLP）⇒ 两者宽度不同，必须分开算，否则 concat 后维度对不上。
+        if self.head_stats:
+            self.head_in = (self.hidden + int(self.enc.STATS_DIM) if self.arch == "small"
+                            else self.hidden * 2)
+        else:
+            self.head_in = self.hidden
+        self.class_head = nn.Linear(self.head_in, self.n_macro)
         g = torch.Generator().manual_seed(int(seed))
         with torch.no_grad():                    # 近均匀起步（PPO 初值不该有强先验）
             self.class_head.weight.normal_(0.0, 0.01, generator=g)
@@ -233,6 +262,8 @@ class Policy(nn.Module):
         return net
 
     def encode_parts(self, board: torch.Tensor, stats: torch.Tensor):   # (board_emb, stats_emb)
+        if self.arch == "small":
+            return self.enc.encode_parts(board, stats)     # (emb(ch), 原样 stats)
         if self.backend == "tiny":
             return self.enc.encode_parts(board, stats)
         x = self.enc.initial_conv(board)
@@ -259,6 +290,7 @@ class Policy(nn.Module):
     def param_counts(self) -> dict[str, int]:   # 骨干大、头小（冻结骨干 ⇒ 只训 ~3k 参数）
         return {"backbone": int(sum(p.numel() for p in self.enc.parameters())),
                 "trainable": int(sum(p.numel() for p in self.parameters() if p.requires_grad)),
+                "total": int(sum(p.numel() for p in self.parameters())),
                 "n_macro": int(self.n_macro)}
 
 # ─── 4. buffer（按列存；只有被执行的动作进 buffer） ─────────────────────────
