@@ -710,6 +710,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                   if not bool(args.collect_only) else {k: None for k in GATE_SPEC})
             per_game = {k: float(hist[k]) / max(len(stats), 1) for k in range(NUM_CLASSES)}
             diag = aggregate_diagnostics(stats, n_dec)
+            # ── 两个"进攻性/伤害"读数（比局长干净；局长在 vs rv4 上胜局≈负局，不能当强度代理）──
+            #    `dmg_dealt_per_game`：己方对敌方基地造成的总伤害（HP）= 50 − hp_opp_final；
+            #    `hp_net_per_round`：自己掉血的速率 = (hp_us_final − 50) / rounds（负 = 在挨打）。
+            #    自对弈两座位对称 ⇒ 对每局两个座位各算一次再平均。
+            dmg, net = [], []
+            for s in stats:
+                hp = list(s.get("hp_final") or [50, 50])
+                rd = max(int(s.get("rounds", 1)), 1)
+                for me in (0, 1):
+                    dmg.append(50.0 - float(hp[1 - me]))
+                    net.append((float(hp[me]) - 50.0) / rd)
+            dmg_dealt = float(np.mean(dmg)) if dmg else float("nan")
+            hp_net_round = float(np.mean(net)) if net else float("nan")
             _ct = buf.tensors()
             g_abs_mean = float(compute_returns(
                 {**_ct, "reward": _ct["reward"] + float(args.aux_lambda) * _ct["q_center"]}
@@ -748,6 +761,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "G_mean": log["adv_mean"], "G_std": log["adv_std"],
                 # `mean|G_eff|`：**不会被两座反对称抵消**的"每决策回报量级"读数（`G_mean` 恒 ≈0）
                 "G_abs_mean": g_abs_mean,
+                "dmg_dealt_per_game": dmg_dealt, "hp_net_per_round": hp_net_round,
                 "v_pred_mean": None, "v_pred_std": None, "explained_var": None,
                 "adv_mean": log["adv_mean"], "adv_std": log["adv_std"],
                 "adv_mean_seat0": log["adv_mean_seat0"], "adv_mean_seat1": log["adv_mean_seat1"],
