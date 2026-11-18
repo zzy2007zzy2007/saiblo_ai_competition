@@ -114,8 +114,17 @@ def diff_view(state: Any, player: int) -> int:
 
 
 def policy_stats_dim(policy: Policy) -> int:
-    """策略期望的 stats 维度（`enc.stats_mlp[0].in_features`，full/tiny 都适用）。"""
-    mlp = getattr(getattr(policy, "enc", None), "stats_mlp", None)
+    """策略期望的 stats 维度。
+
+    * `arch="bb"/tiny`：`enc.stats_mlp[0].in_features`；
+    * `arch="small"`：没有 stats_mlp（stats **原样**拼进头）⇒ 用 `enc.STATS_DIM`。
+    """
+    enc = getattr(policy, "enc", None)
+    if str(getattr(policy, "arch", "bb")) == "small":
+        if enc is None or not hasattr(enc, "STATS_DIM"):
+            raise TypeError("arch=small 的 Policy 缺 enc.STATS_DIM")
+        return int(enc.STATS_DIM)
+    mlp = getattr(enc, "stats_mlp", None)
     if mlp is None or not len(mlp):
         raise TypeError(f"{type(policy).__name__} 没有 enc.stats_mlp ⇒ 不是 PPO v3 的 Policy")
     return int(mlp[0].in_features)
