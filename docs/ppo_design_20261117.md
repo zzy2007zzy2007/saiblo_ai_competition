@@ -483,12 +483,12 @@ s1hp 在 C++ facade 上 **建塔 107 ms / 闪电 67 ms**，在 Python 引擎上 
 
 | # | 决定 | 理由 |
 |---|---|---|
-| **D-M2-1** | **buffer 存"冻结骨干的 embedding"，不存 board**：`emb(128) + stats(42) + avail_mask + cls + logp_old + r_env + q_center` | 骨干冻结 ⇒ `emb` 是常量。每决策 **40.4 KB → ~0.7 KB**（60×↓），32 局/iter 从 0.63 GB → **~11 MB**；**update 不再跑 CNN**，从 28.2 s → 毫秒级，**不需要 GPU**。⚠️ 代价：只对"冻结骨干"有效，解冻就要重采 |
+| **D-M2-1** | **`raw obs` 是 buffer 的唯一真源**：`board(28,19,19) fp32 + stats(42) fp32 + avail_mask + cls + logp_old + r_env + q_center`。**`emb(128)` 只作可选缓存**，并带 `encoder_hash + head_stats` 标签；**只有 `encoder_hash` 一致且骨干冻结时才复用，否则从 raw obs 重算** | **不允许为了省内存把"训练范围"锁死**（用户决定）：冻结骨干只是当前判断，以后可能改头-only / 全量微调。raw obs 保证任何范围都不用重采数据。代价：40.4 KB/决策 ⇒ 32 局/iter ≈ **635 MB**（不够就 16 局/iter 或存盘流式） |
 | **D-M2-2** | **aux 改成"rollout 时算一次、λ 在 update 时乘"**：存 `q_center = Q(s,a) − mean_{a∈legal} Q(s,a)`，update 用 `r_eff = r_env + λ·q_center` | M1 里 aux **算了两遍**（rollout 记 `r_eff`、update 又 `aux_for_buffer` 一次）；改成一次后 **λ 扫描不必重采数据**（0.1/0.3/1.0 共用一份 buffer） |
 | **D-M2-3** | **常驻 worker 进程池**（8 workers，跨 iteration 复用） | spawn 冷启动 ~18 s/次：8 局时并行比串行**还慢**（0.6×），32 局才 2.5× |
-| **D-M2-4** | `games/iter = 32`；rollout worker **单线程**；update 主进程 8-16 线程（若仍慢再加 GPU） | P4/P5；`update` 在 embedding 方案下已不是瓶颈 |
+| **D-M2-4** | **update 默认用 GPU**（`torch` cuda，若不可用则回退 CPU 并打印警告）；`train_scope ∈ {head, head+last_block, full}` 配置化，**默认 `head`**；rollout worker 单线程 | 因为不再假设"冻结骨干"，update 要跑 CNN 前向+反向；且要让"以后解冻全量"真的可行（CPU 跑不动）。⚠️ 若将来解冻 **BN 层**，必须重新处理 train/eval 统计量一致性（P1 的根因） |
 | **D-M2-5** | **类头热启动**：bias 用 192 局 dump 的**搜索实际选类分布**做软化初始化（`p ∝ counts^{1/τ}`，τ=2，floor 1%），不是随机 | M1 实测初始策略**建塔 24.5% ≈ 降级 23.2% 空转**（烧钱拆建），闪电仅 **0.05%**、EMP 0 ⇒ 前期 rollout 质量极差 |
-| **D-M2-6** | 监控新增 **`downgrade%`**（空转信号）；`HOLD%` 仍只记录不报警（§5.4）；每 10 iter 存 ckpt + 跑 64 局 vs rule_v4 | §9 反共同适应；空转是"系数健康但行为病态"的最早信号 |
+| **D-M2-6** | 监控新增 **`downgrade%`**（空转信号）；`HOLD%` 仍只记录不报警（§5.4）；每 10 iter 存 ckpt + 跑 64 局 vs rule_v4；`games/iter = 32` | §9 反共同适应；空转是"系数健康但行为病态"的最早信号 |
 
 ---
 
