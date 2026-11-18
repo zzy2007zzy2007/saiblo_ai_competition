@@ -750,6 +750,70 @@ def t18_gamma_discount() -> str:
             f"lam=0.95 仍被拒 ✓；|G|max {d5:.2f} ≤ 上界 {bound:.2f}")
 
 
+def t19_multiop_turn() -> str:
+    """T19 **多动作版语义**（`HOLD` = 结束回合；MDP 变更，独立实验用，不进当前长跑）。
+
+    断言（5 条）：
+    1. **HOLD 就停**：`hold_turns > 0`（有回合第 0 个 op 就是 HOLD ⇒ 该回合 0 个 op）；
+    2. **到 K 就停**：`max(n_ops_in_turn) == K`（且 `<= K`，无回合超限）；
+    3. **同一塔不在同一回合被用两次**：从 `stats_out["trace"]` 原样重放，逐回合收 `tower_id` 断言无重复；
+    4. **轨迹里每个 op 都能 `can_apply`**：重放时逐个断言；
+    5. **奖励记在回合最后一个 op 上**：每回合除最后一行外 `reward == 0`。
+    """
+    import os as _os
+
+    _os.environ.setdefault("AZAI_PPO_V3_POS_SOURCE", "catalog")
+    from my_ai.az_intent.ppo_v3_multiop import collect_game_multiop
+
+    K = 2
+    pol = _tiny(seed=0)
+    st: dict = {}
+    rows = collect_game_multiop(pol, 3, K=K, max_rounds=5, stats_out=st)
+    trace = st["trace"]
+    assert st["hold_turns"] > 0, f"没有任何回合是 HOLD 结束的（hold_turns={st['hold_turns']}）"
+    mx = max((r["n_ops_in_turn"] for r in rows), default=0)
+    assert mx <= K, f"有回合超过 K={K} 个 op（max={mx}）"
+    assert mx == K, f"没有触到上限 K={K}（max={mx}）⇒ 测不到『到 K 就停』"
+
+    # ③④⑤ 重放 trace：同回合塔唯一 + 每个 op 可执行 + 奖励只记最后一行
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import OperationType
+
+    from my_ai.az_intent.ppo_v3_collect import make_facade
+
+    state = make_facade(3, what="T19 重放")
+    by_turn: dict[int, list[dict]] = {}
+    for r in rows:
+        by_turn.setdefault(int(r["turn_idx"]), []).append(r)
+    n_checked = 0
+    for t in trace:
+        tid_used: set[int] = set()
+        for (t_, a0, a1) in t["ops"]:
+            op = Operation(OperationType(int(t_)), int(a0), int(a1))
+            assert state.can_apply_operation(int(t["seat"]), op), \
+                f"重放失败：turn {t['turn_idx']} 的 op {op} 在当时的局面不可执行"
+            if int(t_) in (int(OperationType.UPGRADE_TOWER),
+                           int(OperationType.DOWNGRADE_TOWER)):
+                tid = int(a0)
+                assert tid not in tid_used, \
+                    f"同一塔 {tid} 在 turn {t['turn_idx']} 被用了两次（used_tower 过滤失效）"
+                tid_used.add(tid)
+            state.apply_operation_list(int(t["seat"]), [op])
+            n_checked += 1
+        if int(t["seat"]) == 1 and not state.terminal:
+            state.advance_round()
+        if state.terminal:
+            break
+    n_multi = sum(1 for t in trace if len(t["ops"]) > 1)
+    for tid, rs in by_turn.items():
+        for r in rs[:-1]:
+            assert float(r["reward"]) == 0.0, f"turn {tid} 的非末行 op 竟带奖励 {r['reward']}"
+
+    return (f"K={K}、{st['turns']} 回合 / {st['ops']} op（ops/回合 {st['ops_per_turn']:.2f}、"
+            f"HOLD 结束 {st['hold_turns']} 回合、多 op 回合 {n_multi} 个）；"
+            f"重放 {n_checked} 个 op 全部 can_apply ✓、同回合塔无重复 ✓、奖励只记每回合最后一行 ✓")
+
+
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T2 logp_old 逐位可复算", t2_logp_recompute),
          ("T3 mask 生效", t3_mask_effective),
@@ -767,7 +831,8 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T15 动作空间不变量(aux 无关+B3 守卫)", t15_action_space_invariants),
          ("T16 可用⇒可解码(B3 不变式)", t16_available_implies_decodable),
          ("T17 小 CNN(arch=small, 零BN)", t17_small_arch),
-         ("T18 γ<1 折扣回报", t18_gamma_discount)]
+         ("T18 γ<1 折扣回报", t18_gamma_discount),
+         ("T19 多op回合语义(multiop)", t19_multiop_turn)]
 
 
 def main(argv=None) -> int:
