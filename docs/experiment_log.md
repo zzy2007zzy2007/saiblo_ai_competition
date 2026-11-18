@@ -15615,3 +15615,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261117_231436_bs1hp_K8sel12/output.log`
 - **result**: 补上 2×2 的最后一格（K=8 平均 × 语料 12 格）：**46.1%** (59/128) [37.7,54.7]、Δhp **−0.67±0.82**。⇒ 与 E3 的 **45.3%** (58/128) 同分（CI 几乎完全重合）⇒ **"训练成网"这一步只值 −0.8 pt（≈0）**；42pt 全是标签协议：多流 −17.2 pt + 格采样 −13.3 pt + 交互 −7.0 pt（1.1σ，噪声内）。见 `docs/bs1hp_confound_decomposition_20261117.md` §4
+
+## 2026-11-17 23:48:02 — critic_r2_probe
+
+- **commit**: `639d9d9` (dirty: 2 files)
+- **exit**: 127，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_critic_residual_r2.py --mode all --out _tmp/critic_r2_probe
+  ```
+- **output**: `training_history/runs/20261117_234801_critic_r2_probe/output.log`
+- **result**: **作废**（`run_logged.sh` 把整条命令当成一个参数传 ⇒ exit 127 命令找不到；有效的是 23:54:35 那条）
+
+## 2026-11-17 23:48:13 — critic_r2_probe
+
+- **commit**: `639d9d9` (dirty: 3 files)
+- **exit**: 0，用时 321s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_critic_residual_r2.py --mode all --out _tmp/critic_r2_probe
+  ```
+- **output**: `training_history/runs/20261117_234813_critic_r2_probe/output.log`
+- **result**: 有效但**被 23:54:35 那条取代**（这一版 torch 没设 seed ⇒ 解冻骨干臂不可复现）。结论与最终版一致：`R²_residual` = V0 **0** / V_inc 0.070(tanh)·0.086(不tanh) / V_new 最好 0.10–0.11 / `lin43(stats42+round)` **0.139**
+
+## 2026-11-17 23:54:35 — critic_r2_probe_final
+
+- **commit**: `639d9d9` (dirty: 3 files)
+- **exit**: 0，用时 31135s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_critic_residual_r2.py --mode all --out _tmp/critic_r2_probe
+  ```
+- **output**: `training_history/runs/20261117_235435_critic_r2_probe_final/output.log`
+- **result**: **值网比"当前血量差"多学到什么**（192 局现成 dump，留出 64 局 / 43,548 行，按局 bootstrap 2000 次）。`R²_residual`：**V0(当前差) = 0（定义）**；**V_inc 部署口径 `20·tanh(raw)` = +0.0703 [+0.023,+0.123]**，去 tanh `20·raw` = **+0.0857 [+0.045,+0.129]**；**V_new（任务指定：冻结骨干换最后一层 + 残差标签 G/50）= +0.0541 [−0.024,+0.126] ⇒ 明确低于 0.10 闸门**；改成未 clip 的**绝对**标签 `D/20` = **+0.1020 [+0.025,+0.176]**、换整个头 = +0.0966、解冻骨干 8ep = **+0.1111 [−0.020,+0.234]**。参考臂 **`lin43(stats42+round)` = +0.1390 [+0.047,+0.228]**、mlp43 = +0.1416（**都胜过所有神经臂**）、`lin3(diff+coins+round)` = +0.0068（几乎为零）。分层：信息几乎全在中盘 round 100–300（V0 的 R²_total 才 0.451，V 能多拿 0.10–0.23），round>300 分母太小读数不可用，两座位对称。另更正设计文档 §5.3.1 的动机：**`R²_total` 没被抬到 0.9+（V0 只有 0.327，Var(G)/Var(D)=0.673）**，"会骗人"这个理由不成立，但 `R²_residual` 度量仍正确（读法 = MC advantage 的方差削减比例，7%–14%）。**判据：三条都不干净通过 ⇒ 按预注册纪律默认退回 `A_t = G_t − V0`**；若要 critic，别冻结 posnet 骨干（输给 43 维线性模型），且标签应用未 clip 的**绝对**终局差。见 `docs/ppo_critic_r2_probe_20261117.md`
