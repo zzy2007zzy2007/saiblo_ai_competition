@@ -143,6 +143,11 @@ def check_buffer(tag: str, buf: RolloutBuffer) -> dict:
     print(f"[{tag}] buffer：{n} 行 × {len(cols)} 列；"
           f"{'✅ 字段完整/不变量全过' if not problems else '❌ ' + '; '.join(problems)}", flush=True)
     print(f"[{tag}]   列 = {list(cols)}", flush=True)
+    n_av = cols["avail_mask"].sum(dim=1)
+    print(f"[{tag}]   每决策可用类数：均值 {float(n_av.float().mean()):.2f} / 中位 "
+          f"{float(n_av.float().median()):.0f} / max {int(n_av.max())}；"
+          f"可用集只有 1 个类的决策 {int((n_av == 1).sum())}/{n} = "
+          f"{100 * float((n_av == 1).float().mean()):.1f}%（无梯度、HOLD% 里的一大块）", flush=True)
     print(f"[{tag}]   board {tuple(cols['board'].shape)} {cols['board'].dtype} / "
           f"stats {tuple(cols['stats'].shape)} / avail {tuple(cols['avail_mask'].shape)} / "
           f"logp_old [{float(cols['logp_old'].min()):.3f}, {float(cols['logp_old'].max()):.3f}] / "
@@ -424,6 +429,45 @@ def run_group_b(args: argparse.Namespace, out: dict) -> dict:
     return out["B"]
 
 
+# ─── 并行骨架的吞吐（M2 开工条件：每局耗时到底可不可接受） ──────────────────
+def run_scale_probe(args: argparse.Namespace, out: dict) -> dict:
+    """串行 vs `workers` 并行的**稳态吞吐**（同 seed 集，排除 spawn 冷启动的干扰）。
+
+    M1 冒烟里的"8 局/8 workers wall 17.8s"含有 ~10s 的 spawn+import 冷启动 ⇒ 不能直接当成
+    并行吞吐。这里用 `N` 局摊薄冷启动，并同时报"pool 内时间"（含冷启动）与"总 wall"。
+    """
+    os.environ[POS_SOURCE_ENV] = "catalog"
+    n = int(args.scale_games)
+    seeds = [1000 + i for i in range(n)]
+    print(f"\n{'=' * 100}\n[S] 吞吐探针：catalog；串行 {n} 局 vs {args.workers} workers {n} 局"
+          f"\n{'=' * 100}", flush=True)
+    pol = Policy(ckpt_path=args.ckpt, warm_start=True, seed=0).eval()
+    t0 = time.perf_counter()
+    rows = 0
+    for i, seed in enumerate(seeds):
+        rows += len(C.collect_game_policy(pol, seed, game_id=i))
+    t_ser = time.perf_counter() - t0
+    payload_path = OUT_DIR / "policy_payload_scale.pt"
+    torch.save(C.policy_to_payload(pol, ckpt_path=args.ckpt), payload_path)
+    gc.collect()
+    t1 = time.perf_counter()
+    buf, pstats = C.collect_games_parallel(payload_path, seeds, int(args.workers))
+    t_par_total = time.perf_counter() - t1
+    n_par = len(buf)
+    print(f"[S] 串行：{n} 局 {rows} 决策 / {t_ser:.1f}s = {rows / t_ser:.0f} 决策/秒"
+          f"（{1000 * t_ser / n:.0f} ms/局）", flush=True)
+    print(f"[S] 并行 {args.workers} workers：{n} 局 {n_par} 决策 / {t_par_total:.1f}s = "
+          f"{n_par / t_par_total:.0f} 决策/秒（{1000 * t_par_total / n:.0f} ms/局，含冷启动）"
+          f" ⇒ 加速 {t_ser / t_par_total:.2f}×", flush=True)
+    out.setdefault("S", {})["scale"] = {"n": n, "serial_s": t_ser, "par_s": t_par_total,
+                                        "serial_dps": rows / t_ser,
+                                        "par_dps": n_par / t_par_total,
+                                        "speedup": t_ser / t_par_total}
+    del buf
+    gc.collect()
+    return out["S"]["scale"]
+
+
 # ─── main ──────────────────────────────────────────────────────────────────
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="PPO v3 · M1 冒烟（采集 + 1 个 update）")
@@ -436,6 +480,8 @@ def main(argv=None) -> int:
     ap.add_argument("--ckpt", default=str(DEFAULT_CKPT))
     ap.add_argument("--out", default="", help="报告 JSON 路径（默认 training_history/...）")
     ap.add_argument("--no-par-rows", action="store_true", help="并行骨架不回传 rows（省内存）")
+    ap.add_argument("--scale-games", type=int, default=0,
+                    help=">0 时额外跑吞吐探针（串行 N 局 vs workers 并行 N 局）")
     args = ap.parse_args(argv)
     args.par_rows_out = not args.no_par_rows
     torch.set_num_threads(1)
@@ -451,6 +497,8 @@ def main(argv=None) -> int:
         run_group_a(args, out)
     if "B" in groups:
         run_group_b(args, out)
+    if int(args.scale_games) > 0:
+        run_scale_probe(args, out)
     out["meta"]["wall_total_s"] = time.perf_counter() - t_all
     path = Path(args.out) if args.out else OUT_DIR / "report_m1.json"
     with open(path, "w", encoding="utf-8") as fh:

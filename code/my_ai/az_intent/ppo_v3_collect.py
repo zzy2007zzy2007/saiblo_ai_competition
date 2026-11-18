@@ -333,7 +333,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
 
 # ─── 2. 行 → buffer（列式；可直接 torch.save） ──────────────────────────────
 def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
-                   reward_key: str = "reward") -> RolloutBuffer:
+                   reward_key: str = "reward", check_fields: bool = True) -> RolloutBuffer:
     """把逐决策行变成 `RolloutBuffer`（`reward_key="r_env"` = 训练用；`"r_eff"` = 含 aux 的对照）。
 
     ⚠️ **默认存 `r_env`**：`PPOTrainer.update()` 会用 M0 的 `aux_for_buffer` 再加一次 aux
@@ -342,7 +342,7 @@ def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
     rows = list(rows)
     if not rows:
         raise ValueError("空 rows")
-    missing = [k for k in ROW_FIELDS if k not in rows[0]]
+    missing = [k for k in ROW_FIELDS if k not in rows[0]] if check_fields else []
     if missing:
         raise KeyError(f"rows 缺字段 {missing}（不是 `collect_game_policy` 产的？）")
     n_macro = int(n_macro if n_macro is not None else len(rows[0]["avail_mask"]))
@@ -515,6 +515,7 @@ def _worker_init(spec: dict, state: dict, aux_lam: float | None, device: str,
                  out_dir: str | None, acc: bool) -> None:
     """worker 初始化：**单线程** + **自己 assert_cpp_engine**（用真实建局验证，失败即 raise）。"""
     global _ACC
+    t0 = time.perf_counter()
     torch.set_num_threads(1)
     _ACC = bool(acc)
     pol = build_policy(spec, state, seed=0)
@@ -522,6 +523,9 @@ def _worker_init(spec: dict, state: dict, aux_lam: float | None, device: str,
     state_try = make_facade(0, what="worker 引擎自检")      # ← 每个 worker 自己过红线
     del state_try
     _W.update({"policy": pol, "aux_lam": aux_lam, "out_dir": out_dir})
+    if os.environ.get("AZAI_PPO_V3_COLLECT_VERBOSE", "1").strip() not in ("0", "off", "false"):
+        print(f"[collect][worker {os.getpid()}] init {time.perf_counter() - t0:.1f}s"
+              f"（torch import + 策略 + facade 自检）", file=sys.stderr, flush=True)
 
 
 def _collect_one(job: tuple[int, int, int]) -> dict[str, Any]:
@@ -581,6 +585,8 @@ def collect_games_parallel(policy_state_dict_or_path: Any, seeds: Iterable[int],
         _worker_init(spec_d, state_d, aux_lam, device, out_dir, _ACC)
         results = [_collect_one(j) for j in jobs]
     wall = time.perf_counter() - t0
+    t_pool = wall                          # 含 spawn/import 冷启动 + worker 建策略（见打印）
+    t_load = 0.0
     rows: list[dict] = []
     for res in results:
         if res.get("path"):
@@ -590,12 +596,14 @@ def collect_games_parallel(policy_state_dict_or_path: Any, seeds: Iterable[int],
         res.pop("rows", None)
         gc.collect()
     stats = [res["stats"] for res in results]
-    buf = rows_to_buffer(rows, n_macro=len(spec_d["macro"]))
+    t_load = time.perf_counter() - (t0 + t_pool)
+    buf = rows_to_buffer(rows, n_macro=len(spec_d["macro"]), check_fields=False)
     if rows_out is not None:
         rows_out.extend(rows)
     if verbose:
-        print(f"[collect] {len(seeds)} 局 / {len(rows)} 决策 / wall {wall:.1f}s"
-              f"（{len(rows) / max(wall, 1e-9):.0f} 决策/秒，{w} workers）", flush=True)
+        print(f"[collect] {len(seeds)} 局 / {len(rows)} 决策 / wall {wall + t_load:.1f}s"
+              f"（{len(rows) / max(wall + t_load, 1e-9):.0f} 决策/秒，{w} workers；"
+              f"其中 pool {wall:.1f}s（含 spawn 冷启动）/ 组装 {t_load:.1f}s）", flush=True)
     return buf, stats
 
 
