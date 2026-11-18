@@ -74,9 +74,9 @@
 | D2 | 每回合动作数 | **单动作**（1 个 op） | ratio 干净；多 op 组会让 logπ/ratio 变成"多因子"，老管线的 W3 包袱主要来自这里 | 多 op bundle（v4 再说） |
 | D3 | 位置由谁定 | **确定性规则**（§3.3） | §1.4；且**位置不进 ratio** ⇒ 策略只有 24 个离散类 | 现算（+5.5 s/局）；网（更差） |
 | D4 | 策略参数 | **类头全新训练**（`class_state` 骨干热启、`class_head` 重置） | 类头历史 `recall@1 59.7%`、建塔类 @1 = 0%、跨局面 logit std 恒定 ⇒ 坏的是**头**不是骨干 | 全解冻（历史证明塌缩） |
-| D5 | critic | **`value_state` 骨干热启 + 换输出层**（线性、不 clip、Huber） | §1.3（±20HP 饱和是本项目的经典坑） | 从零训（数据不够） |
+| D5 | critic | **默认不要 critic**：`A_t = G_t − V0(s_t)`（纯 MC + 当前比分基线）。可选弱基线 `stats42+round → 64 → 1`（§5.3.2） | **实测**：冻结骨干换头 0.096-0.102 < 43 维线性 0.139；任何 critic 只削 ≤7% 标准差 | 热启 `value_state` 换头（**已否决**） |
 | D6 | 奖励 | 逐回合 `Δ(hp_opp − hp_us)`；**无手写 shaping** | 与值网标签同源、有界、望远镜求和 | aux reward（§5.4，默认关） |
-| D7 | γ / λ | **γ=1，GAE λ=0.95 起步**；**λ 预注册扫描 {0.90,0.95,0.99,1.00}**（§5.3.1） | §1.2；用户对 V 精度的怀疑成立 ⇒ λ 越大越不依赖 V | γ=0.99（会低估终局，不必要） |
+| D7 | γ / λ | **γ=1，λ=1.00（纯 MC）为主候选**；只有当启用弱基线时才扫 λ∈{0.99,1.00} | §1.2 + **§5.3.2 实测**（任何 critic 的增益 ≤7% 标准差 ⇒ 不值得为它引入 bootstrap 偏置） | λ=0.90-0.95（依赖 V，已被实测否定） |
 | D8 | 对手 | **自对弈 + 20% vs rule_v4 + 10% vs 历史快照** | 防共同适应（§9） | 纯自对弈（历史证明"loss 降、真强度不涨"） |
 | D9 | 判据 | **vs rule_v4 胜率**（64+ 局 paired）+ Δhp | 不看训练 loss；§8 | LB 6 局挑战（B8：标准误 ±0.2，等于抛硬币） |
 
@@ -118,19 +118,25 @@ logp   = log_softmax(logits)[c]                # 标量
 
 ## 4. 网络与参数共享
 
+> ⚠️ **2026-11-17 实测后改写**（`docs/ppo_critic_r2_probe_20261117.md`）：本节原来的"热启 board 编码器 + 换头当 critic"**已否决**。
+> 实测：冻结 posnet 骨干 + 换头的 `R²_residual` 只有 **0.096~0.102**，**打不过 `stats42+round` 的线性 0.139 / 小 MLP 0.142**；
+> 且 critic 只在中盘（round 100-300）有用。⇒ **默认不要 board-critic**（见 §5.3.2）。
+
 ```
 obs(board 28×19×19, stats 42)
-   ├─ class_state  (热启，冻结或低 lr)  → class_head (新初始化, 24)      → π(a|s)
-   ├─ value_state  (热启, 冻结或低 lr)  → value_head (新, 线性输出)      → V(s) ∈ ±50
+   ├─ class_state  (热启，冻结)  → class_head (新初始化, 24)      → π(a|s)
+   ├─ [默认无 value 头]          → A_t = G_t − V0(s_t)，V0 = 当前血量差（零参数）
    └─ pos_state    (不用；位置走规则)
 ```
-- **热启**：从 `checkpoints/posnet_A_k5_m32.pt` 拷 `class_state` / `value_state` 两份骨干；
-- **重置**：`class_head`（24 维）、`value_head`（1 维，**线性、无 tanh、无 clip**）；
-- **lr**：head 3e-4；backbone 若解冻用 1e-4（历史解冻配方）；**第一版先冻结 backbone**（D4）；
-- **BN**：若骨干含 BN，rollout 用 `model.eval()`（B6：训练/推理 BN 统计不一致会毁掉 ratio），
-  且 `self`/`opponent` **不共用**同一份 running stats（老管线两个座位共用一个模型 ⇒ 本来就必须共用，这条要显式确认）。
+- **热启**：只热启 `class_state`（从 `checkpoints/posnet_A_k5_m32.pt`）；
+- **重置**：`class_head`（24 维）—— 类头历史是坏的（`recall@1 59.7%`、建塔类 @1 = 0%、跨局面 logit std 恒定）；
+- **critic**：默认**不训练**（纯 MC + V0 基线）。可选弱基线 = `stats42(+round) → 64 → 1`
+  （25k 参数、µs、**绝对标签 `D/20` 不 clip**）—— 实测 `R²_residual` 0.14、只削 **7%** 标准差，
+  **收益很小，仅当 M2 发现方差过大时再加**；
+- **lr**：head 3e-4；backbone 若解冻用 1e-4（历史解冻配方）；**第一版冻结 backbone**（D4）；
+- **BN**：rollout 用 `model.eval()`（B6：训练/推理 BN 统计不一致会毁掉 ratio）。
 
-**参数量**：`class_head` 24×(128+1) ≈ 3.1k；`value_head` 129 ⇒ **新参数 ≈ 3.2k**，骨干冻结 ⇒ 过拟合风险极低。
+**参数量**：`class_head` 24×(128+1) ≈ 3.1k ⇒ 过拟合风险极低。
 
 ---
 
@@ -309,8 +315,8 @@ loss = l_pi + 0.5*l_v - ENT_COEF*ent
 | `clip_frac` | < 0.2 | 超了说明 lr 大 / batch 小（B7：老管线没记录这条） |
 | `approx_kl` | < 0.02 | |
 | `ratio` 分位 | p99 < 3.0 | 若爆掉 ⇒ 检查 B1 是否真修好 |
-| `explained_var` | > 0.3 且趋势不降 | §1.3；**这是最关键的闸门** |
-| **`R²_residual`** | **> 0.10** | **§5.3.1：V 相比"当前血量差"多学到的信息；不达标就退回 MC + V0 基线** |
+| `explained_var` | **仅当启用基线时**：> 0.3 且趋势不降 | 默认无 critic（§5.3.1 实测闸门未过）⇒ 这条只在加了 `stats42` 基线后适用 |
+| **`R²_residual`** | **仅当启用基线时**：> 0.10 | **§5.3.1 已实测：现役值网 0.070、最佳配方 0.102（CI 下界 ≤0.03）⇒ 默认不用 critic** |
 | `entropy` | > 0.3 nats 且不单调塌 | |
 | **class 分布** | HOLD% 不得 > 基线 +10pp | 防"退化成 HOLD" |
 | **decoder 一致率** | = 100% | 训练/评估 decoder 必须同一开关（B5） |
