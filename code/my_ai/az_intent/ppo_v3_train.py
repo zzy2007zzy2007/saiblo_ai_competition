@@ -157,14 +157,17 @@ def save_ckpt(path: str | os.PathLike, policy: Policy, *, meta: dict[str, Any],
               optimizer: torch.optim.Optimizer | None = None) -> str:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    spec = C.policy_spec(policy, ckpt_path=meta.get("ckpt_path"))
+    spec["gamma"] = meta.get("gamma")          # **M4**：训练口径也记进 spec（架构之外的训练参数）
     torch.save({"format": CKPT_FORMAT,
                 "policy_state": {k: v.detach().cpu() for k, v in policy.state_dict().items()},
-                "spec": C.policy_spec(policy, ckpt_path=meta.get("ckpt_path")),
+                "spec": spec,
                 # **M2c**：arch 单独平铺一份（便于人看/便于旧代码识别；真源仍是 spec["arch"]）
                 "arch": str(getattr(policy, "arch", "bb")),
                 "n_params": int(sum(p.numel() for p in policy.parameters())),
                 "train_scope": meta.get("train_scope"),
                 "aux_lambda": meta.get("aux_lambda"),
+                "gamma": meta.get("gamma"),          # **M4**：折扣因子（load 时校验/打印）
                 "head_stats": bool(getattr(policy, "head_stats", True)),
                 "encoder_hash": encoder_hash(policy),
                 "iter": meta.get("iter"), "log": meta.get("log"),
@@ -186,7 +189,7 @@ def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
     configure_train_scope(pol, str(blob.get("train_scope") or "head"))
     meta = {k: blob.get(k) for k in ("train_scope", "aux_lambda", "head_stats",
                                      "encoder_hash", "iter", "log", "warm_prior", "arch",
-                                     "n_params")}
+                                     "n_params", "gamma")}
     meta["arch"] = str(getattr(pol, "arch", meta.get("arch") or "bb"))
     meta["n_params"] = int(sum(p.numel() for p in pol.parameters()))
     meta["spec"] = blob["spec"]
@@ -252,7 +255,7 @@ def subsample_buffer(buf: RolloutBuffer, k: int, *, seed: int = 0) -> RolloutBuf
 def epoch0_ratio_dev(policy: Policy, buf: RolloutBuffer, *, device: str = "cpu",
                      k: int = 1024, minibatch: int = 1024, aux_lam: float | None = None,
                      clip: float = 0.2, ent_coef: float = 0.01, lr_head: float = 3e-4,
-                     seed: int = 0) -> dict[str, Any]:
+                     gamma: float = 1.0, seed: int = 0) -> dict[str, Any]:
     """**epoch 0 的 ratio 检查**（不 step）：`ratio = exp(logp_new − logp_old)` 必须 = 1。
 
     为什么默认在 **CPU** 上算：`logp_old` 是 **rollout 的 CPU 前向**产出的 ⇒ 用同一设备重算，
@@ -268,7 +271,7 @@ def epoch0_ratio_dev(policy: Policy, buf: RolloutBuffer, *, device: str = "cpu",
     tr = PPOTrainer(pol, lr_head=float(lr_head), device=str(device), seed=int(seed) + 1)
     log = tr.update(sub, epochs=1, minibatch=int(minibatch), apply=False, clip=float(clip),
                     ent_coef=float(ent_coef), lr_head=float(lr_head), aux_lam=aux_lam,
-                    engine="cpp_native")
+                    gamma=float(gamma), engine="cpp_native")
     return {"dev": float(log["ratio_dev_max"]), "n": int(log["n"]), "device": str(device),
             "ratio_p50": float(log["ratio_p50"]), "ratio_p99": float(log["ratio_p99"])}
 
@@ -444,6 +447,38 @@ def resolve_device(flag: str) -> tuple[torch.device, str]:
     return torch.device("cpu"), "cpu(fallback)"
 
 
+def adv_by_third(buf: RolloutBuffer, *, gamma: float, aux_lam: float) -> dict[str, Any]:
+    """**γ<1 的时间偏差体检**：把每局决策按"剧内相对位置"三等分，报各段 **归一化后** advantage 的
+    均值/标准差。
+
+    为什么需要：`γ<1` 的已知代价是"早期动作背了更多未来折扣" ⇒ 若归一化没抹平，会出现**早期 advantage
+    系统性偏大**（均值按段递增/递减而不是 0 附近）。归一化（batch 级 mean/std）只保证全局均值 0，
+    分段均值才是这个偏差的直接读数。归一化前后的差别都记（`adv_third*_mean` = 归一化后）。
+    """
+    ct = buf.tensors()
+    r_env = ct["reward"].double()
+    r_eff = r_env + float(aux_lam) * ct["q_center"].double()
+    g = compute_returns({**ct, "reward": r_eff}, gamma=float(gamma))
+    a = (g - g.mean()) / (g.std(unbiased=False) + 1e-8)
+    rd, gid = ct["round"].double(), ct["game_id"]
+    frac = torch.zeros_like(rd)
+    for gv in gid.unique():
+        m = gid == gv
+        r_ = rd[m]
+        span = (r_.max() - r_.min()).clamp(min=1.0)
+        frac[m] = (r_ - r_.min()) / span
+    out: dict[str, Any] = {"g_raw_mean": float(g.mean()), "g_raw_std": float(g.std(unbiased=False))}
+    edges = ((0.0, 1 / 3), (1 / 3, 2 / 3), (2 / 3, 1.01))
+    for i, (lo, hi) in enumerate(edges):
+        m = (frac >= lo) & (frac < hi)
+        out[f"adv_third{i}_mean"] = float(a[m].mean()) if bool(m.any()) else float("nan")
+        out[f"adv_third{i}_std"] = (float(a[m].std(unbiased=False))
+                                    if int(m.sum()) > 1 else float("nan"))
+        out[f"g_raw_third{i}_mean"] = float(g[m].mean()) if bool(m.any()) else float("nan")
+        out[f"n_third{i}"] = int(m.sum())
+    return out
+
+
 def _class_hist_of(rows: list[dict]) -> np.ndarray:
     h = np.zeros(NUM_CLASSES, dtype=np.int64)
     for r in rows:
@@ -542,6 +577,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--lr-head", type=float, default=3e-4)
     ap.add_argument("--lr-backbone", type=float, default=1e-4)
     ap.add_argument("--clip", type=float, default=0.2)
+    ap.add_argument("--gamma", type=float, default=1.0,
+                    help="折扣因子（默认 1.0 = 纯 MC 望远镜）。γ<1 时**不截断**，全剧保留；"
+                         "用户提议 γ=e^{-1/τ}，τ≈50 ⇒ 0.98019867（M4 消融）")
     ap.add_argument("--ent-coef", type=float, default=0.01)
     ap.add_argument("--max-grad-norm", type=float, default=0.5)
     ap.add_argument("--seed", type=int, default=0)
@@ -580,9 +618,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     # ① 策略（`--arch bb`：热启大骨干 + 新头；`--arch small`：**从零训的小 CNN**，零 BN）
     if args.resume:
         policy, resume_meta = load_ckpt(args.resume, device=str(device))
+        _cg = resume_meta.get("gamma")
         print(f"[train] 续训 {args.resume}（iter {resume_meta.get('iter')}，"
               f"arch {resume_meta.get('arch')}，scope {resume_meta.get('train_scope')}，"
-              f"λ {resume_meta.get('aux_lambda')}）", flush=True)
+              f"λ {resume_meta.get('aux_lambda')}，ckpt γ {_cg}）", flush=True)
+        if _cg is not None and abs(float(_cg) - float(args.gamma)) > 1e-12:
+            # 预期会发生：M4 消融就是"同一 ckpt、不同 γ"。只提示，不覆盖 CLI（CLI 优先）。
+            print(f"[train] ⚠️ ckpt 里 γ={_cg} 与本次 --gamma={args.gamma} 不同 ⇒ "
+                  f"按 CLI 用 {args.gamma}（消融时应如此；续训同一臂时应保持一致）", flush=True)
     else:
         policy = Policy(ckpt_path=args.ckpt, warm_start=True, head_stats=True,
                         seed=int(args.seed), device=str(device), arch=str(args.arch),
@@ -679,21 +722,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                                            minibatch=int(args.epoch0_rows),
                                            aux_lam=float(args.aux_lambda), clip=float(args.clip),
                                            ent_coef=float(args.ent_coef),
-                                           lr_head=float(args.lr_head), seed=int(args.seed))
+                                           lr_head=float(args.lr_head),
+                                           gamma=float(args.gamma), seed=int(args.seed))
                 # ② 全 buffer 在**update 设备**上的 epoch0 偏差（诊断：混了 CPU-vs-GPU 数值差）
                 if bool(args.epoch0_on_update_device):
                     ep0_dev = epoch0_ratio_dev(policy, buf, device=str(device),
                                                k=10 ** 9, minibatch=int(args.minibatch),
                                                aux_lam=float(args.aux_lambda), clip=float(args.clip),
                                                ent_coef=float(args.ent_coef),
-                                               lr_head=float(args.lr_head), seed=int(args.seed))
+                                               lr_head=float(args.lr_head),
+                                               gamma=float(args.gamma), seed=int(args.seed))
                 t_epoch0 = time.perf_counter() - t0
                 # ③ 真 update（update 设备）
                 t0 = time.perf_counter()
                 log = trainer.update(buf, epochs=int(args.epochs), minibatch=int(args.minibatch),
                                     clip=float(args.clip), ent_coef=float(args.ent_coef),
                                     lr_head=float(args.lr_head), aux_lam=float(args.aux_lambda),
-                                    engine="cpp_native")
+                                    gamma=float(args.gamma), engine="cpp_native")
                 t_update = time.perf_counter() - t0
                 if bool(args.profile):
                     prof = decompose_update_cost(policy, buf, device=str(device),
@@ -748,6 +793,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                             if p.requires_grad)),
                 "bn_modules": int(bn_count(policy)),
                 "lambda": float(args.aux_lambda), "aux_mode": log.get("aux_mode"),
+                "gamma": float(args.gamma),
                 "head_stats": bool(policy.head_stats), "device": dev_name,
                 # 奖励/回报
                 # ⚠️ `r_sum_per_game` 原来是 Σ_seat0 + Σ_seat1 ⇒ **构造上恒为 0**（两座位反对称、
@@ -762,6 +808,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 # `mean|G_eff|`：**不会被两座反对称抵消**的"每决策回报量级"读数（`G_mean` 恒 ≈0）
                 "G_abs_mean": g_abs_mean,
                 "dmg_dealt_per_game": dmg_dealt, "hp_net_per_round": hp_net_round,
+                # γ<1 的时间偏差体检（分段 advantage；见 `adv_by_third`）
+                "adv_thirds": adv_by_third(buf, gamma=float(args.gamma),
+                                           aux_lam=float(args.aux_lambda)),
                 "v_pred_mean": None, "v_pred_std": None, "explained_var": None,
                 "adv_mean": log["adv_mean"], "adv_std": log["adv_std"],
                 "adv_mean_seat0": log["adv_mean_seat0"], "adv_mean_seat1": log["adv_mean_seat1"],

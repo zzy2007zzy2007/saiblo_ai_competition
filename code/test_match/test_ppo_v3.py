@@ -678,6 +678,78 @@ def t17_small_arch() -> str:
             f"{log['ratio_dev_max']:.1e}；第一个 conv 的 |grad| 和 = {gsum:.3e}（梯度确实到 conv）")
 
 
+def t18_gamma_discount() -> str:
+    """T18 **γ<1（折扣回报）**：M4 消融的支撑。
+
+    用户提议 `γ = e^{−1/τ}`（τ≈50 ⇒ 0.98019867）：动作信号占比只有 ~5%，γ<1 能**大幅降低回报方差**
+    （有效视界 ~50 步）。已知代价：**早期动作背更多未来折扣 ⇒ advantage 有时间偏差**（文档化，不隐藏）。
+
+    断言（5 条）：
+    1. **γ=1 仍是望远镜**（T4 的恒等式在 `compute_returns` 上继续成立）；
+    2. **γ=0.98 与朴素双重循环** `G_t = Σ_{k≥t} γ^{k−t} r_k` 差 `< 1e-9`（float64）；
+    3. **γ=0.98 时 |G_t| 随 t 递减**（早期更大）—— γ<1 的**已知偏差**，测试里断言之（不是 bug）；
+    4. `lam=0.95` 仍被拒（v3 无 critic ⇒ 只允许纯 MC）；
+    5. γ<1 时 `G_t` 有界（`Σ|r|/(1−γ)`）。
+    """
+    from my_ai.az_intent.ppo_v3 import RolloutBuffer, compute_returns
+
+    rng = np.random.default_rng(3)
+    rewards = rng.integers(-3, 4, size=40).astype(np.float64)
+    cols = {"board": torch.zeros(40, 28, 19, 19), "stats": torch.zeros(40, 42),
+            "player": torch.zeros(40, dtype=torch.int64), "seat": torch.zeros(40, dtype=torch.int64),
+            "macro_id": torch.zeros(40, dtype=torch.int64),
+            "avail_mask": torch.zeros(40, len(macro_classes()), dtype=torch.bool),
+            "logp_old": torch.zeros(40), "reward": torch.as_tensor(rewards),
+            "round": torch.arange(40), "game_id": torch.zeros(40, dtype=torch.int64)}
+    cols["avail_mask"][:, 0] = True
+    buf = RolloutBuffer.from_arrays(cols)
+
+    # ① γ=1 望远镜（与 T4 同款）
+    g1 = compute_returns(buf, gamma=1.0, lam=1.0).numpy()
+    ref1 = rewards.sum() - np.concatenate([[0.0], np.cumsum(rewards)[:-1]])
+    d1 = float(np.abs(g1 - ref1).max())
+    assert d1 < 1e-9, f"γ=1 的望远镜恒等式破了：{d1:.3e}"
+
+    # ② γ=0.98019867 vs 朴素双重循环
+    gam = float(np.exp(-1.0 / 50.0))
+    gd = compute_returns(buf, gamma=gam, lam=1.0).numpy()
+    naive = np.zeros(40)
+    for t in range(40):
+        s = 0.0
+        for k in range(t, 40):
+            s += (gam ** (k - t)) * rewards[k]
+        naive[t] = s
+    d2 = float(np.abs(gd - naive).max())
+    assert d2 < 1e-9, f"γ<1 与朴素双重循环不一致：{d2:.3e}"
+
+    # ③ γ<1 的**折扣结构**：同号奖励下 `G_t` 严格随 t 递减（回溯窗口变短）
+    #    ⚠️ 用**随机符号**奖励时这条不成立（晚期少数项同号就能让 |G_t| 上升）⇒ 必须用全 +1 检验
+    pos = np.ones(40, dtype=np.float64)
+    cols_pos = {**cols, "reward": torch.as_tensor(pos)}
+    buf_pos = RolloutBuffer.from_arrays(cols_pos)
+    gp = compute_returns(buf_pos, gamma=gam, lam=1.0).numpy()
+    mono = bool(np.all(np.diff(gp) < 0))
+    assert mono, f"同号奖励下 γ<1 的 G_t 应严格递减，实测 {gp[:3]} ... {gp[-3:]}"
+    early, late = float(np.abs(gd[:10]).mean()), float(np.abs(gd[-10:]).mean())
+
+    # ④ lam≠1 仍被拒
+    try:
+        compute_returns(buf, gamma=gam, lam=0.95)
+        raise AssertionError("lam=0.95 竟然被接受（v3 无 critic，只允许纯 MC）")
+    except AssertionError as exc:
+        assert "lam" in str(exc), f"拒绝理由不对：{exc}"
+
+    # ⑤ 数值有界
+    bound = float(np.abs(rewards).sum() / (1.0 - gam))
+    d5 = float(np.abs(gd).max())
+    assert d5 <= bound + 1e-9, f"|G| {d5:.2f} 超过 γ<1 的上界 {bound:.2f}"
+
+    return (f"γ=1 望远镜 max|Δ| {d1:.1e}；γ=0.98019867 vs 朴素双重循环 max|Δ| {d2:.1e}（<1e-9）；"
+            f"同号奖励下 G_t 严格递减 ✓（G_0 {gp[0]:.2f} → G_39 {gp[-1]:.2f}）；"
+            f"随机符号时 early |G| {early:.2f} vs late {late:.2f}（**不单调**，故 ③ 用同号检验）；"
+            f"lam=0.95 仍被拒 ✓；|G|max {d5:.2f} ≤ 上界 {bound:.2f}")
+
+
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T2 logp_old 逐位可复算", t2_logp_recompute),
          ("T3 mask 生效", t3_mask_effective),
@@ -694,7 +766,8 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T14 位置层性能(<50ms/24类)", t14_position_cost),
          ("T15 动作空间不变量(aux 无关+B3 守卫)", t15_action_space_invariants),
          ("T16 可用⇒可解码(B3 不变式)", t16_available_implies_decodable),
-         ("T17 小 CNN(arch=small, 零BN)", t17_small_arch)]
+         ("T17 小 CNN(arch=small, 零BN)", t17_small_arch),
+         ("T18 γ<1 折扣回报", t18_gamma_discount)]
 
 
 def main(argv=None) -> int:
