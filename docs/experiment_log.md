@@ -16027,3 +16027,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261118_162636_m2c_eval_small_iter0020_s1hp/output.log`
 - **result**: **small × iter20 × s1hp：12/16 = 75.0%（Wilson 50.5-89.8%），Δhp +5.25±2.08** ⇒ 2×2 里唯一 Δhp 为正的格；位置给 small 带来 +56.2pp / +14.6 HP，架构在 s1hp 下再 +37.5pp / +5.8 HP（**两者叠加**）。⚠️ 这是 catalog 训练 + s1hp 评测，违反设计 R4 的口径一致性，不可直接部署。
+
+## 2026-11-18 16:46:29 — ppo_v3_m3b_lam01
+
+- **commit**: `18dbeb4` (dirty: 2 files)
+- **exit**: 0，用时 484s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m2c_small/iter0010.pt --iters 10 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --ckpt-every 5 --seed 0 --profile --row-out-dir training_history/ppo_v3_m3b_rows --out-dir training_history/ppo_v3_m3b_lam01
+  ```
+- **output**: `training_history/runs/20261118_164629_ppo_v3_m3b_lam01/output.log`
+- **result**: **λ=0.1 对照臂（10 iter × 64 局，从 small/iter0010.pt 续训）**：510,936 决策；rollout 318 s（**1607 决策/秒**）、update 100 s（20,392 步/秒）、epoch0 16 s；aux_over_r 0.0053→0.0070。闸门 10/10 iter 无非 FAIL。评测（64 局 paired、s1hp、seeds 7000000-31）：**45/64 = 70.3%（Wilson 58.2–80.1%）、Δhp +4.22 ± 1.04**；座位 0 62.5%（+2.28）/座位 1 78.1%（+6.16）；出招 HOLD 74.1%/建 10.8%/拆 11.5%/闪电 2.6%。
+
+## 2026-11-18 16:54:34 — ppo_v3_m3b_lam00
+
+- **commit**: `18dbeb4` (dirty: 3 files)
+- **exit**: 0，用时 478s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m2c_small/iter0010.pt --iters 10 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0 --ckpt-every 5 --seed 0 --profile --row-out-dir training_history/ppo_v3_m3b_rows --out-dir training_history/ppo_v3_m3b_lam00
+  ```
+- **output**: `training_history/runs/20261118_165434_ppo_v3_m3b_lam00/output.log`
+- **result**: **λ=0 消融臂（同配置，只差 aux）**：506,204 决策；rollout 306 s（1656 决策/秒）、update 99 s、epoch0 16 s；aux_over_r 恒 0。评测（同一批 64 seed）：**41/64 = 64.1%（Wilson 51.8–74.7%）、Δhp +3.06 ± 1.35**；座位 0 68.8%（+4.59）/座位 1 59.4%（+1.53）；出招 HOLD 62.7%/建 16.5%/拆 17.1%/闪电 2.5%。**aux 净开销 = +3.9% rollout（318 vs 306 s ≈ 23 µs/决策）**。判定：|Δhp 差| = 1.16 < 2·sqrt(1.35²+1.04²) = 3.41 ⇒ 不显著 ⇒ 按预注册规则**沿用 λ=0.1**。
+
+## 2026-11-18 17:02:38 — m3b_eval_lam00
+
+- **commit**: `18dbeb4` (dirty: 3 files)
+- **exit**: 0，用时 512s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m3b_lam00/iter0010.pt --games 32 --workers 8 --policy-mode sample --pos-source s1hp --seed0 7000000 --json match_results/m3b_lam00_iter0020_s1hp_64.json
+  ```
+- **output**: `training_history/runs/20261118_170238_m3b_eval_lam00/output.log`
+- **result**: **λ=0 臂 64 局评测（paired、s1hp、seed0=7000000）**：41/64 = 64.1%（Wilson 51.8–74.7%）、Δhp +3.06 ± 1.35、座位 0 22/32（Δhp +4.59）/座位 1 19/32（+1.53）、508 s。出招 HOLD 62.7%/建 16.5%/拆 17.1%/闪电 2.5%。
+
+## 2026-11-18 17:11:10 — m3b_eval_lam01repro
+
+- **commit**: `18dbeb4` (dirty: 3 files)
+- **exit**: 0，用时 461s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m3b_lam01/iter0010.pt --games 32 --workers 8 --policy-mode sample --pos-source s1hp --seed0 7000000 --json match_results/m3b_lam01_iter0020_s1hp_64.json
+  ```
+- **output**: `training_history/runs/20261118_171110_m3b_eval_lam01repro/output.log`
+- **result**: **λ=0.1 臂 64 局评测（同一批 seed，paired）**：**45/64 = 70.3%（Wilson 58.2–80.1%）、Δhp +4.22 ± 1.04**、座位 0 20/32（+2.28）/座位 1 25/32（+6.16）、452 s。出招 HOLD 74.1%/建 10.8%/拆 11.5%/闪电 2.6%。⚠️ 与历史同配置读数（39/64 = 60.9%）差 9.4pp ⇒ **训练随机性 > λ 效应 ⇒ 一次消融分不出 6pp**；结论写『不显著、沿用 λ=0.1』。
