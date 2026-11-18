@@ -723,6 +723,19 @@ class UnifiedCandidateGen:
                     hold_hp=int(_s1meta["hold_hp"]),
                     apply_fail=int(_s1meta["apply_fail"]),
                 )
+                # 2026-11-17（覆盖率诊断，**只读**；用户要求）：把两个"对照基准"一起记进
+                #   `self.light_s1hp`，供 verbose 的 `[cand] s1hp_cov` 行回答
+                #   「落点被阶段 2 改掉时，改去了哪（网络？规则？其它）」。口径：
+                #   * `posnet_argmax` = 上面那行**已经算过**的 `self.light_posnet_argmax`
+                #     （Δhp 替换**之前**的 `action_map[17]` argmax，即现役落点基准）；
+                #   * `rule_argmax` = 半径内敌蚁数 argmax（与 `AZAI_CAND_LIGHT_RULE=1`
+                #     走**同一份** `light_rule_vals`，不复制口径）。
+                #   ⚠️ 只写进这个读数 dict：**不碰** `vals` / 候选格集合 `xs/ys` /
+                #   `self.light_rule_argmax`（后者的语义属于 `light_rule` 那条轴，保持独立）。
+                #   默认（`light_s1hp_h=0`）⇒ 这个分支不执行 ⇒ 一行都不多算。
+                self.light_s1hp["posnet_argmax"] = self.light_posnet_argmax
+                self.light_s1hp["rule_argmax"] = _ClassCells(
+                    xs, ys, light_rule_vals(self.state, self.player, xs, ys)).argmax_cell()
                 # 耗时保护（用户要求）：> 400 ms/决策 ⇒ 打一条 warning，**但不改行为**。
                 if _ms > 400.0:
                     print(f"[cand] ⚠️ 闪电 s1hp 单决策耗时 {_ms:.0f} ms > 400 ms "
@@ -1968,6 +1981,40 @@ def make_unified_searcher_class():
                           f"改动={_s1st.get('changed')} 打分={_s1st.get('n_scored')}格 "
                           f"耗时={float(_s1st.get('ms') or 0.0):.1f}ms "
                           f"选中同s1hp={int(light_chosen_s1hp)}",
+                          file=sys.stderr, flush=True)
+                    # 2026-11-17（决策级**覆盖率**，用户要求）：一行 `[cand] s1hp_cov ...`。
+                    #   上面那行只说"选中落点是不是 s1hp argmax"；这行把**分母与对照**补齐：
+                    #   * `gate` = 本决策闪电门控有没有开（1 = 算了 s1hp，0 = 没算，
+                    #     例：cd>0 或 coins<90 ⇒ 这一行什么都没测到）；
+                    #   * `chosen` = `light_chosen_s1hp`（-1 没选闪电 / 0 落点≠argmax / 1 ==）；
+                    #   * `argmax` / `pos` / `rule` = s1hp / posnet / 规则 三个基准落点；
+                    #   * `hit_pos` / `hit_rule` = 选中落点是否 == posnet / 规则 argmax（-1 = 没选闪电）；
+                    #   * `n_light_cand` / `n_cell` / `cells` = 候选里含闪电的**候选条数**、
+                    #     以及这些候选里**不同落点的种数与列表** —— 只有 1 种 ⇒ 阶段 2
+                    #     根本无从改落点（问题在生成/接线），>1 种才是"阶段 2 在重评"。
+                    #   ⚠️ 只读 `res` / 生成器读数；`light_s1hp_h=0`（默认）⇒ 这行不打 ⇒ 日志逐字不变。
+                    _sd = dict(getattr(self.cand_gen, "light_s1hp", {}) or {})
+                    _sa = _sd.get("argmax")
+                    _sp = _sd.get("posnet_argmax")
+                    _sr = _sd.get("rule_argmax")
+                    _cells_all = sorted({(int(o[1]), int(o[2])) for b in res.bundles
+                                         for o in (b or ()) if int(o[0]) == LIGHTNING_OP})
+                    _n_light_cand = sum(1 for b in res.bundles
+                                        if any(int(o[0]) == LIGHTNING_OP for o in (b or ())))
+                    _hit_p = (-1 if not _light_cells else
+                              int(_sp is not None
+                                  and any(c == (int(_sp[0]), int(_sp[1])) for c in _light_cells)))
+                    _hit_r = (-1 if not _light_cells else
+                              int(_sr is not None
+                                  and any(c == (int(_sr[0]), int(_sr[1])) for c in _light_cells)))
+                    print(f"[cand] s1hp_cov gate={int(_sa is not None)} "
+                          f"chosen={int(light_chosen_s1hp)} "
+                          f"argmax={tuple(_sa) if _sa is not None else None} "
+                          f"pos={tuple(_sp) if _sp is not None else None} "
+                          f"rule={tuple(_sr) if _sr is not None else None} "
+                          f"hit_pos={_hit_p} hit_rule={_hit_r} "
+                          f"n_light_cand={_n_light_cand} n_cell={len(_cells_all)} "
+                          f"cells={_cells_all}",
                           file=sys.stderr, flush=True)
                 # 2026-11-17：建塔落点规则读数只在**开的时候**多打一行（默认关 ⇒ 日志逐字不变）
                 #   `build_s1hp` 也开时本行不打（`build_rule` 被忽略，见 `__init__` 的 warning）
