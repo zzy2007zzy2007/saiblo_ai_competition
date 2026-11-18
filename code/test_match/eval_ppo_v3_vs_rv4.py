@@ -163,6 +163,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     choices=("sample", "argmax-no-hold", "argmax"),
                     help="部署规则：sample = 按策略分布采（与训练同口径，**推荐**）；"
                          "argmax 会塌成恒 HOLD（实测）")
+    ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp"),
+                    help="位置来源：catalog = 官方启发式（与训练同口径，默认）；"
+                         "s1hp = 决策时现算 Δhp（单次静默 rollout，慢但位置更好）")
     ap.add_argument("--json", default="", help="结果写 JSON")
     args = ap.parse_args(argv)
     for s in (sys.stdout, sys.stderr):
@@ -170,7 +173,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             s.reconfigure(encoding="utf-8", errors="replace")
         except Exception:                            # noqa: BLE001
             pass
-    os.environ[POS_SOURCE_ENV] = "catalog"           # 与训练同口径
+    # `--pos-source catalog`（默认，与训练同口径）| `s1hp`（决策时现算 Δhp，单次静默 rollout）
+    #   2026-11-18：原来硬编码 "catalog"，做"位置来源"消融时必须能切 ⇒ 改成读参数。
+    os.environ[POS_SOURCE_ENV] = str(args.pos_source)
+    if args.pos_source != "catalog":
+        print(f"[eval] ⚠️ POS_SOURCE={args.pos_source}（非训练同口径；位置层会显著变慢）", flush=True)
     torch.set_num_threads(1)                         # 本进程只做 IO/汇总；worker 里也单线程
 
     # ① 被测策略
