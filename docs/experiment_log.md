@@ -15664,3 +15664,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ⇒ 隔离实验（只闪电不建塔，`s1hp32` vs 规则 **75.0%**）的优势在**完整搜索里被稀释到 62.5%**，且**收益全部来自 seat1、seat0 持平**。
   与"阶段 2 会重评落点"的预期一致（接线冒烟里 `light_chosen_s1hp` 覆盖很低）；但本轮 dump **不含该字段**（schema 只有 `kind,v,pid,time,path,cfg,note`）⇒ **覆盖率未能直接测量**，待补 stderr 统计后复测。
   ⚠️ 时长 47027 s（13 h，JOBS=4），比预期慢，期间有其它实验抢占 CPU。
+
+## 2026-11-18 10:26:26 — ppo_action_var_decomp
+
+- **commit**: `629175f` (dirty: 4 files)
+- **exit**: 0，用时 33s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_action_variance_decomp.py --mode all --workers 2
+  ```
+- **output**: `training_history/runs/20261118_102626_ppo_action_var_decomp/output.log`
+- **result**: 主表读数与 10:30:09 那次**逐位相同**（代码只多了视界扫描，不影响 G/dhp1 的采集）：**信号占比 14.25%（主样本 50 dp）/ 27.71%（ALL 62 dp）**。这次跑的是加视界扫描之前的版本，`G^H`（H=8/16/32/64）字段没有采集，其它全部一致。主结论见下一条记录与 `docs/ppo_action_variance_decomp_20261117.md`。
+
+## 2026-11-18 10:30:09 — ppo_action_var_decomp
+
+- **commit**: `687de8e` (dirty: 3 files)
+- **exit**: 0，用时 36s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_action_variance_decomp.py --mode all --workers 2
+  ```
+- **output**: `training_history/runs/20261118_103009_ppo_action_var_decomp/output.log`
+- **result**: **换动作解释**决策点内**结果方差的 14.25%（主样本 50 dp，95%CI [6.36%,20.54%]；K=16 复核 15.24%）；ALL(62) 27.71%；闪电可放的 12 dp 50.00%；去掉闪电 dp 只有 7.93%**。**前置 survey**：round 100-400 的 19890 个决策点里 **65.4% 只有 HOLD 一个合法类**（什么都买不起），34.6% 一口气有 16-20 个合法类（双峰）⇒ 全体决策点口径 ≈ 34.6% × 14.25% = **4.9%**（落进「1~5% ⇒ 需要巨大 batch」那档；每决策点 signal:noise ≈ 0.17:1、sd 比 0.41）。**按类**：nested 分解里「闪电(op=21) vs 其它」解释 **90.4% 的动作信号**（19/19 个 dp 符号为正，均值 +3.56 HP ≈ 2 个噪声 sd）；「建塔 vs 其它」占 29.2%；「HOLD vs 非HOLD」只占 6.9%（HOLD 反而最不敏感）；建塔/升级/降级的单动作效应 <0.6 HP（|z|<0.5）。**分层**：round 100-200 **5.36%**（CI [0,9.3%]）/ 200-300 **28.57%**（CI [11.9%,42.5%]）/ 300-400 **12.47%**（CI [3.7%,21.8%]）；座位 p0 15.20% vs p1 13.14%（对称）。**视界扫描**：信号 sd 1 回合 0.08 → H=8 0.33 → H=16 0.63 → H=32 1.07 → 终局 1.13 HP，但**信号占比恒定在 13-16%、sd 比反而从 0.44 升到 0.62 ⇒ 截断不改善信噪比、只丢信号 ⇒ γ=1、反对截断**（把 `ppo_design_20261117.md` §5.1.1 的猜测变成数字）。**与 qnet 先验对照**：同口径（op 类型 one-hot、**不去 dp 均值**）单步 Δhp 的 R² = **0.5594%**（≈ 复现 qnet 的 R²(A)=1e-4 量级），但去掉 dp 均值后是 **18.36%（单步）/ 26.39%（G）** ⇒ qnet 的 R²(A)=0.0001 不是「动作不重要」，是「局面方差淹没动作方差」（84% 的 G 方差在 dp 之间；单步 Δhp 还有 77.3% 恰好为 0、48/62 个 dp 的噪声方差为 0 ⇒ 单步比值不可用，只报绝对值）。**卫生**：重放校验 62/62 通过（hp_us/hp_opp/coins 逐字段对拍 dump）、串并行（1 vs 2 worker）逐位相同、**撞 512 回合上限 0/2976 = 0%**（自然终局 100%，平均推进 77.5 回合）、落子生效 100%、恒等式 |V−(S+N)| ≤ 3.6e-15、pooled ANOVA F=3.97 (df 310,2604) p≈2e-83 η²=0.321、每 dp M=6 全部凑满（「第一个合法格」规则会把动作集塌成 3.32 个不同 op ⇒ 随机槽改用随机格，已记录）。详见 `docs/ppo_action_variance_decomp_20261117.md`。
