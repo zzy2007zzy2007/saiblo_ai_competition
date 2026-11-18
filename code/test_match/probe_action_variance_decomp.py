@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python
+#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """probe_action_variance_decomp.py —— 「换动作能改变多少结果」占"结果方差"的比例（PPO 可行性闸门）。
 
@@ -79,6 +79,8 @@ DEFAULT_CKPT = REPO / "checkpoints" / "posnet_A_k5_m32.pt"
 DEFAULT_OUT = REPO / "_tmp" / "action_var_decomp"
 
 K_STREAMS = 8                  # 每个 (dp, 动作) 的随机流条数
+HORIZONS = (8, 16, 32, 64)     # 视界扫描：G^H = diff@H − diff_now（几乎零成本，同一批 rollout 内记）
+HORIZON_KEYS = tuple(str(h) for h in HORIZONS) + ("T",)
 MAX_ROUNDS = 512               # 与 collect / az_selfplay 一致；推进满仍非 terminal = 撞上限
 M_TARGET = 6                   # 目标动作集大小
 MIN_LEGAL = 6                  # 主样本要求：#合法类 ≥ 6（否则动作集凑不满，见文档 §survey）
@@ -630,9 +632,11 @@ def cmd_scan(args) -> int:
 # 5. rollout（**唯一**碰 set_rng_state 的地方）
 # ══════════════════════════════════════════════════════════════════════════
 def _rollout(st0, player: int, op, rng_state: int) -> dict:
-    """`clone → set_rng_state → 落子 → 双方 idle 到终局（或 MAX_ROUNDS）`，记 G / dhp1。
+    """`clone → set_rng_state → 落子 → 双方 idle 到终局（或 MAX_ROUNDS）`，记 G / dhp1 / 各视界 G^H。
 
     `op=None` ⇒ HOLD（不落子）。`diff_now` 一律在**落子之前**读，所有动作共用同一个基准。
+    `gh[H]` = `diff_after_H - diff_now`（H ∈ HORIZONS；提前终局就按终局值读并标 `trunc`）：
+    这是"信号是否集中在短视界"的唯一直接读数（决定 γ / 截断）。
     """
     diff0 = int(st0.bases[player].hp - st0.bases[1 - player].hp)
     s = st0.clone()
@@ -647,6 +651,8 @@ def _rollout(st0, player: int, op, rng_state: int) -> dict:
     n = 0
     dhp1 = None
     capped = False
+    gh: dict = {}
+    marks = [str(h) for h in HORIZONS]
     while True:
         if s.terminal:
             break
@@ -657,8 +663,14 @@ def _rollout(st0, player: int, op, rng_state: int) -> dict:
         n += 1
         if n == 1:
             dhp1 = int(s.bases[player].hp - s.bases[1 - player].hp) - diff0
+        if str(n) in marks:
+            gh[str(n)] = int(s.bases[player].hp - s.bases[1 - player].hp) - diff0
+            marks.remove(str(n))
     G = int(s.bases[player].hp - s.bases[1 - player].hp) - diff0
-    return {"G": G, "dhp1": dhp1, "term": bool(s.terminal), "capped": bool(capped),
+    for h in marks:                     # 还没到该视界就终局了 ⇒ 按终局读（标 trunc）
+        gh[h] = G
+    gh["T"] = G
+    return {"G": G, "dhp1": dhp1, "gh": gh, "term": bool(s.terminal), "capped": bool(capped),
             "n_adv": n, "applied": applied}
 
 
@@ -686,11 +698,13 @@ def _run_dp(dp: dict) -> dict:
         cell_now = None
         rec = {"label": a["label"], "cls": a["cls"], "kind": a["kind"],
                "op_type": a["op_type"], "G": [], "dhp1": [], "term": [], "capped": [],
-               "n_adv": [], "applied": []}
+               "n_adv": [], "applied": [], "gh": {h: [] for h in HORIZON_KEYS}}
         for k in range(int(dp.get("k", K_STREAMS))):
             r = _rollout(st0, int(dp["player"]), op, derive_state(dp["dp_id"], a["label"], k))
             for key in ("G", "dhp1", "term", "capped", "n_adv"):
                 rec[key].append(r[key])
+            for h in HORIZON_KEYS:
+                rec["gh"][h].append(r["gh"][h])
             rec["applied"].append(r["applied"])
         rows.append(rec)
     out = dict(dp)
@@ -774,6 +788,9 @@ def cmd_verify(args) -> int:
             for key in ("G", "dhp1", "term", "capped", "n_adv"):
                 if rx[key] != ry[key]:
                     bad.append((x["dp_id"], f"{rx['label']}.{key} 不同"))
+            for h in HORIZON_KEYS:
+                if rx["gh"][h] != ry["gh"][h]:
+                    bad.append((x["dp_id"], f"{rx['label']}.gh[{h}] 不同"))
     if bad:
         _log(f"❌ 对拍失败：{bad[:6]}")
         return 1
@@ -908,14 +925,23 @@ def _qnet_analog(per: list) -> dict:
     return out
 
 
-def analyze_dps(dps: list, key: str = "G") -> dict:
-    """对一批 dp 做分解 + 分层。`key` ∈ {"G", "dhp1"}。"""
+def analyze_dps(dps: list, key: str = "G", horizon: str | None = None) -> dict:
+    """对一批 dp 做分解 + 分层。
+
+    `key` ∈ {"G", "dhp1"}；`key="G"` 且给 `horizon`（"8"/"16"/"32"/"64"/"T"）时改用截断视界的
+    `G^H`（同一个 rollout 里记的），用来回答"信号是否集中在短视界"。
+    """
+    def _vals(r):
+        if key == "G" and horizon is not None:
+            return r.get("gh", {}).get(str(horizon)) or []
+        return r.get(key) or []
+
     per: list = []
     for dp in dps:
-        rows = [r for r in dp["rows"] if len(r.get(key) or []) > 0]
+        rows = [r for r in dp["rows"] if len(_vals(r)) > 0]
         if not rows:
             continue
-        G = np.asarray([r[key] for r in rows], dtype=np.float64)
+        G = np.asarray([_vals(r) for r in rows], dtype=np.float64)
         tw = _two_way(G)
         kinds = [r["kind"] for r in rows]
         op_types = [r["op_type"] for r in rows]
@@ -945,7 +971,9 @@ def analyze_dps(dps: list, key: str = "G") -> dict:
                                            "var_ok", "m_a")},
             "grouped": grp, "anova": _anova_f(G),
         })
-    return _aggregate(per, key)
+    out = _aggregate(per, key)
+    out["horizon"] = str(horizon) if horizon is not None else (None if key == "dhp1" else "T")
+    return out
 
 
 def _nanmean(x) -> float:
@@ -1155,6 +1183,16 @@ def _analyze_finish(args, out_dir: Path, payload: dict, dps: list, meta: dict) -
             [d for d in res["per_dp"] if "LIGHT" not in d["kinds"]], int(args.boot),
             int(args.split_seed))
     out = {"meta": meta, "G": res_g, "dhp1": res_d}
+    # 视界扫描：同一个 rollout 里按 H 截断，看"信号是否集中在短视界"
+    out["horizon_scan"] = {}
+    for h in HORIZON_KEYS:
+        rh = analyze_dps(dps, "G", horizon=h)
+        out["horizon_scan"][h] = {"ALL": rh["ALL"], "arm_main": rh["arm_main"],
+                                  "no_light": rh["no_light"],
+                                  # 该视界上"游戏在 H 回合内就结束了"的 dp 占比（G^H 被终端值截断）
+                                  "frac_trunc": float(np.mean(
+                                      [d["n_adv_mean"] < float(h) for d in rh["per_dp"]]))
+                                  if h != "T" else 0.0}
     sp = out_dir / "survey.json"
     if sp.exists():
         out["survey"] = json.loads(sp.read_text(encoding="utf-8"))
@@ -1290,6 +1328,23 @@ def render_report(out: dict) -> str:
         for kd, v in a.get("by_kind", {}).items():
             L.append(f"| {kd} | {v['n']} | {v['mean_c_HP']:+.3f} | {v['mean_abs_c_HP']:.3f} | "
                      f"{v['median_abs_c_HP']:.3f} | {v['mean_abs_z']:.3f} |")
+        L.append("")
+    # 视界扫描
+    hs = out.get("horizon_scan") or {}
+    if hs:
+        L.append("### 视界扫描：信号是否集中在短视界（同一批 rollout 里按 H 截断）\n")
+        L.append("`G^H = diff@H − diff_now`。若出现「1~5%」那种情形，这一栏决定 γ / 截断；"
+                 "**信号随 H 单调长起来 ⇒ 反对截断、支持 γ=1**。\n")
+        L.append("| 视界 H | 信号占比 ALL | 信号占比 main | 信号占比 main(去闪电) "
+                 "| 信号 sd ALL (HP) | 噪声 sd ALL (HP) | Var(G^H) ALL (HP²) | 提前终局占比 |")
+        L.append("|---|---|---|---|---|---|---|---|")
+        for h in HORIZON_KEYS:
+            v = hs.get(h) or {}
+            a, mn, nl = v.get("ALL") or {}, v.get("arm_main") or {}, v.get("no_light") or {}
+            L.append(f"| {'终局 T' if h == 'T' else 'H=' + h} | {_pct(a.get('share_unbiased_pooled'))} "
+                     f"| {_pct(mn.get('share_unbiased_pooled'))} | {_pct(nl.get('share_unbiased_pooled'))} "
+                     f"| {_f(a.get('sd_signal_HP'), 2)} | {_f(a.get('sd_noise_HP'), 2)} "
+                     f"| {_f(a.get('mean_V'), 3)} | {_pct(v.get('frac_trunc'), 1)} |")
         L.append("")
     # 与 qnet 同口径对照
     L.append("### 与 `qnet_delta_hp` 的 `R²(A)=+0.0001` 同口径对照\n")
