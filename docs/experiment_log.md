@@ -15829,3 +15829,69 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261118_133320_ppo_v3_m2a_5x64/output.log`
 - **result**: **M2a 主读数（5 iter × 64 局 = 180,092 决策）**：wall 240.5 s = **749 决策/秒**（rollout 151.7 s / update 57.8 s / epoch0 20.5 s）；每 iter buffer 1376→1584 MB（决策/局 528→608）；update **12,200 决策/秒**（GPU，4 epoch × 17-20 chunk）；**闸门 6 PASS + 1 N/A**（hold_pct 无可信基线 ⇒ 按 §5.4 只记录不判）：ratio@epoch0(CPU 1024 行) 3.6e-7~7.2e-7 / clip_frac 0.0055-0.0219 / approx_kl 0.0022-0.0043 / ratio_p99 1.13-1.20 / entropy 0.94→0.88 / 非法 0；GPU 全 buffer 的 epoch0 偏差 2.0e-5~7.8e-5（诊断列：CPU(rollout)-vs-GPU(update) 数值差，不是 B1）。**策略确实在学**：固定 128 dp 探针上闪电 P|legal **0.065→0.143（2.2×，全 24 类最大）**、HOLD 探针 0.55→0.45；rollout 侧 HOLD% 50.8→60.2、闪电/局 2.58→7.52、**P(闪电|可放) 6.1%→14.0%**、coins p90 90→108、coins≥90 占比 9.9%→18.4%；**P(拆|{H,拆})=0.41-0.48**（该状态频率 22.7%→13.6%）、建 −20.9 + 拆 +21.2 = 净 +0.3~1.5 金币（循环在金币上中性 ⇒ advantage≈0，学不动是信息缺失）。ckpt 往返 5 项全 True、logits 逐位（encoder_hash fec9a5be7ca05a64）。内存：主进程峰 7.4 GB + 8 worker 4.7 GB + 显存 0.36 GB。update 分解：CNN 前向 146-159 ms / 头前向 0 ms / 前向+反向+step 154-164 ms（2048 minibatch）⇒ **update 的 97% 是冻结 CNN 的前向**。详见 `docs/ppo_v3_m2a_20261118.md`。
+
+## 2026-11-18 13:46:27 — ppo_v3_m2a_eval_warm
+
+- **commit**: `44c57e3` (dirty: 2 files)
+- **exit**: 0，用时 53s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --warm-head --games 8 --workers 8 --json training_history/ppo_v3_eval/warm_head.json
+  ```
+- **output**: `training_history/runs/20261118_134627_ppo_v3_m2a_eval_warm/output.log`
+- **result**: **失效读数（保留作证据）**：`--policy-mode argmax` 下 PPO 恒选 HOLD ⇒ 与 iter5 的 16 局结果**逐位相同**（Δhp −31.19 ± 1.22）⇒ argmax 部署会把『近均匀 + HOLD 偏置』的策略塌成恒 HOLD（iter5 实测 170/170 HOLD）。评估必须用 sample。
+
+## 2026-11-18 13:47:20 — ppo_v3_m2a_eval_iter5
+
+- **commit**: `44c57e3` (dirty: 3 files)
+- **exit**: 0，用时 73s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2a_5x64/iter0005.pt --games 8 --workers 8 --json training_history/ppo_v3_eval/iter0005.json
+  ```
+- **output**: `training_history/runs/20261118_134720_ppo_v3_m2a_eval_iter5/output.log`
+- **result**: 同上（argmax 塌成恒 HOLD，结果与 warm 逐位相同）⇒ 直接促成 `--policy-mode` 参数的加入。
+
+## 2026-11-18 13:52:01 — ppo_v3_m2a_eval_warm_sample
+
+- **commit**: `44c57e3` (dirty: 3 files)
+- **exit**: 1，用时 54s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --warm-head --games 8 --workers 8 --policy-mode sample --json training_history/ppo_v3_eval/warm_sample.json
+  ```
+- **output**: `training_history/runs/20261118_135201_ppo_v3_m2a_eval_warm_sample/output.log`
+- **result**: 首跑在最后打印出招分布时因 `class_semantics` 未导入而 NameError（exit 1，前面读数已出 −29.31）；已修，重跑见 20261118_135532。
+
+## 2026-11-18 13:52:55 — ppo_v3_m2a_eval_iter5_sample
+
+- **commit**: `44c57e3` (dirty: 3 files)
+- **exit**: 1，用时 87s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2a_5x64/iter0005.pt --games 8 --workers 8 --policy-mode sample --json training_history/ppo_v3_eval/iter5_sample.json
+  ```
+- **output**: `training_history/runs/20261118_135255_ppo_v3_m2a_eval_iter5_sample/output.log`
+- **result**: 首跑同上 NameError（读数 −23.88 已出）；重跑见 20261118_135629。
+
+## 2026-11-18 13:55:32 — ppo_v3_m2a_eval_warm_sample
+
+- **commit**: `44c57e3` (dirty: 3 files)
+- **exit**: 0，用时 56s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --warm-head --games 8 --workers 8 --policy-mode sample --json training_history/ppo_v3_eval/warm_sample.json
+  ```
+- **output**: `training_history/runs/20261118_135532_ppo_v3_m2a_eval_warm_sample/output.log`
+- **result**: **基线（热启动后未训练）vs rule_v4：16 局 paired（8 seed × 2 座位）= 0 胜 0.0%（Wilson 上界 19.4%）、Δhp(PPO−rv4) = −29.31 ± 1.30**；PPO 侧实际出招 HOLD 65.2% / 建塔 16.4% / 降级 15.3% / 闪电 0.3%（`--policy-mode sample`）。3.3 s/局（8 workers），16/16 自然终局、engine=cpp_native。
+
+## 2026-11-18 13:56:29 — ppo_v3_m2a_eval_iter5_sample
+
+- **commit**: `44c57e3` (dirty: 3 files)
+- **exit**: 0，用时 71s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m2a_5x64/iter0005.pt --games 8 --workers 8 --policy-mode sample --json training_history/ppo_v3_eval/iter5_sample.json
+  ```
+- **output**: `training_history/runs/20261118_135629_ppo_v3_m2a_eval_iter5_sample/output.log`
+- **result**: **5 iter 后 vs rule_v4：16 局 paired 仍 0 胜、但 Δhp 从 −29.31 改善到 −23.88 ± 1.56（+5.4 HP，约 2.7σ）**；出招 HOLD 70.4% / 建塔 13.1% / 降级 12.9% / **闪电 1.6%（基线 0.3%，5×）** ⇒ 与探针（闪电 P|legal 0.065→0.143）和 P(闪电|可放) 6.1%→14.0% 三方一致。胜率仍 0/16（5 iter 只有 18 万决策 ≈ M2 规模的 1/6），符合预期。
