@@ -400,6 +400,24 @@ aux_t = λ · ( Q(s_t, a_t) − mean_{a ∈ 合法动作集} Q(s_t, a) )      # 
 
 ## 6. Rollout 采集
 
+### 6.0 🔴 **红线：只能用 C++ facade（我们的 pybind 包装）——这是正确性要求，不是性能选择**
+
+`CLAUDE.md` 原文：
+> 游戏引擎有好几个版本…**官方 python 引擎实现的有些问题**。c++ 引擎是对的，但官方 c++ 引擎似乎还有一个编译好的版本也有些毛病，**以官方 c++ 引擎源码为准**。
+
+⇒ **Python 引擎不可用（有已知实现 bug），不是"慢"的问题**。任何用它产出的训练数据/rollout 都是可疑的。
+
+**地雷**：`code/my_ai/az_intent/az_selfplay.py` 的 `native_engine` **默认 `False`**（`:281`、`:499`、`:758`、`:1060`）
+⇒ **忘传参数就静默用了 Python 引擎**。M1 必须：
+1. **显式** `native_engine=True`（或直接构造 `GameStateFacade`）；
+2. **加硬断言**：rollout 开始前检查引擎类型是 C++ facade，否则**直接 raise**（不许 warning 后继续）；
+3. 日志/存档里记录 `engine="cpp_native"`（与 `replay.json` 的 `"engine"` 字段同口径）。
+
+**已核对**：`training_history/collect_v3_full` 的 192 局是 `"engine": "cpp_native"` ✅（critic 探针、动作方差探针都基于这份数据，结论不受此影响）。
+
+**顺带的成本事实**（同一段代码换引擎差 37×，可作为"引擎选错"的检测信号）：
+s1hp 在 C++ facade 上 **建塔 107 ms / 闪电 67 ms**，在 Python 引擎上 **3812 / 2278 ms** ⇒ 若实测远超百毫秒，几乎肯定是引擎选错了。
+
 ### 6.1 复用与改造
 - **复用**：`code/my_ai/az_intent/az_selfplay.py` 的引擎装配（`make_initial_state` / `load_three_models` /
   `make_three_net_fn`）、逐决策字段快照（`class_mask` / `position_mask` / `hp_us` / `hp_opp` / `coins` / `towers` / `ants` / …）、
