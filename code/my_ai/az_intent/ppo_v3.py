@@ -304,7 +304,23 @@ class RolloutBuffer:
                 kw["q_center"] = columns["q_center"][i]
             buf.add(**kw)
         return buf
+    @classmethod
+    def from_tensors(cls, cols: dict[str, Any]) -> "RolloutBuffer":
+        """**快速构造**：列已经是整块张量 ⇒ 直接当缓存用（**一次拷贝都不做**）。
+
+        为什么需要：`from_arrays` 逐行 `add()` 会为每行的 board（40 KB）各建一个 float32 拷贝，
+        再 `stack` 一次 ⇒ 17k 决策的 buffer（700 MB）峰值要吃 ~2.1 GB 额外内存（M2a 实测 RSS 峰值
+        5.0 GB）。这里改成"每列一次 `np.stack` / 直接引用"，峰值 ≈ 1×（源 rows）+ 1×（buffer）。
+        ⚠️ 用本方法构造的 buffer **不要再 `add()`**（`_cols` 是空的）。
+        """
+        buf = cls(n_macro=int(torch.as_tensor(cols["avail_mask"]).shape[-1]))
+        cache = {k: torch.as_tensor(cols[k]).to(cls.DTYPES[k])
+                 for k in (cls.COLUMNS + cls.EXTRA_COLUMNS)}
+        buf._cache = cache
+        return buf
     def __len__(self) -> int:
+        if self._cache is not None:
+            return int(self._cache["reward"].shape[0])
         return len(self._cols["reward"])
     def has_q_center(self) -> bool:
         """是否带**非全零** `q_center`（⇒ update 不必再跑 Q 网算 aux）。"""

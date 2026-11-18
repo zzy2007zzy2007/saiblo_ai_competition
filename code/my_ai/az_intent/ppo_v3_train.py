@@ -49,7 +49,8 @@ for _p in (_REPO_ROOT, _REPO_ROOT / "Ant-Game", _REPO_ROOT / "code",
 from my_ai.az_intent import ppo_v3_collect as C                      # noqa: E402
 from my_ai.az_intent import ppo_v3_warm as W                         # noqa: E402
 from my_ai.az_intent.ppo_v3 import (                                # noqa: E402
-    DEFAULT_CKPT, NUM_CLASSES, PPOTrainer, Policy, RolloutBuffer)
+    DEFAULT_CKPT, NUM_CLASSES, PPOTrainer, Policy, RolloutBuffer, compute_returns,
+    masked_log_softmax)
 from my_ai.az_intent.ppo_v3_pos import (                            # noqa: E402
     DOWNGRADE_CLS, POS_SOURCE_ENV, class_semantics, pos_source)
 
@@ -206,6 +207,19 @@ def ckpt_roundtrip(policy: Policy, path: str | os.PathLike, *, meta: dict[str, A
             "head_stats": m2["head_stats"], "encoder_hash": m2["encoder_hash"]}
 
 
+def _probe_rec(policy: Policy, probe: dict | None, *, device: str) -> dict[str, Any] | None:
+    """在**固定探针集**上测策略分布（`logit`/`P|legal`/`P(all)`）⇒ 每 iter 一行（只前向，亚秒级）。
+
+    为什么值得每个 iter 都记：`class_hist` 是**实际采样**（受合法集/探索/局面漂移影响），探针是
+    **策略分布**（局面固定）⇒ 两者互相校验；"HOLD/闪电 的概率有没有真的升高"只能靠探针回答。
+    """
+    if probe is None:
+        return None
+    from my_ai.az_intent.ppo_v3_probe import probe_arrays
+
+    return probe_arrays(policy, probe, device=device)
+
+
 # ─── 3. 闸门 / 日志 ─────────────────────────────────────────────────────────
 def subsample_buffer(buf: RolloutBuffer, k: int, *, seed: int = 0) -> RolloutBuffer:
     """取 `k` 行的子 buffer（**只用于 epoch0 的 B1 回归检查**；不动训练用的那份）。"""
@@ -252,7 +266,10 @@ def gates_from_log(log: dict, *, epoch0_dev: float, illegal: int, hold_pct: floa
         "ratio_p99": bool(float(log["ratio_p99"]) < 3.0),
         "entropy": bool(float(log["entropy"]) > 0.3),
         "decoder": bool(int(illegal) == 0),
-        "hold_pct": bool(float(hold_pct) <= float(hold_baseline) + 10.0),
+        # ⚠️ HOLD% **不判**（`None` = N/A）：M1/M2a 没有可信基线（"未训练策略"和"热启动后"的
+        #    HOLD% 分别是 47.2%/49.2%，而 PPO 学到的 HOLD% 上升**可能正是在学"少空转"**）。
+        #    设计 §5.4 已裁定"HOLD% 只记录不报警"；§7.3 的那条要求"基线+10pp"，本轮基线未定义。
+        "hold_pct": None,
     }
     return g
 
@@ -266,6 +283,45 @@ def print_gates(tag: str, g: dict[str, Any], vals: dict[str, Any]) -> None:
 
 
 # ─── 4. 主循环 ─────────────────────────────────────────────────────────────
+def aggregate_diagnostics(stats: list[dict], n_dec: int) -> dict[str, Any]:
+    """把 4 项**机制诊断**从每局汇总聚合到 iter 级（只读，不改行为）。
+
+    1. `p_down_given_hold_down`：合法集**严格等于** {HOLD, DOWNGRADE} 时选拆塔的概率
+       （用户假设："建完塔→钱不够→只剩 拆/等 → 无差异 → 一半概率拆" ⇒ 若 ≈0.5 则机制成立）；
+    2. `build_dcoin_per_op` / `down_dcoin_per_op` ⇒ `cycle_dcoin`（建→拆一轮的**净金币**；
+       ≈0 说明这个循环在金币上也近乎中性 ⇒ advantage 对两者都 ≈0 ⇒ 学不动是**信息缺失**）；
+    3. `p_light_given_avail`（**条件**概率，才配叫"学没学会放闪电"）+ `light_avail_pct`
+       （闪电可放的决策占比，与部署搜索的 2.08% 对照）；
+    4. 金币轨迹 `coins_p10/p50/p90` + `coins_ge90_pct`（PPO 若在"攒钱"，这个占比应上升）。
+    """
+    def s(key: str) -> float:
+        return float(sum(float(g.get(key, 0.0)) for g in stats))
+
+    n = max(int(n_dec), 1)
+    n_hd = s("n_hold_down_avail")
+    n_hb = s("n_hold_build_avail")
+    n_la, n_lc = s("n_light_avail"), s("n_light_chosen")
+    n_b, n_d = s("n_build"), s("n_down")
+    b_d, d_d = s("build_dcoin_sum"), s("down_dcoin_sum")
+    games = max(len(stats), 1)
+    return {
+        "n_hold_down_avail": int(n_hd), "n_hold_build_avail": int(n_hb),
+        "freq_hold_down_pct": 100.0 * n_hd / n,
+        "p_down_given_hold_down": (n_hd and s("n_chose_down_there") / n_hd),
+        "p_build_given_hold_build": (n_hb and s("n_chose_build_there") / n_hb),
+        "n_light_avail": int(n_la), "light_avail_pct": 100.0 * n_la / n,
+        "p_light_given_avail": (n_la and n_lc / n_la),
+        "coins_p10": float(np.mean([g.get("coins_p10", np.nan) for g in stats])),
+        "coins_p50": float(np.mean([g.get("coins_p50", np.nan) for g in stats])),
+        "coins_p90": float(np.mean([g.get("coins_p90", np.nan) for g in stats])),
+        "coins_ge90_pct": 100.0 * s("n_coins_ge90") / n,
+        "build_dcoin_per_op": (b_d / n_b if n_b else float("nan")),
+        "down_dcoin_per_op": (d_d / n_d if n_d else float("nan")),
+        "cycle_dcoin": ((b_d / n_b if n_b else 0.0) + (d_d / n_d if n_d else 0.0)),
+        "build_per_game": n_b / games, "downgrade_per_game": n_d / games,
+    }
+
+
 def buffer_bytes(buf: RolloutBuffer) -> dict[str, float]:
     """buffer 分列字节数（**D-M2-1 的代价**就在这里：board 占 99%）。"""
     out: dict[str, float] = {}
@@ -281,6 +337,74 @@ def rss_mb() -> float:
         return float(psutil.Process().memory_info().rss) / 1e6
     except Exception:                                # noqa: BLE001
         return float("nan")
+
+
+def cuda_mb() -> tuple[float, float]:
+    """`(已分配, 已保留)` MB（CPU 上跑 ⇒ `(nan, nan)`）。M2b 长跑的显存泄漏监测用。"""
+    if not torch.cuda.is_available():
+        return float("nan"), float("nan")
+    return (float(torch.cuda.memory_allocated()) / 1e6,
+            float(torch.cuda.memory_reserved()) / 1e6)
+
+
+def children_rss_mb() -> float:
+    """所有**子进程**（rollout worker）的 RSS 之和 MB —— 与主进程 RSS 分开报。"""
+    try:
+        import psutil
+
+        me = psutil.Process()
+        return float(sum(c.memory_info().rss for c in me.children(recursive=True))) / 1e6
+    except Exception:                                # noqa: BLE001
+        return float("nan")
+
+
+def decompose_update_cost(policy: Policy, buf: RolloutBuffer, *, device: str,
+                          minibatch: int = 2048, seed: int = 0) -> dict[str, float]:
+    """把一个 minibatch 的 update 成本拆开：**CNN 前向 / 头前向 / 头反向+step / 其余**。
+
+    为什么单独做：`train_scope=head` 时骨干**没有反向**（`requires_grad=False` ⇒ 不建图），
+    所以"CNN 前向"就是 update 的硬底；把它与"头的前向+反向+Adam"分开报，才知道再放大 batch /
+    换 scope 时钱花在哪。**用真实 minibatch 的 board/stats**（不是随机张量）。
+    """
+    import time as _t
+
+    cols = buf.tensors()
+    n = min(int(minibatch), int(cols["reward"].shape[0]))
+    g = torch.Generator().manual_seed(int(seed))
+    idx = torch.randperm(int(cols["reward"].shape[0]), generator=g)[:n]
+    board = cols["board"][idx].to(device)
+    stats = cols["stats"][idx].to(device)
+    avail = cols["avail_mask"][idx].to(device)
+    mid = cols["macro_id"][idx].to(device)
+    head = policy.class_head
+    hidden = int(getattr(policy, "enc").LATENT_DIM) if hasattr(policy.enc, "LATENT_DIM") else 16
+
+    def _sync():
+        if device.startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.synchronize()
+
+    out: dict[str, float] = {"n": float(n)}
+    with torch.no_grad():
+        _sync(); t0 = _t.perf_counter()
+        be, se = policy.encode_parts(board, stats)               # CNN 前向
+        _sync(); out["cnn_fwd_s"] = _t.perf_counter() - t0
+        _sync(); t0 = _t.perf_counter()
+        head(torch.cat([be, se], dim=-1) if policy.head_stats else be)   # 头前向
+        _sync(); out["head_fwd_s"] = _t.perf_counter() - t0
+        _sync(); t0 = _t.perf_counter()
+        logp = masked_log_softmax(policy({"board": board, "stats": stats}), avail)  # 整条前向
+        _sync(); out["full_fwd_s"] = _t.perf_counter() - t0
+    # 头反传 + Adam（train_scope=head 时唯一有梯度的地方）
+    opt = torch.optim.Adam([p for p in policy.parameters() if p.requires_grad], lr=0.0)
+    _sync(); t0 = _t.perf_counter()
+    lp = masked_log_softmax(policy({"board": board, "stats": stats}), avail)
+    loss = lp.gather(1, mid.view(-1, 1)).squeeze(1).sum()
+    loss.backward()
+    opt.step()
+    opt.zero_grad(set_to_none=True)
+    _sync(); out["fwd_bwd_s"] = _t.perf_counter() - t0
+    out["small_batch"] = 0.0 if n >= 1024 else 1.0
+    return out
 
 
 def class_hist_from_buffer(buf: RolloutBuffer, macro: Sequence[int]) -> np.ndarray:
@@ -365,7 +489,8 @@ def _warm_start_and_probe(args: argparse.Namespace, policy: Policy, pool: C.Resi
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="PPO v3 · M2a 训练主循环（常驻池 + GPU + 类头热启动）")
     ap.add_argument("--iters", type=int, default=5)
-    ap.add_argument("--games-per-iter", type=int, default=32)
+    ap.add_argument("--games-per-iter", type=int, default=64,
+                    help="每 iter 的局数（默认 64；**有效独立样本量 ≈ 局数**，不是决策数，见设计 D-M2-6）")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--max-rounds", type=int, default=512)
     ap.add_argument("--aux-lambda", type=float, default=0.1)
@@ -375,7 +500,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--out-dir", default=str(_REPO_ROOT / "training_history" / "ppo_v3_m2a"))
     ap.add_argument("--ckpt", default=str(DEFAULT_CKPT), help="热启的三网 ckpt（class_state）")
     ap.add_argument("--resume", default="", help="从 ppo_v3_ckpt 续训")
+    ap.add_argument("--collect-only", action="store_true",
+                    help="只采集 + 建 buffer + 报内存/耗时（不跑 epoch0/update）——测 128 局上限用")
+    ap.add_argument("--profile", action="store_true", help="每 iter 拆一次 update 成本（CNN/头/反传）")
     ap.add_argument("--ckpt-every", type=int, default=10)
+    ap.add_argument("--probe-npz", default=str(_REPO_ROOT / "training_history" / "ppo_v3_probe"
+                                               / "probe128.npz"),
+                    help="固定探针集（每个 iter 报 HOLD/闪电 的条件概率）；给空串关掉")
+    ap.add_argument("--row-out-dir", default="",
+                    help="让 worker 把逐决策行落盘（只回传路径）；长跑建议开（省 IPC/峰值内存）")
+    ap.add_argument("--cuda-empty-cache", type=int, default=1,
+                    help="每 iter 末尾 torch.cuda.empty_cache()（默认 1；**长跑必须开**，否则 "
+                         "caching allocator 的 reserved 会随 buffer 变大而单调涨到 OOM）")
     ap.add_argument("--ckpt-roundtrip", action="store_true", help="跑一次 ckpt 存/读往返自检")
     # 优化器/PPO 超参（设计 §7.2）
     ap.add_argument("--epochs", type=int, default=4)
@@ -440,10 +576,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     spec["device"] = "cpu"
     warm_info: dict[str, Any] | None = None
     probe: dict[str, Any] | None = None
+    row_dir = (str(Path(args.row_out_dir)) if args.row_out_dir else None)
     pool = C.ResidentPool(spec, {k: v.detach().cpu() for k, v in policy.state_dict().items()},
                           workers=int(args.workers), aux_lam=float(args.aux_lambda),
-                          device="cpu", out_dir=None)
+                          device="cpu", out_dir=row_dir)
     warm_info, probe = _warm_start_and_probe(args, policy, pool, spec)
+    # 固定探针集（`--make-probe` 生成一次；缺失就跳过，不阻塞训练）
+    probe_set = None
+    probe_path = Path(str(getattr(args, "probe_npz", "") or ""))
+    if args.probe_npz:
+        try:
+            from my_ai.az_intent.ppo_v3_probe import load_probe, make_probe
+
+            if not probe_path.exists():
+                make_probe(probe_path)
+            probe_set = load_probe(probe_path)
+            print(f"[train] 探针集 {probe_path}：{int(probe_set['board'].shape[0])} 个固定 dp"
+                  f"（每 iter 都报 HOLD/闪电 的条件概率）", flush=True)
+        except Exception as exc:                      # noqa: BLE001 —— 探针失败不影响训练
+            print(f"[train] ⚠️ 探针集不可用（{type(exc).__name__}: {exc}）⇒ 跳过 probe 读数",
+                  file=sys.stderr, flush=True)
     trainer = PPOTrainer(policy, lr_head=float(args.lr_head), max_grad_norm=float(args.max_grad_norm),
                          device=str(device), seed=int(args.seed) + 1)
     logs: list[dict[str, Any]] = []
@@ -454,10 +606,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             seeds = [int(args.seed) * 1_000_000 + it * 1000 + i
                      for i in range(int(args.games_per_iter))]
             rss0 = rss_mb()
+            cuda0 = cuda_mb()
             rows, stats, rtime = pool.collect(
                 {k: v.detach().cpu() for k, v in policy.state_dict().items()},
                 seeds, max_rounds=int(args.max_rounds), game_id0=it * 10000)
             n_dec = len(rows)
+            rss_rows = rss_mb()
+            worker_rss = children_rss_mb()     # 8 个 rollout worker 的 RSS 之和（与主进程分开报）
             buf = C.rows_to_buffer(rows, n_macro=len(policy.macro_classes), check_fields=False)
             bbytes = buffer_bytes(buf)
             rss1 = rss_mb()
@@ -467,47 +622,99 @@ def main(argv: Sequence[str] | None = None) -> int:
             hist_rows = np.sum([s["class_hist"] for s in stats], axis=0) if stats else hist
             del rows
             gc.collect()
+            if row_dir:                       # 行已进 buffer ⇒ worker 落盘的临时文件可以删了
+                for p in Path(row_dir).glob("rows_chunk*.pt"):
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
 
             # ① B1 回归检查：**CPU + 子样本**（`logp_old` 是 CPU 前向产的 ⇒ 1e-6 才只反映下标错位）
-            t0 = time.perf_counter()
-            ep0_cpu = epoch0_ratio_dev(policy, buf, device="cpu", k=int(args.epoch0_rows),
-                                       minibatch=int(args.epoch0_rows),
-                                       aux_lam=float(args.aux_lambda), clip=float(args.clip),
-                                       ent_coef=float(args.ent_coef),
-                                       lr_head=float(args.lr_head), seed=int(args.seed))
-            # ② 全 buffer 在**update 设备**上的 epoch0 偏差（诊断：混了 CPU-vs-GPU 数值差）
+            ep0_cpu: dict[str, Any] = {"dev": float("nan"), "n": 0}
             ep0_dev = None
-            if bool(args.epoch0_on_update_device):
-                ep0_dev = epoch0_ratio_dev(policy, buf, device=str(device),
-                                           k=10 ** 9, minibatch=int(args.minibatch),
+            log: dict[str, Any] = {"clip_frac": float("nan"), "approx_kl": float("nan"),
+                                   "ratio_p99": float("nan"), "entropy": float("nan"),
+                                   "ratio_p50": float("nan"), "loss_pi": float("nan"),
+                                   "grad_norm": None, "adv_mean": float("nan"),
+                                   "adv_std": float("nan"), "adv_mean_seat0": float("nan"),
+                                   "adv_mean_seat1": float("nan"), "adv_std_seat0": float("nan"),
+                                   "adv_std_seat1": float("nan"), "adv_mean_seat0_eff": float("nan"),
+                                   "adv_mean_seat1_eff": float("nan"), "seat_imbalance": 0.0,
+                                   "aux_lambda": float(args.aux_lambda), "aux_abs_sum": 0.0,
+                                   "r_abs_sum": 0.0, "aux_over_r": 0.0, "aux_mode": "collect-only",
+                                   "n": n_dec, "epochs": 0,
+                                   "n_minibatch": int(args.minibatch)}
+            prof = None
+            if not bool(args.collect_only):
+                t0 = time.perf_counter()
+                ep0_cpu = epoch0_ratio_dev(policy, buf, device="cpu", k=int(args.epoch0_rows),
+                                           minibatch=int(args.epoch0_rows),
                                            aux_lam=float(args.aux_lambda), clip=float(args.clip),
                                            ent_coef=float(args.ent_coef),
                                            lr_head=float(args.lr_head), seed=int(args.seed))
-            t_epoch0 = time.perf_counter() - t0
-            # ③ 真 update（update 设备）
-            t0 = time.perf_counter()
-            log = trainer.update(buf, epochs=int(args.epochs), minibatch=int(args.minibatch),
-                                clip=float(args.clip), ent_coef=float(args.ent_coef),
-                                lr_head=float(args.lr_head), aux_lam=float(args.aux_lambda),
-                                engine="cpp_native")
-            t_update = time.perf_counter() - t0
-            gts = gates_from_log(log, epoch0_dev=float(ep0_cpu["dev"]),
+                # ② 全 buffer 在**update 设备**上的 epoch0 偏差（诊断：混了 CPU-vs-GPU 数值差）
+                if bool(args.epoch0_on_update_device):
+                    ep0_dev = epoch0_ratio_dev(policy, buf, device=str(device),
+                                               k=10 ** 9, minibatch=int(args.minibatch),
+                                               aux_lam=float(args.aux_lambda), clip=float(args.clip),
+                                               ent_coef=float(args.ent_coef),
+                                               lr_head=float(args.lr_head), seed=int(args.seed))
+                t_epoch0 = time.perf_counter() - t0
+                # ③ 真 update（update 设备）
+                t0 = time.perf_counter()
+                log = trainer.update(buf, epochs=int(args.epochs), minibatch=int(args.minibatch),
+                                    clip=float(args.clip), ent_coef=float(args.ent_coef),
+                                    lr_head=float(args.lr_head), aux_lam=float(args.aux_lambda),
+                                    engine="cpp_native")
+                t_update = time.perf_counter() - t0
+                if bool(args.profile):
+                    prof = decompose_update_cost(policy, buf, device=str(device),
+                                                 minibatch=int(args.minibatch), seed=int(args.seed))
+            else:
+                t_epoch0 = t_update = 0.0
+                # 只采集：仍报"若 update 一次要多久"的拆解（不 step，不占 GPU 时间太多）
+                if bool(args.profile):
+                    prof = decompose_update_cost(policy, buf, device=str(device),
+                                                 minibatch=int(args.minibatch), seed=int(args.seed))
+            gts = (gates_from_log(log, epoch0_dev=float(ep0_cpu["dev"]),
                                  illegal=illegal, hold_pct=hold_pct,
                                  hold_baseline=float(args.hold_baseline))
+                  if not bool(args.collect_only) else {k: None for k in GATE_SPEC})
             per_game = {k: float(hist[k]) / max(len(stats), 1) for k in range(NUM_CLASSES)}
+            diag = aggregate_diagnostics(stats, n_dec)
+            _ct = buf.tensors()
+            g_abs_mean = float(compute_returns(
+                {**_ct, "reward": _ct["reward"] + float(args.aux_lambda) * _ct["q_center"]}
+            ).abs().mean())
             rec = {
                 "iter": it, "decisions": n_dec, "games": len(stats),
                 "seat0_games": len(stats),       # 自对弈：每局两座位都打 ⇒ = games
+                # ⚠️ **有效独立样本量 ≈ 局数**（同一局的 491 个决策高度相关；动作信号占比 ~5%）
+                #    ⇒ 梯度噪声看这个数，不看 decisions
+                "independent_units": len(stats),
+                "n_chunks_per_epoch": int(np.ceil(n_dec / max(int(args.minibatch), 1))),
+                "ipc_overhead_s": float(rtime.get("ipc_overhead_s", float("nan"))),
+                "busy_per_worker_s": float(rtime.get("busy_per_worker_s", float("nan"))),
+                "worker_rss_mb": worker_rss,
+                "profile": prof,
+                # 固定局面下的**策略分布**（与 `class_hist` 互补；探针集不可用则为 None）
+                "probe": _probe_rec(policy, probe_set, device=str(device)),
                 "engine": sorted({s["engine"] for s in stats}),
                 "pos_source": pos_source(), "train_scope": args.train_scope,
                 "lambda": float(args.aux_lambda), "aux_mode": log.get("aux_mode"),
                 "head_stats": bool(policy.head_stats), "device": dev_name,
                 # 奖励/回报
+                # ⚠️ `r_sum_per_game` 原来是 Σ_seat0 + Σ_seat1 ⇒ **构造上恒为 0**（两座位反对称、
+                #    每局 Σr 精确互为相反数）。改成：**分座位** + `mean|G|`（见 `g_abs_mean`）。
                 "r_sum_per_game": float(np.mean([s["r_env_sum_seat0"] for s in stats]
-                                                or [0.0])),          # 每局座位 0 的净比分变化
+                                                or [0.0])),          # 座位 0 的净比分变化
+                "r_sum_per_game_seat1": float(np.mean([s["r_env_sum_seat1"] for s in stats]
+                                                      or [0.0])),
                 "r_abs_sum_per_game": float(np.mean([s["r_env_abs_sum"] for s in stats]
-                                                    or [0.0])),      # 每局 Σ|r|（两个座位合计）
+                                                    or [0.0])),      # 每局 Σ|r|（两座位合计）
                 "G_mean": log["adv_mean"], "G_std": log["adv_std"],
+                # `mean|G_eff|`：**不会被两座反对称抵消**的"每决策回报量级"读数（`G_mean` 恒 ≈0）
+                "G_abs_mean": g_abs_mean,
                 "v_pred_mean": None, "v_pred_std": None, "explained_var": None,
                 "adv_mean": log["adv_mean"], "adv_std": log["adv_std"],
                 "adv_mean_seat0": log["adv_mean_seat0"], "adv_mean_seat1": log["adv_mean_seat1"],
@@ -531,6 +738,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "downgrade_pct": 100.0 * float(hist_rows[DOWNGRADE_CLS]) / max(n_dec, 1),
                 "build_per_game": per_game[0], "lightning_per_game": per_game[17],
                 "demolish_per_game": per_game[DOWNGRADE_CLS],
+                # ── 4 项机制诊断（零成本、只读；见 `aggregate_diagnostics`）──
+                **diag,
                 # 闸门 / 耗时 / 内存
                 "ratio_dev_max_epoch0": float(ep0_cpu["dev"]),
                 "ratio_dev_max_epoch0_n": int(ep0_cpu["n"]),
@@ -543,16 +752,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "decisions_per_s": n_dec / max(rtime["total_s"], 1e-9),
                 "update_decisions_per_s": n_dec * int(args.epochs) / max(t_update, 1e-9),
                 "buffer_mb": bbytes["total_mb"], "buffer_mb_board": bbytes["board"] / 1e6,
-                "rss_mb_before": rss0, "rss_mb_after": rss1,
+                "rss_mb_before": rss0, "rss_mb_after_rows": rss_rows, "rss_mb_after": rss1,
+                "cuda_alloc_mb_before": cuda0[0], "cuda_reserved_mb_before": cuda0[1],
                 "n": log["n"], "epochs": log["epochs"], "n_minibatch": log["n_minibatch"],
             }
+            del buf
+            gc.collect()
+            if int(bool(args.cuda_empty_cache)) and torch.cuda.is_available():
+                # ⚠️ CPU 侧 `del` 之后 **CUDA caching allocator 仍占着** 上一 iter 的 buffer 块；
+                # 而 buffer 每 iter 变大（决策数随 HOLD 上升）⇒ 旧块无法复用 ⇒ reserved **单调涨**
+                # （M2a 实测 2.0→5.0 GB / 5 iter ⇒ 60 iter 的 M2b 必 OOM）。这里把空块还给驱动。
+                torch.cuda.empty_cache()
+            cuda_after = cuda_mb()
+            rec["rss_mb_end"] = rss_mb()
+            rec["cuda_alloc_mb_end"], rec["cuda_reserved_mb_end"] = cuda_after
             logs.append(rec)
             with open(jsonl, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
             print(f"\n[train] iter {it}: {n_dec} 决策 / {len(stats)} 局 / buffer "
                   f"{bbytes['total_mb']:.0f} MB / rollout {rtime['total_s']:.1f}s "
                   f"({rec['decisions_per_s']:.0f} 决策/秒) / epoch0 {t_epoch0:.1f}s / update "
-                  f"{t_update:.1f}s / cls {gts}", flush=True)
+                  f"{t_update:.1f}s / RSS {rss0:.0f}→{rss1:.0f}→{rec['rss_mb_end']:.0f} MB / "
+                  f"cls {gts}", flush=True)
             non = np.nonzero(hist_rows)[0]
             print("[train]   class_hist = " + " ".join(
                 f"{int(i)}:{class_semantics(int(i))}={int(hist_rows[i])}" for i in non), flush=True)
@@ -561,8 +782,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "clip_frac": f"{rec['clip_frac']:.4g}", "approx_kl": f"{rec['approx_kl']:.4g}",
                 "ratio_p99": f"{rec['ratio_p99']:.4f}", "entropy": f"{rec['entropy']:.4f}",
                 "decoder": f"{illegal} 非法", "hold_pct": f"{hold_pct:.1f}%"})
-            del buf
-            gc.collect()
             if int(args.ckpt_every) > 0 and (it + 1) % int(args.ckpt_every) == 0:
                 p = save_ckpt(out_dir / f"iter{it + 1:04d}.pt", policy,
                               meta={"iter": it + 1, "train_scope": args.train_scope,

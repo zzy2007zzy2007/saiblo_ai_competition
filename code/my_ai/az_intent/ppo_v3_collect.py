@@ -62,8 +62,8 @@ for _p in (_REPO_ROOT, _REPO_ROOT / "Ant-Game", _REPO_ROOT / "code",
 from my_ai.az_intent.ppo_v3 import (          # noqa: E402 —— 训练器/aux/logπ（M0）
     AuxReward, Policy, RolloutBuffer, aux_lambda, masked_log_softmax)
 from my_ai.az_intent.ppo_v3_pos import (     # noqa: E402 —— 位置层/可用集/引擎红线（M0）
-    HOLD_CLS, NUM_CLASSES, assert_cpp_engine, available_classes, class_semantics,
-    engine_tag, macro_classes, step_decision)
+    BUILD_CLS, DOWNGRADE_CLS, HOLD_CLS, NUM_CLASSES, assert_cpp_engine, available_classes,
+    class_semantics, engine_tag, macro_classes, step_decision)
 
 # ─── 常量 ───────────────────────────────────────────────────────────────────
 MAX_WORKERS = 8               # 仓库铁律：总进程 ≤ 16 ⇒ workers ≤ 8（训练/评估不叠加）
@@ -201,6 +201,19 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     hist = np.zeros(NUM_CLASSES, dtype=np.int64)
     n_illegal, n_hold, n_rounds = 0, 0, 0
     t_sum = {k: 0.0 for k in ("avail", "encode", "forward", "aux", "pos", "engine", "advance")}
+    # ── 机制诊断（**只读，不改行为**；聚合在 `stats_out` 里，每 iter 汇总报）─────────────
+    #  ① 用户假设：建完塔→钱不够→合法集只剩 {HOLD, 拆塔}→无差异→一半概率拆
+    dia = {"n_hold_down_avail": 0, "n_chose_down_there": 0, "n_hold_build_avail": 0,
+           "n_chose_build_there": 0,
+           # ③ 闪电：条件概率才是"学没学会放闪电"的正确读数
+           "n_light_avail": 0, "n_light_chosen": 0,
+           # ④ 金币轨迹
+           "n_coins_ge90": 0, "coins": [],
+           # ② 动作的金币效应（退款比例）：只量 op 本身，不含回合收入
+           "build_dcoin": 0.0, "n_build": 0, "down_dcoin": 0.0, "n_down": 0}
+    slot_of = {int(c): i for i, c in enumerate(macro)}
+    slot_hold, slot_down, slot_light = slot_of.get(HOLD_CLS), slot_of.get(DOWNGRADE_CLS), slot_of.get(17)
+    slot_build = slot_of.get(BUILD_CLS)
 
     def settle(seat: int, d_now: int, done: bool) -> None:
         """结算该座位**上一个决策**的奖励：`r = diff(此刻) − diff(决策时)`（§5.1）。"""
@@ -265,8 +278,34 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 n_illegal += 1
                 raise RuntimeError(f"类 {cls}（{class_semantics(cls)}）的 op 不可执行（复核失败）；"
                                    f"dp 快照 = {snap}")
+            coins_before = int(state.coins[int(player)])
             state.apply_operation_list(int(player), [] if op is None else [op])
+            coins_after = int(state.coins[int(player)])
             t6 = time.perf_counter()
+
+            # ── 机制诊断（只读计数）───────────────────────────────────────────────
+            avail_set = {int(c) for _m, c in av}
+            if slot_hold is not None and slot_down is not None and avail_set == {HOLD_CLS, DOWNGRADE_CLS}:
+                dia["n_hold_down_avail"] += 1
+                if cls == DOWNGRADE_CLS:
+                    dia["n_chose_down_there"] += 1
+            if slot_hold is not None and slot_build is not None and avail_set == {HOLD_CLS, BUILD_CLS}:
+                dia["n_hold_build_avail"] += 1
+                if cls == BUILD_CLS:
+                    dia["n_chose_build_there"] += 1
+            if 17 in avail_set:
+                dia["n_light_avail"] += 1
+                if cls == 17:
+                    dia["n_light_chosen"] += 1
+            dia["coins"].append(coins_before)
+            if coins_before >= 90:
+                dia["n_coins_ge90"] += 1
+            if cls == BUILD_CLS:
+                dia["build_dcoin"] += coins_after - coins_before
+                dia["n_build"] += 1
+            elif cls == DOWNGRADE_CLS:
+                dia["down_dcoin"] += coins_after - coins_before
+                dia["n_down"] += 1
 
             rows.append({
                 # ── buffer 的 10 列 ──
@@ -336,6 +375,19 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "t_sum": dict(t_sum),
             "class_hist_by_seat": [np.bincount([r["cls"] for r in rows if r["seat"] == s],
                                                minlength=NUM_CLASSES).tolist() for s in (0, 1)],
+            # ── 机制诊断（4 项，见 `dia` 的注释）──
+            "n_hold_down_avail": int(dia["n_hold_down_avail"]),
+            "n_chose_down_there": int(dia["n_chose_down_there"]),
+            "n_hold_build_avail": int(dia["n_hold_build_avail"]),
+            "n_chose_build_there": int(dia["n_chose_build_there"]),
+            "n_light_avail": int(dia["n_light_avail"]),
+            "n_light_chosen": int(dia["n_light_chosen"]),
+            "n_coins_ge90": int(dia["n_coins_ge90"]),
+            "coins_p10": float(np.percentile(dia["coins"], 10)) if dia["coins"] else float("nan"),
+            "coins_p50": float(np.percentile(dia["coins"], 50)) if dia["coins"] else float("nan"),
+            "coins_p90": float(np.percentile(dia["coins"], 90)) if dia["coins"] else float("nan"),
+            "build_dcoin_sum": float(dia["build_dcoin"]), "n_build": int(dia["n_build"]),
+            "down_dcoin_sum": float(dia["down_dcoin"]), "n_down": int(dia["n_down"]),
         })
     policy.train(_was_training)        # 还原调用方设定的模式（异常路径不还原：那时已经该停了）
     return rows
@@ -356,24 +408,24 @@ def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
     if missing:
         raise KeyError(f"rows 缺字段 {missing}（不是 `collect_game_policy` 产的？）")
     n_macro = int(n_macro if n_macro is not None else len(rows[0]["avail_mask"]))
+    # 每列**一次性** stack（`np.stack` 一次拷贝）⇒ 比 `from_arrays` 的逐行 clone 省一半峰值内存、快数倍
     cols: dict[str, Any] = {
-        k: [] for k in (RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS)}
-    for r in rows:
-        cols["board"].append(r["board"])
-        cols["stats"].append(r["stats"])
-        cols["player"].append(r["player"])
-        cols["seat"].append(r["seat"])
-        cols["macro_id"].append(r["macro_id"])
-        cols["avail_mask"].append(r["avail_mask"])
-        cols["logp_old"].append(r["logp_old"])
-        cols["reward"].append(r.get(reward_key, r["r_env"]))
-        cols["q_center"].append(r.get("q_center", 0.0))
-        cols["round"].append(r["round"])
-        cols["game_id"].append(r["game_id"])
-    out = {k: torch.as_tensor(np.asarray(v)) for k, v in cols.items()}
-    if int(out["avail_mask"].shape[-1]) != n_macro:
-        raise ValueError(f"avail_mask 宽 {out['avail_mask'].shape[-1]} ≠ n_macro {n_macro}")
-    return RolloutBuffer.from_arrays(out)
+        "board": torch.as_tensor(np.stack([r["board"] for r in rows], axis=0)),
+        "stats": torch.as_tensor(np.stack([r["stats"] for r in rows], axis=0)),
+        "player": torch.as_tensor([r["player"] for r in rows], dtype=torch.int64),
+        "seat": torch.as_tensor([r["seat"] for r in rows], dtype=torch.int64),
+        "macro_id": torch.as_tensor([r["macro_id"] for r in rows], dtype=torch.int64),
+        "avail_mask": torch.as_tensor(np.stack([r["avail_mask"] for r in rows], axis=0)),
+        "logp_old": torch.as_tensor([r["logp_old"] for r in rows], dtype=torch.float32),
+        "reward": torch.as_tensor([r.get(reward_key, r["r_env"]) for r in rows],
+                                  dtype=torch.float64),
+        "round": torch.as_tensor([r["round"] for r in rows], dtype=torch.int64),
+        "game_id": torch.as_tensor([r["game_id"] for r in rows], dtype=torch.int64),
+        "q_center": torch.as_tensor([r.get("q_center", 0.0) for r in rows], dtype=torch.float64),
+    }
+    if int(cols["avail_mask"].shape[-1]) != n_macro:
+        raise ValueError(f"avail_mask 宽 {cols['avail_mask'].shape[-1]} ≠ n_macro {n_macro}")
+    return RolloutBuffer.from_tensors(cols)
 
 
 def buffer_fingerprint(rows: Sequence[dict]) -> dict[str, Any]:
@@ -399,16 +451,14 @@ def buffer_fingerprint(rows: Sequence[dict]) -> dict[str, Any]:
 def save_buffer(buf: RolloutBuffer, path: str | os.PathLike) -> str:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     torch.save({"format": "ppo_v3_buffer/1", "n_macro": buf.n_macro,
-                "cols": {k: torch.stack(buf._cols[k]) for k in RolloutBuffer.COLUMNS}},
+                "cols": buf.tensors()},          # `tensors()` 而非 `_cols`（快速构造的 buffer 只有缓存）
                str(path))
     return str(path)
 
 
 def load_buffer(path: str | os.PathLike) -> RolloutBuffer:
     blob = torch.load(str(path), map_location="cpu", weights_only=False)
-    buf = RolloutBuffer(n_macro=int(blob["n_macro"]))
-    buf._cols = {k: list(v) for k, v in blob["cols"].items()}
-    return buf
+    return RolloutBuffer.from_tensors(blob["cols"])
 
 
 # ─── 3. 并行骨架（每个 worker 自己 assert_cpp_engine） ──────────────────────
@@ -650,8 +700,13 @@ class ResidentPool:
         t_assemble = time.perf_counter() - t0 - t_pool
         if rows_out is not None:
             rows_out.extend(rows)
+        # `busy_s` = 各 worker 里**真正跑游戏**的墙钟之和（÷workers 就是"理想并行时间"）
+        # ⇒ 与 `pool_s` 的差 = spawn/IPC/调度开销，用来判断"慢在算还是在搬数据"
+        busy = float(sum(float(s.get("wall_s", 0.0)) for s in stats))
         timing = {"pool_s": t_pool, "assemble_s": t_assemble,
-                  "total_s": t_pool + t_assemble, "workers": self.workers}
+                  "total_s": t_pool + t_assemble, "workers": self.workers,
+                  "busy_s": busy, "busy_per_worker_s": busy / max(self.workers, 1),
+                  "ipc_overhead_s": max(0.0, t_pool - busy / max(self.workers, 1))}
         if self.verbose:
             print(f"[collect] {len(seeds)} 局 / {len(rows)} 决策 / wall "
                   f"{timing['total_s']:.1f}s（{len(rows) / max(timing['total_s'], 1e-9):.0f} 决策/秒，"
