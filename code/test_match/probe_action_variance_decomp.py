@@ -795,8 +795,29 @@ def cmd_verify(args) -> int:
         _log(f"❌ 对拍失败：{bad[:6]}")
         return 1
     _log(f"✓ 对拍通过：{len(a)} 个 dp × {sum(len(r['rows']) for r in a)} 动作 × "
-         f"{args.k} 流，G/dhp1/term 逐位相同（串行 == {MAX_WORKERS} workers）")
-    _log("✓ clone 隔离：set_rng_state 只在 clone 上（由对拍 + 同一 dp 两次 run 一致间接保证）")
+         f"{args.k} 流，G/dhp1/G^H/term 逐位相同（串行 == {MAX_WORKERS} workers）")
+    # ── clone 隔离：**直接断言**（不是间接推断）──
+    from probe_rng_reseed import Replayer
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import OperationType
+    dp0 = dps[0]
+    rp = Replayer(int(dp0["seed"]))
+    st = rp.state_at_decision(int(dp0["round"]), int(dp0["player"]))
+    rng0 = int(st._g.get_rng_state())
+    n_roll = 0
+    for a0 in dp0["actions"]:
+        op = (None if a0["op_type"] is None else
+              Operation(OperationType(int(a0["op_type"])), int(a0["op_args"][0]),
+                        int(a0["op_args"][1])))
+        for k in range(int(args.k)):
+            _rollout(st, int(dp0["player"]), op, derive_state(dp0["dp_id"], a0["label"], k))
+            n_roll += 1
+    rng1 = int(st._g.get_rng_state())
+    if rng0 != rng1:
+        _log(f"❌ clone 隔离失败：父状态 rng {rng0} → {rng1}（{n_roll} 条 rollout 之后）")
+        return 1
+    _log(f"✓ clone 隔离（直接断言）：{dp0['dp_id']} 上 {n_roll} 条 rollout 之后，"
+         f"父状态 rng_state 仍是 {rng0}（set_rng_state 只作用在 clone 上）")
     return 0
 
 

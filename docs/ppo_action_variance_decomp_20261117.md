@@ -141,8 +141,16 @@ bases[player].hp == ents.hp_us      bases[1-player].hp == ents.hp_opp      coins
 `dp_id = s{seed}_r{round}_p{player}`，`action_label = "{slot}:c{cls:02d}"`。
 **只在 `clone()` 上 `set_rng_state`**，主 replay 状态一个字节都不动。
 
-`--mode verify` 对拍：前 3 个 dp（18 个动作 × 8 流）在**串行**与 **2-worker Pool** 两条路径上
-`G / dhp1 / G^H / term / capped / n_adv` **逐位相同** ⇒ 并行化没有改变数值。
+`--mode verify` 对拍（全部通过，见下面的日志行）：
+* **串并行**：前 3 个 dp（18 个动作 × 8 流）在**串行**与 **2-worker Pool** 两条路径上
+  `G / dhp1 / G^H / term / capped / n_adv` **逐位相同** ⇒ 并行化没有改变数值；
+* **clone 隔离（直接断言，不是间接推断）**：在同一局面上跑完 48 条 rollout 之后，
+  父状态的 `rng_state` 仍是 `76482255379193`（与开始前逐位相同）⇒ `set_rng_state` 只作用在 `clone()` 上。
+
+```
+✓ 对拍通过：3 个 dp × 18 动作 × 8 流，G/dhp1/G^H/term 逐位相同（串行 == 2 workers）
+✓ clone 隔离（直接断言）：s9000526_r401_p1 上 48 条 rollout 之后，父状态 rng_state 仍是 76482255379193
+```
 
 ---
 
