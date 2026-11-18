@@ -265,6 +265,9 @@ full-width 决策）里 `gate_open` = **13.3 次/局/座位**（= 闪电次数�
 * `[unified] engine=flat ... light_s1hp=32(topk=24)`（无条件打，`AZAI_CAND_VERBOSE` 不用开）；
 * `[cand] gen ... 闪电s1hp落点=32(posnet(..)→s1hp(..) 改动1 打分24格 127ms)`（verbose 才打）；
 * `[cand] 闪电s1hp落点=32(topk=24) argmax=(..) posnet=(..) 改动=1 打分=24格 耗时=127.1ms 选中同s1hp=1`（verbose 才打）；
+* `[cand] s1hp_cov gate=1 chosen=1 argmax=(..) pos=(..) rule=(..) hit_pos=0 hit_rule=0 n_light_cand=2 n_cell=1 cells=[..]`
+  （verbose 才打；2026-11-17 补的**决策级覆盖率**行：`gate` = 本决策闪电门控开没开、
+  `n_cell` = 候选里**不同落点种数**。读数见 `docs/light_s1hp_coverage_diagnosis_20261117.md`）；
 * 单决策 > 400 ms ⇒ **无条件**一条 warning（不用 verbose）。
 
 ## 6. 怎么开 / 怎么回滚
