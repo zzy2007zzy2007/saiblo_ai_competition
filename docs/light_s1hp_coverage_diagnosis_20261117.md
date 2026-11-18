@@ -85,7 +85,13 @@ B = 只有 unified）跑了 32 局：
 1. **挑 dp**：读 `training_history/collect_v3_full` 里 192 局的
    `az_selfplay_seed*.replay.json`，`steps[].op0/op1` 里出现 `op_type==21`（闪电）⇒
    `(seed, round, player)`。这份 `op0/op1` **就是** dump 里 `cands[].chosen.bundle`
-   的同一份真值（`--xcheck-files` 会扫 dump 对回去；本次用 `ents.jsonl` 逐 dp 硬对拍）。
+   的同一份真值，两层对拍：
+   * `ents.jsonl`（与 dump 的 `root_state` 同一时刻写出）逐 dp 比
+     `hp_us / hp_opp / coins / len(towers) / len(ants) / cd_light` ⇒ 本次 **128/128 全等**；
+   * `--xcheck-files 1` 扫 1 个 dump 文件（3 GB、7568 个决策行、其中 70 行
+     `chosen.bundle` 含闪电），按 `(round, player, 落点)` 逐行反查回 replay：
+     **65/70 唯一命中、0 个查不到、5 个多局歧义**（同一 `(round,player,格)` 在
+     两局都出现）⇒ **两种"找 chosen"的方式指同一批决策点**。
    192 局里共有 **1298 个**"闪电被选中"的决策点（= 6.76/局 = 3.38/座位/局）。
 2. **重放**：`counterfactual_probe.Replayer`（与 `probe_critic_residual_r2.py` 同一条路径）。
    对拍：`ents.jsonl` 的 `hp_us / hp_opp / coins / len(towers) / len(ants) / cd_light`

@@ -51,8 +51,10 @@
 （逐回合的 `op0`/`op1` = 该决策**实际选中**的 op 列表，与 dump 的 `cands[].chosen.bundle`
 是同一份真值），挑出 `op_type==21`（闪电）的行 ⇒ `(seed, round, player)`；再用
 `counterfactual_probe.Replayer` 重放该 seed 取回**决策点状态**（与 `probe_critic_residual_r2.py`
-同一条重放路径）。`--xcheck-files k` 会顺手扫 k 个 dump 文件，把这些 dp 的 `root_state`
-与 dump 的 `cands[].chosen.bundle` 对回去（证明"从 replay 挑的 dp"就是 dump 里那行）。
+同一条重放路径）。另有两层对拍：① 每个 dp 的 `hp_us/hp_opp/coins/towers/ants/cd_light`
+与 `ents.jsonl` 的采集行逐项比；② `--xcheck-files k>0` 时扫 k 个 dump 文件
+（3 GB/个，慢），把里面 `cands[].chosen.bundle` 含闪电的行按 `(round, player, 落点)`
+逐行反查回 replay（证明两种"找 chosen"的方式指同一批决策点）。
 """
 from __future__ import annotations
 
@@ -424,6 +426,17 @@ def _cov_cells_of(bundle) -> list:
     return [(int(o[1]), int(o[2])) for o in (bundle or ()) if int(o[0]) == 21]
 
 
+def _cov_lkey(rec: dict) -> tuple:
+    """`(round, player, 闪电落点)`：dump 行与 replay 项之间的匹配键。
+
+    只比**闪电那一格**、不比整条 bundle：dump 的 `cands[].chosen.bundle` 是**候选**的 op
+    列表，replay 的 `op{player}` 是**实际下发**的 op 列表，两者可能差几条（候选里被
+    `can_apply` 丢掉的 op 不会下发）⇒ 整条 bundle 严格匹配会假阴性。
+    """
+    cells = tuple(sorted((int(o[1]), int(o[2])) for o in rec["ops"] if int(o[0]) == 21))
+    return (int(rec["round"]), int(rec["player"]), cells)
+
+
 def _cov_one_dp(mcts, st, player: int, dp: dict, bases: dict) -> dict:
     """跑**一个决策**：记候选（含闪电的）落点 + 阶段 2 分 + 选中束 + 生成器读数。"""
     import numpy as np
@@ -613,27 +626,31 @@ def _cov_xcheck(dump_root: Path, dps: list[dict], states: dict, n_files: int) ->
                                               root_state=obj.get("root_state") or {}))
             if dump_rows:
                 break
-        # 用 `(round, player, ops)` 反查是哪一局（子集匹配）
-        seed_hit = None
+        # 每行反查 `(round, player, 闪电落点)` 属于哪一（几）局 —— **逐行**查，不是整文件子集匹配：
+        # 一个 dump 文件是一个进程写的，里面有多局（本次实测 12 局/文件、7568 个决策行）。
         if dump_rows:
-            keys = {(r["round"], r["player"], tuple(r["ops"])) for r in dump_rows}
-            cand = [seed for seed in _cov_all_light_seeds(dump_root)
-                    if keys <= {(r["round"], r["player"], tuple(r["ops"]))
-                                for r in _cov_light_items(dump_root, seed)}]
-            seed_hit = cand[0] if len(cand) == 1 else (cand or None)
-        print(f"[cov] xcheck② dump：{len(files)} 个文件里 {len(dump_rows)} 个'chosen 含闪电'的行；"
-              f"反查到的 seed = {seed_hit}"
-              + ("" if not dump_rows else ""), flush=True)
-        if isinstance(seed_hit, int):
-            items = _cov_light_items(dump_root, seed_hit)
-            got = {(r["round"], r["player"], tuple(r["ops"])) for r in items}
-            overlap = [(r["round"], r["player"]) for r in dump_rows
-                       if (r["round"], r["player"], tuple(r["ops"])) in got]
-            print(f"        这些行在'按 replay 挑出的闪电决策点'里命中 {len(overlap)}/"
-                  f"{len(dump_rows)}（其余 dp 可能只是没进本次抽样）", flush=True)
-            rc = rc if len(overlap) == len(dump_rows) else max(rc, 0)
-        elif dump_rows:
-            print("        ⚠️ 没能唯一认出一局（dump 每 4 个决策才落一行 ⇒ 子集太小）", flush=True)
+            mapping: dict = {}
+            for seed in _cov_all_light_seeds(dump_root):
+                for x in _cov_light_items(dump_root, seed):
+                    mapping.setdefault(_cov_lkey(x), set()).add(int(seed))
+            n1 = n0 = nm = 0
+            hit_seeds: set = set()
+            miss = []
+            for r in dump_rows:
+                s = mapping.get(_cov_lkey(r), set())
+                if len(s) == 1:
+                    n1 += 1
+                    hit_seeds |= s
+                elif not s:
+                    n0 += 1
+                    miss.append((r["round"], r["player"], r["cells"]))
+                else:
+                    nm += 1
+            print(f"[cov] xcheck② dump：{len(files)} 个文件里 {len(dump_rows)} 个"
+                  f"'chosen 含闪电'的行；逐行反查到**唯一一局** {n1}/{len(dump_rows)}、"
+                  f"查不到 {n0}、多局歧义 {nm}（涉及 {len(hit_seeds)} 局）"
+                  + (f"；查不到的行 {miss[:3]}" if miss else ""), flush=True)
+            rc = 0 if n0 == 0 else 1
     return rc
 
 
