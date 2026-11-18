@@ -16181,3 +16181,102 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261118_190833_m4_eval_g098/output.log`
 - **result**: **γ=0.98 臂 iter70 评测（同一批 64 seed，paired）**：**48/64 = 75.0%（Wilson 63.2-84.0%）、Δhp +5.11 ± 1.27**；座位 0 68.8%（+2.72）/座位 1 81.2%（+7.50）；出招 HOLD 49.2%/降级 23.7%/建 20.8%/闪电 2.6%；局长 胜 826 / 负 805。**配对（γ0.98 − γ1）= +0.42 ± 1.75（阈值 3.50）⇒ 不可分辨、逐局 31:31**；与 iter60 起点配对 +0.20 ± 1.78（38:26）⇒ 按预注册判据**沿用 γ=1.0**，但 γ<1 的方差收益（G_std 5.3→2.1、分段 advantage 方差均匀化、抑制 HOLD 漂移）是真的且可复现。
+
+## 2026-11-18 20:12:58 — m5_gap_probe
+
+- **commit**: `f3bb518` (dirty: 2 files)
+- **exit**: 1，用时 178s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/probe_action_groups.py --ckpt training_history/ppo_v3_m5_long/iter0050.pt --games 6 --workers 4 --pos-source s1hp --json match_results/m5_gap_probe.json
+  ```
+- **output**: `training_history/runs/20261118_201258_m5_gap_probe/output.log`
+- **result**: _待填_
+
+## 2026-11-18 20:17:25 — m5_gap_probe
+
+- **commit**: `f3bb518` (dirty: 3 files)
+- **exit**: 0，用时 294s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/probe_action_groups.py --ckpt training_history/ppo_v3_m5_long/iter0050.pt --games 6 --workers 4 --pos-source s1hp --json match_results/m5_gap_probe.json
+  ```
+- **output**: `training_history/runs/20261118_201725_m5_gap_probe/output.log`
+- **result**: _待填_
+
+## 2026-11-18 20:25:49 — m5_gap_probe2
+
+- **commit**: `f3bb518` (dirty: 3 files)
+- **exit**: 1，用时 286s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/probe_action_groups.py --ckpt training_history/ppo_v3_m5_long/iter0050.pt --games 6 --workers 4 --pos-source s1hp --json match_results/m5_gap_probe2.json
+  ```
+- **output**: `training_history/runs/20261118_202549_m5_gap_probe2/output.log`
+- **result**: _待填_
+
+## 2026-11-18 19:34:08 — ppo_v3_m5_long
+
+- **commit**: `f3bb518` (dirty: 2 files)
+- **exit**: 1，用时 8353s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m3a_main/iter0040.pt --iters 200 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --gamma 0.98019867 --ckpt-every 10 --seed 0 --profile --out-dir training_history/ppo_v3_m5_long --row-out-dir training_history/ppo_v3_m5_rows
+  ```
+- **output**: `training_history/runs/20261118_193408_ppo_v3_m5_long/output.log`
+- **result**: _待填_
+
+## 2026-11-18 22:49:35 — m6_k1
+
+- **commit**: `dea0fcc` (dirty: 3 files)
+- **exit**: 0，用时 219s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_multiop_samecls.py --ckpt training_history/ppo_v3_m5_long/iter0200.pt --k 1 --games 32 --workers 8 --pos-source s1hp --seed0 7000000 --json match_results/m6_k1.json
+  ```
+- **output**: `training_history/runs/20261118_224935_m6_k1/output.log`
+- **result**: **（作废：worker 里 POS_SOURCE 被覆盖回 catalog）** K=1 假基线：14/64 = 21.9%、Δhp −8.05 —— 与 catalog 位置的已知水平（14-22%）吻合，因此判定是环境变量 bug，不是策略问题；重跑见 20261118_225819。
+
+## 2026-11-18 22:58:19 — m6_k1b
+
+- **commit**: `dea0fcc` (dirty: 3 files)
+- **exit**: 0，用时 357s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_multiop_samecls.py --ckpt training_history/ppo_v3_m5_long/iter0200.pt --k 1 --games 32 --workers 8 --pos-source s1hp --seed0 7000000 --json match_results/m6_k1.json
+  ```
+- **output**: `training_history/runs/20261118_225819_m6_k1b/output.log`
+- **result**: **M6 K=1 基线（修 POS_SOURCE 后）**：**54/64 = 84.4%（Wilson 73.6–91.3%）、Δhp +8.78 ± 1.29**，座位 0 90.6% / 座位 1 78.1% ⇒ **精确复现现役 `m5_iter0200_s1hp_64.json`**（脚本自检通过）。op/回合 0.316、建塔/回合 0.129、HOLD 68.4%、coins p50/p90 77/139、每局花费 2685、回合耗时 p50 1.9 ms / p95 226 ms、每局 wall p50 29 s / p95 79 s。
+
+## 2026-11-18 23:04:24 — m6_k2
+
+- **commit**: `dea0fcc` (dirty: 3 files)
+- **exit**: 0，用时 495s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_multiop_samecls.py --ckpt training_history/ppo_v3_m5_long/iter0200.pt --k 2 --games 32 --workers 8 --pos-source s1hp --seed0 7000000 --json match_results/m6_k2.json
+  ```
+- **output**: `training_history/runs/20261118_230424_m6_k2/output.log`
+- **result**: **M6 K=2（同类最多 2 个 op）**：53/64 = 82.8%（71.8–90.1%）、Δhp **+9.45 ± 1.27**；**配对 vs K=1 = +0.67 ± 1.82（t=+0.37，不可分辨），独赢 8:9**。op/回合 0.316→**0.435**；Δ 建塔 **+1721** / Δ 降级 **+1629**（≈ 一半一半，自相抵消）；建/降比 0.94→0.98；HOLD 68.4→72.7%；coins p50 77→70；花费/局 2685→3247；**买不起提前停 11.1%**；回合耗时 p95 226→**409 ms**；wall p50/p95 43/104 s。
+
+## 2026-11-18 23:12:40 — m6_k3
+
+- **commit**: `dea0fcc` (dirty: 3 files)
+- **exit**: 0，用时 459s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_multiop_samecls.py --ckpt training_history/ppo_v3_m5_long/iter0200.pt --k 3 --games 32 --workers 8 --pos-source s1hp --seed0 7000000 --json match_results/m6_k3.json
+  ```
+- **output**: `training_history/runs/20261118_231240_m6_k3/output.log`
+- **result**: **M6 K=3**：52/64 = 81.2%（70.0–88.9%）、Δhp +7.77 ± 1.43；**配对 vs K=1 = −1.02 ± 1.91（t=−0.53，不可分辨），独赢 8:10**。op/回合 0.434；Δ 建塔 +1814 / Δ 降级 +1473；每回合建塔分布 {0:22973,1:950,2:1041,3:724}；HOLD 76.7%；coins p50 63；**买不起提前停 17.7%**；回合耗时 p95 **506 ms**。
+
+## 2026-11-18 23:20:19 — m6_k2_buildonly
+
+- **commit**: `dea0fcc` (dirty: 3 files)
+- **exit**: 0，用时 465s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_multiop_samecls.py --ckpt training_history/ppo_v3_m5_long/iter0200.pt --k 2 --only 0 --games 32 --workers 8 --pos-source s1hp --seed0 7000000 --json match_results/m6_k2_buildonly.json
+  ```
+- **output**: `training_history/runs/20261118_232019_m6_k2_buildonly/output.log`
+- **result**: **M6 仅建塔 K=2（只对 BUILD 放开多动作，隔离『多建塔』单一因素）**：49/64 = **76.6%**（64.9–85.3%）、Δhp +8.11 ± 1.26；**配对 vs K=1 = −0.67 ± 1.65（t=−0.41，不可分辨），独赢 7:12**。op/回合 0.373、Δ 建塔 +857、Δ 降级 +768（隔离 BUILD 后降级仍被带动：建塔要钱 ⇒ 策略更常选降级）；HOLD 68.5%；买不起提前停 4.3%；回合耗时 p95 312 ms。⇒ **『多建塔』单独也不赚**。
