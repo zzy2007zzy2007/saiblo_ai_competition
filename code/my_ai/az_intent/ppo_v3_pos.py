@@ -263,24 +263,53 @@ def _op_class(op: Any) -> int | None:
          int(OperationType.UPGRADE_GENERATED_ANT): 22}
     return m.get(t)
 
+#: 超武类 → (官方打分函数名, 引擎 op 类型)。**17 必须在这里有一条**：
+#: 2026-11-18 修 bug —— 旧实现只写了 18/19/20，类 17 掉进 `else` 分支算出"闪避"的 op
+#: （或没有己方蚂蚁时返回 None）⇒ `decode_action` 发现 op 类 ≠ 请求类 ⇒ None
+#: ⇒ 与 `available_classes` 矛盾 ⇒ B3 守卫在 M2b iter31（round 254、场上无塔、各 4 只蚂蚁）抛异常。
+_SUPER_SCORE = {
+    17: ("_storm_value", "USE_LIGHTNING_STORM"),
+    18: ("_emp_value", "USE_EMP_BLASTER"),
+    19: ("_deflector_value", "USE_DEFLECTOR"),
+    20: ("_evasion_value", "USE_EMERGENCY_EVASION"),
+}
+
 def _pos_super_fallback(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
-    """18-20 的兜底：官方候选生成器带**启发式门槛**（`_*_value > 阈值`）⇒ 门槛没过时它不给 bundle。
-    那是"值不值得"不是"合不合法"，所以用同一批 `_*_value` 直接 argmax（无门槛）。"""
+    """17-20 的兜底：官方候选生成器带**启发式门槛**（`_*_value > 阈值` / "要有敌人"）⇒
+    门槛没过时它不给 bundle。那是"值不值得"不是"合不合法"。
+
+    **不变式**：只要 `make_position_masks[cls]` 说这个类合法，本函数就一定能解出一个可执行的 op
+    （合法 ⇒ 可解码）。所以：合法格全集（非 VOID，cd/金币已由 masks 查过）→ 官方打分 argmax
+    （**不设阈值**，阈值只该管排序）→ 逐个 `can_apply` 校验，返回第一个通过的。
+    """
+    from SDK.backend.model import Operation
+
+    cls, player = int(cls), int(player)
+    spec = _SUPER_SCORE.get(cls)
+    if spec is None:
+        return None
+    score_name, op_name = spec
+    cat = _catalog()
+    score = getattr(cat, score_name, None)
     from SDK.utils.constants import OperationType
 
-    cat = _catalog()
-    if int(cls) == 18:
-        cells = [(int(t.x), int(t.y)) for t in state.towers_of(1 - int(player))]
-        score, op_type = cat._emp_value, OperationType.USE_EMP_BLASTER
-    else:
-        cells = [(int(a.x), int(a.y)) for a in state.ants_of(int(player))]
-        score = cat._deflector_value if int(cls) == 19 else cat._evasion_value
-        op_type = (OperationType.USE_DEFLECTOR if int(cls) == 19
-                   else OperationType.USE_EMERGENCY_EVASION)
-    if not cells:
-        return None
-    x, y = max(sorted(cells), key=lambda xy: score(state, int(player), xy[0], xy[1]))
-    return (int(op_type), int(x), int(y))
+    op_type = getattr(OperationType, op_name)
+    legal = np.asarray(_position_mask(state, player)[cls], dtype=bool)      # (19,19)
+    xs, ys = np.nonzero(legal)
+    if xs.size == 0:
+        return None                                                        # 真不合法
+    cell_scores = [(float(score(state, player, int(x), int(y))) if score else 0.0,
+                    int(x), int(y)) for x, y in zip(xs, ys)]
+    # 分高优先；同分用 (x,y) 字典序（确定性）
+    cell_scores.sort(key=lambda t: (-t[0], t[1], t[2]))
+    for _s, x, y in cell_scores:
+        op = Operation(op_type, x, y)
+        try:
+            if state.can_apply_operation(player, op):
+                return (int(op_type), int(x), int(y))
+        except Exception:                                                  # noqa: BLE001
+            continue
+    return None
 
 def _bundles_for_class(state: Any, player: int, cls: int) -> list[Any]:
     """**直接调对应类的候选生成器**（朴素打分、无 rerank）：不碰 `build()` 的组合候选/去重/重排。"""
@@ -373,10 +402,12 @@ def rule_position(state: Any, player: int, cls: int,
     fn = pos_fn if pos_fn is not None else POS_FN.get(cls)
     if fn is not None:
         return fn(state, player, cls)
+    # s1hp 臂也可能返回 None（预筛把格筛空 / 无可打分格）⇒ 同样要兜底，否则
+    # "available_classes 说可选、decode 说 None" 的 B3 违例会出现在 s1hp 训练里。
     if pos_source() == "s1hp" and cls == BUILD_CLS:
-        return _pos_build(state, player, cls)
+        return _pos_build(state, player, cls) or _pos_legal_fallback(state, player, cls)
     if pos_source() == "s1hp" and cls == 17:
-        return _pos_lightning(state, player, cls)
+        return _pos_lightning(state, player, cls) or _pos_legal_fallback(state, player, cls)
     return _pos_catalog(state, player, cls)
 
 def _pos_to_operation(pos: tuple[int, int, int] | None) -> Any:

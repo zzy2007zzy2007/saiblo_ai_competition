@@ -545,6 +545,59 @@ def t15_action_space_invariants(verbose: bool = True) -> str:
         POS.S1HP_H = old_h
 
 
+def t16_available_implies_decodable():
+    """T16 **不变式**：`available_classes` 列出某个类 ⇒ `decode_action` 必须能解出**可执行**的 op。
+
+    回归 2026-11-18 M2b iter31 崩的那次：round 254、**场上一个塔都没有**、双方各 4 只蚂蚁时，
+    类 17（闪电）在可用集里，但位置层给不出 op（`_pos_super_fallback` 只写了 18/19/20 的分支，
+    17 掉进"闪避"分支 ⇒ op 类不匹配 ⇒ None）⇒ B3 守卫抛 `DecodeMismatchError`。
+    """
+    from my_ai.az_intent.ppo_v3_pos import available_classes, decode_action
+
+    # ⚠️ **不要在 facade 上强写金币**：`state.coins` 是只读快照（引擎里的金币不能这么改），
+    #    早先这里传 `coins=400` 直接造出过"可用集说 17 可选、引擎说没钱"的假 bug。
+    #    改成**靠自然积累**（HOLD-only 跑到不同回合，金币自然涨），既真实又覆盖超武可放/不可放两侧。
+    cases = (0, 20, 60, 120, 254, 300)
+    bad, checked, by_cls = [], 0, {}
+
+    def _sweep(s, tag):
+        nonlocal checked
+        for p in (0, 1):
+            for _mid, cls in available_classes(s, p):
+                if int(cls) == 23:                             # HOLD 无 op，跳过
+                    continue
+                checked += 1
+                by_cls[int(cls)] = by_cls.get(int(cls), 0) + 1
+                op = decode_action(s, p, int(cls))
+                if op is None:
+                    bad.append((tag, p, cls, "decode=None", list(s.coins)))
+                elif not s.can_apply_operation(int(p), op):
+                    bad.append((tag, p, cls, "can_apply=False", list(s.coins)))
+
+    for rounds in cases:
+        _sweep(_real_state(rounds, None, facade=True), rounds)
+    # 再覆盖"场上有塔"的情形（否则升级 1-15 / 降级 16 永远进不了可用集）
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import HIGHLAND_CELLS, OperationType
+    for rounds in (60, 120, 254):
+        s = _real_state(rounds, None, facade=True)
+        for p in (0, 1):
+            built = 0
+            for (x, y) in HIGHLAND_CELLS[p]:
+                op = Operation(OperationType.BUILD_TOWER, int(x), int(y))
+                if s.can_apply_operation(p, op):
+                    s.apply_operation_list(p, [op])
+                    built += 1
+                    break
+            if built:
+                _sweep(s, f"{rounds}+tower(p{p})")
+    assert checked > 0, "没有检查到任何 (局面,座位,类)"
+    assert any(c in by_cls for c in (17, 18, 19, 20)), f"没覆盖到超武类：{by_cls}"
+    assert not bad, f"『可用 ⇒ 可解码』违反 {len(bad)} 次：{bad[:6]}"
+    return (f"{checked} 个 (局面,座位,类) 全部满足 可用⇒可解码（0 违反）；"
+            f"覆盖类 = {sorted(by_cls)}；含超武 {sorted(c for c in by_cls if c in (17, 18, 19, 20))}")
+
+
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T2 logp_old 逐位可复算", t2_logp_recompute),
          ("T3 mask 生效", t3_mask_effective),
@@ -559,7 +612,8 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T12 aux 决策内中心化", t12_aux_centering),
          ("T13 真位置层接线", t13_position_wiring),
          ("T14 位置层性能(<50ms/24类)", t14_position_cost),
-         ("T15 动作空间不变量(aux 无关+B3 守卫)", t15_action_space_invariants)]
+         ("T15 动作空间不变量(aux 无关+B3 守卫)", t15_action_space_invariants),
+         ("T16 可用⇒可解码(B3 不变式)", t16_available_implies_decodable)]
 
 
 def main(argv=None) -> int:

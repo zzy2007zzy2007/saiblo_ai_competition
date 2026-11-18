@@ -474,6 +474,8 @@ s1hp 在 C++ facade 上 **建塔 107 ms / 闪电 67 ms**，在 Python 引擎上 
 | **P1** | 骨干带 **BatchNorm**：rollout 单样本 vs update 2048 样本用两套统计量 | `logp_old` 复算差 **1.88e-02**、`ratio@epoch0=2.06e-02` ⇒ **闸门 1 FAIL** | **rollout/update 前一律 `policy.eval()`**；M0 单测没抓到因为 tiny backend 无 BN ⇒ **测试要覆盖"带 BN 的骨干"** |
 | **P2** | board 存 **fp16** | `ratio@epoch0` 掉到 4.53e-06（>1e-6） | 存 **fp32**；要省内存必须"**先量化再用量化后的 obs 前向**"，不许"存 fp16、按 fp32 跑" |
 | **P4** | `update` 是瓶颈（1 线程 9.4 s/epoch） | 64 局/iter 里 update 占大头 | 见下面 **D-M2-1**（不是靠多线程，是靠"不重跑骨干"） |
+| **P-g** | 🔴 **`_pos_super_fallback` 漏了类 17**（只写 18/19/20）⇒ 类 17 掉进"闪避"分支算出**错的 op 类** ⇒ `decode_action` 返回 `None` ⇒ 与可用集矛盾 ⇒ **M2b 在 iter31 崩** | rollout 中断 | 已修：17-20 统一走"**合法格全集 + 官方 `_*_value` argmax（不设阈值）+ 逐个 `can_apply`**"；并给 s1hp 的建塔/闪电分支也加兜底 ⇒ **不变式"可用 ⇒ 可解码"** |
+| **P-h** | 🔴 **`GameStateFacade.coins` 返回缓存 list** ⇒ `state.coins[0] = 400` **静默改缓存**（读像 400、`clone()` 后仍是 50）⇒ 探针/单测基于**假金币**（我自己的 T16 第一版就踩了，误判成"超武有解锁回合"） | 任何"写金币"的测试/探针都不可信 | 已修：`coins` **不缓存**，每次返回新 list；测试改为**靠自然积累**（HOLD-only 跑到不同回合）|
 
 **另两条读数修正**：
 - **491.5 决策/局**（设计估 ~300）⇒ `games/iter=32` ≈ **15.7k 决策**（不是 9.6k）；
