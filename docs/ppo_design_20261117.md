@@ -236,7 +236,7 @@ obs(board 28×19×19, stats 42)
 
 对玩家 p 的第 t 个决策，取它到**下一个决策**之间的血量差增量：
 ```
-diff(t) = hp_opp(t) − hp_us(t)          # 玩家 p 视角
+diff(t) = hp_us(t) − hp_opp(t)          # 玩家 p 视角：**我方血 − 敌方血**
 r_t     = diff(t+1) − diff(t)
 ```
 ⇒ `Σ_{t=0..T} r_t = diff(T) − diff(0) = (终局差 − 起始差)`，**有界 ±50**（起始差 0 ⇒ ±50）。
@@ -464,6 +464,33 @@ s1hp 在 C++ facade 上 **建塔 107 ms / 闪电 67 ms**，在 Python 引擎上 
 ---
 
 ## 7. PPO 更新
+
+### 7.0 M1 冒烟发现 + **M2 配置决定**（2026-11-18，`docs/ppo_v3_m1_20261118.md`）
+
+**M1 已抓到的三个真问题（都已修，但要写进纪律）**：
+
+| # | 问题 | 后果 | 纪律 |
+|---|---|---|---|
+| **P1** | 骨干带 **BatchNorm**：rollout 单样本 vs update 2048 样本用两套统计量 | `logp_old` 复算差 **1.88e-02**、`ratio@epoch0=2.06e-02` ⇒ **闸门 1 FAIL** | **rollout/update 前一律 `policy.eval()`**；M0 单测没抓到因为 tiny backend 无 BN ⇒ **测试要覆盖"带 BN 的骨干"** |
+| **P2** | board 存 **fp16** | `ratio@epoch0` 掉到 4.53e-06（>1e-6） | 存 **fp32**；要省内存必须"**先量化再用量化后的 obs 前向**"，不许"存 fp16、按 fp32 跑" |
+| **P4** | `update` 是瓶颈（1 线程 9.4 s/epoch） | 64 局/iter 里 update 占大头 | 见下面 **D-M2-1**（不是靠多线程，是靠"不重跑骨干"） |
+
+**另两条读数修正**：
+- **491.5 决策/局**（设计估 ~300）⇒ `games/iter=32` ≈ **15.7k 决策**（不是 9.6k）；
+- **s1hp 位置成本 = 28 ms/决策、8.9× 慢**（位置层占 87.7%）⇒ v3 默认 `catalog` 是对的，`s1hp` 只作对照臂（按 **~36 决策/秒/进程**做预算）。
+
+**M2 配置决定**：
+
+| # | 决定 | 理由 |
+|---|---|---|
+| **D-M2-1** | **buffer 存"冻结骨干的 embedding"，不存 board**：`emb(128) + stats(42) + avail_mask + cls + logp_old + r_env + q_center` | 骨干冻结 ⇒ `emb` 是常量。每决策 **40.4 KB → ~0.7 KB**（60×↓），32 局/iter 从 0.63 GB → **~11 MB**；**update 不再跑 CNN**，从 28.2 s → 毫秒级，**不需要 GPU**。⚠️ 代价：只对"冻结骨干"有效，解冻就要重采 |
+| **D-M2-2** | **aux 改成"rollout 时算一次、λ 在 update 时乘"**：存 `q_center = Q(s,a) − mean_{a∈legal} Q(s,a)`，update 用 `r_eff = r_env + λ·q_center` | M1 里 aux **算了两遍**（rollout 记 `r_eff`、update 又 `aux_for_buffer` 一次）；改成一次后 **λ 扫描不必重采数据**（0.1/0.3/1.0 共用一份 buffer） |
+| **D-M2-3** | **常驻 worker 进程池**（8 workers，跨 iteration 复用） | spawn 冷启动 ~18 s/次：8 局时并行比串行**还慢**（0.6×），32 局才 2.5× |
+| **D-M2-4** | `games/iter = 32`；rollout worker **单线程**；update 主进程 8-16 线程（若仍慢再加 GPU） | P4/P5；`update` 在 embedding 方案下已不是瓶颈 |
+| **D-M2-5** | **类头热启动**：bias 用 192 局 dump 的**搜索实际选类分布**做软化初始化（`p ∝ counts^{1/τ}`，τ=2，floor 1%），不是随机 | M1 实测初始策略**建塔 24.5% ≈ 降级 23.2% 空转**（烧钱拆建），闪电仅 **0.05%**、EMP 0 ⇒ 前期 rollout 质量极差 |
+| **D-M2-6** | 监控新增 **`downgrade%`**（空转信号）；`HOLD%` 仍只记录不报警（§5.4）；每 10 iter 存 ckpt + 跑 64 局 vs rule_v4 | §9 反共同适应；空转是"系数健康但行为病态"的最早信号 |
+
+---
 
 ### 7.1 一个 epoch 的正确写法（B1 的正解）
 
