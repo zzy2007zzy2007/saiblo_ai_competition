@@ -117,10 +117,10 @@ def check_buffer(tag: str, buf: RolloutBuffer) -> dict:
     want_dtype = {"board": torch.float32, "stats": torch.float32, "player": torch.int64,
                   "seat": torch.int64, "macro_id": torch.int64, "avail_mask": torch.bool,
                   "logp_old": torch.float32, "reward": torch.float64, "round": torch.int64,
-                  "game_id": torch.int64}
+                  "game_id": torch.int64, "q_center": torch.float64}
     problems: list[str] = []
     n = int(cols["reward"].shape[0])
-    if set(cols) != set(RolloutBuffer.COLUMNS):
+    if set(cols) != set(RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS):
         problems.append(f"列不对：{sorted(cols)}")
     for k, dt in want_dtype.items():
         if cols[k].dtype != dt:

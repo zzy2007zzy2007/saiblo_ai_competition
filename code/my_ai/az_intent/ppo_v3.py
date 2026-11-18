@@ -264,45 +264,63 @@ class Policy(nn.Module):
 # ─── 4. buffer（按列存；只有被执行的动作进 buffer） ─────────────────────────
 class RolloutBuffer:
     """按列存的 rollout 表（**一行 = 一个被执行过的决策**，B3 的正解）；列：`board, stats, player,
-    seat, macro_id, avail_mask, logp_old, reward, round, game_id`。`logp_old` 是**一列**（B1 的正解：
-    绝不在训练时按顺序重建）。
+    seat, macro_id, avail_mask, logp_old, reward, round, game_id` + 可选 **`q_center`**。
+
+    `logp_old` 是**一列**（B1 的正解：绝不在训练时按顺序重建）。
+    `q_center`（float64、**λ-free**）= `Q(s,a) − mean_{a∈合法类}Q(s,a)`，**rollout 时算一次**存下来
+    ⇒ update 只乘 λ（`r_eff = r_env + λ·q_center`）⇒ **λ 扫描不用重采数据**（M1 里 aux 算了两次）。
+    旧数据/合成 buffer 没有这一列（全 0）⇒ `update()` 自动退回 M0 的 `aux_for_buffer` 通路。
     """
 
     COLUMNS = ("board", "stats", "player", "seat", "macro_id", "avail_mask",
                "logp_old", "reward", "round", "game_id")
+    #: 可选列（缺省 0.0；只有 M2 的采集器会填 `q_center`）
+    EXTRA_COLUMNS = ("q_center",)
     DTYPES = {"board": torch.float32, "stats": torch.float32, "player": torch.int64,
               "seat": torch.int64, "macro_id": torch.int64, "avail_mask": torch.bool,
               "logp_old": torch.float32, "reward": torch.float64, "round": torch.int64,
-              "game_id": torch.int64}
+              "game_id": torch.int64, "q_center": torch.float64}
     def __init__(self, n_macro: int):
         self.n_macro = int(n_macro)
-        self._cols: dict[str, list[torch.Tensor]] = {k: [] for k in self.COLUMNS}
+        self._cols: dict[str, list[torch.Tensor]] = {
+            k: [] for k in (self.COLUMNS + self.EXTRA_COLUMNS)}
         self._cache: dict[str, torch.Tensor] | None = None
     def add(self, *, board: Any, stats: Any, player: int, seat: int, macro_id: int,
-            avail_mask: Any, logp_old: float, reward: float, round: int, game_id: int) -> None:
+            avail_mask: Any, logp_old: float, reward: float, round: int, game_id: int,
+            q_center: float = 0.0) -> None:
         row = {"board": board, "stats": stats, "player": player, "seat": seat,
                "macro_id": macro_id, "avail_mask": avail_mask, "logp_old": logp_old,
-               "reward": reward, "round": round, "game_id": game_id}
+               "reward": reward, "round": round, "game_id": game_id, "q_center": q_center}
         for k, v in row.items():
             self._cols[k].append(torch.as_tensor(v).to(self.DTYPES[k]).clone())
         self._cache = None
     @classmethod
     def from_arrays(cls, columns: dict[str, Any]) -> "RolloutBuffer":   # 列式数组 ⇒ buffer
         buf = cls(n_macro=int(torch.as_tensor(columns["avail_mask"]).shape[-1]))
-        for i in range(int(torch.as_tensor(columns["reward"]).shape[0])):
-            buf.add(**{k: columns[k][i] for k in cls.COLUMNS})
+        n = int(torch.as_tensor(columns["reward"]).shape[0])
+        for i in range(n):
+            kw = {k: columns[k][i] for k in cls.COLUMNS}
+            if "q_center" in columns:                 # 可选列；旧 buffer 缺 ⇒ 0.0
+                kw["q_center"] = columns["q_center"][i]
+            buf.add(**kw)
         return buf
     def __len__(self) -> int:
         return len(self._cols["reward"])
+    def has_q_center(self) -> bool:
+        """是否带**非全零** `q_center`（⇒ update 不必再跑 Q 网算 aux）。"""
+        if len(self) == 0:
+            return False
+        return bool(torch.any(torch.stack(self._cols["q_center"]) != 0.0))
     def tensors(self) -> dict[str, torch.Tensor]:
         if self._cache is None:
             if len(self) == 0:
                 raise ValueError("空 buffer")
-            self._cache = {k: torch.stack(self._cols[k]).to(self.DTYPES[k]) for k in self.COLUMNS}
+            self._cache = {k: torch.stack(self._cols[k]).to(self.DTYPES[k])
+                           for k in (self.COLUMNS + self.EXTRA_COLUMNS)}
         return self._cache
     def __getattr__(self, name: str) -> torch.Tensor:
-        if name in RolloutBuffer.COLUMNS:            # `buf.logp_old` 直接取列
-            return self.tensors()[name]
+        if name in RolloutBuffer.COLUMNS or name in RolloutBuffer.EXTRA_COLUMNS:
+            return self.tensors()[name]          # `buf.logp_old` / `buf.q_center` 直接取列
         raise AttributeError(name)
 
 # ─── 5. 回报（γ=1, λ=1 ⇒ 纯 MC；按 game_id+seat 分轨迹） ───────────────────
@@ -351,6 +369,9 @@ class PPOTrainer:
         """跑 `epochs` 个 epoch 返回日志 dict（字段见 `REQUIRED_LOG_FIELDS`）；`apply=False` 不 step。
 
         **aux 默认开启**（§5.4）：`r' = r + λ·(Q(s,a) − mean_{合法类}Q)`，进 return。
+        **D-M2-2**：若 buffer 带 `q_center`（采集时算好的、λ-free）⇒ **不再跑 Q 网**
+        （`r_eff = r_env + λ·q_center`），因此 **λ 可以在 update 时换**（扫描不重采）；
+        否则退回 M0 的 `aux_for_buffer`（现算 Q；合成 buffer / M1 旧数据走这条）。
         `engine`：这批 rollout 的引擎标签（M1 传 `cpp_native`；与 `replay.json` 的 `engine` 同口径）。
         """
         for group in self.opt.param_groups:
@@ -363,12 +384,23 @@ class PPOTrainer:
 
         # ① aux 加到**环境奖励**上（进 return，不是 V-shaping）；同时保留 r_env 做座位诊断
         r_env = cols["reward"].double()
-        r_eff, aux_stat = aux_for_buffer(r_env, cols["stats"], cols["avail_mask"],
-                                         cols["macro_id"], lam=aux_lam, aux=aux)
-        g_eff = compute_returns({**cols, "reward": r_eff}, gamma=gamma, lam=lam)
+        lam_ = float(aux_lambda() if aux_lam is None else aux_lam)
+        if bool(torch.any(cols["q_center"] != 0.0)):        # ← D-M2-2：aux 只算一次
+            picked = lam_ * cols["q_center"].double()
+            r_eff = r_env + picked
+            aux_stat = {"aux_lambda": lam_, "aux_abs_sum": float(picked.abs().sum()),
+                        "r_abs_sum": float(r_env.abs().sum()),
+                        "aux_over_r": (float(picked.abs().sum())
+                                       / max(float(r_env.abs().sum()), 1e-9)),
+                        "aux_mode": "q_center"}
+        else:                                               # M0 通路（合成 buffer/旧数据）
+            r_eff, aux_stat = aux_for_buffer(r_env, cols["stats"], cols["avail_mask"],
+                                             cols["macro_id"], lam=lam_, aux=aux)
+            aux_stat = {**aux_stat, "aux_mode": "recompute"}
+        g_eff = compute_returns({**cols, "reward": r_eff}, gamma=gamma, lam=lam)   # CPU float64
         # ② 座位诊断：**环境**回报（aux 不反对称，会破坏 §7.2.2 的符号检查）+ 含 aux 的口径一起记
-        g_env = compute_returns({**cols, "reward": r_env}, gamma=gamma, lam=lam)
-        seat = cols["seat"]
+        g_env = compute_returns({**cols, "reward": r_env}, gamma=gamma, lam=lam)   # CPU float64
+        seat = cols["seat"].cpu()        # ⚠️ g_* 是 CPU 张量（compute_returns 在 CPU 上累加）⇒ 掩码也要 CPU
         m0, m1 = seat == 0, seat == 1
         n0, n1 = int(m0.sum()), int(m1.sum())
         log: dict[str, Any] = {
@@ -393,6 +425,7 @@ class PPOTrainer:
         # ③ batch 级归一化（去共模 + 统一尺度；**不按座位**，那会改两座相对权重）
         adv = ((g_eff - g_eff.mean()) / (g_eff.std(unbiased=False) + 1e-8)).float()
         log["adv_mean_after_norm"] = float(adv.mean())
+        adv = adv.to(self.device)        # ⚠️ GPU 上 update 时 adv 必须与 logits 同设备
 
         # ④ 每 epoch 打乱一次；minibatch 用**同一批下标**取状态与 logp_old（B1）
         self.policy.eval()
@@ -402,7 +435,7 @@ class PPOTrainer:
         for _epoch in range(int(epochs)):
             perm = torch.randperm(n, generator=gen)
             for start in range(0, n, mb_size):
-                mb = perm[start:start + mb_size]
+                mb = perm[start:start + mb_size].to(self.device)
                 logp, logp_taken = logprobs_by_macro(
                     self.policy, cols["board"][mb], cols["stats"][mb],
                     cols["avail_mask"][mb], cols["macro_id"][mb])

@@ -73,7 +73,7 @@ DEFAULT_MAX_ROUNDS = 512
 PAYLOAD_FORMAT = "ppo_v3_policy/1"
 ROW_FIELDS = (
     "board", "stats", "player", "seat", "macro_id", "cls", "avail_mask", "logp_old",
-    "reward", "r_env", "r_eff", "aux", "round", "game_id", "done", "truncated",
+    "reward", "r_env", "r_eff", "q_center", "lam", "round", "game_id", "done", "truncated",
     "n_avail", "hp_us", "hp_opp", "diff", "op", "engine",
     "t_avail", "t_encode", "t_forward", "t_aux", "t_pos", "t_engine")
 
@@ -138,17 +138,25 @@ def resolve_aux(aux: Any = _AUTO, lam: float | None = None):
     return _AUX
 
 
-def aux_values(aux: Any, stats: torch.Tensor, avail_mask: torch.Tensor,
-               lam: float | None = None) -> torch.Tensor:
-    """**决策内中心化**的 aux（逐类）：`λ·(Q(s,·) − mean_{合法类}Q)`；复刻 `aux_for_buffer` 的公式
-    （`ppo_v3.py:125-129`），但这里是**单决策**版本，供采集时把 aux 记进 row。"""
+def q_center_values(aux: Any, stats: torch.Tensor, avail_mask: torch.Tensor) -> torch.Tensor:
+    """**决策内中心化**且 **λ-free** 的 `q_center = Q(s,·) − mean_{合法类}Q`（逐类，float64）。
+
+    复刻 `aux_for_buffer` 的中心化公式（`ppo_v3.py:125-129`），但这里是**单决策**版本，供采集时
+    把 `q_center` 存进 buffer（**D-M2-2**：aux 只在 rollout 算一次，λ 在 update 时乘 ⇒ λ 扫描免重采）。
+    """
     if aux is None or getattr(aux, "net", None) is None:
         return torch.zeros(int(avail_mask.shape[-1]), dtype=torch.float64)
-    lam_ = float(aux.lam if lam is None else lam)
     q = aux.q_classes(stats.view(1, -1)).double()[0]            # (M,)
     m = avail_mask.double()
     mean_q = float((q * m).sum() / m.sum().clamp(min=1.0))
-    return lam_ * (q - mean_q)
+    return q - mean_q
+
+
+#: 兼容 M1 的旧名字（返回的是 λ·q_center）
+def aux_values(aux: Any, stats: torch.Tensor, avail_mask: torch.Tensor,
+               lam: float | None = None) -> torch.Tensor:
+    lam_ = float(getattr(aux, "lam", 0.0) if lam is None else lam)
+    return lam_ * q_center_values(aux, stats, avail_mask)
 
 
 # ─── 1. 单局采集（核心） ────────────────────────────────────────────────────
@@ -173,6 +181,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     want_stats = policy_stats_dim(policy)
     device = _policy_device(policy)
     aux_obj = resolve_aux(aux)
+    # 诊断用 λ：**只影响 row 的 `r_eff` 读数**；buffer 里存的是 λ-free 的 `q_center`，λ 在 update 时乘
+    lam_diag = float(aux_lambda()) if aux_obj is not None else 0.0
     gen = torch.Generator().manual_seed(int(seed)) if gen is None else gen
 
     # ⚠️ **必须在 eval 模式采集**：骨干是 BatchNorm（`posnet_A_k5_m32.pt` 是 `no_bn=False, gn=False`）。
@@ -201,7 +211,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
         r_env = float(int(d_now) - int(d0))
         rows[idx]["r_env"] = r_env
         rows[idx]["reward"] = r_env
-        rows[idx]["r_eff"] = r_env + float(rows[idx]["aux"])
+        rows[idx]["r_eff"] = r_env + float(rows[idx]["lam"]) * float(rows[idx]["q_center"])
         rows[idx]["done"] = bool(done)
         pending[seat] = None
 
@@ -242,10 +252,9 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 logp_old = float(logp[m_id])
             t3 = time.perf_counter()
 
-            aux_val = 0.0
-            if aux_obj is not None:
-                a_vec = aux_values(aux_obj, stats_t, mask_t[0])
-                aux_val = float(a_vec[m_id])
+            q_val = 0.0
+            if aux_obj is not None:              # D-M2-2：只算 q_center（λ-free），λ 在 update 时乘
+                q_val = float(q_center_values(aux_obj, stats_t, mask_t[0])[m_id])
             t4 = time.perf_counter()
 
             cls = int(macro[m_id])
@@ -265,7 +274,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 "macro_id": int(m_id), "avail_mask": avail_mask, "logp_old": logp_old,
                 "reward": 0.0, "round": int(state.round_index), "game_id": int(game_id),
                 # ── 诊断列 ──
-                "cls": cls, "r_env": 0.0, "r_eff": 0.0, "aux": aux_val,
+                "cls": cls, "r_env": 0.0, "r_eff": 0.0, "q_center": q_val, "lam": lam_diag,
                 "done": False, "truncated": False, "n_avail": len(av),
                 "hp_us": int(state.bases[player].hp), "hp_opp": int(state.bases[1 - player].hp),
                 "diff": int(d_now), "op": None if op is None else (int(op.op_type),
@@ -320,7 +329,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "r_env_sum_seat0": float(sum(r["r_env"] for r in rows if r["seat"] == 0)),
             "r_env_sum_seat1": float(sum(r["r_env"] for r in rows if r["seat"] == 1)),
             "r_eff_sum": float(sum(r["r_eff"] for r in rows)),
-            "aux_abs_sum": float(sum(abs(r["aux"]) for r in rows)),
+            "aux_abs_sum": float(sum(abs(r["lam"] * r["q_center"]) for r in rows)),
+            "q_center_abs_sum": float(sum(abs(r["q_center"]) for r in rows)),
             "r_env_abs_sum": float(sum(abs(r["r_env"]) for r in rows)),
             "wall_s": time.perf_counter() - t_game0,
             "t_sum": dict(t_sum),
@@ -334,10 +344,10 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
 # ─── 2. 行 → buffer（列式；可直接 torch.save） ──────────────────────────────
 def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
                    reward_key: str = "reward", check_fields: bool = True) -> RolloutBuffer:
-    """把逐决策行变成 `RolloutBuffer`（`reward_key="r_env"` = 训练用；`"r_eff"` = 含 aux 的对照）。
+    """把逐决策行变成 `RolloutBuffer`：**`reward = r_env`（环境奖励，不含 aux）+ `q_center` 一列**。
 
-    ⚠️ **默认存 `r_env`**：`PPOTrainer.update()` 会用 M0 的 `aux_for_buffer` 再加一次 aux
-    （唯一实现、决策内中心化）；若这里存 `r_eff` 而又让 update 加 aux ⇒ 重复计数。
+    ⚠️ **D-M2-2**：aux 只在 rollout 算一次（存成 λ-free 的 `q_center`），λ 在 `update()` 里乘
+    （`r_eff = r_env + λ·q_center`）⇒ **λ 扫描不用重采**；这里若存 `r_eff` 会与 update 重复计数。
     """
     rows = list(rows)
     if not rows:
@@ -346,7 +356,8 @@ def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
     if missing:
         raise KeyError(f"rows 缺字段 {missing}（不是 `collect_game_policy` 产的？）")
     n_macro = int(n_macro if n_macro is not None else len(rows[0]["avail_mask"]))
-    cols: dict[str, Any] = {k: [] for k in RolloutBuffer.COLUMNS}
+    cols: dict[str, Any] = {
+        k: [] for k in (RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS)}
     for r in rows:
         cols["board"].append(r["board"])
         cols["stats"].append(r["stats"])
@@ -356,6 +367,7 @@ def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
         cols["avail_mask"].append(r["avail_mask"])
         cols["logp_old"].append(r["logp_old"])
         cols["reward"].append(r.get(reward_key, r["r_env"]))
+        cols["q_center"].append(r.get("q_center", 0.0))
         cols["round"].append(r["round"])
         cols["game_id"].append(r["game_id"])
     out = {k: torch.as_tensor(np.asarray(v)) for k, v in cols.items()}
@@ -479,6 +491,8 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
         pol.to(torch.device(device))
     if state is not None:
         pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
+    pol.to(torch.device(device))
+    pol.device = torch.device(device)      # 属性必须跟着参数走（否则 `_policy_device` 会把输入送错设备）
     pol.eval()
     return pol
 
@@ -520,6 +534,8 @@ def _worker_init(spec: dict, state: dict, aux_lam: float | None, device: str,
     _ACC = bool(acc)
     pol = build_policy(spec, state, seed=0)
     pol.to(torch.device(device) if device else torch.device("cpu"))
+    pol.device = torch.device(device) if device else torch.device("cpu")
+    pol.eval()                                    # rollout 永远 eval（BN，P1）
     state_try = make_facade(0, what="worker 引擎自检")      # ← 每个 worker 自己过红线
     del state_try
     _W.update({"policy": pol, "aux_lam": aux_lam, "out_dir": out_dir})
@@ -528,24 +544,131 @@ def _worker_init(spec: dict, state: dict, aux_lam: float | None, device: str,
               f"（torch import + 策略 + facade 自检）", file=sys.stderr, flush=True)
 
 
-def _collect_one(job: tuple[int, int, int]) -> dict[str, Any]:
-    """worker 的一局：`(seed, game_id, max_rounds)` ⇒ `{"seed","game_id","rows"|"path","stats"}`。"""
-    seed, game_id, max_rounds = job
+def _collect_chunk(job: tuple[dict | None, list[int], list[int], int]) -> dict[str, Any]:
+    """worker 的一**批**局：`(state_dict|None, seeds, game_ids, max_rounds)`。
+
+    先把 `state_dict` 装进本 worker 的策略（每次 iteration 换权重就靠这一步），再连打几局
+    ⇒ **常驻池**（D-M2-3）里 spawn/import 只付一次，每 iter 只付一次 state_dict 的 pickle（~2 MB）。
+    """
+    state, seeds, game_ids, max_rounds = job
     pol = _W["policy"]
+    if state is not None:
+        pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
+        pol.eval()                                # BN：必须 eval（P1）
     aux = resolve_aux(_AUTO, lam=_W["aux_lam"])
     feat = default_feat()
-    st: dict[str, Any] = {}
-    rows = collect_game_policy(pol, seed, max_rounds=int(max_rounds), game_id=int(game_id),
-                              feat=feat, aux=aux, stats_out=st)
-    out: dict[str, Any] = {"seed": int(seed), "game_id": int(game_id), "stats": st}
+    rows: list[dict] = []
+    stats: list[dict] = []
+    for seed, gid in zip(seeds, game_ids):
+        st: dict[str, Any] = {}
+        rows.extend(collect_game_policy(pol, int(seed), max_rounds=int(max_rounds),
+                                       game_id=int(gid), feat=feat, aux=aux, stats_out=st))
+        stats.append(st)
+    out: dict[str, Any] = {"seeds": list(seeds), "stats": stats}
     out_dir = _W.get("out_dir")
     if out_dir:                                   # 大 batch：落到磁盘，只回传路径（省 IPC 内存）
-        path = Path(out_dir) / f"rows_g{int(game_id):04d}_seed{int(seed):06d}.pt"
+        path = Path(out_dir) / f"rows_chunk{os.getpid()}_{int(seeds[0]):06d}.pt"
         torch.save(rows, str(path))
         out["path"] = str(path)
     else:
         out["rows"] = rows
     return out
+
+
+def _collect_one(job: tuple[int, int, int]) -> dict[str, Any]:
+    """worker 的一局（M1 的旧接口，保留给 `collect_games_parallel` 的单局模式）。"""
+    seed, game_id, max_rounds = job
+    res = _collect_chunk((None, [int(seed)], [int(game_id)], int(max_rounds)))
+    return {"seed": int(seed), "game_id": int(game_id), "stats": res["stats"][0],
+            **({"path": res["path"]} if "path" in res else {"rows": res["rows"]})}
+
+
+class ResidentPool:
+    """**常驻 worker 池**（D-M2-3）：spawn/import 冷启动（实测 ~18 s）只付一次。
+
+    ```python
+    pool = ResidentPool(spec, state0, workers=8)          # 只建一次
+    rows, stats = pool.collect(policy.state_dict(), seeds) # 每次 iteration：只送权重
+    pool.close()                                          # with 语法也行
+    ```
+
+    为什么值得：M1 实测 8 局 + 8 workers **比串行还慢**（0.6×），32 局才 2.5× —— 全部亏损来自冷启动。
+    """
+
+    def __init__(self, spec: dict, state: dict, *, workers: int = MAX_WORKERS,
+                 aux_lam: float | None = None, device: str = "cpu", out_dir: str | None = None,
+                 n_processes_budget: int | None = None, verbose: bool = True):
+        existing = count_python_processes()
+        budget = (max(0, PROC_LIMIT - max(1, existing))
+                  if n_processes_budget is None else int(n_processes_budget))
+        self.workers = max(1, min(int(workers), MAX_WORKERS, budget))
+        self.spec, self.aux_lam, self.device, self.out_dir = spec, aux_lam, device, out_dir
+        self.verbose = bool(verbose)
+        self._pool = None
+        self._ctx = mp.get_context("spawn")       # Windows 默认 spawn；显式写出来更清楚
+        t0 = time.perf_counter()
+        if self.workers > 1:
+            self._pool = self._ctx.Pool(
+                self.workers, initializer=_worker_init,
+                initargs=(spec, state, aux_lam, device, out_dir, _ACC))
+        else:
+            _worker_init(spec, state, aux_lam, device, out_dir, _ACC)
+        self.spawn_s = time.perf_counter() - t0
+        if self.verbose:
+            print(f"[collect] ResidentPool: workers={self.workers}（python 进程 {existing} 个，"
+                  f"预算 {budget}）建池 {self.spawn_s:.1f}s", flush=True)
+
+    def collect(self, state: dict, seeds: Iterable[int], *, max_rounds: int = DEFAULT_MAX_ROUNDS,
+                game_id0: int = 0, rows_out: list | None = None,
+                ) -> tuple[list[dict], list[dict], dict[str, float]]:
+        """`policy.state_dict()` + seeds ⇒ `(rows, 每局汇总, 耗时分解)`。"""
+        seeds = [int(s) for s in seeds]
+        if not seeds:
+            raise ValueError("seeds 为空")
+        if self.out_dir:
+            Path(self.out_dir).mkdir(parents=True, exist_ok=True)
+        n_chunk = max(1, min(self.workers, len(seeds)))
+        pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
+        chunks = [pairs[i::n_chunk] for i in range(n_chunk)]      # 交错切分（局长差异小，够均衡）
+        jobs = [(state, [p[0] for p in ch], [p[1] for p in ch], int(max_rounds)) for ch in chunks]
+        t0 = time.perf_counter()
+        if self._pool is not None:
+            results = self._pool.map(_collect_chunk, jobs)
+        else:
+            results = [_collect_chunk(j) for j in jobs]
+        t_pool = time.perf_counter() - t0
+        rows: list[dict] = []
+        stats: list[dict] = []
+        for res in results:
+            if res.get("path"):
+                rows.extend(torch.load(res["path"], map_location="cpu", weights_only=False))
+            else:
+                rows.extend(res["rows"])
+            stats.extend(res["stats"])
+            res.pop("rows", None)
+        stats.sort(key=lambda s: int(s["game_id"]))               # 交错了 ⇒ 按 game_id 复位
+        t_assemble = time.perf_counter() - t0 - t_pool
+        if rows_out is not None:
+            rows_out.extend(rows)
+        timing = {"pool_s": t_pool, "assemble_s": t_assemble,
+                  "total_s": t_pool + t_assemble, "workers": self.workers}
+        if self.verbose:
+            print(f"[collect] {len(seeds)} 局 / {len(rows)} 决策 / wall "
+                  f"{timing['total_s']:.1f}s（{len(rows) / max(timing['total_s'], 1e-9):.0f} 决策/秒，"
+                  f"{self.workers} workers；pool {t_pool:.1f}s + 组装 {t_assemble:.1f}s）", flush=True)
+        return rows, stats, timing
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.terminate()
+            self._pool.join()
+            self._pool = None
+
+    def __enter__(self) -> "ResidentPool":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
 
 def collect_games_parallel(policy_state_dict_or_path: Any, seeds: Iterable[int],
@@ -554,57 +677,25 @@ def collect_games_parallel(policy_state_dict_or_path: Any, seeds: Iterable[int],
                            device: str = "cpu", out_dir: str | None = None,
                            rows_out: list | None = None,
                            verbose: bool = True) -> tuple[RolloutBuffer, list[dict]]:
-    """并行自对弈 ⇒ `(buffer, 每局汇总)`。`workers` 自动夹到 `≤ min(MAX_WORKERS, 16−已用进程)`。
+    """**一次性**并行自对弈 ⇒ `(buffer, 每局汇总)`（内部就是 `ResidentPool` 建一个池再拆）。
 
+    训练主循环（`ppo_v3_train.py`）请直接用 `ResidentPool`，别每 iter 重建（D-M2-3）。
     * 每个 worker：`torch.set_num_threads(1)` + `assert_cpp_engine`（真建局自检）；
-    * `out_dir` 给了就让 worker 把 rows `torch.save` 到磁盘（64 局以上建议开：board 40 KB/决策，
-      8 局 ≈ 280 MB 的 IPC 载荷）；
-    * `rows_out`（**调试/一致性校验用**）：额外把逐决策行 append 进去（多占一份内存）；
-    * 返回的 `buffer.reward` 是 **`r_env`**（aux 留给 `update()`，见 `rows_to_buffer`）。
+    * `workers` 自动夹到 `≤ min(MAX_WORKERS, 16−已用进程)`；
+    * 返回的 `buffer.reward` 是 **`r_env`**，aux 走 `q_center` 列留给 `update()` 乘 λ。
     """
     seeds = [int(s) for s in seeds]
     if not seeds:
         raise ValueError("seeds 为空")
     spec_d, state_d = load_payload(policy_state_dict_or_path, spec=spec, seed=0)
-    existing = count_python_processes()
-    budget = max(0, PROC_LIMIT - max(1, existing))
-    w = max(1, min(int(workers), MAX_WORKERS, budget))
-    if verbose:
-        print(f"[collect] python 进程 {existing} 个；预算 {budget}；workers = {w}"
-              f"（上限 min({MAX_WORKERS}, {PROC_LIMIT}−已用)）", flush=True)
-    jobs = [(s, i, int(max_rounds)) for i, s in enumerate(seeds)]
-    if out_dir:
-        Path(out_dir).mkdir(parents=True, exist_ok=True)
-    t0 = time.perf_counter()
-    if w > 1:
-        ctx = mp.get_context("spawn")             # Windows 默认 spawn；显式写出来更清楚
-        with ctx.Pool(w, initializer=_worker_init,
-                      initargs=(spec_d, state_d, aux_lam, device, out_dir, _ACC)) as pool:
-            results = pool.map(_collect_one, jobs)
-    else:
-        _worker_init(spec_d, state_d, aux_lam, device, out_dir, _ACC)
-        results = [_collect_one(j) for j in jobs]
-    wall = time.perf_counter() - t0
-    t_pool = wall                          # 含 spawn/import 冷启动 + worker 建策略（见打印）
-    t_load = 0.0
-    rows: list[dict] = []
-    for res in results:
-        if res.get("path"):
-            rows.extend(torch.load(res["path"], map_location="cpu", weights_only=False))
-        else:
-            rows.extend(res["rows"])
-        res.pop("rows", None)
-        gc.collect()
-    stats = [res["stats"] for res in results]
-    t_load = time.perf_counter() - (t0 + t_pool)
-    buf = rows_to_buffer(rows, n_macro=len(spec_d["macro"]), check_fields=False)
-    if rows_out is not None:
-        rows_out.extend(rows)
-    if verbose:
-        print(f"[collect] {len(seeds)} 局 / {len(rows)} 决策 / wall {wall + t_load:.1f}s"
-              f"（{len(rows) / max(wall + t_load, 1e-9):.0f} 决策/秒，{w} workers；"
-              f"其中 pool {wall:.1f}s（含 spawn 冷启动）/ 组装 {t_load:.1f}s）", flush=True)
-    return buf, stats
+    pool = ResidentPool(spec_d, state_d, workers=workers, aux_lam=aux_lam, device=device,
+                        out_dir=out_dir, verbose=verbose)
+    try:
+        rows, stats, _timing = pool.collect(state_d, seeds, max_rounds=max_rounds,
+                                           rows_out=rows_out)
+    finally:
+        pool.close()
+    return rows_to_buffer(rows, n_macro=len(spec_d["macro"]), check_fields=False), stats
 
 
 # ─── 5. CLI（最小自检：采 1 局并打印读数） ─────────────────────────────────
