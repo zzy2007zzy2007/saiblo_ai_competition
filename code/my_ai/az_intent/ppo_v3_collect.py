@@ -1076,26 +1076,36 @@ def _collect_play(job: tuple) -> dict[str, Any]:
 def _collect_dump(job: tuple) -> dict[str, Any]:
     """**M13 阶段 3（shm）**：把自己那几局的行**逐行 memcpy 进共享内存的预分配列**。
 
-    `(targets, plan, shm_name, verify, reward_key)`；`targets = [(game_id, offset), …]`。
+    `(offsets, plan, shm_name, verify, reward_key)`；`offsets = {game_id: 行偏移}`（全体局）。
     每写完一局就 `pop` 掉该局 rows ⇒ worker 侧内存随写随还，**同一时刻只有 1 份 board**。
     `verify` 时再算一次**源**指纹（主进程在目标切片上重算并核对 ⇒ 抓"偏移写错"）。
+
+    ⚠️ **M14 修复**：原签名是 `(targets, ...)`（job i 只处理 chunk i 的 game_id），但
+    `multiprocessing.Pool.map` **不保证**任务落到"上一次打了这批局的同一个 worker"上
+    （实测 64 局 / 8 workers 必现 `KeyError: 4`，8 局 / 2 workers 只是运气好）。
+    现在每个 job 的含义是"**把你自己手上的局写进去**"，偏移从全局 `offsets` 查 ⇒
+    与"任务 ↔ worker"的对应关系**完全无关**。
     """
     from multiprocessing import shared_memory
 
-    targets, plan, shm_name, verify, reward_key = job
+    offsets, plan, shm_name, verify, reward_key = job
     t0 = time.perf_counter()
     games = _W.setdefault("games", {})
     shm = shared_memory.SharedMemory(name=str(shm_name))     # ← attach 主进程建的那一段
     written, fps, t_write = 0, [], 0.0
     try:
         cols = columns_from_buffer(shm.buf, plan)
-        for gid, off in targets:
+        for gid in list(games.keys()):
+            if int(gid) not in offsets:
+                raise KeyError(f"worker 手上有一局 game_id={gid} 不在本 iter 的 offsets 里"
+                               f"（跨 iter 串了？）")
+            off = int(offsets[int(gid)])
             rows = games.pop(int(gid))                        # 先摘下来（本局独占）
             t1 = time.perf_counter()
-            written += write_rows_into(cols, int(off), rows, reward_key=reward_key)
+            written += write_rows_into(cols, off, rows, reward_key=reward_key)
             t_write += time.perf_counter() - t1
             if verify:
-                fps.append({"game_id": int(gid), "offset": int(off),
+                fps.append({"game_id": int(gid), "offset": off,
                             "fp": rows_fingerprint(rows, reward_key=reward_key,
                                                    board_dtype=plan["board_dtype"])})
             del rows                                          # 本局内存立刻还回去
@@ -1110,13 +1120,18 @@ def _collect_dump_stream(job: tuple) -> list[dict]:
 
     代价：这一块的行在"主进程收到 → 写进预分配"之间**多存在一份**（一局 ≈ 20 MB），
     但不再有 `np.stack` 的整表临时拷贝 ⇒ 峰值 ≈ 2×（vs 老路径的 2–3×）。
+    **M14**：与 `_collect_dump` 同样的修复 —— job 的含义是"把你自己手上的局回传"，
+    偏移由全局 `offsets` 查（`Pool.map` 没有 task↔worker 亲和性）。
     """
-    targets, verify, reward_key, board_dtype = job
+    offsets, verify, reward_key, board_dtype = job
     games = _W.setdefault("games", {})
     out: list[dict] = []
-    for gid, off in targets:
+    for gid in list(games.keys()):
+        if int(gid) not in offsets:
+            raise KeyError(f"worker 手上有一局 game_id={gid} 不在本 iter 的 offsets 里")
+        off = int(offsets[int(gid)])
         rows = games.pop(int(gid))
-        out.append({"game_id": int(gid), "offset": int(off), "rows": rows,
+        out.append({"game_id": int(gid), "offset": off, "rows": rows,
                     "fp": (rows_fingerprint(rows, reward_key=reward_key,
                                             board_dtype=board_dtype) if verify else None)})
     return out
@@ -1302,14 +1317,17 @@ class ResidentPool:
         t0 = time.perf_counter()
         try:
             if str(ipc) == "shm":
-                dump_jobs = [([(g, offsets[g]) for g in [p[1] for p in ch]], plan,
-                              shm_name, bool(verify), reward_key) for ch in chunks]
+                # ⚠️ **M14 修复**：每个 job = "把**你自己**手上的局写进去"（偏移查全局 `offsets`）。
+                # 原来按 chunk 切 targets 依赖 `Pool.map` 的 task↔worker 亲和性（**不存在**），
+                # 64 局 / 8 workers 实测必现 `KeyError`。
+                dump_jobs = [(offsets, plan, shm_name, bool(verify), reward_key)
+                             for _ in range(max(1, int(self.workers)))]
                 for res in self._map(_collect_dump, dump_jobs):
                     written += int(res["written"])
                     fps.extend(res["fps"])
             else:
-                stream_jobs = [([(g, offsets[g]) for g in [p[1] for p in ch]],
-                                bool(verify), reward_key, bd) for ch in chunks]
+                stream_jobs = [(offsets, bool(verify), reward_key, bd)
+                               for _ in range(max(1, int(self.workers)))]
                 for chunk_res in self._imap(_collect_dump_stream, stream_jobs):
                     for gi in chunk_res:                    # ← 收到一块**立刻**写进预分配
                         written += write_rows_into(cols, int(gi["offset"]), gi["rows"],
