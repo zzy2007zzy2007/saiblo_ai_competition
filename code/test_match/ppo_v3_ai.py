@@ -162,11 +162,18 @@ def load_policy_from_ckpt(path: str, device: str = "cpu"):
     pol.to(torch.device(device))
     pol.device = torch.device(device)
     pol.eval()
+    # ⚠️ 2026-11-19（M20）：`stats_dim` 原来直接读 `pol.enc.stats_mlp[0].in_features`
+    #   —— 那只对 **arch="bb"** 成立；`arch="small"` 的编码器是 `SmallPolicyNet`，**没有**
+    #   `stats_mlp`（stats 原样拼进头），于是 `AttributeError` 在**加载完权重之后**才炸
+    #   ⇒ 现役最优 ckpt（`m5_long/iter0200`，arch=small）根本起不来。
+    #   正确口径是 `ppo_v3_collect.policy_stats_dim`（它同时覆盖 bb/small，采集器也用它）。
+    from my_ai.az_intent.ppo_v3_collect import policy_stats_dim as _policy_stats_dim
+
     meta = {
         "iter": blob.get("iter"), "train_scope": blob.get("train_scope"),
         "head_stats": blob.get("head_stats"), "aux_lambda": blob.get("aux_lambda"),
         "encoder_hash": blob.get("encoder_hash"), "n_macro": int(pol.n_macro),
-        "stats_dim": int(getattr(pol.enc, "stats_mlp")[0].in_features),
+        "stats_dim": int(_policy_stats_dim(pol)),
         "device": str(device),
     }
     return pol, meta
