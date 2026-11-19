@@ -16423,3 +16423,80 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261119_170357_m14_h2h_C_vs_base/output.log`
 - **result**: C vs 对照：**46.9%（15/32）/ Δhp −0.44±1.67 / t=−0.26**；配对 3/9/4；122 s。⇒ 共享骨干的污染在强度上无可测代价
+
+## 2026-11-19 17:19:13 — ppo_v3_m15_g999
+
+- **commit**: `53df526` (dirty: 2 files)
+- **exit**: 1，用时 8178s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m5_long/iter0200.pt --iters 200 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --gamma 0.999 --ckpt-every 10 --seed 0 --profile --out-dir training_history/ppo_v3_m15_g999 --row-out-dir training_history/ppo_v3_m15_rows
+  ```
+- **output**: `training_history/runs/20261119_171913_ppo_v3_m15_g999/output.log`
+- **result**: _待填_
+
+## 2026-11-19 19:36:03 — m17_ban17
+
+- **commit**: `ced3db0` (dirty: 3 files)
+- **exit**: 1，用时 1007s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m5_long/iter0200.pt --iters 40 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --gamma 0.98019867 --seed 0 --ckpt-every 10 --ban-classes 17 --out-dir training_history/ppo_v3_m17_ban17
+  ```
+- **output**: `training_history/runs/20261119_193603_m17_ban17/output.log`
+- **result**: _待填_
+
+## 2026-11-19 20:13:03 — m18_wide
+
+- **commit**: `1e66f85` (dirty: 5 files)
+- **exit**: 1，用时 2966s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m18_wide/iter0000.pt --iters 50 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --gamma 0.98019867 --seed 0 --ckpt-every 10 --out-dir training_history/ppo_v3_m18_wide
+  ```
+- **output**: `training_history/runs/20261119_201303_m18_wide/output.log`
+- **result**: _待填_
+
+## 2026-11-19 21:05:18 — m18_h2h_wide_vs_m5
+
+- **commit**: `84a81bf` (dirty: 3 files)
+- **exit**: 0，用时 100s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m18_wide/iter0050.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 8 --pos-source s1hp --json match_results/m18_wide_vs_m5.json
+  ```
+- **output**: `training_history/runs/20261119_210518_m18_h2h_wide_vs_m5/output.log`
+- **result**: _待填_
+
+## 2026-11-19 21:16:03 — m20_ab_ppo_vs_ppo
+
+- **commit**: `c67c64e` (dirty: 3 files)
+- **exit**: 0，用时 59s
+- **cmd**:
+  ```bash
+  env TAG=M20_AB OPP=ppo SEEDS=7 7r 8 8r JOBS=4 bash code/test_match/_m20_ppo_vs_external.sh
+  ```
+- **output**: `training_history/runs/20261119_211603_m20_ab_ppo_vs_ppo/output.log`
+- **result**: **A=B 对称性 2W-2L = 50.0%**（Wilson [15.0, 85.0]%），Δhp **0.00 ± 8.16**；`verdict=engine` 4/4、裁判侧 `illegal=0`（我们发出的 op 全部合法）。**座位 1 赢下全部 2 个独立对局**（`7` 与 `7r` 读数逐字段相同 = 镜像对称的必然，不是 bug）⇒ 与 M10「后手优势」一致。每局 0.9 min，每决策 p50 2.5 ms / p95 162 ms。⚠️ A=B 时两侧标签相同 ⇒ `match_via_sdk` 的 stderr 文件名撞车（`ai<座位>_<标签>_seed<N>`），所以该批 stderr 里的 `illegal_total/mismatch/HOLD率` 列不作数（结论只用 RESULT + 逐决策 JSONL）。详见 `docs/ppo_v3_m20_vs_runnerup_20261119.md` §3.1
+
+## 2026-11-19 21:17:43 — m20_calib_vs_rv4
+
+- **commit**: `c67c64e` (dirty: 3 files)
+- **exit**: 0，用时 223s
+- **cmd**:
+  ```bash
+  env TAG=M20_VS_RV4 OPP=rule_v4 SEEDS=7 7r 8 8r 9 9r 10 10r JOBS=6 bash code/test_match/_m20_ppo_vs_external.sh
+  ```
+- **output**: `training_history/runs/20261119_211743_m20_calib_vs_rv4/output.log`
+- **result**: **6W-2L = 75.0%**（Wilson [40.9, 92.9]%），Δhp **+4.50 ± 4.47**（in-process 是 84.4% ⇒ 落在预注册的 70-90% 带内，桥接口径无明显偏差）；`verdict=engine` 8/8、`illegal=0`、`mismatch=0`。座位 P0 2/4、P1 4/4（后手更强的老现象复现）。每局 2.0 min（瓶颈是对手 rv4 ~155 ms/决策），每决策 p50 2.8 ms / p95 198 ms。详见 `docs/ppo_v3_m20_vs_runnerup_20261119.md` §3.2
+
+## 2026-11-19 21:21:40 — m20_main_vs_runnerup
+
+- **commit**: `633eee0` (dirty: 4 files)
+- **exit**: 0，用时 2467s
+- **cmd**:
+  ```bash
+  env TAG=M20_VS_RUNNERUP OPP=runnerup JOBS=6 bash code/test_match/_m20_ppo_vs_external.sh
+  ```
+- **output**: `training_history/runs/20261119_212140_m20_main_vs_runnerup/output.log`
+- **result**: **0W-16L-0D = 0.0%**（Wilson [0.0, 19.4]%），Δhp **−26.38 ± 2.12**，座位 P0 0/8 与 P1 0/8 全败；三条硬断言全过（`verdict=engine` 16/16、裁判侧 `illegal=0`、我们侧 `illegal_total=0`、`mismatch=0`、`decode_fail/error_hold/illegal_self` 全 0）。成本：**墙钟 41 min / 16 局**（每局中位 14.0 min，最长 16.3），其中**我们自己的决策只占 7.9 s/局（1.4%）**⇒ 瓶颈是对手 exe。每决策 p50 2.3 ms / p95 145 ms / max 266 ms（远低于 10 s 规则线）。动作：HOLD 83.3%（vs rv4 是 67.1%）、BUILD 7.2%、DOWNGRADE 6.8%、LIGHTNING 2.6%。**与搜索家族同 seed 同座位的 0W-16L 批（`VS_RU_k48rand`，Δhp −27.94）统计上无法区分（Δhp 差 +1.56 ± 2.99，t=+0.52）；明显不如 `US_VS_RU_ECON` 的 4W-11L（Δhp −11.40，差 −15.69 ± 5.11，t=−3.07）**。详见 `docs/ppo_v3_m20_vs_runnerup_20261119.md`
