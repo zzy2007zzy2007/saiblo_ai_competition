@@ -1343,6 +1343,56 @@ def t24_critic_gae() -> str:
     bad_dtype = [k for k, v in polv.state_dict().items()
                  if "value_head" in str(k) and not v.is_floating_point()]
     assert not bad_dtype, f"value head 里有非浮点参数：{bad_dtype}"
+
+    # ── (g) **worker 路径往返**：ckpt → spec → build_policy(spec, state) → logits 与 V 逐位 ────
+    #    这是 8 个 rollout worker / 评测端真正走的那条路（M9 对 `head_mlp` 做过同款检查）：
+    #    只要 `policy_spec` 漏了 `critic`，worker 就会按"无 value head"重建 ⇒ `strict=True` 加载
+    #    立刻报 unexpected keys。T24(g) 把这条钉死。
+    import tempfile
+
+    from my_ai.az_intent import ppo_v3_collect as C
+    from my_ai.az_intent.ppo_v3_train import load_ckpt, save_ckpt
+
+    g2 = torch.Generator().manual_seed(23)
+    b_probe = torch.randn(8, 28, 19, 19, generator=g2)
+    s_probe = torch.randn(8, 42, generator=g2)
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "vsm.pt"
+        save_ckpt(ck, polv, meta={"iter": 0, "train_scope": "full", "aux_lambda": 0.1,
+                                  "gamma": 0.99, "gae_lam": 0.95, "vf_coef": 0.5})
+        pol2, meta2 = load_ckpt(ck, device="cpu")
+        assert meta2["critic"] == "vsmall" and meta2["critic_upgraded"] is False
+        spec = C.policy_spec(pol2, ckpt_path=None)
+        assert spec.get("critic") == "vsmall", f"policy_spec 漏了 critic：{spec.get('critic')!r}"
+        pw = C.build_policy({**spec, "device": "cpu"},
+                            {k: v.detach().cpu() for k, v in pol2.state_dict().items()}, seed=0)
+        assert pw.critic == "vsmall" and pw.value_head is not None, "worker 侧没建 value head"
+        assert set(pw.state_dict()) == set(pol2.state_dict()), "键集合不一致（IPC 会挂）"
+        n_vw = int(sum(q.numel() for q in pw.value_head.parameters()))
+        assert n_vw == 4865, f"worker 侧 value head {n_vw} ≠ 4,865"
+        with torch.no_grad():
+            l_src, v_src = polv({"board": b_probe, "stats": s_probe}), \
+                polv.forward_value({"board": b_probe, "stats": s_probe})
+            l_dst, v_dst = pw({"board": b_probe, "stats": s_probe}), \
+                pw.forward_value({"board": b_probe, "stats": s_probe})
+        d_l = float((l_src - l_dst).abs().max())
+        d_v = float((v_src - v_dst).abs().max())
+        assert d_l == 0.0 and d_v == 0.0, \
+            f"worker 路径重建后不逐位：logits max|Δ| = {d_l:.3e}、V max|Δ| = {d_v:.3e}"
+        # ckpt 里三处记录必须一致（`spec` / 平铺 / `policy_state` 的 value_head.* 键）
+        import torch as _t
+
+        blob = _t.load(str(ck), map_location="cpu", weights_only=False)
+        assert blob["spec"]["critic"] == blob["critic"] == "vsmall"
+        assert any(str(k).startswith("value_head.") for k in blob["policy_state"])
+        # vsmall 的 ckpt 配 `critic=none` ⇒ 拒绝静默丢 V
+        try:
+            load_ckpt(ck, device="cpu", critic="none")
+        except ValueError as exc:
+            assert "critic" in str(exc), f"拒绝理由不对：{exc}"
+        else:
+            raise AssertionError("vsmall ckpt + critic=none 竟然被接受（静默丢训过的 V）")
+
     return (f"(a) GAE vs 朴素双重循环 max|Δ| = {d_a:.1e}（<1e-9）；"
             f"(b) lam<1 & critic=none 在 {msgs} 三处都抛错；"
             f"(c) V≡0：GAE(γ,λ) vs compute_returns(γλ) {d_c1:.1e}、λ=1 vs γ {d_c2:.1e}；"
@@ -1351,7 +1401,9 @@ def t24_critic_gae() -> str:
             f"explained_var = {log['explained_var']:.3f}、V_std = {float(v_s.std()):.4f}、"
             f"logits vs critic=none max|Δ| = {d_logits:.1f}；"
             f"(f) value head {pc['value_head']} 参数、BN {count_bn(polv)} 个、"
-            f"各 scope 可训 {scope_out}")
+            f"各 scope 可训 {scope_out}；"
+            f"(g) worker 路径（ckpt→spec→build_policy）键集合相同、"
+            f"logits max|Δ| = {d_l:.1f}、V max|Δ| = {d_v:.1f}、n_params_value_head = {n_vw}")
 
 
 def t22_board_fp16() -> str:

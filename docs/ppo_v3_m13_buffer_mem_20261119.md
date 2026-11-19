@@ -164,3 +164,29 @@ python code/my_ai/az_intent/ppo_v3_train.py --resume <当前最优 ckpt> --iters
 `--save-buffer` 存下来的两份 buffer 用 `C.assert_buffers_equal(C.load_buffer(a), C.load_buffer(b))`
 再逐位比一次（同 seed ⇒ rollout 确定 ⇒ 两种模式必须相同）。
 
+## 9. ⚠️ **M14 期间发现并修掉的 bug：prealloc 的 dump 阶段假设了 `Pool.map` 的 task↔worker 亲和性**
+
+**这条属于本文件（M13 的 prealloc 路径），不是 critic 的问题** —— 记在这里，因为它是 prealloc
+路径上线后才可能踩到的。
+
+* **现象**：M14 三臂第一次起跑，三条**全部** `exit=1`（各 ~22 s），traceback 都在
+  `ppo_v3_collect.py::_collect_dump` 的 `rows = games.pop(int(gid))` ⇒ `KeyError: 0 / 4 / 6`
+  （**数字是 `game_id`，不是参数索引**）。8 局 / 2 workers 的冒烟**通过**，64 局 / 8 workers **必现**。
+* **根因**：阶段 1（`_collect_play`）把每局 rows 存进**执行它的那个 worker** 的 `_W["games"]`；
+  阶段 3 原来的 `dump_jobs` 按 chunk 切 targets（"job *i* 只处理 chunk *i* 的 game_id"），
+  **默认 job *i* 会落回同一个 worker**。但 `multiprocessing.Pool.map` 只保证"任务被某个空闲 worker
+  取走、结果按顺序返回"，**没有任何亲和性保证** ⇒ dump job 拿到的 gid 可能不在它自己手上。
+  8 局 / 2 workers 只是"恰好"对上了。
+* **修法**（`code/my_ai/az_intent/ppo_v3_collect.py`，commit `e15f86e`）：每个 job 的含义改成
+  **"把你自己手上的局写进去"** —— 偏移从全局 `offsets = {game_id: 行偏移}` 查（64 个整数，走 IPC 免费），
+  与 task↔worker 的对应关系**完全无关**；job 数 = `workers`（没有局的 worker 写 0 行，无害）。
+  `shm` 与 `stream` 两条路都改。附带：worker 手上出现不在 `offsets` 里的 gid ⇒ **直接 raise**
+  （跨 iter 串了要炸，不要静默丢内存）。
+* **验证**：64 局 / 8 workers / `--critic vsmall --gae-lam 0.95` 跑满 1 iter ⇒ `EXIT=0`、
+  `指纹核对 64 局 ✓`（worker 算源 + 主进程算目标切片，逐局比对）、`写入行数 == 清单总数`（33,620）、
+  iter0 wall **22.2 s**（rollout 12.8 s + update 7.0 s）。
+* **教训（写给以后加阶段的自己）**：只要在 worker 里留了**跨阶段的状态**（`_W["games"]` 这类），
+  就必须假设"下一次任务可能落到**别的** worker 上"，除非显式用 per-worker 的通信通道
+  （`Pipe`/`Queue`）或自己实现带 id 的调度。`Pool.map` 不是"按 worker 分片"。
+
+
