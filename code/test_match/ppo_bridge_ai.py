@@ -68,9 +68,43 @@ AZAI_PPO_MODE=sample AZAI_PPO_POS_SOURCE=s1hp \
   $P code/test_match/match_via_sdk.py --ai0=code/test_match/ppo_bridge_ai.py \
      --ai1=code/test_match/rv4_pkg/main.py --rounds=24 7
 ```
+
+## 6. M20b：部署层规则覆盖 `AZAI_PPO_OVERLAY=sniper`（默认 **off ⇒ 一个钩子都不装、逐位不变**）
+
+M20 的轨迹诊断给了一条因果链（`docs/ppo_v3_m20_vs_runnerup_20261119.md` §6）：亚军**不放闪电**
+（0.83/100 决策 vs 我们 2.57）⇒ 攒钱（终局金币中位 468 vs 我们 57）⇒ 造 **SNIPER**（全游戏唯一
+射程 4 的塔；16 局 33 座，我们 0 座）⇒ 我们的蚂蚁被打死、敌方基地 HP 钉在 ~32 ⇒ 我们被线性磨死。
+本 overlay 就是**不动训练**、只在部署端把这条链的动作补上，用来**因果验证**它。
+
+**四个分支（优先级从上到下，互斥；每个决策只记一个）**
+
+| 分支 | 条件 | 动作 |
+|---|---|---|
+| ③ `sniper` | `coins ≥ 200` **且** 类 8（QUICK→SNIPER）在可用集里 | **强制类 8**（位置层走现役默认路径） |
+| ① `quick` | `coins ≥ 60` **且** 场上**没有** level≥1 的塔（`Tower.level`，BASIC=0）**且** 类 5（BASIC→QUICK）合法 | **强制类 5** |
+| ② `ban_light` | 有 level≥1 的塔 **且** `coins < 200` | **把类 17（闪电）从可用集剔掉** ⇒ 概率为 0（等价"重采样"，但只花一次前向） |
+| ④ `policy` | 其它 | 策略原动作 |
+
+优先级说明：③ 的 `coins≥200` 蕴含 ① 的 `coins≥60`，但 ③ 要求场上**有 QUICK 塔**
+（类 8 只从 QUICK 升），与 ① 的"没有 level≥1 的塔"互斥 ⇒ 两条不会同时满足，顺序只是保险。
+
+**实现（不改 `ppo_v3_ai.py` / `ppo_v3_pos.py` / 训练代码）**：只替换 **decider 实例**上的三个属性 ——
+`available_classes`（在 mask 构造**之前**过滤可用集）、`_pick`（返回被强制类的槽位）、
+`__call__`（事后统计）。`PpoDecider.__call__` 本来就是
+`av → mask → logits → _pick → cls = macro[m_id] → step_decision`，所以
+"过滤" = 少给一个类；"强制" = `_pick` 直接返回那个类的槽位 ⇒ 后面的位置层 / `can_apply` 复核 /
+`class_hist` / 逐决策 dump **全部照旧**（被强制的类在读数里如实出现，不污染统计）。
+
+⚠️ **判"有没有塔"必须用 facade 的 `towers`**（`state.towers_of(player)`），不能靠"造过几座"——
+`DOWNGRADE` 会**移除**塔（M20 里全场塔数中位只有 2 座，拆塔占 6.8% 决策）。
+
+**门槛都可 env 覆盖**（O2 臂就是只改 `AZAI_PPO_OVERLAY_LIGHT_MAX_COINS`）：
+`AZAI_PPO_OVERLAY_QUICK_MIN_COINS`(60)、`AZAI_PPO_OVERLAY_SNIPER_MIN_COINS`(200)、
+`AZAI_PPO_OVERLAY_LIGHT_MAX_COINS`(200)、`AZAI_PPO_OVERLAY_LOG`(<目录> = 逐局摘要 JSON)。
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -145,6 +179,205 @@ def _load_ppo_ai():
     return mod
 
 
+# ─── M20b：部署层规则覆盖 `AZAI_PPO_OVERLAY=sniper`（默认 off）────────────────────────
+# 设计见模块 docstring §6。**off 时下面一个钩子都不装**（`_install_overlay` 直接 return），
+# 所以 off 的决策路径与改动前**逐位相同**（自检脚本 `_m20_overlay_off_check.sh` 会真的比一遍）。
+OVERLAY_ENV = "AZAI_PPO_OVERLAY"
+OVERLAY_LOG_ENV = "AZAI_PPO_OVERLAY_LOG"
+#: 类号（= `ppo_v3_pos.CLASS_SHORT`；注意**不是** TowerType 的值）：
+#: 5 = 升 QUICK（`TowerType.QUICK`）、8 = 升 SNIPER（`TowerType.SNIPER`=23）、17 = 闪电、23 = HOLD
+CLS_UP_QUICK, CLS_UP_SNIPER, CLS_LIGHT = 5, 8, 17
+#: TowerType 值（`SDK.utils.constants.TowerType`）：只用于统计"最后有几座 QUICK/SNIPER"
+TT_QUICK, TT_SNIPER, TT_BASIC = 2, 23, 0
+
+
+def _overlay_cfg() -> dict:
+    """overlay 的门槛与日志目录（全部可 env 覆盖；默认 = 任务书的 O1 臂）。"""
+    return {
+        "mode": _env(OVERLAY_ENV, "off").strip().lower(),
+        "quick_min": float(_env("AZAI_PPO_OVERLAY_QUICK_MIN_COINS", "60")),
+        "sniper_min": float(_env("AZAI_PPO_OVERLAY_SNIPER_MIN_COINS", "200")),
+        "light_max": float(_env("AZAI_PPO_OVERLAY_LIGHT_MAX_COINS", "200")),
+        "log_dir": _env(OVERLAY_LOG_ENV, "").strip(),
+    }
+
+
+def _tower_level(t) -> int:
+    """塔的等级：用官方 `Tower.level`（BASIC=0 / 一级=1 / 二级=2）；拿不到就用 `tower_type` 推。"""
+    lv = getattr(t, "level", None)
+    if lv is not None:
+        try:
+            return int(lv)
+        except (TypeError, ValueError):
+            pass
+    tt = int(t.tower_type)
+    return 0 if tt == TT_BASIC else (1 if tt < 10 else 2)
+
+
+class _SniperOverlay:
+    """`AZAI_PPO_OVERLAY=sniper`：在策略给出动作**之后**、写协议**之前**加一层规则（4 个分支）。
+
+    每局的读数写进 `AZAI_PPO_OVERLAY_LOG` 目录下的 `overlay_seed<N>_p<座位>.json`
+    （**每个决策重写一次**：bridge 收尾会硬杀子进程，收尾才写会丢；文件很小，500 次重写可忽略）。
+    """
+
+    def __init__(self, decider, cfg: dict, repo_root: Path | str | None = None) -> None:
+        self.dec = decider
+        self.cfg = dict(cfg)
+        self.player = int(decider.player)
+        self.seed = int(decider.seed)
+        #: 每个决策的"计划"（`available_classes` 里算，`_pick` / `__call__` 里读）
+        self.plan: dict | None = None
+        self.dec_n = 0
+        self.branches = {"sniper": 0, "quick": 0, "ban_light": 0, "policy": 0}
+        self.forced = {str(CLS_UP_QUICK): 0, str(CLS_UP_SNIPER): 0}
+        self.forced_hollow = 0      # 强制了类、但最后没发出 op（位置层 decode 失败 ⇒ 退 HOLD）
+        self.light_removed = 0      # ② 真的从候选里剔掉闪电的次数
+        self.blocked = {"quick_no_target": 0, "sniper_no_target": 0}
+        self.peak = {"quick": 0, "sniper": 0}     # 任一决策时刻"我方 QUICK/SNIPER 塔"的最大座数
+        self.last: dict = {}
+        self.log_path = None
+        d = self.cfg.get("log_dir") or ""
+        if d:
+            # 相对路径按**仓库根**解析（bridge 用 `cwd=exe.parent` 起我们 ⇒ 不能信 cwd）
+            out = Path(d)
+            if not out.is_absolute():
+                out = Path(repo_root) / out if repo_root else out.resolve()
+            out.mkdir(parents=True, exist_ok=True)
+            self.log_path = out / f"overlay_seed{self.seed:05d}_p{self.player}.json"
+
+    # ---- 每决策：算计划（①③④ 分派 + ①③ 的"门槛到了但没目标"诊断）------------------
+    def begin_decision(self, state, av: list) -> None:
+        self.dec_n += 1
+        cls_set = {int(c) for _m, c in av}
+        coins = int(state.coins[self.player])
+        towers = list(state.towers_of(self.player))
+        level_any = any(_tower_level(t) >= 1 for t in towers)
+        plan = {"branch": "policy", "force": None, "ban": ()}
+        if coins >= self.cfg["sniper_min"] and CLS_UP_SNIPER in cls_set:
+            plan = {"branch": "sniper", "force": CLS_UP_SNIPER, "ban": ()}
+        elif coins >= self.cfg["quick_min"] and not level_any and CLS_UP_QUICK in cls_set:
+            plan = {"branch": "quick", "force": CLS_UP_QUICK, "ban": ()}
+        elif level_any and coins < self.cfg["light_max"] and CLS_LIGHT in cls_set:
+            plan = {"branch": "ban_light", "force": None, "ban": (CLS_LIGHT,)}
+        self.plan = plan
+        self.branches[plan["branch"]] += 1
+        if plan["force"] is not None:
+            self.forced[str(plan["force"])] += 1
+        if plan["ban"]:
+            self.light_removed += 1
+        # 诊断：门槛满足了但"没有目标"（这类决策不计入 ①/③，会被算成 ④ policy）
+        if coins >= self.cfg["quick_min"] and not level_any and CLS_UP_QUICK not in cls_set:
+            self.blocked["quick_no_target"] += 1
+        if coins >= self.cfg["sniper_min"] and CLS_UP_SNIPER not in cls_set:
+            self.blocked["sniper_no_target"] += 1
+        # 塔的实时读数（峰值 + 最后一次快照）
+        nq = sum(1 for t in towers if int(t.tower_type) == TT_QUICK)
+        ns = sum(1 for t in towers if int(t.tower_type) == TT_SNIPER)
+        self.peak["quick"] = max(self.peak["quick"], nq)
+        self.peak["sniper"] = max(self.peak["sniper"], ns)
+        by_type: dict = {}
+        for t in towers:
+            k = str(int(t.tower_type))
+            by_type[k] = by_type.get(k, 0) + 1
+        self.last = {"round": int(getattr(state, "round_index", -1)),
+                     "coins": [int(c) for c in state.coins],
+                     "our_coins": coins,
+                     "our_towers": len(towers), "our_towers_by_type": by_type,
+                     "our_levels": sorted(_tower_level(t) for t in towers),
+                     "their_towers": len(list(state.towers_of(1 - self.player)))}
+
+    # ---- ①/③ 的"过滤"：在 mask 构造之前把被 ban 的类剔掉 ----------------------------
+    def filter_av(self, av: list) -> list:
+        ban = tuple(self.plan["ban"]) if self.plan else ()
+        if not ban:
+            return av
+        return [(m, c) for (m, c) in av if int(c) not in ban]
+
+    # ---- ② 的"强制"：直接返回被强制类的槽位（后面全走原逻辑）------------------------
+    def pick(self, orig_pick, logp, avail_mask) -> int:
+        plan = self.plan
+        if plan is None or plan["force"] is None:
+            return int(orig_pick(logp, avail_mask))
+        cls = int(plan["force"])
+        macro = [int(c) for c in self.dec.macro]
+        try:
+            return macro.index(cls)
+        except ValueError:                     # 该类不在槽位表里（不该发生）⇒ 退回策略
+            return int(orig_pick(logp, avail_mask))
+
+    # ---- 事后统计 + 落盘 -------------------------------------------------------------
+    def after_decision(self, state, ops: list) -> None:
+        plan = self.plan or {}
+        if plan.get("force") is not None and not ops:
+            self.forced_hollow += 1
+        rec = {
+            "tag": "ppo_overlay", "mode": self.cfg["mode"], "seed": self.seed,
+            "player": self.player, "decisions": self.dec_n,
+            "branches": dict(self.branches),
+            "forced": dict(self.forced), "forced_hollow": int(self.forced_hollow),
+            "light_removed": int(self.light_removed), "blocked": dict(self.blocked),
+            "peak_towers": dict(self.peak),
+            "cfg": {k: v for k, v in self.cfg.items() if k != "log_dir"},
+            "last": self.last,
+        }
+        if self.log_path is not None:
+            try:
+                self.log_path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+            except OSError as exc:
+                _log(f"⚠️ overlay 日志写失败（不影响对局）：{exc}")
+
+
+def _install_overlay(PPO) -> dict | None:
+    """把 `_SniperOverlay` 装到 `PPO.PpoDecider` 上；`mode=off` ⇒ **什么都不做**并返回 None。
+
+    为什么替换的是"类"而不是"实例"：`ppo_v3_ai.main()` 里 `decider = PpoDecider(...)` 是自己
+    构造的，我们拿不到那个对象 ⇒ 只能包一层子类（`__init__` 里装钩子）。
+    """
+    cfg = _overlay_cfg()
+    if cfg["mode"] in ("", "off", "0", "none", "false", "no"):
+        return None
+    if cfg["mode"] not in ("sniper",):
+        raise SystemExit(f"[ppo-bridge] !! AZAI_PPO_OVERLAY={cfg['mode']!r} 不认识（off|sniper）")
+    base = PPO.PpoDecider
+    try:
+        _root = Path(PPO.MVS.REPO_ROOT)
+    except Exception:                     # noqa: BLE001 —— 拿不到就按当前 cwd 解析
+        _root = None
+
+    class _OverlayDecider(base):                    # type: ignore[misc, valid-type]
+        """只多了三件事：`available_classes` 过滤、`_pick` 强制、`__call__` 事后统计。
+
+        ⚠️ `__call__` **必须在类上**重写：`decider(state)` 走的是**类型级**特殊方法查找，
+        实例属性 `self.__call__ = ...` 对 `decider(...)` **无效**（踩过：那样钩子静默不生效）。"""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            ov = _SniperOverlay(self, cfg, repo_root=_root)
+            self._overlay = ov
+            orig_av, orig_pick = self.available_classes, self._pick
+
+            def avail(state, player, **kw):
+                av = list(orig_av(state, player, **kw))
+                ov.begin_decision(state, av)
+                return ov.filter_av(av)
+
+            def pick(logp, avail_mask):
+                return ov.pick(orig_pick, logp, avail_mask)
+
+            self.available_classes, self._pick = avail, pick
+
+        def __call__(self, state):
+            ops = super().__call__(state)           # ← 原决策路径，一行不改
+            self._overlay.after_decision(state, ops)
+            return ops
+
+    PPO.PpoDecider = _OverlayDecider
+    _log(f"overlay=sniper 已装载（quick_min={cfg['quick_min']:g} sniper_min={cfg['sniper_min']:g} "
+         f"light_max={cfg['light_max']:g} log={cfg['log_dir'] or '<off>'}）")
+    return cfg
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # `--mode` 只是"能写在命令行上"的方便开关（bridge 不会传 argv ⇒ 正式批次走 env）；
@@ -160,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
     _log(f"配置: ckpt={cfg['ckpt']} mode={cfg['mode']} temp={cfg['temp']} "
          f"pos_source={cfg['pos_source']} pos_max_ms={cfg['pos_max_ms']} device={cfg['device']} "
          f"dec_log={cfg['dec_log'] or '<off>'} log_every={cfg['log_every']}")
+    ov = _install_overlay(PPO)    # off ⇒ 直接 None，一个钩子都不装（逐位不变）
+    _log(f"overlay={'off' if ov is None else ov['mode']}")
     return PPO.main(argv)
 
 
