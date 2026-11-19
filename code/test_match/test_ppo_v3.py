@@ -1822,6 +1822,127 @@ def t26_widen_channels() -> str:
             f"(d) 变窄/再加宽都抛错；(e) ckpt 往返 ch=48、参数 {n2}、logits max|Δ| = {d2:.1f}")
 
 
+def t27_stage2_scorers() -> str:
+    """T27 **三档二阶段打分器（M21）**：`stage2 ∈ {idle, policy, tree}`。
+
+    动机（M19 的发现）：`idle` 口径（s1hp，H=32）里"建塔恒正、HOLD 恒 0" ⇒ **系统性惩罚耐心**。
+    `policy` 档把 rollout 里的行动者换成**当前策略**（双方都用策略下 N 回合）⇒ 才可能看见长期收益。
+
+    断言：
+    (a) `stage2=idle` 的分数与 `light_s1hp.score_cells_s1hp` **逐位相同**；
+    (b) `policy` 档：同一 `(state, class, cell, seed)` **两次打分相同**（CRN/确定性）；
+    (c) `policy` 档**降低"建塔偏置"**：人工局面（coins 高、场上无塔）里
+        `(HOLD − BUILD)` 在 `policy` 下**严格大于**在 `idle` 下（idle 的 BUILD 恒为正）；
+    (d) `policy` 档**不改原 state**（clone 语义）：hp / coins / 塔数 / 回合数都不变；
+    (e) 两档返回同一签名的 `(op, info)`，`info["scores"]` 覆盖全部非 HOLD 合法类。
+    """
+    from my_ai.az_intent.light_s1hp import (H_DEFAULT, make_build_op,
+                                            score_cells_s1hp_with_meta)
+    from my_ai.az_intent.ppo_v3_collect import default_feat
+    from my_ai.az_intent.stage2_score import choose_action, score_idle, score_policy
+
+    torch.manual_seed(0)
+    pol = Policy(arch="small", seed=0).eval()
+    feat = default_feat()
+    macro = tuple(pol.macro_classes)
+
+    def _mid_state(warm: int):
+        """**有战斗的中局**：双方 HOLD 推进 `warm` 回合（让蚂蚁出生），再给满金币、场上无塔。
+
+        ⚠️ 不能用 `warm=0`：那时场上没有蚂蚁，**idle rollout 的 32 回合里 hp 一点不变**
+        ⇒ 所有分数都是 0，测试变成空洞的。
+        """
+        s = _real_state(rounds=0, coins=400)
+        for _ in range(int(warm)):
+            s.apply_operation_list(0, [])
+            s.apply_operation_list(1, [])
+            s.advance_round()
+        s.coins[0] = 400
+        return s
+
+    st = _mid_state(20)
+
+    # ── (a) idle 与 s1hp 逐位相同 ─────────────────────────────────────────────
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import HIGHLAND_CELLS, OperationType
+
+    cell = None
+    for (x, y) in HIGHLAND_CELLS[0]:
+        op = Operation(OperationType.BUILD_TOWER, int(x), int(y))
+        if st.can_apply_operation(0, op):
+            cell = (int(x), int(y))
+            break
+    assert cell is not None, "找不到可建塔的格"
+    op_build = Operation(OperationType.BUILD_TOWER, cell[0], cell[1])
+    mask = np.zeros((19, 19), dtype=bool)
+    mask[cell[0], cell[1]] = True
+    ref, meta = score_cells_s1hp_with_meta(st, 0, mask, horizon=H_DEFAULT,
+                                           make_op=make_build_op, prescreen=False)
+    ref_score = float(ref[cell])
+    mine, base_mine = score_idle(st, 0, [op_build], horizon=H_DEFAULT)
+    assert float(base_mine) == float(meta["hold_hp"]), "idle 的 hold_hp 与 s1hp 不同"
+    d_idle = abs(float(mine[0]) - ref_score)
+    assert d_idle == 0.0, f"idle 档与 s1hp 不是逐位相同：Δ = {d_idle:.3e}"
+
+    # ── (b)(d) policy 档：确定性 + 不改 state ────────────────────────────────
+    snap = (int(st.coins[0]), int(st.coins[1]), int(st.bases[0].hp), int(st.bases[1].hp),
+            len(st.towers_of(0)), len(st.towers_of(1)), int(st.round_index))
+    s1, _b1 = score_policy(st, 0, [op_build], policy=pol, feat=feat, macro=macro,
+                           rounds=16, mode="argmax", seed=7)
+    s2, _b2 = score_policy(st, 0, [op_build], policy=pol, feat=feat, macro=macro,
+                           rounds=16, mode="argmax", seed=7)
+    assert s1[0] == s2[0] and _b1 == _b2, f"policy 档不确定：{s1} vs {s2}"
+    s3, _b3 = score_policy(st, 0, [op_build], policy=pol, feat=feat, macro=macro,
+                           rounds=16, mode="sample", seed=7)
+    s4, _b4 = score_policy(st, 0, [op_build], policy=pol, feat=feat, macro=macro,
+                           rounds=16, mode="sample", seed=7)
+    assert s3[0] == s4[0] and _b3 == _b4, f"policy(sample) 档不确定：{s3} vs {s4}"
+    snap2 = (int(st.coins[0]), int(st.coins[1]), int(st.bases[0].hp), int(st.bases[1].hp),
+             len(st.towers_of(0)), len(st.towers_of(1)), int(st.round_index))
+    assert snap == snap2, f"policy 档改了原 state：{snap} vs {snap2}"
+
+    # ── (c) 耐心：policy 档必须降低"建塔偏置" ───────────────────────────────
+    idle_build = float(mine[0])                    # idle 口径下建塔的 Δhp
+    pol_build = float(s3[0])                       # policy 口径（sample、16 回合）下建塔的 Δhp
+    idle_hold_minus_build = 0.0 - idle_build
+    pol_hold_minus_build = 0.0 - pol_build
+    assert idle_build > 0.0, f"idle 口径下建塔应当恒正（短视偏置），实测 {idle_build}"
+    assert pol_hold_minus_build > idle_hold_minus_build, (
+        f"policy 档没有降低建塔偏置：idle(hold−build) = {idle_hold_minus_build:.3f}，"
+        f"policy = {pol_hold_minus_build:.3f}")
+
+    # ── (e) 同签名 (op, info) ────────────────────────────────────────────────
+    op_i, info_i = choose_action(st, 0, mode="idle")
+    op_p, info_p = choose_action(st, 0, mode="policy", policy=pol, feat=feat, macro=macro,
+                                 rounds=16, policy_mode="argmax", seed=7)
+    for info in (info_i, info_p):
+        assert set(info) >= {"scores", "HOLD", "n_cand", "ms_per_cand", "ms_total"}
+        assert info["HOLD"] == 0.0 and info["n_cand"] == len(info["scores"]) > 0
+    assert op_i is not None and op_p is not None
+    try:
+        choose_action(st, 0, mode="tree")
+    except NotImplementedError:
+        pass
+    else:
+        raise AssertionError("stage2=tree 竟然没抛 NotImplementedError")
+    _o, info_i2 = choose_action(st, 0, mode="idle")
+    assert info_i["scores"] == info_i2["scores"], "idle 档两次调用分数不同"
+    snap3 = (int(st.coins[0]), int(st.bases[0].hp), len(st.towers_of(0)), int(st.round_index))
+    assert snap3 == (snap[0], snap[2], snap[4], snap[6]), f"choose_action 改了 state：{snap3}"
+
+    return (f"(a) idle vs s1hp 逐位相同（Δ = {d_idle:.1e}，hold_hp {int(base_mine)}）；"
+            f"(b) policy 档确定性：argmax {s1[0]:.1f}=={s2[0]:.1f}、"
+            f"sample {s3[0]:.1f}=={s4[0]:.1f}（seed 7、16 回合）；"
+            f"(c) **耐心**：idle 下建塔 Δhp = **{idle_build:.1f}**（⇒ HOLD−BUILD = "
+            f"{idle_hold_minus_build:.1f}），policy 下建塔 Δhp = **{pol_build:.1f}**"
+            f"（⇒ HOLD−BUILD = **{pol_hold_minus_build:+.1f}**）⇒ 建塔偏置被压低 "
+            f"{pol_hold_minus_build - idle_hold_minus_build:+.1f} HP；"
+            f"(d) 原 state 未被改（coins/hp/塔数/回合都一致）；"
+            f"(e) 同签名 (op, info)，|avail|={info_i['n_cand']}，"
+            f"idle {info_i['ms_per_cand']:.2f} ms/候选 vs policy "
+            f"{info_p['ms_per_cand']:.2f} ms/候选（16 回合）；tree 抛 NotImplementedError")
+
+
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T2 logp_old 逐位可复算", t2_logp_recompute),
          ("T3 mask 生效", t3_mask_effective),
@@ -1847,7 +1968,8 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T23 critic=none 逐位回归(M14)", t23_critic_none_bitwise),
          ("T24 critic=vsmall + GAE(λ<1)(M14)", t24_critic_gae),
          ("T25 --ban-classes(M17)", t25_ban_classes),
-         ("T26 通道加宽(net2net, M18)", t26_widen_channels)]
+         ("T26 通道加宽(net2net, M18)", t26_widen_channels),
+         ("T27 三档二阶段打分器(idle/policy/tree, M21)", t27_stage2_scorers)]
 
 
 def main(argv=None) -> int:
