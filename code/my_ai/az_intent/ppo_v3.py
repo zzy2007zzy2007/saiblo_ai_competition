@@ -68,7 +68,19 @@ REQUIRED_LOG_FIELDS: tuple[str, ...] = (   # `update()` 必须返回的字段（
     "adv_std_seat1", "adv_mean_seat0_eff", "adv_mean_seat1_eff", "n_seat0", "n_seat1",
     "seat_imbalance", "adv_mean_after_norm", "aux_lambda", "aux_abs_sum", "r_abs_sum",
     "aux_over_r", "head_stats", "engine", "n", "epochs", "n_minibatch", "applied",
-    "board_dtype")
+    "board_dtype",
+    # **M14**：critic / GAE（`critic=none` 时后四个恒为 None，字段仍存在 ⇒ 日志 schema 稳定）
+    "critic", "gae_lam", "loss_v", "explained_var", "v_mean", "v_std")
+
+# ─── **M14**：critic（value head + GAE λ<1）的常量 ─────────────────────────
+#: `--critic` 的合法取值：`none` = **默认，行为与 M13 完全一致**（`A_t = G_t`，无 b）；
+#: `vsmall` = 在策略头的同一份特征上加一个 `head_in→64→ReLU→1` 的 value head（零 BN）。
+CRITICS: tuple[str, ...] = ("none", "vsmall")
+CRITIC_DEFAULT = "none"
+#: value head 的隐藏宽度（参数 74·64+64 + 64·1+1 = 4,865 @ arch=small、head_stats=True）
+VALUE_HIDDEN = 64
+#: `V` 前向的分块行数（60k 行 × 28×19×19 一次性进 8 GB 显存会紧；`no_grad` 下按块算最稳）
+VALUE_CHUNK = 2048
 
 def board_np_dtype(board_dtype: str = "fp32") -> np.dtype:
     """`"fp32"|"fp16"` ⇒ numpy dtype（**M13**；未知值直接 raise，不静默当 fp32）。"""
@@ -184,6 +196,39 @@ class _TinyBackbone(nn.Module):
     def encode_parts(self, board: torch.Tensor, stats: torch.Tensor):
         return self.conv(board).mean(dim=[2, 3]), self.stats_mlp(stats)
 
+class ValueHead(nn.Module):
+    """**M14 的 critic**：`x(D) → Linear(D→64) → ReLU → Linear(64→1)`，**零 BN**。
+
+    * 输入 `x` 就是**策略头的同一个特征** `emb(ch) ⊕ stats(42)`（`arch=small` 时 D = 32+42 = **74**）
+      ⇒ V 与 π **共享骨干**（同一份 board/stats 编码），多出来的只有 74·64+64 + 64·1+1 = **4,865** 参数；
+    * **零 BatchNorm/LayerNorm**（与主策略一致，M1 的 P1 从架构上不出现）；`count_bn(value_head) == 0`
+      在 `configure_train_scope` 里**硬断言**；
+    * 初始化：`fc1 ~ N(0, 0.1)`（≈ fan-in 归一化）、`fc2 ~ N(0, 0.01)` + `b=0` ⇒ **V 起步 ≈ 0**
+      （不预设任何优势；`V ≡ 0` 时 GAE 严格退化为折扣求和，见 T24(c)）；
+      初始化用**独立 generator**（`seed`），与 `class_head` 的做法一致 ⇒ 同 seed 可复现。
+    """
+
+    def __init__(self, in_dim: int, hidden: int = VALUE_HIDDEN, seed: int = 0):
+        super().__init__()
+        self.in_dim, self.hidden = int(in_dim), int(hidden)
+        if self.hidden <= 0:
+            raise ValueError(f"value head 的 hidden 必须 > 0，收到 {hidden!r}")
+        self.fc1 = nn.Linear(self.in_dim, self.hidden)
+        self.act = nn.ReLU(inplace=True)
+        self.fc2 = nn.Linear(self.hidden, 1)
+        g = torch.Generator().manual_seed(int(seed) + 7919)      # 与 class_head 的 generator 错开
+        with torch.no_grad():
+            self.fc1.weight.normal_(0.0, 0.1, generator=g)
+            self.fc1.bias.zero_()
+            self.fc2.weight.normal_(0.0, 0.01, generator=g)
+            self.fc2.bias.zero_()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:          # (B, D) → (B,)
+        return self.fc2(self.act(self.fc1(x))).squeeze(-1)
+
+    def n_params(self) -> int:
+        return int(sum(p.numel() for p in self.parameters()))
+
 class Policy(nn.Module):
     """策略：热启的 `class_state` 编码器 + **新初始化**的线性头（M 路，默认 M=24）。
 
@@ -198,6 +243,9 @@ class Policy(nn.Module):
     * **M9（2026-11-18）`head_mlp ∈ {0, 64}`**（默认 0 = 旧行为）：在头上再加一条**零初始化**的
       残差 MLP 支路 `W2·ReLU(W1·x+b1)+b2`（`W2/b2` 全零）⇒ `head_mlp=64` 的 logits 与 `head_mlp=0`
       **逐位相同**，但结构上有了 `board × stats` 的**乘性交互**通道。见 `head_logits` / `add_head_mlp`。
+    * **M14（2026-11-19）`critic ∈ {none, vsmall}`**（默认 `none` = 旧行为）：`vsmall` 在同一份特征
+      `x` 上加一个 `ValueHead`（74→64→ReLU→1，4,865 参数，零 BN）；`none` 时 `self.value_head is None`
+      ⇒ **结构与数值都一字不改**。
     """
 
     def __init__(self, macro_classes_: Sequence[int] | None = None, *,
@@ -207,6 +255,7 @@ class Policy(nn.Module):
                  arch: str = "bb", small_ch: int | None = None, small_conv: int | None = None,
                  small_dropout: float | None = None,
                  head_mlp: int = HEAD_MLP_DEFAULT,
+                 critic: str = CRITIC_DEFAULT,
                  device: str = "cpu", seed: int = 0):
         super().__init__()
         from my_ai.az_intent.ppo_v3_arch import ARCHS, make_small_net
@@ -219,6 +268,9 @@ class Policy(nn.Module):
             raise ValueError(f"arch 只能是 {ARCHS}，收到 {arch!r}")
         if self.backend not in ("full", "tiny"):
             raise ValueError(f"backend 只能是 full/tiny，收到 {backend!r}")
+        self.critic = str(critic).lower()
+        if self.critic not in CRITICS:                    # **M14**：未知值不静默当 none
+            raise ValueError(f"critic 只能是 {CRITICS}，收到 {critic!r}")
         self.device = torch.device(device)
         if self.arch == "small":
             # 从零训的小 CNN：**零 BN**、参数全可训、不吃 ckpt（热启只热"类头 bias"，走 ppo_v3_warm）
@@ -264,6 +316,9 @@ class Policy(nn.Module):
         # **M9**：零初始化残差 MLP 头（`head_mlp=0` ⇒ `None`，行为与旧代码逐位相同）
         self.class_head_mlp = (make_residual_head(self.head_in, self.n_macro, self.head_mlp)
                                if self.head_mlp > 0 else None)
+        # **M14**：critic（`critic=none` ⇒ `None`，**结构与数值都一字不改**）
+        self.value_head = (ValueHead(self.head_in, VALUE_HIDDEN, seed=int(seed))
+                           if self.critic == "vsmall" else None)
         self.to(self.device)
 
     @staticmethod
@@ -301,6 +356,14 @@ class Policy(nn.Module):
             x = blk(x)
         return x.mean(dim=[2, 3]), self.enc.stats_mlp(stats)
 
+    def features(self, board: torch.Tensor, stats: torch.Tensor) -> torch.Tensor:
+        """**头的唯一输入**：`[board_emb, stats_emb]`（`head_stats=False` ⇒ 只有 `board_emb`）。
+
+        `arch=small` 时 = `emb(32) ⊕ stats(42)` = **74** 维；策略头与 value head **共用**这一份特征。
+        """
+        board_emb, stats_emb = self.encode_parts(board, stats)
+        return torch.cat([board_emb, stats_emb], dim=-1) if self.head_stats else board_emb
+
     def forward(self, obs: Any) -> torch.Tensor:
         """`obs` = `{"board": (B,28,19,19), "stats": (B,S)}` ⇒ logits `(B, M)`；单样本 ⇒ `(M,)`。"""
         board, stats = (obs["board"], obs["stats"]) if isinstance(obs, dict) else (obs[0], obs[1])
@@ -309,10 +372,27 @@ class Policy(nn.Module):
         single = board.dim() == 3
         if single:
             board, stats = board.unsqueeze(0), stats.unsqueeze(0)
-        board_emb, stats_emb = self.encode_parts(board, stats)
-        x = torch.cat([board_emb, stats_emb], dim=-1) if self.head_stats else board_emb
-        logits = self.head_logits(x)
+        logits = self.head_logits(self.features(board, stats))
         return logits.squeeze(0) if single else logits
+
+    def value_logits(self, x: torch.Tensor) -> torch.Tensor:
+        """从**已有的特征** `x` 出 `V(s)` `(B,)`（`critic=none` ⇒ raise；避免重复跑 CNN）。"""
+        if self.value_head is None:
+            raise RuntimeError("policy 没有 value head（critic=none）⇒ 不能算 V")
+        return self.value_head(x)
+
+    def forward_value(self, obs: Any) -> torch.Tensor:
+        """`obs` ⇒ `V(s)`：`(B,)`；单样本 ⇒ 0 维标量张量。**`critic=none` ⇒ raise**。"""
+        if self.value_head is None:
+            raise RuntimeError("policy 没有 value head（critic=none）⇒ 不能算 V")
+        board, stats = (obs["board"], obs["stats"]) if isinstance(obs, dict) else (obs[0], obs[1])
+        board = torch.as_tensor(board, dtype=torch.float32)
+        stats = torch.as_tensor(stats, dtype=torch.float32)
+        single = board.dim() == 3
+        if single:
+            board, stats = board.unsqueeze(0), stats.unsqueeze(0)
+        v = self.value_logits(self.features(board, stats))
+        return v.squeeze(0) if single else v
 
     def head_logits(self, x: torch.Tensor) -> torch.Tensor:
         """**头的唯一出口**：`logits = (W_lin·x + b_lin) + 残差支路(x)`（M9）。
@@ -346,15 +426,32 @@ class Policy(nn.Module):
         return {"head_mlp": self.head_mlp, "head_in": int(self.head_in),
                 "n_params_residual": int(self.class_head_mlp.n_params())}
 
+    def add_value_head(self, seed: int = 0) -> dict[str, Any]:
+        """**原地加 critic**（M14 的 `--resume` 通路：从 `critic=none` 的 ckpt 升级到 `vsmall`）。
+
+        * 策略头的 `W_lin/b_lin`、骨干**一个 bit 都不动**（升级只加一条旁路）；
+        * 新加的是 value head，**不参与** logits ⇒ `ratio@epoch0` 仍是 1；
+        * 已经是 `vsmall` 时再调 ⇒ 直接报错（不静默重建、不丢已训的 V）。
+        """
+        if self.critic != "none" or self.value_head is not None:
+            raise ValueError(f"策略已经带 critic（critic={self.critic}）⇒ 不能再 add_value_head()")
+        self.value_head = ValueHead(self.head_in, VALUE_HIDDEN, seed=int(seed))
+        self.critic = "vsmall"
+        self.to(self.device)
+        return {"critic": self.critic, "head_in": int(self.head_in),
+                "value_hidden": int(VALUE_HIDDEN),
+                "n_params_value_head": int(self.value_head.n_params())}
+
     def param_counts(self) -> dict[str, int]:   # 骨干大、头小（冻结骨干 ⇒ 只训 ~3k 参数）
         n_lin = int(sum(p.numel() for p in self.class_head.parameters()))
         n_res = (0 if self.class_head_mlp is None
                  else int(sum(p.numel() for p in self.class_head_mlp.parameters())))
+        n_v = 0 if self.value_head is None else int(self.value_head.n_params())
         return {"backbone": int(sum(p.numel() for p in self.enc.parameters())),
                 "trainable": int(sum(p.numel() for p in self.parameters() if p.requires_grad)),
                 "total": int(sum(p.numel() for p in self.parameters())),
                 "head_linear": n_lin, "head_mlp_branch": n_res, "head": n_lin + n_res,
-                "n_macro": int(self.n_macro)}
+                "value_head": n_v, "n_macro": int(self.n_macro)}
 
 # ─── 4. buffer（按列存；只有被执行的动作进 buffer） ─────────────────────────
 class RolloutBuffer:
@@ -482,30 +579,103 @@ def _infer_board_dtype(board: Any, board_dtype: str | None) -> str:
     return "fp16" if torch.as_tensor(board).dtype == torch.float16 else "fp32"
 
 # ─── 5. 回报（γ=1, λ=1 ⇒ 纯 MC；按 game_id+seat 分轨迹） ───────────────────
+def _trajectories(cols: dict[str, Any]) -> dict[tuple[int, int], list[int]]:
+    """按 `(game_id, seat)` 分轨迹 ⇒ `{(gid, seat): [行下标…]}`（**行下标升序**）。
+
+    ⚠️ 这是 `compute_returns` / `compute_gae` / `adv_by_third` 的**唯一分组口径**：把"跨局/跨座位不串"
+    收在一个函数里，T6 守着的就是它。
+    """
+    groups: dict[tuple[int, int], list[int]] = {}
+    for i, (gid, seat) in enumerate(zip(torch.as_tensor(cols["game_id"]).tolist(),
+                                        torch.as_tensor(cols["seat"]).tolist())):
+        groups.setdefault((int(gid), int(seat)), []).append(i)   # 跨局/跨座位绝不串
+    return groups
+
 def compute_returns(buf: "RolloutBuffer | dict[str, Any]", gamma: float = 1.0,
                     lam: float = 1.0) -> torch.Tensor:
     """`G_t`（**float64**）：`b≡0` ⇒ `A_t = G_t`；γ=1 即纯 MC `Σ_{k≥t} r_k`。按 `(game_id, seat)` 分轨迹
-    ⇒ **跨局不串**；`λ<1` 需要 `V` 做 bootstrap ⇒ v3 直接拒绝（设计 §5.3.1 闸门未过）。
+    ⇒ **跨局不串**；`λ<1` 需要 `V` 做 bootstrap ⇒ 本函数**只做 λ=1**（`λ<1` 走 `compute_gae`）。
     """
     if abs(float(lam) - 1.0) > 1e-12:
         raise AssertionError(f"lam={lam} 需要 critic（v3 不训 critic）⇒ 只允许 lam==1.0")
     cols = buf.tensors() if isinstance(buf, RolloutBuffer) else dict(buf)
     rewards = [float(x) for x in torch.as_tensor(cols["reward"]).tolist()]
-    groups: dict[tuple[int, int], list[int]] = {}
-    for i, (gid, seat) in enumerate(zip(torch.as_tensor(cols["game_id"]).tolist(),
-                                        torch.as_tensor(cols["seat"]).tolist())):
-        groups.setdefault((int(gid), int(seat)), []).append(i)   # 跨局/跨座位绝不串
     out = torch.zeros(len(rewards), dtype=torch.float64)
-    for idxs in groups.values():
+    for idxs in _trajectories(cols).values():
         g = 0.0
         for i in reversed(idxs):
             g = rewards[i] + float(gamma) * g
             out[i] = g
     return out
 
+def check_critic_lam(critic: str, lam: float) -> None:
+    """**M14 的闸门**：`lam<1` 必须有 critic（`b≡0` 时 λ 没有意义）；`critic` 的取值必须合法。
+
+    为什么必须在**入口**检查（而不是等 `compute_returns` 抛）：`--gae-lam 0.95` 配 `--critic none`
+    是一个"看起来合理但没有梯度信号来源"的组合，静默退回 λ=1 会让整组消融变成同一条臂。
+    """
+    c = str(critic).lower()
+    if c not in CRITICS:
+        raise ValueError(f"critic 只能是 {CRITICS}，收到 {critic!r}")
+    lam = float(lam)
+    if not (0.0 < lam <= 1.0 + 1e-12):
+        raise ValueError(f"gae_lam 必须 ∈ (0, 1]，收到 {lam!r}")
+    if c == "none" and abs(lam - 1.0) > 1e-12:
+        raise ValueError(f"gae_lam={lam} 需要 critic：critic=none 时 b≡0 ⇒ λ<1 无意义"
+                         f"（要 GAE 就加 --critic vsmall；否则用 --gae-lam 1.0）")
+
+def explained_var(values: torch.Tensor, returns: torch.Tensor) -> float:
+    """`1 − Var(R − V)/Var(R)`（float64）。**V≡0 ⇒ 0.0**，**V 完美 ⇒ 1.0**（T24(d) 逐位断言）。
+
+    为什么用 batch 级口径（不按轨迹）：与 `adv` 的归一化同一层级（见 `PPOTrainer.update`），
+    也才和 M11/M4 报的 `R²` 可比（那边也是全样本方差比）。
+    """
+    v = torch.as_tensor(values, dtype=torch.float64).reshape(-1)
+    r = torch.as_tensor(returns, dtype=torch.float64).reshape(-1)
+    if v.numel() != r.numel() or v.numel() == 0:
+        raise ValueError(f"explained_var: V {tuple(v.shape)} 与 R {tuple(r.shape)} 不匹配")
+    var_r = float(((r - r.mean()) ** 2).mean())
+    resid = r - v
+    var_e = float(((resid - resid.mean()) ** 2).mean())
+    if var_r <= 0.0:
+        return float("nan")
+    return 1.0 - var_e / var_r
+
+def compute_gae(buf: "RolloutBuffer | dict[str, Any]", values: torch.Tensor,
+                gamma: float = 1.0, lam: float = 1.0) -> torch.Tensor:
+    """**GAE(γ,λ)**（M14）：`δ_t = r_t + γ·V_{t+1} − V_t`，`A_t = δ_t + γλ·δ_{t+1} + γ²λ²·δ_{t+2} + …`。
+
+    * `values` = **外部传进来的 `V(s_t)`**（`update()` 在更新前用当前策略 + buffer 的 obs 统一算一次
+      —— **rollout 不存 V**，避免"存的 V 与重算的不一致"那种 B1 类事故）；
+    * 轨迹末尾 `V_{t+1} = 0`：终局是基地 HP 归零（**真 terminal，无 bootstrap**）；`--max-rounds`
+      截断的局也按 terminal 处理（没有下一状态可算）—— 已知近似，M11 实测 12 局 0 截断；
+    * `float64`；按 `(game_id, seat)` 分轨迹（与 `compute_returns` **同一**分组，跨局/跨座位不串）；
+    * **数学事实**（T24 会断言）：`V≡0` 时退化为**折扣求和**，但折扣是 **γλ**
+      （`A_t = Σ (γλ)^{k−t} r_k`）；只有 `λ=1 且 V≡0` 才等于 `compute_returns(γ)`。
+    * 本函数**不做** `lam<1 ⇒ critic` 的检查（那是 `check_critic_lam` 的事）⇒ 单测可以拿 λ=1 直接比。
+    """
+    cols = buf.tensors() if isinstance(buf, RolloutBuffer) else dict(buf)
+    rewards = [float(x) for x in torch.as_tensor(cols["reward"]).tolist()]
+    v = torch.as_tensor(values, dtype=torch.float64).reshape(-1).tolist()
+    n = len(rewards)
+    if len(v) != n:
+        raise ValueError(f"V 的长度 {len(v)} ≠ buffer 行数 {n}（V 必须与 buffer 同一批行）")
+    g, rl = float(gamma), float(lam)
+    out = torch.zeros(n, dtype=torch.float64)
+    for idxs in _trajectories(cols).values():
+        v_next, a = 0.0, 0.0                     # ← 轨迹末尾 V_{t+1}=0（terminal）
+        for i in reversed(idxs):
+            vi = v[i]
+            delta = rewards[i] + g * v_next - vi
+            a = delta + g * rl * a
+            out[i] = a
+            v_next = vi
+    return out
+
 # ─── 6. PPO 更新（B1 的正解写法） ──────────────────────────────────────────
 class PPOTrainer:
-    """`A = G`（`b≡0`）→ batch 级归一化 → 每 epoch 打乱一次 → 同下标取 `logp_old`。"""
+    """`A = G`（`b≡0`，**默认**）或 `A = GAE(γ,λ)`（M14 `critic=vsmall`）→ batch 级归一化 →
+    每 epoch 打乱一次 → 同下标取 `logp_old`。**归一化这一步两条路完全一样**（唯一的变量是 critic）。"""
 
     def __init__(self, policy: Policy, *, lr_head: float = 3e-4,
                  betas: tuple[float, float] = (0.9, 0.95), max_grad_norm: float = 0.5,
@@ -519,11 +689,30 @@ class PPOTrainer:
         self.max_grad_norm, self.seed = float(max_grad_norm), int(seed)
         self.policy.to(self.device)
 
+    @torch.no_grad()
+    def _values_of(self, cols: dict[str, torch.Tensor]) -> torch.Tensor:
+        """**V(s) 在 update 前统一算一次**（`no_grad` + 分块）⇒ CPU float64 `(n,)`。
+
+        为什么不让 rollout 存 V：rollout 的 V 是**旧策略**的、update 前可能已经多训了几步，
+        而且"存一份再重算"正是 B1 那类事故的温床（两份不同的 V ⇒ GAE 与价值目标自相矛盾）。
+        这里只用**当前策略 + buffer 里存的 obs** 算一份，`adv` 与价值目标都从这一份出发。
+        """
+        self.policy.eval()                     # dropout 只在 train() 生效 ⇒ 与 rollout 同一函数
+        n = int(cols["reward"].shape[0])
+        out: list[torch.Tensor] = []
+        for s in range(0, n, int(VALUE_CHUNK)):
+            e = min(s + int(VALUE_CHUNK), n)
+            v = self.policy.forward_value({"board": cols["board"][s:e],
+                                           "stats": cols["stats"][s:e]})
+            out.append(v.detach().double().cpu())
+        return torch.cat(out)
+
     def update(self, buf: RolloutBuffer, epochs: int = 4, minibatch: int = 2048,
                clip: float = 0.2, ent_coef: float = 0.01, lr_head: float = 3e-4,
                apply: bool = True, gamma: float = 1.0, lam: float = 1.0,
                aux: AuxReward | None = None, aux_lam: float | None = None,
-               engine: str = "unspecified") -> dict[str, Any]:
+               engine: str = "unspecified", critic: str | None = None,
+               vf_coef: float = 0.5, clip_vloss: float | None = None) -> dict[str, Any]:
         """跑 `epochs` 个 epoch 返回日志 dict（字段见 `REQUIRED_LOG_FIELDS`）；`apply=False` 不 step。
 
         **aux 默认开启**（§5.4）：`r' = r + λ·(Q(s,a) − mean_{合法类}Q)`，进 return。
@@ -531,9 +720,19 @@ class PPOTrainer:
         （`r_eff = r_env + λ·q_center`），因此 **λ 可以在 update 时换**（扫描不重采）；
         否则退回 M0 的 `aux_for_buffer`（现算 Q；合成 buffer / M1 旧数据走这条）。
         `engine`：这批 rollout 的引擎标签（M1 传 `cpp_native`；与 `replay.json` 的 `engine` 同口径）。
+
+        **M14**：`critic="none"`（默认，跟 `policy.critic`）⇒ **老路径一字不改**（`A = G`）；
+        `critic="vsmall"` ⇒ `V` 先统一算一次、`A = GAE(γ,λ)`、`loss += vf_coef·0.5·MSE(V, R^λ)`。
+        `lam<1` 配 `critic="none"` ⇒ 直接 raise（`check_critic_lam`）。
         """
         for group in self.opt.param_groups:
             group["lr"] = float(lr_head)
+        p_critic = str(getattr(self.policy, "critic", "none")).lower()
+        if critic is not None and str(critic).lower() != p_critic:
+            raise ValueError(f"update(critic={critic!r}) 与 policy.critic={p_critic!r} 不一致"
+                             f"（policy 上没有对应的 V 头 ⇒ 算不出 GAE）")
+        critic_ = p_critic
+        check_critic_lam(critic_, lam)                     # ← lam<1 & critic=none 在这里 raise
         cols = {k: v.to(self.device) for k, v in buf.tensors().items()}
         n = int(cols["reward"].shape[0])
         if n == 0:
@@ -555,16 +754,33 @@ class PPOTrainer:
             r_eff, aux_stat = aux_for_buffer(r_env, cols["stats"], cols["avail_mask"],
                                              cols["macro_id"], lam=lam_, aux=aux)
             aux_stat = {**aux_stat, "aux_mode": "recompute"}
-        g_eff = compute_returns({**cols, "reward": r_eff}, gamma=gamma, lam=lam)   # CPU float64
-        # ② 座位诊断：**环境**回报（aux 不反对称，会破坏 §7.2.2 的符号检查）+ 含 aux 的口径一起记
-        g_env = compute_returns({**cols, "reward": r_env}, gamma=gamma, lam=lam)   # CPU float64
+        # ② 回报 / advantage：`critic=none` ⇒ 老路径（`A = G`，逐位不变）；
+        #    `critic=vsmall` ⇒ V 统一算一次 → GAE(γ,λ)，价值目标 `R^λ = A + V`
+        v_all = r_target = None
+        if critic_ == "none":
+            g_eff = compute_returns({**cols, "reward": r_eff}, gamma=gamma, lam=lam)  # CPU float64
+            # ③ 座位诊断：**环境**回报（aux 不反对称，会破坏 §7.2.2 的符号检查）+ 含 aux 一起记
+            g_env = compute_returns({**cols, "reward": r_env}, gamma=gamma, lam=lam)  # CPU float64
+            v_stat: dict[str, Any] = {"critic": "none", "gae_lam": float(lam),
+                                      "loss_v": None, "explained_var": None,
+                                      "v_mean": None, "v_std": None, "clip_vloss": None}
+        else:
+            v_all = self._values_of(cols)                              # CPU float64 ×1
+            g_eff = compute_gae({**cols, "reward": r_eff}, v_all, gamma=gamma, lam=lam)
+            g_env = compute_gae({**cols, "reward": r_env}, v_all, gamma=gamma, lam=lam)
+            r_target = g_eff + v_all                                   # R^λ
+            v_stat = {"critic": critic_, "gae_lam": float(lam), "loss_v": None,
+                      "explained_var": explained_var(v_all, r_target),
+                      "v_mean": float(v_all.mean()),
+                      "v_std": float(v_all.std(unbiased=False)),
+                      "clip_vloss": (None if clip_vloss is None else float(clip_vloss))}
         seat = cols["seat"].cpu()        # ⚠️ g_* 是 CPU 张量（compute_returns 在 CPU 上累加）⇒ 掩码也要 CPU
         m0, m1 = seat == 0, seat == 1
         n0, n1 = int(m0.sum()), int(m1.sum())
         log: dict[str, Any] = {
             "n": n, "epochs": int(epochs), "n_minibatch": int(minibatch), "applied": bool(apply),
             "head_stats": bool(getattr(self.policy, "head_stats", False)),
-            "engine": str(engine), **aux_stat,
+            "engine": str(engine), **aux_stat, **v_stat,
             # **M13**：board 的**存储** dtype（fp32/fp16）；计算永远是 fp32
             "board_dtype": str(getattr(buf, "board_dtype", "fp32")),
             "adv_mean": float(g_eff.mean()), "adv_std": float(g_eff.std(unbiased=False)),
@@ -582,23 +798,34 @@ class PPOTrainer:
             #    这才是唯一需要"按座位归一化"的情形（设计 §7.2.2 的第三种口径）。
             log["seat_eff_same_sign"] = bool(np.sign(log["adv_mean_seat0_eff"])
                                              * np.sign(log["adv_mean_seat1_eff"]) > 0)
-        # ③ batch 级归一化（去共模 + 统一尺度；**不按座位**，那会改两座相对权重）
+        # ④ batch 级归一化（去共模 + 统一尺度；**不按座位**，那会改两座相对权重）—— M14 不变
         adv = ((g_eff - g_eff.mean()) / (g_eff.std(unbiased=False) + 1e-8)).float()
         log["adv_mean_after_norm"] = float(adv.mean())
         adv = adv.to(self.device)        # ⚠️ GPU 上 update 时 adv 必须与 logits 同设备
+        rt32 = None if r_target is None else r_target.float().to(self.device)   # 价值目标（常数）
+        vold32 = None if v_all is None else v_all.float().to(self.device)       # 裁剪价值损失用
 
-        # ④ 每 epoch 打乱一次；minibatch 用**同一批下标**取状态与 logp_old（B1）
+        # ⑤ 每 epoch 打乱一次；minibatch 用**同一批下标**取状态与 logp_old（B1）
         self.policy.eval()
         gen = torch.Generator().manual_seed(self.seed)
         mb_size = max(1, min(int(minibatch), n))
-        ratios, kls, ents, losses, grads = [], [], [], [], []
+        ratios, kls, ents, losses, grads, losses_v = [], [], [], [], [], []
         for _epoch in range(int(epochs)):
             perm = torch.randperm(n, generator=gen)
             for start in range(0, n, mb_size):
                 mb = perm[start:start + mb_size].to(self.device)
-                logp, logp_taken = logprobs_by_macro(
-                    self.policy, cols["board"][mb], cols["stats"][mb],
-                    cols["avail_mask"][mb], cols["macro_id"][mb])
+                if critic_ == "none":            # ← **老路径一字不改**（M14 的向后兼容就靠这条分支）
+                    logp, logp_taken = logprobs_by_macro(
+                        self.policy, cols["board"][mb], cols["stats"][mb],
+                        cols["avail_mask"][mb], cols["macro_id"][mb])
+                    v_mb = None
+                else:                            # critic：**一次**前向同时出 logits 与 V（共享特征）
+                    x = self.policy.features(cols["board"][mb], cols["stats"][mb])
+                    logp = masked_log_softmax(self.policy.head_logits(x),
+                                              cols["avail_mask"][mb])
+                    logp_taken = logp.gather(1, cols["macro_id"][mb].view(-1, 1).long()
+                                             ).squeeze(1)
+                    v_mb = self.policy.value_logits(x)
                 log_ratio = logp_taken - cols["logp_old"][mb]
                 ratio = torch.exp(log_ratio)
                 a = adv[mb]
@@ -606,6 +833,15 @@ class PPOTrainer:
                                   torch.clamp(ratio, 1.0 - clip, 1.0 + clip) * a).mean()
                 ent = masked_entropy(logp, cols["avail_mask"][mb]).mean()
                 loss = l_pi - float(ent_coef) * ent
+                if v_mb is not None:             # **M14**：`loss = loss_pi + vf_coef·0.5·MSE(V, R^λ)`
+                    v_err = v_mb - rt32[mb]
+                    if clip_vloss is not None and float(clip_vloss) > 0.0:
+                        v_clip = vold32[mb] + torch.clamp(v_mb - vold32[mb],
+                                                          -float(clip_vloss), float(clip_vloss))
+                        l_v = 0.5 * torch.max(v_err ** 2, (v_clip - rt32[mb]) ** 2).mean()
+                    else:
+                        l_v = 0.5 * (v_err ** 2).mean()
+                    loss = loss + float(vf_coef) * l_v
                 if apply:
                     self.opt.zero_grad(set_to_none=True)
                     loss.backward()
@@ -616,6 +852,8 @@ class PPOTrainer:
                 kls.append(float(((ratio.detach() - 1.0) - log_ratio.detach()).mean()))
                 ents.append(float(ent.detach()))
                 losses.append(float(l_pi.detach()))
+                if v_mb is not None:
+                    losses_v.append(float(l_v.detach()))
 
         all_ratio = torch.cat(ratios).double()
         dev = (all_ratio - 1.0).abs()
@@ -625,6 +863,7 @@ class PPOTrainer:
                     "clip_frac": float((dev > clip).double().mean()),
                     "approx_kl": float(np.mean(kls)),      # k3 估计量（非负）
                     "entropy": float(np.mean(ents)), "loss_pi": float(np.mean(losses)),
+                    "loss_v": float(np.mean(losses_v)) if losses_v else None,
                     "grad_norm": float(np.mean(grads)) if grads else None})
         return log
 
@@ -669,13 +908,16 @@ def dry_run(args: argparse.Namespace) -> int:
     """合成 buffer 跑 `iters` 个 iter：核对日志字段、热启逐位、`ratio@epoch0=1`、aux 统计。"""
     t0, ckpt = time.time(), Path(args.ckpt)
     head_mlp = int(getattr(args, "head_mlp", HEAD_MLP_DEFAULT) or 0)
+    critic = str(getattr(args, "critic", CRITIC_DEFAULT) or CRITIC_DEFAULT)
+    lam = float(getattr(args, "gae_lam", 1.0) or 1.0)
+    check_critic_lam(critic, lam)             # lam<1 & critic=none ⇒ 这里就 raise
     if args.tiny or not ckpt.exists():
         if not args.tiny:
             print(f"[dry-run] ⚠️ 找不到 {ckpt} ⇒ 退回 tiny backend（不热启）", flush=True)
-        pol = Policy(backend="tiny", seed=0, head_mlp=head_mlp)
+        pol = Policy(backend="tiny", seed=0, head_mlp=head_mlp, critic=critic)
     else:
         cs = torch.load(str(ckpt), map_location="cpu", weights_only=False)["class_state"]
-        pol = Policy(ckpt_path=ckpt, warm_start=True, seed=0, head_mlp=head_mlp)
+        pol = Policy(ckpt_path=ckpt, warm_start=True, seed=0, head_mlp=head_mlp, critic=critic)
         last = len(pol.enc.resblocks) - 1
         pairs = {"initial_conv.0.weight": pol.enc.initial_conv[0].weight,
                  "resblocks.0.conv1.weight": pol.enc.resblocks[0].conv1.weight,
@@ -687,6 +929,7 @@ def dry_run(args: argparse.Namespace) -> int:
               f"{all(not p.requires_grad for p in pol.enc.parameters())}", flush=True)
     print(f"[dry-run] macro = {len(pol.macro_classes)} 类；allowed = {len(allowed_classes())} 类；"
           f"M = {pol.n_macro}；head_stats = {pol.head_stats}；head_mlp = {pol.head_mlp}；"
+          f"critic = {pol.critic}；gae_lam = {lam}；"
           f"参数 = {pol.param_counts()}；"
           f"aux λ = {aux_lambda()}；POS_SOURCE = {pos_source()}；POS_RERANK = {pos_rerank()}",
           flush=True)
@@ -696,7 +939,8 @@ def dry_run(args: argparse.Namespace) -> int:
     for it in range(int(args.iters)):
         buf = make_synthetic_buffer(pol, int(args.batch), seed=1000 + it)
         log = trainer.update(buf, epochs=int(args.epochs), minibatch=int(args.batch),
-                             apply=not args.no_step, aux=aux, engine="synthetic")
+                             apply=not args.no_step, aux=aux, engine="synthetic",
+                             critic=critic, lam=lam)
         missing = [k for k in REQUIRED_LOG_FIELDS if k not in log]
         if missing:
             raise AssertionError(f"iter{it}: 日志缺字段 {missing}")
@@ -734,6 +978,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--ckpt", default=str(DEFAULT_CKPT))
     ap.add_argument("--head-mlp", type=int, default=HEAD_MLP_DEFAULT, choices=HEAD_MLP_CHOICES,
                     help="0 = 原线性头（默认）；64 = **零初始化残差 MLP 头**（M9；与 0 逐位等价）")
+    ap.add_argument("--critic", default=CRITIC_DEFAULT, choices=CRITICS,
+                    help="none（默认，= 老行为 A=G）；vsmall = 加 value head + GAE（M14）")
+    ap.add_argument("--gae-lam", type=float, default=1.0,
+                    help="GAE 的 λ（默认 1.0 = 纯 MC；critic=vsmall 时建议 0.95）。"
+                         "λ<1 且 critic=none ⇒ 报错")
     ap.add_argument("--log", default="", help="把 dry-run 的日志写成 JSONL")
     args, rest = ap.parse_known_args(argv)
     torch.set_num_threads(1)          # 纪律：单线程（不需要 GPU）

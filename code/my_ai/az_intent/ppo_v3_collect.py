@@ -857,6 +857,11 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None,
 
     **M13**：`board_dtype`（**只记录**，`None` ⇒ 不写）。它不影响任何权重/架构 ⇒ `build_policy`
     直接忽略；写进 ckpt 的 spec 是为了事后能看出"这批数据是 fp16 存的"。
+
+    **M14**：多了 `critic`（`none` | `vsmall`）。老 spec 没有它 ⇒ 默认 `none`
+    （向后兼容：老 ckpt 的 `policy_state` 里没有 `value_head.*` 键 ⇒ none 才对得上）。
+    ⚠️ 这个字段**必须**透传：`critic=vsmall` 的 ckpt 里 `policy_state` 带 `value_head.fc1.weight` 等键，
+    worker / 评测端若按 `critic=none` 重建 ⇒ `load_state_dict(strict=True)` 立刻报 unexpected keys。
     """
     enc = policy.enc
     arch = str(getattr(policy, "arch", "bb"))
@@ -879,6 +884,7 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None,
             "macro": [int(c) for c in policy.macro_classes],
             "head_stats": bool(getattr(policy, "head_stats", True)),
             "head_mlp": head_mlp,
+            "critic": str(getattr(policy, "critic", "none")),     # **M14**：none | vsmall
             "stats_dim": policy_stats_dim(policy),
             "device": str(getattr(policy, "device", "cpu"))}
     if board_dtype is not None:
@@ -902,6 +908,7 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
     arch = str(spec.get("arch") or "bb")          # 老 spec 没有 arch ⇒ bb（不会读错）
     small = spec.get("small") or {}
     head_mlp = int(spec.get("head_mlp", 0) or 0)  # 老 spec 没有 head_mlp ⇒ 0（向后兼容）
+    critic = str(spec.get("critic") or "none")    # **M14**：老 spec 没有 critic ⇒ none（向后兼容）
     pol = Policy(spec.get("macro"),
                  # `small` 从零训 ⇒ 不吃任何 ckpt 权重（类头 bias 的热启动走 ppo_v3_warm）
                  ckpt_path=(None if arch == "small" else spec.get("ckpt_path")),
@@ -910,7 +917,7 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
                  backend=str(spec.get("backend", "full")),
                  stats_dim=int(spec.get("stats_dim", 42)), device=device, seed=seed,
                  arch=arch, small_ch=small.get("ch"), small_conv=small.get("n_conv"),
-                 small_dropout=small.get("dropout"), head_mlp=head_mlp)
+                 small_dropout=small.get("dropout"), head_mlp=head_mlp, critic=critic)
     backbone = spec.get("backbone")
     if backbone is not None and arch == "bb" and pol.backend == "full" and spec.get("ckpt_path") is None:
         from my_ai.network import AntWarNetwork

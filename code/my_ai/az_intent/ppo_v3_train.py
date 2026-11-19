@@ -1,4 +1,4 @@
-﻿"""PPO v3 · **M2a —— 训练主循环**（常驻 worker 池 + GPU update + 类头热启动 + 逐 iter 闸门/JSONL）。
+"""PPO v3 · **M2a —— 训练主循环**（常驻 worker 池 + GPU update + 类头热启动 + 逐 iter 闸门/JSONL）。
 
 设计：`docs/ppo_design_20261117.md` §7.0（**D-M2-1 ~ D-M2-6**）、§7.1/7.2/7.3（更新写法与闸门）、
 §10.1（日志字段）、§9（对手池，M2a 未启用）；M1 读数：`docs/ppo_v3_m1_20261118.md`。
@@ -49,8 +49,8 @@ for _p in (_REPO_ROOT, _REPO_ROOT / "Ant-Game", _REPO_ROOT / "code",
 from my_ai.az_intent import ppo_v3_collect as C                      # noqa: E402
 from my_ai.az_intent import ppo_v3_warm as W                         # noqa: E402
 from my_ai.az_intent.ppo_v3 import (                                # noqa: E402
-    DEFAULT_CKPT, NUM_CLASSES, PPOTrainer, Policy, RolloutBuffer, compute_returns,
-    masked_log_softmax)
+    CRITIC_DEFAULT, CRITICS, DEFAULT_CKPT, NUM_CLASSES, PPOTrainer, Policy, RolloutBuffer,
+    check_critic_lam, compute_returns, masked_log_softmax)
 from my_ai.az_intent.ppo_v3_arch import count_bn as bn_count                 # noqa: E402
 from my_ai.az_intent.ppo_v3_pos import (                            # noqa: E402
     DOWNGRADE_CLS, POS_SOURCE_ENV, class_semantics, pos_source)
@@ -109,7 +109,9 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
     * `head`：只训 `class_head`（D-M2-4 默认）；
     * `head+last_block`：+ `enc.resblocks[-1]` 的非归一化参数；
     * `full`：+ 整个骨干的非归一化参数（`lr_backbone` 生效；解冻判据见 §7.0 D-M2-4c）；
-    * **M2c `arch="small"`：强制 `full`**（小 CNN 从零训 ⇒ 没有"冻骨干"这回事，也没有 BN 可冻）。
+    * **M2c `arch="small"`：强制 `full`**（小 CNN 从零训 ⇒ 没有"冻骨干"这回事，也没有 BN 可冻）；
+    * **M14 `critic=vsmall`**：value head 在**每一档 scope 都要可训**（否则 critic 永远学不到东西、
+      而 `loss_v` 还会照常打印 —— 那是最坏的一种"看起来在跑"）。并断言它的 BN 数 = 0。
     """
     arch = str(getattr(policy, "arch", "bb"))
     if arch == "small" and scope != "full":
@@ -126,6 +128,16 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
     if head_mlp_res is not None:
         for p in head_mlp_res.parameters():
             p.requires_grad_(True)
+    # **M14**：critic 的 value head —— 与 scope 无关，**永远可训**
+    vh = getattr(policy, "value_head", None)
+    n_vh = 0
+    if vh is not None:
+        n_bn_vh = int(sum(1 for m in vh.modules() if isinstance(m, BN_TYPES)))
+        if n_bn_vh != 0:
+            raise RuntimeError(f"value head 里有 {n_bn_vh} 个归一化层（必须是 0，与主策略一致）")
+        for p in vh.parameters():
+            p.requires_grad_(True)
+        n_vh = int(sum(p.numel() for p in vh.parameters()))
     if arch == "small":
         for p in policy.enc.parameters():          # 小骨干全量可训（内部**没有** BN）
             p.requires_grad_(True)
@@ -141,8 +153,14 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
     bn = freeze_bn(policy)                          # ← 必须在设完 requires_grad 之后（关掉 BN 的 γ/β）
     assert_bn_frozen(policy)
     tr = [p for p in policy.parameters() if p.requires_grad]
+    n_tr_vh = 0 if vh is None else int(sum(p.numel() for p in vh.parameters()
+                                           if p.requires_grad))
+    if vh is not None and n_tr_vh != n_vh:
+        raise RuntimeError(f"value head 有 {n_vh - n_tr_vh} 个参数没被设为可训")
     return {"train_scope": scope, "arch": arch,
             "head_mlp": int(getattr(policy, "head_mlp", 0) or 0),
+            "critic": str(getattr(policy, "critic", "none")),
+            "value_head_params": n_vh, "value_head_trainable": n_tr_vh,
             "trainable_params": int(sum(p.numel() for p in tr)),
             "n_tensors": len(tr), **bn}
 
@@ -167,6 +185,10 @@ def save_ckpt(path: str | os.PathLike, policy: Policy, *, meta: dict[str, Any],
     spec["gamma"] = meta.get("gamma")          # **M4**：训练口径也记进 spec（架构之外的训练参数）
     if meta.get("board_dtype") is not None:    # **M13**：board 的**存储**精度（不影响权重）
         spec["board_dtype"] = str(meta["board_dtype"])
+    # **M14**：critic 的形状 + GAE/价值损失的系数（`policy_spec` 里已带 `critic`，这里补训练参数）
+    spec["critic"] = str(getattr(policy, "critic", "none"))
+    if meta.get("gae_lam") is not None:
+        spec["gae_lam"] = float(meta["gae_lam"])
     torch.save({"format": CKPT_FORMAT,
                 "policy_state": {k: v.detach().cpu() for k, v in policy.state_dict().items()},
                 "spec": spec,
@@ -180,6 +202,10 @@ def save_ckpt(path: str | os.PathLike, policy: Policy, *, meta: dict[str, Any],
                 # **M9**：头的形状（0 = 线性头；64 = 线性头 + 零初始化残差 MLP）。真源是 spec["head_mlp"]，
                 # 这里平铺一份便于人看 + 便于 `load_ckpt` 交叉校验（两处不一致 ⇒ raise，绝不猜）
                 "head_mlp": int(getattr(policy, "head_mlp", 0) or 0),
+                # **M14**：critic（none/vsmall）。真源是 spec["critic"]（policy_state 里有没有
+                # `value_head.*` 键才是硬事实）；这里平铺一份给人和 load_ckpt 交叉校验
+                "critic": str(getattr(policy, "critic", "none")),
+                "gae_lam": meta.get("gae_lam"), "vf_coef": meta.get("vf_coef"),
                 "encoder_hash": encoder_hash(policy),
                 "iter": meta.get("iter"), "log": meta.get("log"),
                 "warm_prior": meta.get("warm_prior"),
@@ -189,7 +215,8 @@ def save_ckpt(path: str | os.PathLike, policy: Policy, *, meta: dict[str, Any],
 
 
 def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
-              head_mlp: int | None = None) -> tuple[Policy, dict[str, Any]]:
+              head_mlp: int | None = None,
+              critic: str | None = None) -> tuple[Policy, dict[str, Any]]:
     """读 ckpt；`head_mlp=None` ⇒ **跟 ckpt**（默认行为）；给值 ⇒ 校验/升级（M9）。
 
     **M9 的两条硬规则**（都在这里落地，绝不在别处偷偷改头）：
@@ -199,6 +226,11 @@ def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
       ⇒ logits 与升级前**逐位相同**；`meta["head_mlp_upgraded"] = True`（调用方必须打日志）；
     * `head_mlp < ckpt.head_mlp`（如 64 ⇒ 0）：**直接 raise**。静默丢掉已经训过的残差支路 =
       静默丢模型容量，这是最难发现的一类错误，所以宁可崩。
+
+    **M14**：`critic=None` ⇒ 跟 ckpt；`none ⇒ vsmall` = 原地**加** value head
+    （`meta["critic_upgraded"]`，只加旁路 ⇒ logits 不变、`ratio@epoch0` 仍是 1）；
+    `vsmall ⇒ none` = **直接 raise**（静默丢掉训过的 V 同样是静默丢容量）。
+    `spec["critic"]` 与平铺字段、与 `policy_state` 里有没有 `value_head.*` 键**三者必须一致**，否则 raise。
     """
     blob = torch.load(str(path), map_location="cpu", weights_only=False)
     if blob.get("format") != CKPT_FORMAT:
@@ -215,26 +247,51 @@ def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
             f"❌ ckpt {path} 是 head_mlp={ck_head_mlp}（带残差 MLP 头），但本次要求 head_mlp={want} "
             f"⇒ **拒绝静默丢弃已训的残差支路**。要续训这一臂就传 `--head-mlp {ck_head_mlp}`；"
             f"确实要从头训线性头就换个新 ckpt（不要用 --resume）")
-    pol = C.build_policy({**spec, "head_mlp": ck_head_mlp}, blob["policy_state"], seed=0)
+    # ── **M14**：critic 的三处交叉校验（老 ckpt 没这两个字段 ⇒ none）────────────────
+    ck_critic = str(spec.get("critic") or blob.get("critic") or "none").lower()
+    flat_critic = blob.get("critic", None)
+    if flat_critic is not None and str(flat_critic).lower() != ck_critic:
+        raise ValueError(f"{path} 的 critic 自相矛盾：spec={ck_critic} 平铺={flat_critic}")
+    if ck_critic not in CRITICS:
+        raise ValueError(f"{path} 的 critic={ck_critic!r} 不是 {CRITICS}")
+    has_vh = any(str(k).startswith("value_head.") for k in blob["policy_state"])
+    if has_vh != (ck_critic != "none"):
+        raise ValueError(f"{path} 的 critic 与 policy_state 不一致：critic={ck_critic}、"
+                         f"value_head 键存在={has_vh}（ckpt 坏了，绝不猜）")
+    want_critic = ck_critic if critic is None else str(critic).lower()
+    if want_critic != ck_critic and want_critic == "none":
+        raise ValueError(
+            f"❌ ckpt {path} 是 critic={ck_critic}（训过 value head），但本次要求 critic=none "
+            f"⇒ **拒绝静默丢弃已训的 V**。要接着训就传 `--critic {ck_critic}`")
+    pol = C.build_policy({**spec, "head_mlp": ck_head_mlp, "critic": ck_critic},
+                         blob["policy_state"], seed=0)
     upgraded = False
     if want > ck_head_mlp:                                # 0 ⇒ 64：升级（线性头原样保留 + 零初始化残差）
         pol.add_head_mlp(want)
         upgraded = True
+    critic_upgraded = False
+    if want_critic != ck_critic:                          # none ⇒ vsmall：原地加 value head（只加旁路）
+        pol.add_value_head(seed=0)
+        critic_upgraded = True
     pol.to(torch.device(device))
     pol.device = torch.device(device)               # 让 `PPOTrainer` 默认拿到同一 device
     # 老 ckpt 没有 spec["arch"] ⇒ build_policy 默认 bb；train_scope 也按 ckpt 恢复
     configure_train_scope(pol, str(blob.get("train_scope") or "head"))
     meta = {k: blob.get(k) for k in ("train_scope", "aux_lambda", "head_stats",
                                      "encoder_hash", "iter", "log", "warm_prior", "arch",
-                                     "n_params", "gamma")}
+                                     "n_params", "gamma", "gae_lam", "vf_coef")}
     # **M13**：board 的存储精度记在 spec 里（只用于人看/日志；不影响权重重载）
     meta["board_dtype"] = spec.get("board_dtype")
     meta["arch"] = str(getattr(pol, "arch", meta.get("arch") or "bb"))
     meta["head_mlp"] = int(getattr(pol, "head_mlp", 0) or 0)
     meta["head_mlp_ckpt"] = ck_head_mlp
     meta["head_mlp_upgraded"] = bool(upgraded)
+    # **M14**：`critic_ckpt` = 存的时候是什么；`meta["critic"]` = 现在是什么
+    meta["critic"] = str(getattr(pol, "critic", "none"))
+    meta["critic_ckpt"] = ck_critic
+    meta["critic_upgraded"] = bool(critic_upgraded)
     meta["n_params"] = int(sum(p.numel() for p in pol.parameters()))
-    meta["spec"] = {**spec, "head_mlp": meta["head_mlp"]}
+    meta["spec"] = {**spec, "head_mlp": meta["head_mlp"], "critic": meta["critic"]}
     meta["opt_state"] = blob.get("opt_state")
     return pol, meta
 
@@ -262,6 +319,9 @@ def ckpt_roundtrip(policy: Policy, path: str | os.PathLike, *, meta: dict[str, A
         # **M9**：头的形状也要往返（0/64 都对，且升级标记必须是 False —— 这是同形状往返）
         "head_mlp": int(m2["head_mlp"]) == int(getattr(policy, "head_mlp", 0) or 0),
         "head_mlp_upgraded": m2["head_mlp_upgraded"] is False,
+        # **M14**：critic 的形状也要往返（同形状 ⇒ 不许出现"升级"）
+        "critic": str(m2["critic"]) == str(getattr(policy, "critic", "none")),
+        "critic_upgraded": m2["critic_upgraded"] is False,
         "encoder_hash": m2["encoder_hash"] == encoder_hash(policy),
         "logits_bitwise": d == 0.0,
     }
@@ -270,6 +330,7 @@ def ckpt_roundtrip(policy: Policy, path: str | os.PathLike, *, meta: dict[str, A
     return {"path": str(path), "checks": checks, "logits_max_dev": d,
             "train_scope": m2["train_scope"], "aux_lambda": m2["aux_lambda"],
             "head_stats": m2["head_stats"], "head_mlp": m2["head_mlp"],
+            "critic": m2["critic"], "critic_ckpt": m2["critic_ckpt"],
             "encoder_hash": m2["encoder_hash"]}
 
 
@@ -301,7 +362,7 @@ def subsample_buffer(buf: RolloutBuffer, k: int, *, seed: int = 0) -> RolloutBuf
 def epoch0_ratio_dev(policy: Policy, buf: RolloutBuffer, *, device: str = "cpu",
                      k: int = 1024, minibatch: int = 1024, aux_lam: float | None = None,
                      clip: float = 0.2, ent_coef: float = 0.01, lr_head: float = 3e-4,
-                     gamma: float = 1.0, seed: int = 0) -> dict[str, Any]:
+                     gamma: float = 1.0, lam: float = 1.0, seed: int = 0) -> dict[str, Any]:
     """**epoch 0 的 ratio 检查**（不 step）：`ratio = exp(logp_new − logp_old)` 必须 = 1。
 
     为什么默认在 **CPU** 上算：`logp_old` 是 **rollout 的 CPU 前向**产出的 ⇒ 用同一设备重算，
@@ -317,7 +378,7 @@ def epoch0_ratio_dev(policy: Policy, buf: RolloutBuffer, *, device: str = "cpu",
     tr = PPOTrainer(pol, lr_head=float(lr_head), device=str(device), seed=int(seed) + 1)
     log = tr.update(sub, epochs=1, minibatch=int(minibatch), apply=False, clip=float(clip),
                     ent_coef=float(ent_coef), lr_head=float(lr_head), aux_lam=aux_lam,
-                    gamma=float(gamma), engine="cpp_native")
+                    gamma=float(gamma), lam=float(lam), engine="cpp_native")
     return {"dev": float(log["ratio_dev_max"]), "n": int(log["n"]), "device": str(device),
             "ratio_p50": float(log["ratio_p50"]), "ratio_p99": float(log["ratio_p99"])}
 
@@ -659,7 +720,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--clip", type=float, default=0.2)
     ap.add_argument("--gamma", type=float, default=1.0,
                     help="折扣因子（默认 1.0 = 纯 MC 望远镜）。γ<1 时**不截断**，全剧保留；"
-                         "用户提议 γ=e^{-1/τ}，τ≈50 ⇒ 0.98019867（M4 消融）")
+                         "用户提议 γ=e^{-1/τ}，τ≈50 ⇒ 0.98019867（M4 消融）。"
+                         "**M14**：允许 0.99 / 1.0（三臂对照用）")
+    # **M14**：critic + GAE
+    ap.add_argument("--critic", default=CRITIC_DEFAULT, choices=CRITICS,
+                    help="none（默认，= 老行为，A_t=G_t）；vsmall = 在同一份 small CNN 特征上加"
+                         " value head（74→64→ReLU→1、4,865 参数、零 BN）+ GAE")
+    ap.add_argument("--gae-lam", type=float, default=1.0,
+                    help="GAE 的 λ（默认 1.0 = 纯 MC；critic=vsmall 时建议 0.95）。"
+                         "**lam<1 且 critic=none ⇒ 直接报错**（b≡0 时 λ 没有意义）")
+    ap.add_argument("--vf-coef", type=float, default=0.5,
+                    help="价值损失系数：loss = loss_pi − ent_coef·H + vf_coef·0.5·MSE(V, R^λ)")
+    ap.add_argument("--clip-vloss", type=float, default=0.0,
+                    help="0 = 关（默认）；>0 = PPO2 式裁剪价值损失（锚在 update 前的 V_old 上）")
     ap.add_argument("--ent-coef", type=float, default=0.01)
     ap.add_argument("--max-grad-norm", type=float, default=0.5)
     ap.add_argument("--seed", type=int, default=0)
@@ -681,6 +754,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--pos-source", default="catalog", help="AZAI_PPO_V3_POS_SOURCE（默认 catalog）")
     args = ap.parse_args(argv)
 
+    # **M14 的前置闸门**：`--gae-lam <1` 配 `--critic none` 是"没有梯度信号来源"的组合 ⇒ 直接退出，
+    # 绝不静默退回 λ=1（那会让整组消融悄悄变成同一条臂）。
+    try:
+        check_critic_lam(str(args.critic), float(args.gae_lam))
+    except ValueError as exc:
+        print(f"[train] ❌ 参数非法：{exc}", file=sys.stderr, flush=True)
+        return 2
+
     os.environ[POS_SOURCE_ENV] = str(args.pos_source)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -694,7 +775,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.resume:
         try:
             policy, resume_meta = load_ckpt(args.resume, device=str(device),
-                                            head_mlp=int(args.head_mlp))
+                                            head_mlp=int(args.head_mlp),
+                                            critic=str(args.critic))
         except ValueError as exc:      # 例：head_mlp 64 的 ckpt 配 `--head-mlp 0`（拒绝静默丢支路）
             print(f"[train] ❌ 读 ckpt 失败：{exc}", file=sys.stderr, flush=True)
             return 2
@@ -703,7 +785,12 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"arch {resume_meta.get('arch')}，scope {resume_meta.get('train_scope')}，"
               f"λ {resume_meta.get('aux_lambda')}，ckpt γ {_cg}，"
               f"ckpt board {resume_meta.get('board_dtype')}，"
+              f"critic {resume_meta.get('critic_ckpt')}→{resume_meta.get('critic')}，"
               f"head_mlp {resume_meta.get('head_mlp_ckpt')}→{resume_meta.get('head_mlp')}）", flush=True)
+        if resume_meta.get("critic_upgraded"):
+            # **M14**：none ⇒ vsmall。策略头/骨干一字不动，只加一条旁路 ⇒ ratio@epoch0 仍是 1
+            print(f"[train] critic_upgraded=True（value head 是新加的、只读 `x` 不出 logits ⇒ "
+                  f"策略行为**逐位不变**；V 从头学）", flush=True)
         if resume_meta.get("head_mlp_upgraded"):
             # **M9**：0 ⇒ 64 的原地升级。线性头是从 ckpt 原样读回的（没重新初始化），残差支路全零
             # ⇒ 升级后的 logits 与升级前逐位相同 ⇒ ratio@epoch0 仍是 1（不引入任何分布漂移）。
@@ -718,7 +805,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         policy = Policy(ckpt_path=args.ckpt, warm_start=True, head_stats=True,
                         seed=int(args.seed), device=str(device), arch=str(args.arch),
                         small_ch=args.small_ch, small_conv=args.small_conv,
-                        small_dropout=args.small_dropout, head_mlp=int(args.head_mlp))
+                        small_dropout=args.small_dropout, head_mlp=int(args.head_mlp),
+                        critic=str(args.critic))
         resume_meta = {}
     torch.set_num_threads(int(args.threads))         # Policy 构造里可能改过
     scope_info = configure_train_scope(policy, str(args.train_scope))
@@ -728,7 +816,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"[train] device={dev_name}；threads={torch.get_num_threads()}；"
           f"POS_SOURCE={pos_source()}；scope={scope_info}；"
           f"params={policy.param_counts()}；BN 模块数={count_bn(policy)}；"
-          f"head_mlp={int(getattr(policy, 'head_mlp', 0) or 0)}", flush=True)
+          f"head_mlp={int(getattr(policy, 'head_mlp', 0) or 0)}；"
+          f"critic={policy.critic}；gae_lam={float(args.gae_lam)}；"
+          f"vf_coef={float(args.vf_coef)}；clip_vloss={float(args.clip_vloss)}", flush=True)
 
     # ② 类头热启动（D-M2-5）+ **热启动前后对照**（同 seed，各 `--warm-probe` 局）
     #    ③ 常驻 worker 池（D-M2-3）：**worker 永远 CPU**（单线程采样，GPU 留给 update）
@@ -831,7 +921,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    "aux_lambda": float(args.aux_lambda), "aux_abs_sum": 0.0,
                                    "r_abs_sum": 0.0, "aux_over_r": 0.0, "aux_mode": "collect-only",
                                    "n": n_dec, "epochs": 0,
-                                   "n_minibatch": int(args.minibatch)}
+                                   "n_minibatch": int(args.minibatch),
+                                   # **M14**：critic/GAE 的字段（collect-only 时也保持 schema 完整）
+                                   "critic": str(args.critic), "gae_lam": float(args.gae_lam),
+                                   "loss_v": None, "explained_var": None,
+                                   "v_mean": None, "v_std": None, "clip_vloss": None}
             prof = None
             if not bool(args.collect_only):
                 t0 = time.perf_counter()
@@ -840,7 +934,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                            aux_lam=float(args.aux_lambda), clip=float(args.clip),
                                            ent_coef=float(args.ent_coef),
                                            lr_head=float(args.lr_head),
-                                           gamma=float(args.gamma), seed=int(args.seed))
+                                           gamma=float(args.gamma),
+                                           lam=float(args.gae_lam), seed=int(args.seed))
                 # ② 全 buffer 在**update 设备**上的 epoch0 偏差（诊断：混了 CPU-vs-GPU 数值差）
                 if bool(args.epoch0_on_update_device):
                     ep0_dev = epoch0_ratio_dev(policy, buf, device=str(device),
@@ -848,14 +943,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                                                aux_lam=float(args.aux_lambda), clip=float(args.clip),
                                                ent_coef=float(args.ent_coef),
                                                lr_head=float(args.lr_head),
-                                               gamma=float(args.gamma), seed=int(args.seed))
+                                               gamma=float(args.gamma),
+                                               lam=float(args.gae_lam), seed=int(args.seed))
                 t_epoch0 = time.perf_counter() - t0
                 # ③ 真 update（update 设备）
                 t0 = time.perf_counter()
                 log = trainer.update(buf, epochs=int(args.epochs), minibatch=int(args.minibatch),
                                     clip=float(args.clip), ent_coef=float(args.ent_coef),
                                     lr_head=float(args.lr_head), aux_lam=float(args.aux_lambda),
-                                    gamma=float(args.gamma), engine="cpp_native")
+                                    gamma=float(args.gamma), lam=float(args.gae_lam),
+                                    critic=str(args.critic),
+                                    vf_coef=float(args.vf_coef),
+                                    clip_vloss=(None if float(args.clip_vloss) <= 0.0
+                                                else float(args.clip_vloss)),
+                                    engine="cpp_native")
                 t_update = time.perf_counter() - t0
                 if bool(args.profile):
                     prof = decompose_update_cost(policy, buf, device=str(device),
@@ -943,7 +1044,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 # γ<1 的时间偏差体检（分段 advantage；见 `adv_by_third`）
                 "adv_thirds": adv_by_third(buf, gamma=float(args.gamma),
                                            aux_lam=float(args.aux_lambda)),
-                "v_pred_mean": None, "v_pred_std": None, "explained_var": None,
+                "v_pred_mean": log.get("v_mean"), "v_pred_std": log.get("v_std"),
+                "explained_var": log.get("explained_var"),
+                # **M14**：critic / GAE 的口径与读数（`critic=none` 时后四个恒为 None）
+                "critic": str(args.critic), "gae_lam": float(args.gae_lam),
+                "vf_coef": float(args.vf_coef),
+                "clip_vloss": (None if float(args.clip_vloss) <= 0.0
+                               else float(args.clip_vloss)),
+                "V_mean": log.get("v_mean"), "V_std": log.get("v_std"),
+                "loss_v": log.get("loss_v"),
                 "adv_mean": log["adv_mean"], "adv_std": log["adv_std"],
                 "adv_mean_seat0": log["adv_mean_seat0"], "adv_mean_seat1": log["adv_mean_seat1"],
                 "adv_std_seat0": log["adv_std_seat0"], "adv_std_seat1": log["adv_std_seat1"],
@@ -955,7 +1064,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 # PPO 读数
                 "ratio_p50": log["ratio_p50"], "ratio_p99": log["ratio_p99"],
                 "clip_frac": log["clip_frac"], "approx_kl": log["approx_kl"],
-                "entropy": log["entropy"], "loss_pi": log["loss_pi"], "loss_v": None,
+                "entropy": log["entropy"], "loss_pi": log["loss_pi"],
                 "grad_norm": log["grad_norm"], "lr": float(args.lr_head),
                 "aux_lambda": log["aux_lambda"], "aux_abs_sum": log["aux_abs_sum"],
                 "r_abs_sum": log["r_abs_sum"], "aux_over_r": log["aux_over_r"],
@@ -1023,6 +1132,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                                     "aux_lambda": float(args.aux_lambda), "log": rec,
                                     "warm_prior": (warm_info or {}).get("prior"),
                                     "board_dtype": str(args.board_dtype),
+                                    "gamma": float(args.gamma),
+                                    "gae_lam": float(args.gae_lam),
+                                    "vf_coef": float(args.vf_coef),
                                     "ckpt_path": args.ckpt})
                 print(f"[train]   ckpt → {p}", flush=True)
     finally:
@@ -1036,6 +1148,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                                   "aux_lambda": float(args.aux_lambda),
                                   "warm_prior": (warm_info or {}).get("prior"),
                                   "board_dtype": str(args.board_dtype),
+                                  "gamma": float(args.gamma),
+                                  "gae_lam": float(args.gae_lam),
+                                  "vf_coef": float(args.vf_coef),
                                   "ckpt_path": args.ckpt})
         print(f"[train] ckpt 往返：{rt['checks']}；logits max|Δ| = {rt['logits_max_dev']:.1e}；"
               f"scope={rt['train_scope']} λ={rt['aux_lambda']} head_stats={rt['head_stats']} "
@@ -1044,7 +1159,10 @@ def main(argv: Sequence[str] | None = None) -> int:
               meta={"iter": int(args.iters), "train_scope": args.train_scope,
                     "aux_lambda": float(args.aux_lambda), "log": logs[-1] if logs else None,
                     "warm_prior": (warm_info or {}).get("prior"),
-                    "board_dtype": str(args.board_dtype), "ckpt_path": args.ckpt})
+                    "board_dtype": str(args.board_dtype),
+                    "gamma": float(args.gamma),
+                    "gae_lam": float(args.gae_lam),
+                    "vf_coef": float(args.vf_coef), "ckpt_path": args.ckpt})
 
     # ⑤ 汇总
     total_wall = time.perf_counter() - t_start

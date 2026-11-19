@@ -20,6 +20,8 @@
 | **T20** | **零初始化残差 MLP 头（M9，`--head-mlp {0,64}`）** | `64` vs `0` 的 logits `max|Δ| == 0.0`；参数 56,136 → 62,496；BN=0 且 train/eval 逐位；`W2≠0` 后交互项 ≠ 0；`ratio@epoch0 < 1e-5`；ckpt 往返 + `64` 配 `--head-mlp 0` 抛错 |
 | **T21** | **预分配 buffer 等价（M13）** | 同一批 rows 走 `copy`（`np.stack`）与 `prealloc`（`np.empty`+逐行写）⇒ **所有列逐位相同**；再测**共享内存**版（生产路径）；fp32/fp16 各一遍 |
 | **T22** | **board fp16 一致性（M13）** | (a) buffer 的 board dtype = `float16` 且 == `board32.astype(fp16)`；(b) update 侧前向（fp16 列）与 rollout 侧（`fp16→fp32`）logits **逐位相同 0.0**；(c) 与 fp32 前向的 logits 差 ≤ 1e-3；(d) `ratio@epoch0 ≤ 1e-5` |
+| **T23** | **`critic=none` 逐位回归（M14）** | 与"改前 `update` 的逐字复刻"在同一 buffer 上比：**所有共有日志字段逐位相等** + `apply=True` 的最终权重 `max|Δ| == 0`；新字段恒为 `None`；参数总量不变（没多出 4,865） |
+| **T24** | **critic + GAE(λ<1)（M14）** | (a) `compute_gae` vs 朴素双重循环 `<1e-9`；(b) `lam<1 & critic=none` 三处入口都抛错；(c) `V≡0` ⇒ 折扣求和（λ<1 是 **γλ**、λ=1 是 γ）；(d) `explained_var`：完美 V = 1.0、V≡0 = 0.0、V=−R < −1；(e) `critic=vsmall` 的 `ratio@epoch0 ≤ 1e-5` 且 logits 与 none **逐位相同**；(f) value head 4,865 参数 / BN=0 / `train_scope` 三档都可训 |
 
 每个测试都打印 `[PASS]` 行；任一失败 ⇒ 非零退出（**不绕过**）。
 """
@@ -45,7 +47,8 @@ from my_ai.az_intent.ppo_v3 import (  # noqa: E402
     AUX_CKPT, CONSERVATIVE_MACRO_CLASSES, DEFAULT_CKPT, HOLD_CLS, NUM_CLASSES, PPOTrainer,
     Policy, RolloutBuffer, assert_cpp_engine, available_classes, aux_for_buffer,
     class_semantics, compute_returns, decode_action, direct_child_class, engine_tag,
-    macro_classes, make_synthetic_buffer, masked_log_softmax, step_decision)
+    logprobs_by_macro, macro_classes, make_synthetic_buffer, masked_entropy,
+    masked_log_softmax, step_decision)
 
 TORCH_THREADS = 1
 ALL_CLASSES = frozenset(range(NUM_CLASSES))     # 测试里显式传，避免被外部 env 干扰
@@ -1085,6 +1088,272 @@ def c_dtype(bd: str) -> torch.dtype:
     return torch.float16 if str(bd) == "fp16" else torch.float32
 
 
+# ─── T23/T24 的公用件（**M14**：critic + GAE） ──────────────────────────────
+def _ref_update_pre_m14(policy: Policy, buf, *, epochs: int, minibatch: int, clip: float,
+                        ent_coef: float, lr_head: float, apply: bool, gamma: float,
+                        lam: float, aux_lam: float, seed: int = 1234,
+                        max_grad_norm: float = 0.5) -> dict:
+    """**M14 之前** `PPOTrainer.update` 的逐字复刻 —— T23 的基准。
+
+    ⚠️ 这份代码是**故意**留成老写法的（`A = G`、没有 V、没有 critic 分支）。它存在的唯一目的是
+    把"加 critic 之后 `critic=none` 有没有被动到"变成一个**可执行**的断言，而不是靠读 diff。
+    """
+    params = [p for p in policy.parameters() if p.requires_grad]
+    opt = torch.optim.Adam(params, lr=float(lr_head), betas=(0.9, 0.95))
+    cols = buf.tensors()
+    n = int(cols["reward"].shape[0])
+    r_env = cols["reward"].double()
+    if bool(torch.any(cols["q_center"] != 0.0)):                   # D-M2-2：aux 只算一次
+        picked = float(aux_lam) * cols["q_center"].double()
+        r_eff = r_env + picked
+        aux_stat = {"aux_lambda": float(aux_lam), "aux_abs_sum": float(picked.abs().sum()),
+                    "r_abs_sum": float(r_env.abs().sum()), "aux_mode": "q_center",
+                    "aux_over_r": (float(picked.abs().sum())
+                                   / max(float(r_env.abs().sum()), 1e-9))}
+    else:                                                          # M0 通路
+        r_eff, aux_stat = aux_for_buffer(r_env, cols["stats"], cols["avail_mask"],
+                                         cols["macro_id"], lam=float(aux_lam), aux=None)
+        aux_stat = {**aux_stat, "aux_mode": "recompute"}
+    g_eff = compute_returns({**cols, "reward": r_eff}, gamma=float(gamma), lam=float(lam))
+    adv = ((g_eff - g_eff.mean()) / (g_eff.std(unbiased=False) + 1e-8)).float()
+    policy.eval()
+    gen = torch.Generator().manual_seed(int(seed))
+    mb_size = max(1, min(int(minibatch), n))
+    ratios, kls, ents, losses, grads = [], [], [], [], []
+    for _epoch in range(int(epochs)):
+        perm = torch.randperm(n, generator=gen)
+        for start in range(0, n, mb_size):
+            mb = perm[start:start + mb_size]
+            logp, logp_taken = logprobs_by_macro(policy, cols["board"][mb], cols["stats"][mb],
+                                                 cols["avail_mask"][mb], cols["macro_id"][mb])
+            log_ratio = logp_taken - cols["logp_old"][mb]
+            ratio = torch.exp(log_ratio)
+            a = adv[mb]
+            l_pi = -torch.min(ratio * a,
+                              torch.clamp(ratio, 1.0 - clip, 1.0 + clip) * a).mean()
+            ent = masked_entropy(logp, cols["avail_mask"][mb]).mean()
+            loss = l_pi - float(ent_coef) * ent
+            if apply:
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                grads.append(float(torch.nn.utils.clip_grad_norm_(params, max_grad_norm)))
+                opt.step()
+            ratios.append(ratio.detach())
+            kls.append(float(((ratio.detach() - 1.0) - log_ratio.detach()).mean()))
+            ents.append(float(ent.detach()))
+            losses.append(float(l_pi.detach()))
+    all_ratio = torch.cat(ratios).double()
+    dev = (all_ratio - 1.0).abs()
+    return {"ratio_p50": float(torch.quantile(all_ratio, 0.50)),
+            "ratio_p99": float(torch.quantile(all_ratio, 0.99)),
+            "ratio_dev_max": float(dev.max()),
+            "clip_frac": float((dev > clip).double().mean()),
+            "approx_kl": float(np.mean(kls)), "entropy": float(np.mean(ents)),
+            "loss_pi": float(np.mean(losses)),
+            "grad_norm": float(np.mean(grads)) if grads else None,
+            "adv_mean": float(g_eff.mean()), "adv_std": float(g_eff.std(unbiased=False)),
+            "adv_mean_after_norm": float(adv.mean()), **aux_stat}
+
+
+def _same(a, b) -> bool:
+    """逐位比较（`float` 用 `==`；两端都是 NaN 视为相同）。"""
+    if isinstance(a, float) and isinstance(b, float):
+        return (a == b) or (a != a and b != b)
+    return a == b
+
+
+def _bitwise_report(ref: dict, got: dict) -> tuple[list[str], int]:
+    """比 `ref` 的每个键：返回值不同/缺失的键名 + 比过的键数。"""
+    bad = [k for k, v in ref.items() if not _same(v, got.get(k, "<missing>"))]
+    return bad, len(ref)
+
+
+def t23_critic_none_bitwise() -> str:
+    """T23 **`critic=none` 与 M14 之前逐位相同**（同 seed、同数据、同一份 buffer 上的 update）。
+
+    做法：`_ref_update_pre_m14()`（老 `update` 的逐字复刻）与新的 `PPOTrainer.update(critic="none")`
+    在**两份权重完全相同**的 policy 副本上各跑一遍，比：
+    1. 日志里所有共有数值字段**逐位相等**（`==`，不是 `≈`）；
+    2. `apply=True` 时**最终权重逐位相等**（Adam 的每一步都同源）；
+    3. 新字段在 `critic=none` 时必须为 `None`（`loss_v`/`explained_var`/`v_mean`/`v_std`）、
+       `critic="none"`、`gae_lam=1.0`、`policy.critic=="none"`、`value_head is None`、
+       参数总量与 M13 一致（**没有偷偷多出 4,865 个参数**）。
+    两条 aux 通路各一遍（`aux_lam=0` 的 recompute 早退 + 带 `q_center` 的 D-M2-2 通路）。
+    """
+    import copy
+
+    pol0 = _tiny(seed=3)
+
+    def _bufs(pol):
+        b1 = make_synthetic_buffer(pol, 96, seed=11)
+        b2 = make_synthetic_buffer(pol, 96, seed=12)
+        cols = b2.tensors()
+        g = torch.Generator().manual_seed(99)
+        qc = (torch.rand(96, generator=g, dtype=torch.float64) - 0.5) * 0.6   # λ-free、非全零
+        b2 = RolloutBuffer.from_arrays({**cols, "q_center": qc})
+        return b1, b2
+
+    b1, b2 = _bufs(pol0)
+    out = []
+    for name, buf, aux_lam, epochs, apply in (("recompute(aux=0)", b1, 0.0, 1, False),
+                                              ("q_center(aux=0.1)", b2, 0.1, 2, True)):
+        pa, pb = copy.deepcopy(pol0), copy.deepcopy(pol0)
+        ref = _ref_update_pre_m14(pa, buf, epochs=epochs, minibatch=32, clip=0.2,
+                                  ent_coef=0.01, lr_head=3e-4, apply=apply, gamma=1.0,
+                                  lam=1.0, aux_lam=aux_lam, seed=1234)
+        got = PPOTrainer(pb, lr_head=3e-4, seed=1234).update(
+            buf, epochs=epochs, minibatch=32, clip=0.2, ent_coef=0.01, lr_head=3e-4,
+            apply=apply, gamma=1.0, lam=1.0, aux_lam=aux_lam, critic="none",
+            engine="synthetic")
+        bad, nk = _bitwise_report(ref, got)
+        assert not bad, f"[{name}] 与 M14 之前的实现**不是逐位相同**：{bad}"
+        sd_a, sd_b = pa.state_dict(), pb.state_dict()
+        dmax = max(float((sd_a[k].double() - sd_b[k].double()).abs().max())
+                   for k in sd_a if sd_a[k].is_floating_point())
+        assert dmax == 0.0, f"[{name}] 最终权重 max|Δ| = {dmax:.3e} ≠ 0"
+        for k in ("loss_v", "explained_var", "v_mean", "v_std", "clip_vloss"):
+            assert got[k] is None, f"[{name}] critic=none 时 {k} 应为 None，实测 {got[k]!r}"
+        assert got["critic"] == "none" and float(got["gae_lam"]) == 1.0
+        out.append(f"{name}: {nk} 个日志字段逐位相同、权重 max|Δ|=0")
+
+    pol_none = _tiny(seed=3)
+    assert pol_none.value_head is None and pol_none.critic == "none"
+    pc = pol_none.param_counts()
+    assert pc["value_head"] == 0 and pc["total"] == 12696, f"critic=none 的参数变多了：{pc}"
+    return ("；".join(out) + f"；critic=none ⇒ value_head={pol_none.value_head}、"
+            f"参数 {pc['total']}（= M13 的 tiny 总量，**没多出 4,865 个**）")
+
+
+def t24_critic_gae() -> str:
+    """T24 **critic=vsmall + GAE(λ<1)**（M14 的六条）。
+
+    (a) `compute_gae` 与**朴素双重循环**（先算 δ，再 `Σ (γλ)^k δ`）逐位一致 `<1e-9`；
+    (b) `lam<1 & critic=none` **抛错**（`check_critic_lam` / `update` / `compute_returns` 三处）；
+    (c) `V≡0` 时 GAE 退化成**折扣求和**：`lam<1` ⇒ 折扣是 **γλ**（与 `compute_returns(γλ)` 同，`<1e-9`）、
+        `lam=1` ⇒ 与 `compute_returns(γ)` 同（这是任务描述里那条，**只有 λ=1 才成立**）；
+    (d) `explained_var`：V 完美 ⇒ **1.0**、V≡0 ⇒ **0.0**（逐位）；
+    (e) `critic=vsmall` 的 `ratio@epoch0 ≤ 1e-5`（加 V 不动 logits）；
+    (f) value head：**4,865** 参数、**BN=0**、`train_scope` 三档都把它纳入可训。
+    """
+    from my_ai.az_intent.ppo_v3 import check_critic_lam, compute_gae, explained_var
+    from my_ai.az_intent.ppo_v3_train import TRAIN_SCOPES, configure_train_scope
+
+    # ── (a) GAE vs 朴素双重循环（3 局 × 2 座位、长度不等、跨局交错）────────────────
+    rng = np.random.default_rng(14)
+    gids = np.array([0, 0, 1, 0, 1, 1, 1, 2, 0, 2, 2, 2, 0, 1, 2, 0])
+    seats = np.array([0, 1, 1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1, 0])
+    n = int(gids.shape[0])
+    rewards = rng.integers(-3, 4, size=n).astype(np.float64)
+    vals = rng.normal(0.0, 2.0, size=n).astype(np.float64)
+    gamma, lam = 0.99, 0.95
+    buf = _abuf(rewards.tolist(), gids.tolist(), seats.tolist())
+    got = compute_gae(buf, torch.as_tensor(vals), gamma=gamma, lam=lam).numpy()
+    groups: dict[tuple[int, int], list[int]] = {}
+    for i, (g_, s_) in enumerate(zip(gids.tolist(), seats.tolist())):
+        groups.setdefault((int(g_), int(s_)), []).append(i)
+    naive = np.zeros(n)
+    for idxs in groups.values():
+        deltas = [rewards[i] + (gamma * vals[idxs[j + 1]] if j + 1 < len(idxs) else 0.0)
+                  - vals[i] for j, i in enumerate(idxs)]
+        for j, i in enumerate(idxs):
+            s = 0.0
+            for k in range(j, len(idxs)):
+                s += (gamma * lam) ** (k - j) * deltas[k]
+            naive[i] = s
+    d_a = float(np.abs(got - naive).max())
+    assert d_a < 1e-9, f"GAE 与朴素双重循环不一致：{d_a:.3e}"
+    assert abs(float(got[tuple(groups[(0, 0)][:1])[0]])) > 0.0, "GAE 全 0（没算？）"
+
+    # ── (b) lam<1 & critic=none 抛错（三处入口）────────────────────────────────
+    msgs = []
+    for tag, fn in (("check_critic_lam", lambda: check_critic_lam("none", 0.95)),
+                    ("update", lambda: PPOTrainer(_tiny(), seed=1).update(
+                        buf, epochs=1, minibatch=8, apply=False, lam=0.95, aux_lam=0.0)),
+                    ("compute_returns", lambda: compute_returns(buf, lam=0.95))):
+        try:
+            fn()
+        except (ValueError, AssertionError) as exc:
+            assert "lam" in str(exc) or "λ" in str(exc), f"{tag} 的报错信息没提 λ：{exc}"
+            msgs.append(tag)
+        else:
+            raise AssertionError(f"{tag}(lam=0.95, critic=none) 竟然没抛错")
+    assert len(msgs) == 3, f"只有 {msgs} 抛了错"
+
+    # ── (c) V≡0 ⇒ 退化成折扣求和（λ<1 用 γλ；λ=1 用 γ）──────────────────────────
+    zeros = torch.zeros(n, dtype=torch.float64)
+    gae_lam = compute_gae(buf, zeros, gamma=gamma, lam=lam).numpy()
+    ref_gl = compute_returns(buf, gamma=gamma * lam, lam=1.0).numpy()
+    d_c1 = float(np.abs(gae_lam - ref_gl).max())
+    gae_one = compute_gae(buf, zeros, gamma=gamma, lam=1.0).numpy()
+    ref_g = compute_returns(buf, gamma=gamma, lam=1.0).numpy()
+    d_c2 = float(np.abs(gae_one - ref_g).max())
+    assert d_c1 < 1e-9, f"V≡0 时 GAE(γ,λ) ≠ 折扣求和(γλ)：{d_c1:.3e}"
+    assert d_c2 < 1e-9, f"V≡0、λ=1 时 GAE ≠ compute_returns(γ)：{d_c2:.3e}"
+    assert abs(lam - 1.0) > 1e-12 and d_c1 >= 0.0
+
+    # ── (d) explained_var：完美 V ⇒ 1.0；V≡0 ⇒ 0.0 ─────────────────────────────
+    rets = torch.as_tensor(rng.normal(0.0, 3.0, size=n))
+    ev_perfect = explained_var(rets, rets)
+    ev_zero = explained_var(zeros, rets)
+    ev_inv = explained_var(-rets, rets)          # 反号 ⇒ < 0（不是恒 0 的空洞实现）
+    assert ev_perfect == 1.0, f"V 完美时 explained_var = {ev_perfect!r} ≠ 1.0"
+    assert ev_zero == 0.0, f"V≡0 时 explained_var = {ev_zero!r} ≠ 0.0"
+    assert ev_inv < -1.0, f"V=−R 时 explained_var = {ev_inv:.3f} 应显著 < 0（说明非空洞）"
+
+    # ── (e) critic=vsmall 的 ratio@epoch0 ≤ 1e-5（V 不影响 logits）──────────────
+    polv = Policy(arch="small", seed=0, critic="vsmall").eval()   # ⚠️ eval：Dropout2d 只在 train() 生效
+    pc = polv.param_counts()
+    assert pc["value_head"] == 4865, f"value head 参数 {pc['value_head']} ≠ 4,865"
+    from my_ai.az_intent.ppo_v3_arch import count_bn
+
+    assert count_bn(polv) == 0, "critic=vsmall 时出现了 BatchNorm"
+    buf_s = make_synthetic_buffer(polv, 128, seed=11)
+    log = PPOTrainer(polv, seed=7).update(buf_s, epochs=1, minibatch=64, apply=False,
+                                          aux_lam=0.0, critic="vsmall", lam=0.95)
+    dev = float(log["ratio_dev_max"])
+    assert dev <= 1e-5, f"critic=vsmall 的 ratio@epoch0 = {dev:.3e} > 1e-5"
+    assert log["loss_v"] is not None and np.isfinite(log["loss_v"]), "loss_v 没算出来"
+    assert log["explained_var"] is not None and np.isfinite(log["explained_var"])
+    assert abs(float(log["gae_lam"]) - 0.95) < 1e-12
+    # V 必须**非平凡**（不是恒 0 的空壳）：随机初始化下 V 的 std > 0
+    with torch.no_grad():
+        v_s = polv.forward_value({"board": buf_s.board[:64], "stats": buf_s.stats[:64]})
+    assert float(v_s.std()) > 0.0, "V 恒为常数（value head 没接上特征？）"
+    # 与**不带 V** 的 logits 逐位相同 ⇒ 加 critic 不改策略行为
+    with torch.no_grad():
+        l_v = polv({"board": buf_s.board[:64], "stats": buf_s.stats[:64]})
+    pol0 = Policy(arch="small", seed=0, critic="none").eval()
+    pol0.load_state_dict({k: v for k, v in polv.state_dict().items()
+                          if not str(k).startswith("value_head.")}, strict=True)
+    with torch.no_grad():
+        l_0 = pol0({"board": buf_s.board[:64], "stats": buf_s.stats[:64]})
+    d_logits = float((l_v - l_0).abs().max())
+    assert d_logits == 0.0, f"critic=vsmall 与 none 的 logits 差 {d_logits:.3e}（应逐位 0）"
+
+    # ── (f) train_scope 三档都含 value head、且断言 BN=0 ────────────────────────
+    scope_out = []
+    for scope in TRAIN_SCOPES:
+        p = Policy(backend="tiny", seed=0, critic="vsmall")
+        info = configure_train_scope(p, scope)
+        n_vh = int(sum(q.numel() for q in p.value_head.parameters()))
+        n_tr = int(sum(q.numel() for q in p.value_head.parameters() if q.requires_grad))
+        assert n_tr == n_vh, f"scope={scope} 时 value head 只有 {n_tr}/{n_vh} 可训"
+        assert info["value_head_params"] == n_vh and info["value_head_trainable"] == n_vh
+        scope_out.append(f"{scope}:{n_vh}")
+    bad_dtype = [k for k, v in polv.state_dict().items()
+                 if "value_head" in str(k) and not v.is_floating_point()]
+    assert not bad_dtype, f"value head 里有非浮点参数：{bad_dtype}"
+    return (f"(a) GAE vs 朴素双重循环 max|Δ| = {d_a:.1e}（<1e-9）；"
+            f"(b) lam<1 & critic=none 在 {msgs} 三处都抛错；"
+            f"(c) V≡0：GAE(γ,λ) vs compute_returns(γλ) {d_c1:.1e}、λ=1 vs γ {d_c2:.1e}；"
+            f"(d) explained_var：完美 V {ev_perfect:.1f}、V≡0 {ev_zero:.1f}、V=−R {ev_inv:.2f}；"
+            f"(e) ratio@epoch0 = {dev:.1e}、loss_v = {log['loss_v']:.3g}、"
+            f"explained_var = {log['explained_var']:.3f}、V_std = {float(v_s.std()):.4f}、"
+            f"logits vs critic=none max|Δ| = {d_logits:.1f}；"
+            f"(f) value head {pc['value_head']} 参数、BN {count_bn(polv)} 个、"
+            f"各 scope 可训 {scope_out}")
+
+
 def t22_board_fp16() -> str:
     """T22 **board fp16 一致性（M13）**：P2 的教训（量化必须在**编码时**发生）。
 
@@ -1164,7 +1433,9 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T19 多op回合语义(multiop)", t19_multiop_turn),
          ("T20 零初始化残差MLP头(--head-mlp 64)", t20_head_mlp_residual),
          ("T21 预分配等价(copy==prealloc==shm)", t21_prealloc_equivalence),
-         ("T22 board fp16 一致性(ratio@epoch0)", t22_board_fp16)]
+         ("T22 board fp16 一致性(ratio@epoch0)", t22_board_fp16),
+         ("T23 critic=none 逐位回归(M14)", t23_critic_none_bitwise),
+         ("T24 critic=vsmall + GAE(λ<1)(M14)", t24_critic_gae)]
 
 
 def main(argv=None) -> int:
