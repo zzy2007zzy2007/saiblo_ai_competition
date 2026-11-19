@@ -488,3 +488,28 @@ e87a540183b2a1926e195acf13bba0249020170d3596246cc3cae22ae4842704  posnet_rng_sma
 整轴关闭见 `docs/project_history.md:236`）。仍被 `code/test_match/probe_anttower_pricing_fast.py` 的 `ARMS` 引用
 ⇒ **重跑那个探针前需先从 F: 拷回**。
 
+
+## 类先验（`AZAI_CLS_PRIOR`，M20 同期，2026-11-19）
+
+**`checkpoints/ppo_cls_prior_tinycnn.pt`**（34,389 B）
+- **来源**：`code/test_match/distill_ppo_class_prior.py` 从 **PPO `training_history/ppo_v3_m5_long/iter0200.pt`**
+  蒸馏（数据 = `training_history/collect_v3_full` **192 局重放 = 131,248 决策**；目标 = teacher 在合法类上的 softmax）
+- **结构**：Conv(28→16,3×3)+ReLU → Conv(16→16,3×3)+ReLU → GAP → Linear(16+42→24) = **7,784 参数**
+- **离线读数**（holdout 25,820 决策 / 38 局）：top-1 **98.8%**（teacher 非 HOLD 的决策上 **99.1%**）、
+  KL(PPO‖它) **0.0028**；纯网络前向 0.178 ms/次
+- **用途**：`AZAI_CLS_PRIOR=tiny_cnn`（+ `AZAI_CLS_PRIOR_CKPT=` 指向本文件）
+- ⚠️ 每节点**真实**成本 1.2-2.7 ms（其中 0.8-1.3 ms 是 `encode_observation`）⇒ 在 48 候选的 flat 搜索里
+  约 **+30~63%/决策**，**上对局前要先摊薄棋盘编码**
+- 校验：`b5e6eb00d48937e4d0fe7a56cd95be9011b19b64e0b02ff2d6a9f32291d3a27d`
+- 详见 `docs/ppo_cls_prior_20261119.md`
+
+**`checkpoints/ppo_cls_prior_statsmlp_distilled.pt`**（103,317 B）
+- **来源**：同一个蒸馏脚本的 `--distill-prior-to stats_mlp`（同一份数据 / 同一个 teacher）
+- **结构**：42→128→128→24 + Sigmoid，**与 `sparse_ucb._StatsPriorNet` 逐字同形**（历史 ckpt 格式，`net.` 前缀）
+- **离线读数**：top-1 **96.9%**（非 HOLD **96.9%**）、KL **0.0159**；每调用 **0.057 ms**（**零额外编码**，
+  树里 `_prepare` 本来就算 `stats42`）
+- **用途**：**零代码接入**现役路 —— `AZAI_SPARSE_UCB_PRIOR_CKPT=checkpoints/ppo_cls_prior_statsmlp_distilled.pt`
+- **对照**：历史 `training_history/qnet_action/stats_mlp_bce_e30.pt` 在同一批数据上只有 top-1 **30.7%**
+  （teacher 非 HOLD 的决策上 **4.4%**）⇒ "先验没效"的定量解释是**它当年没被训成"复现策略"**，
+  不是 stats-only 的表达力不够
+- 校验：`4c40e4607a2d8a5e36755df19f7d5d48332c32ea179cc17a6504bd70b0a1670a`

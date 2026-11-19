@@ -195,6 +195,7 @@ class SparseUcbConfig:
                  "snap", "snap_iters", "firstvisit", "root_c_puct", "min_visit", "kill_k", "tower_k",
                  "build_k", "lightning_k", "qmlp_leaf_k", "qmlp_ckpt",
                  "cand_light_reward", "cand_resample",
+                 "cls_prior", "cls_prior_ckpt", "cls_prior_ppo", "cls_prior_ply",
                  "_leaf_model", "_leaf_feat", "_leaf_src")
 
     def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
@@ -206,7 +207,8 @@ class SparseUcbConfig:
                  snap_iters=None,
                  firstvisit=True, root_c_puct=2.0, min_visit=1, kill_k=0.0, tower_k=0.0,
                  build_k=0.0, lightning_k=0.0, qmlp_leaf_k=0.0, qmlp_ckpt=DEFAULT_QMLP_CKPT,
-                 cand_light_reward=0.0, cand_resample=0):
+                 cand_light_reward=0.0, cand_resample=0,
+                 cls_prior="off", cls_prior_ckpt="", cls_prior_ppo="", cls_prior_ply=0):
         rounds = [int(r) for r in rounds]
         if not rounds:
             raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
@@ -309,6 +311,18 @@ class SparseUcbConfig:
         #   只把值抄进 dump header ⇒ 从 dump 就能确认"这一臂到底开没开"（照 `cand_light_reward` 的先例）。
         #   真正的实现在 `unified_cand.UnifiedCandidateGen`（`_decode_group` / 主循环）。默认 0。
         self.cand_resample = int(cand_resample)
+        # ── 类先验三档（`AZAI_CLS_PRIOR`，2026-11-19；**默认 off = 现役 stats-MLP，逐位不变**）──
+        #   off（默认）⇒ `SparseUcbTree._cls_prior = None` ⇒ `_prepare` 走原来那一行，一个字节都不多算；
+        #   tiny_cnn  ⇒ 蒸馏 PPO 的小 CNN（能看棋盘；`code/my_ai/az_intent/cls_prior.py`）；
+        #   ppo_root  ⇒ 只有 `ply <= cls_prior_ply`（默认 0）的节点问完整 PPO，更深回落 stats-MLP；
+        #   ppo_all   ⇒ 每个节点都问 PPO（**上界探针，不用于对局**：+44% 决策耗时）。
+        #   这里只存配置，**不加载任何模型**（惰性在 `SparseUcbTree.__init__` 的 `resolve_cls_prior`）。
+        self.cls_prior = str(cls_prior or "off").strip().lower() or "off"
+        if self.cls_prior not in ("off", "tiny_cnn", "ppo_root", "ppo_all"):
+            raise ValueError(f"AZAI_CLS_PRIOR 只支持 off|tiny_cnn|ppo_root|ppo_all，得到 {self.cls_prior!r}")
+        self.cls_prior_ckpt = str(cls_prior_ckpt or "")
+        self.cls_prior_ppo = str(cls_prior_ppo or "")
+        self.cls_prior_ply = max(0, int(cls_prior_ply))
         # 诊断：迭代里程碑上的**候选访问分布快照**（默认关；`AZAI_SPARSE_UCB_SNAP=1`）
         #   用来回答"集中是早期就锁死（过早集中）还是 Q 稳定后才集中（健康利用）"。
         self.snap = bool(snap)
@@ -326,6 +340,7 @@ class SparseUcbConfig:
         return (f"[sparse] rounds={self.rounds} c_puct={self.c_puct:.2f} "
                 f"{_k}prior={self.prior_mode}@{Path(self.prior_ckpt).name} "
                 f"mask={self.mask_mode} leaf={self._leaf_src} {_q}"
+                f"cls_prior={self.cls_prior}{'' if self.cls_prior == 'off' else f'@ply{self.cls_prior_ply}'} "
                 f"opp_minimax={int(self.opp_minimax)} seed={self.seed} horizon={self.horizon}")
 
 
@@ -382,6 +397,11 @@ def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
         qmlp_ckpt=os.environ.get("AZAI_QMLP_CKPT", "").strip() or DEFAULT_QMLP_CKPT,
         cand_light_reward=_env_float("AZAI_CAND_LIGHTNING_S1_REWARD", 0.0),
         cand_resample=_env_int("AZAI_CAND_RESAMPLE", 0),
+        # 类先验三档（默认 off = 现役 stats-MLP；见 `cls_prior.py`）
+        cls_prior=os.environ.get("AZAI_CLS_PRIOR", "off").strip().lower() or "off",
+        cls_prior_ckpt=os.environ.get("AZAI_CLS_PRIOR_CKPT", "").strip(),
+        cls_prior_ppo=os.environ.get("AZAI_CLS_PRIOR_PPO", "").strip(),
+        cls_prior_ply=_env_int("AZAI_CLS_PRIOR_PLY", 0),
     )
     cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
         cfg.leaf_ckpt, leaf_model, leaf_feat)
@@ -751,6 +771,14 @@ class SparseUcbTree:
         self.leaf_fn = leaf_fn
         self.rng = np.random.default_rng(int(seed))
         self._prior = None if cfg.prior_mode == "uniform" else load_prior_net(cfg.prior_ckpt)
+        # 类先验三档（`AZAI_CLS_PRIOR`）：**off ⇒ None**（= 现役 stats-MLP 那条路，`_prepare` 里短路）。
+        #   `tiny_cnn`（好/便宜）/ `ppo_root`（根附近用完整 PPO）/ `ppo_all`（上界探针）。
+        #   ⚠️ 惰性 import：`cls_prior` 自己也不在 import 期拉 torch/PPO（见 `resolve_cls_prior`）。
+        self._cls_prior = None
+        if getattr(cfg, "cls_prior", "off") != "off":
+            from my_ai.az_intent.cls_prior import resolve_cls_prior
+
+            self._cls_prior = resolve_cls_prior(cfg)
         # per-decision 形态（`docs/plan_sparse_ucb_perdecision_20261107.md`）：
         #   `candidates` 非空 ⇒ 根 = **决策点**，根子 = 每个候选 bundle（先验均匀），
         #   每个候选子节点 = 施加该 bundle 后的局面 ⇒ 继续走现役稀疏 PUCT。
@@ -891,7 +919,17 @@ class SparseUcbTree:
         else:
             stats = self._stats42(node.state, node.mover)
             node.stats42 = stats          # K_QMLP 复用同一份（见 `_node_stats`）
-            raw = np.asarray(self._prior.probs(stats)[classes], dtype=np.float64)
+            # ── 类先验三档（`AZAI_CLS_PRIOR`，2026-11-19）────────────────────────────
+            #   `self._cls_prior is None`（**默认 off**）⇒ 走下面那行原样代码，**一个字节都不多算**；
+            #   打开 ⇒ 换一个先验（tiny_cnn / ppo_root / ppo_all），归一化口径完全一致
+            #   （都只在 `classes` 上归一化 ⇒ top-1/KL 可直接与现役 stats-MLP 比）。
+            #   ⚠️ `cand_root`（per-decision 的根）**不动**：它的动作池是候选 bundle、先验本来就是均匀。
+            if self._cls_prior is not None and not node.cand_root:
+                raw = np.asarray(self._cls_prior.probs_for(
+                    node.state, node.mover, classes, stats, self._prior, node.ply, self.cfg),
+                    dtype=np.float64)
+            else:
+                raw = np.asarray(self._prior.probs(stats)[classes], dtype=np.float64)
             raw = np.maximum(raw, 0.0)
             s = float(raw.sum())
             p = raw / s if s > 1e-12 else np.full(len(classes), 1.0 / len(classes))
