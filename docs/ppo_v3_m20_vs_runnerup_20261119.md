@@ -4,7 +4,8 @@
 > 桥 `code/test_match/ppo_bridge_ai.py` ｜ harness 副本 `code/test_match/_m20_ppo_vs_external.sh`
 > 读数器 `code/test_match/_m20_summarize.py`（胜负/成本/动作分布）、`code/test_match/_m20_traj.py`（逐回合轨迹）
 > 产物：`match_results/m20_ppo_vs_external/{M20_AB,M20_VS_RV4,M20_VS_RUNNERUP}/`
-> 提交：`c67c64e`（桥 + harness + 读数器）、本文所在提交（读数 + 修 `ppo_v3_ai.py` 的 meta bug 已含在 `c67c64e`）
+> 提交：`c67c64e`（桥 + harness 副本 + 读数器 + `ppo_v3_ai.py` 的 meta bug 修复）、
+> `6f3ca35` + 本文所在提交（主测量读数 + `_m20_traj.py` + `docs/experiment_log.md` 三条 result）
 
 ## 0. 三句话结论
 
@@ -150,7 +151,7 @@ M20 的 16 局 `verdict=engine` 全部解析成功（§3.3 的逐局表就是证
   ⇒ 不是"某一座位悄悄失效/被饿死"。
 * **座位 1（后手）赢下 2/2 个独立对局** —— 与 M10 的读数一致（M10：A=B 时座位 0 只赢 2/16 / 4/16）。
   ⇒ 单座位胜率**不能**当强度读，配对（每 seed 各坐一次）是必需的。
-* ⚠️ **A=B 批的 stderr 文件名会撞车**（`match_ia_sdk` 的命名是 `ai<座位>_<该座位玩家标签>_seed<N>`）：
+* ⚠️ **A=B 批的 stderr 文件名会撞车**（`match_via_sdk` 的命名是 `ai<座位>_<该座位玩家标签>_seed<N>`）：
   两个座位都是 `ppo_bridge_ai` ⇒ 同一个 seed 的两局会写**同一个** stderr 路径、互相覆盖/交错。
   所以 A=B 批的 `HOLD率 / illegal_total / mismatch` **列不可信**（上表那三列来自这个撞车文件）；
   本节的硬断言以 **`RESULT`（裁判）+ 逐决策 JSONL（按 `seed`+`seat` 唯一命名）** 为准。
@@ -160,7 +161,7 @@ M20 的 16 局 `verdict=engine` 全部解析成功（§3.3 的逐局表就是证
 
 | 指标 | 值 | 判据 |
 |---|---|---|
-| 战绩 | **6W-2L-0D = 75.0%**（Wilson [40.9%, 92.9]%） | 预注册 70-90% ⇒ **通过**（in-process 84.4%，差 9.4pp，n=8 的 se ≈ 15pp 以内） |
+| 战绩 | **6W-2L-0D = 75.0%**（Wilson [40.9%, 92.9]%） | 预注册 70-90% ⇒ **通过**（in-process 84.4%，差 9.4pp；n=8 时二项 se ≈ 13pp，在噪声内） |
 | Δhp | **+4.50 ± 4.47** | >0（正 = 我们赢的血量） |
 | 座位 | P0 2/4、P1 4/4 | 后手更强（同 §3.1） |
 | 硬断言 | `verdict=engine` 8/8、`illegal=0`、`mismatch=0`、`decode_fail=error_hold=illegal_self=0` | **全过** |
@@ -182,7 +183,7 @@ M20 的 16 局 `verdict=engine` 全部解析成功（§3.3 的逐局表就是证
 | **Δhp（我 − 敌）** | **−26.38 ± 2.12**（se），全 16 局为负（最差 −35、最好 −11） |
 | 座位 | **P0 0/8、P1 0/8**（两侧全败 ⇒ 不是座位问题） |
 | 终局 | `verdict=engine` 16/16；7/16 局打到 **512 回合上限**（被 HP 级联判负），**10/16 被拆家**（我基地 hp=0） |
-| 我方终局 hp | 中位 **0**（0,0,0,0,0,0,1,1,1,1,5,9,…）；对手终局 hp 中位 ~30（11-35） |
+| 我方终局 hp | **中位 0**（16 局里 10 局 hp=0、4 局 hp=1、各 1 局 hp=5 / hp=9）；对手终局 hp 中位 **30.5**（11-35） |
 | **非法** | 裁判侧 `illegal=0`、我们侧 `illegal_total=0`、`illegal_self=0`、`checked_ops` 累计 **3,833**（16 局，13 局有收尾 summary，另 3 局取最后的周期行） |
 | **影子局面分叉** | `mismatch=0`（16/16 局） |
 | 静默降级 | `decode_fail=0`、`error_hold=0`（16 局收尾 summary 全 0） |
