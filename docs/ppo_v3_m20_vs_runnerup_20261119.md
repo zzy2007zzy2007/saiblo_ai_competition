@@ -335,7 +335,9 @@ M20 的 16 局 `verdict=engine` 全部解析成功（§3.3 的逐局表就是证
    与搜索的 0W 批也**只能**说到"Δhp 无法区分"（se ≈ 3 HP）。
 2. **只有一个 ckpt**（`m5_long/iter0200`）。M18 的加宽臂（`m18_wide`）对 `m5_long` 的 H2H 是
    37.5%，没有更强 ⇒ 没测它；但"PPO 家族的其它臂打亚军会不会更好"仍然**未测**。
-3. **只测了 `sample`**（现役口径）。`argmax` 在协议层没测（M10 在 in-process 里证过 sample≈argmax）。
+3. **只测了 `sample`**（现役口径）。`argmax` 走的是同一个开关（`AZAI_PPO_MODE=argmax` ⇒
+   `AZAI_PPO_TEMP=0`），**只做过一次 24 回合冒烟**（vs rv4：HOLD 22/24；同条件 sample 是 21/24），
+   证明**开关生效**，但 n 太小、**不能**据此说 argmax 更差（M10 在 in-process 里证过 sample≈argmax）。
 4. **只测了 `s1hp` 位置层**（部署口径）。`catalog` 臂没测 —— 而 M20 里 p95 的 145 ms 全来自 s1hp，
    若将来要压成本，这条是可换的。
 5. **只有亚军（`ai_cpp_lure_v4.exe`）**，没有冠军；且 `rv4_pkg` 是**另一个**（弱得多）的对手，
