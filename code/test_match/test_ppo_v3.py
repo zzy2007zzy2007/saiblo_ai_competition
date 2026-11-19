@@ -1657,6 +1657,87 @@ def t22_board_fp16() -> str:
             f"反例（存 fp16 但 logp 用 fp32 前向算）= {dev_bad:.2e}")
 
 
+def t25_ban_classes() -> str:
+    """T25 **`--ban-classes`（M17）**：**动作空间仍是 24 维**、指定类**永不进入可用集**。
+
+    为什么要这条：M17 的两条臂（禁闪电 / 禁拆塔）靠"永久 mask 一个类"来做因果实验，前提是
+    ① 动作空间/槽位/ckpt **一点不变**（所以能从 `m5_long/iter0200` resume）；
+    ② mask 在 rollout 与 update 两侧是**同一个**函数（⇒ `logp_old` 自洽、`ratio@epoch0 = 1`）。
+
+    断言：
+    (a) `ban={17}` ⇒ 在"冷却好了 + 买得起"的 dp 上闪电**也不出现**；其余类与不 ban **逐位相同**；
+    (b) `ban={16}` ⇒ 拆塔类消失，其余不变；
+    (c) `ban=()` ⇒ 与"从不设 env"**完全一样**（默认逐位不变）；
+    (d) `ban={23}`（HOLD）/越界类号 ⇒ 抛错（不静默降级）；
+    (e) 24 槽位的 buffer（mask 里 17 恒 False）上 `update` ⇒ `ratio@epoch0 ≤ 1e-5`。
+    """
+    from my_ai.az_intent.ppo_v3_pos import BAN_ENV, banned_classes
+
+    def _av(s) -> list[int]:
+        return [int(c) for _m, c in _avail(s)]
+
+    base = _real_state(coins=400)
+    base.coins[0] = 400
+    base.weapon_cooldowns[0, 1] = 0                 # LIGHTNING_STORM 冷却好
+    ref = _av(base)
+    assert 17 in ref, f"前提不成立：金币 400 + cd=0 时闪电不在可用集（{ref}）"
+
+    os.environ[BAN_ENV] = "17"
+    try:
+        got = _av(base)
+    finally:
+        os.environ.pop(BAN_ENV, None)
+    assert 17 not in got, "ban=17 时闪电仍然可用"
+    assert [c for c in ref if c != 17] == got, f"ban=17 改动了别的类：{ref} vs {got}"
+
+    os.environ[BAN_ENV] = "16"
+    try:
+        got16 = _av(base)
+    finally:
+        os.environ.pop(BAN_ENV, None)
+    assert 16 not in got16 and [c for c in ref if c != 16] == got16, "ban=16 的结果不对"
+    assert banned_classes() == frozenset(), "清掉 env 后 banned_classes() 应该为空"
+
+    for bad, why in (("23", "HOLD"), ("24", "越界"), ("abc", "非整数")):
+        os.environ[BAN_ENV] = bad
+        try:
+            banned_classes()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"ban={bad}（{why}）竟然被接受")
+        finally:
+            os.environ.pop(BAN_ENV, None)
+    # (c) 默认不变：不设 env ⇒ 与 ban=() 等价
+    os.environ[BAN_ENV] = ""
+    try:
+        assert _av(base) == ref
+    finally:
+        os.environ.pop(BAN_ENV, None)
+
+    # (e) 24 槽位 + mask 里 17 恒 False ⇒ update 的 ratio@epoch0 仍然是 1
+    pol = _tiny(seed=5)
+    pol.eval()
+    buf = make_synthetic_buffer(pol, 128, seed=11)
+    cols = buf.tensors()
+    avail = cols["avail_mask"].clone()
+    avail[:, 17] = False
+    mid = cols["macro_id"].clone()
+    mid[mid == 17] = HOLD_CLS                        # 被 ban 的类不可能是"已执行的动作"
+    with torch.no_grad():
+        _lp, taken = logprobs_by_macro(pol, cols["board"], cols["stats"], avail, mid)
+    buf = RolloutBuffer.from_arrays({**cols, "avail_mask": avail, "macro_id": mid,
+                                     "logp_old": taken.double()})
+    assert int(buf.tensors()["avail_mask"].shape[-1]) == NUM_CLASSES, "ban 改了动作空间维度！"
+    log = PPOTrainer(pol, seed=7).update(buf, epochs=1, minibatch=64, apply=False, aux_lam=0.0)
+    dev = float(log["ratio_dev_max"])
+    assert dev <= 1e-5, f"ban 之后的 ratio@epoch0 = {dev:.3e}（mask 与 logp_old 不同源？）"
+    return (f"(a) ban=17：闪电从可用集消失，其余 {len(ref) - 1} 类**逐位相同**；"
+            f"(b) ban=16：拆塔消失、其余不变；(c) ban 空 ⇒ 与默认完全一样；"
+            f"(d) ban HOLD/越界/非整数 都抛错；(e) 24 槽位不变、"
+            f"mask 里 17 恒 False 的 buffer 上 ratio@epoch0 = {dev:.1e}（≤1e-5）")
+
+
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T2 logp_old 逐位可复算", t2_logp_recompute),
          ("T3 mask 生效", t3_mask_effective),
@@ -1680,7 +1761,8 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T21 预分配等价(copy==prealloc==shm)", t21_prealloc_equivalence),
          ("T22 board fp16 一致性(ratio@epoch0)", t22_board_fp16),
          ("T23 critic=none 逐位回归(M14)", t23_critic_none_bitwise),
-         ("T24 critic=vsmall + GAE(λ<1)(M14)", t24_critic_gae)]
+         ("T24 critic=vsmall + GAE(λ<1)(M14)", t24_critic_gae),
+         ("T25 --ban-classes(M17)", t25_ban_classes)]
 
 
 def main(argv=None) -> int:

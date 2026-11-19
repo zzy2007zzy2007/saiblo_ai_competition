@@ -237,6 +237,11 @@ def summarize(games: list[dict[str, Any]], *, l3_cost: int = 200,
         "coins_at_l2_avail": _quantiles([int(r["coins"]) for r in av2]),
         "coins_at_l2tower": _quantiles([int(r["coins"]) for r in with_l2t]),
         "coins_all": _quantiles([int(r["coins"]) for r in recs]),
+        "coins_ge200_pct_all": pct(sum(1 for r in recs if int(r["coins"]) >= 200), n),
+        "coins_ge275_pct_all": pct(sum(1 for r in recs if int(r["coins"]) >= 275), n),
+        "coins_by_round": {f"{lo}-{hi}": _quantiles([int(r["coins"]) for r in recs
+                                                     if lo <= int(r["round"]) < hi])
+                           for lo, hi in ((0, 50), (50, 100), (100, 200), (200, 10 ** 9))},
         # "2 级升级的价格（60） vs 当时金币"：在**有 BASIC 塔**的决策上
         "coins_at_l1tower": _quantiles([int(r["coins"]) for r in recs if int(r["n_l1"]) > 0]),
         "coins_ge_l2cost_pct_at_l1tower": pct(
@@ -269,12 +274,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp"))
     ap.add_argument("--json", default="")
     ap.add_argument("--l3-cost", type=int, default=200)
+    ap.add_argument("--ban-classes", default="",
+                    help="**M17**：透传给 AZAI_PPO_V3_BAN_CLASSES（度量禁掉某类之后的可用集）")
     ap.add_argument("--l2-cost", type=int, default=60)
     args = ap.parse_args(argv)
 
     import os
 
     os.environ[POS_SOURCE_ENV] = str(args.pos_source)
+    if str(args.ban_classes).strip():
+        from my_ai.az_intent.ppo_v3_pos import BAN_ENV
+
+        os.environ[BAN_ENV] = str(args.ban_classes).strip()
     torch.set_num_threads(1)
     from my_ai.az_intent.ppo_v3_train import load_ckpt
 

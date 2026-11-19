@@ -113,6 +113,37 @@ def allowed_classes() -> frozenset[int]:
     raw = os.environ.get(CLASSES_ENV, "").strip()
     return frozenset(_parse_class_list(raw, CLASSES_ENV)) if raw else frozenset(range(NUM_CLASSES))
 
+# ─── **M17**：`--ban-classes`（永久 mask 某些类，**动作空间仍是 24 维**） ────
+BAN_ENV = "AZAI_PPO_V3_BAN_CLASSES"
+
+def banned_classes() -> frozenset[int]:
+    """**永不进入可用集**的类（`AZAI_PPO_V3_BAN_CLASSES="16,17"`；默认空 = 逐位不变）。
+
+    为什么不复用 `AZAI_PPO_V3_CLASSES`：那个是"**允许**哪些类"的白名单（`_parse_class_list` 要求
+    必须含 HOLD），语义上是"换一个动作空间"；而 ban 的用途是"**动作空间不变、只是这一类永远不可用**"
+    —— 这样从 `m5_long/iter0200` **resume** 时 logits 的 24 个槽位、类号、ckpt 全对得上，
+    `logp_old` 也天然自洽（mask 在 rollout/update 两侧走的是**同一个** `available_classes`）。
+    `HOLD(23)` 不许被 ban（回合没有兜底动作 ⇒ 直接 raise，不静默降级）。
+    """
+    raw = os.environ.get(BAN_ENV, "").strip()
+    if not raw:
+        return frozenset()
+    out: set[int] = set()
+    for p in str(raw).replace(";", ",").split(","):
+        p = p.strip()
+        if not p:
+            continue
+        try:
+            c = int(p)
+        except ValueError as exc:
+            raise ValueError(f"{BAN_ENV}: 无法解析类号 {p!r}") from exc
+        if not 0 <= c < NUM_CLASSES:
+            raise ValueError(f"{BAN_ENV}: 类号 {c} 越界（要 0..{NUM_CLASSES - 1}）")
+        if c == HOLD_CLS:
+            raise ValueError(f"{BAN_ENV}: 不许 ban HOLD({HOLD_CLS})（回合需要兜底动作）")
+        out.add(c)
+    return frozenset(out)
+
 # ─── 2. 塔型 ↔ 类号（直接子类型用；PRODUCER 没有通道 ⇒ 归 13，与 qnet_action 同口径） ──
 _TOWER_TYPE_TO_CLASS: dict[int, int] | None = None
 
@@ -453,11 +484,14 @@ def available_classes(state: Any, player: int, *, macro: Sequence[int] | None = 
     player = int(player)
     cls_list = tuple(macro or macro_classes())
     allow = allowed_classes() if allowed is None else frozenset(int(c) for c in allowed)
+    ban = banned_classes()          # **M17**：`--ban-classes`（默认空 ⇒ 一个分支都不进）
     towers = list(state.towers_of(player))
     coins = int(state.coins[player])
     out: list[tuple[int, int]] = []
     for macro_id, cls in enumerate(cls_list):
         cls = int(cls)
+        if cls in ban:                                   # 永不进入可用集（动作空间仍是 24 维）
+            continue
         if cls not in allow:
             continue
         if cls == HOLD_CLS:

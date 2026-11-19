@@ -53,7 +53,7 @@ from my_ai.az_intent.ppo_v3 import (                                # noqa: E402
     check_critic_lam, compute_returns, masked_log_softmax)
 from my_ai.az_intent.ppo_v3_arch import count_bn as bn_count                 # noqa: E402
 from my_ai.az_intent.ppo_v3_pos import (                            # noqa: E402
-    DOWNGRADE_CLS, POS_SOURCE_ENV, class_semantics, pos_source)
+    BAN_ENV, DOWNGRADE_CLS, POS_SOURCE_ENV, banned_classes, class_semantics, pos_source)
 
 CKPT_FORMAT = "ppo_v3_ckpt/1"
 BN_TYPES = (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d, nn.SyncBatchNorm, nn.LayerNorm)
@@ -766,6 +766,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--epoch0-on-update-device", type=int, default=1,
                     help="1 = 另在 update 设备上跑全 buffer 的 epoch0 偏差（**诊断**，混设备数值差）")
     ap.add_argument("--pos-source", default="catalog", help="AZAI_PPO_V3_POS_SOURCE（默认 catalog）")
+    # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
+    ap.add_argument("--ban-classes", default="",
+                    help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
+                         "空 = 默认，逐位不变。⚠️ 动作空间不变（24 槽位）、ckpt 全兼容；不许 ban HOLD(23)")
     args = ap.parse_args(argv)
 
     # **M14 的前置闸门**：`--gae-lam <1` 配 `--critic none` 是"没有梯度信号来源"的组合 ⇒ 直接退出，
@@ -776,6 +780,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         print(f"[train] ❌ 参数非法：{exc}", file=sys.stderr, flush=True)
         return 2
+
+    # **M17**：`--ban-classes` ⇒ 写进 `AZAI_PPO_V3_BAN_CLASSES`（worker 由 spawn 继承 ⇒ 与主进程同口径）。
+    # 必须在**建 policy / 建池之前**设；空串 ⇒ 清掉（不影响别人设过的值？—— 显式清，保证"默认逐位不变"）。
+    if str(args.ban_classes).strip():
+        try:
+            os.environ[BAN_ENV] = str(args.ban_classes).strip()
+            _ban = banned_classes()                      # 立刻校验一次（越界/ban HOLD ⇒ 这里就炸）
+        except ValueError as exc:
+            print(f"[train] ❌ --ban-classes 非法：{exc}", file=sys.stderr, flush=True)
+            return 2
+        print(f"[train] **M17 ban_classes = {sorted(_ban)}**（永不进入可用集；动作空间仍是 "
+              f"{NUM_CLASSES} 维）", flush=True)
+    else:
+        os.environ.pop(BAN_ENV, None)
 
     os.environ[POS_SOURCE_ENV] = str(args.pos_source)
     out_dir = Path(args.out_dir)
