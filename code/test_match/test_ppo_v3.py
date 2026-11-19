@@ -1918,7 +1918,10 @@ def t27_stage2_scorers() -> str:
     for info in (info_i, info_p):
         assert set(info) >= {"scores", "HOLD", "n_cand", "ms_per_cand", "ms_total"}
         assert info["HOLD"] == 0.0 and info["n_cand"] == len(info["scores"]) > 0
-    assert op_i is not None and op_p is not None
+    # ⚠️ HOLD 也参与 argmax ⇒ `op` 可能为 None（= 选 HOLD）；用 `picked_hold` 交叉校验
+    assert (op_i is None) == bool(info_i["picked_hold"]), "idle 的 op/picked_hold 不一致"
+    assert (op_p is None) == bool(info_p["picked_hold"]), "policy 的 op/picked_hold 不一致"
+    assert info_i["n_cand"] > 0 and info_p["n_cand"] > 0
     try:
         choose_action(st, 0, mode="tree")
     except NotImplementedError:
@@ -1938,7 +1941,8 @@ def t27_stage2_scorers() -> str:
             f"（⇒ HOLD−BUILD = **{pol_hold_minus_build:+.1f}**）⇒ 建塔偏置被压低 "
             f"{pol_hold_minus_build - idle_hold_minus_build:+.1f} HP；"
             f"(d) 原 state 未被改（coins/hp/塔数/回合都一致）；"
-            f"(e) 同签名 (op, info)，|avail|={info_i['n_cand']}，"
+            f"(e) 同签名 (op, info)，|avail|={info_i['n_cand']}"
+            f"（idle 选中 HOLD={op_i is None}、policy 选中 HOLD={op_p is None}），"
             f"idle {info_i['ms_per_cand']:.2f} ms/候选 vs policy "
             f"{info_p['ms_per_cand']:.2f} ms/候选（16 回合）；tree 抛 NotImplementedError")
 

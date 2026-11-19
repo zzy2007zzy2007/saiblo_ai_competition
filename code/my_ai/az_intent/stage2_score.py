@@ -205,14 +205,18 @@ def choose_action(state, player: int, *, policy=None, feat=None, macro=None,
                              policy_mode=str(policy_mode), seed=int(seed), pos_fn=pf)
     t2 = time.perf_counter()
     best_i = int(np.argmax(np.asarray(scores)))
+    # **HOLD 也参与 argmax**：只有**全部候选 < 0** 时才选 HOLD（严格小于 ⇒ 平局选动作，
+    # 与"MC 一阶段从不选 HOLD"的实测行为一致；要"平局也 HOLD"就把阈值改成 `<= 0`）
+    pick_hold = bool(float(scores[best_i]) < 0.0)
     info = {"scores": {int(c): float(v) for c, v in zip(cls_list, scores)},
             "HOLD": 0.0, "base_hp": int(base),
             "mode": str(mode),
             "n_cand": int(n),
+            "picked_hold": pick_hold,
             "ms_per_cand": 1000.0 * (t2 - t1) / max(n, 1),
             "ms_total": 1000.0 * (t2 - t0),
             "rounds": int(rounds if str(mode) == "policy" else horizon),
             "policy_mode": str(policy_mode),
-            "best_cls": int(cls_list[best_i]),
+            "best_cls": (None if pick_hold else int(cls_list[best_i])),
             "best_score": float(scores[best_i])}
-    return ops[best_i], info
+    return (None if pick_hold else ops[best_i]), info
