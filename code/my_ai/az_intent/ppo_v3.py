@@ -70,7 +70,10 @@ REQUIRED_LOG_FIELDS: tuple[str, ...] = (   # `update()` 必须返回的字段（
     "aux_over_r", "head_stats", "engine", "n", "epochs", "n_minibatch", "applied",
     "board_dtype",
     # **M14**：critic / GAE（`critic=none` 时后四个恒为 None，字段仍存在 ⇒ 日志 schema 稳定）
-    "critic", "gae_lam", "loss_v", "explained_var", "v_mean", "v_std")
+    "critic", "gae_lam", "loss_v", "explained_var", "v_mean", "v_std",
+    # **M14b**：回报归一化（`ret_norm=0` 时 `ret_std`/`sigma`/… 恒为 None，`sigma≡1`）
+    "ret_norm", "ret_std", "sigma", "v_target_std", "loss_v_scaled", "vf_grad_ratio",
+    "adv_mean_scaled", "adv_std_scaled")
 
 # ─── **M14**：critic（value head + GAE λ<1）的常量 ─────────────────────────
 #: `--critic` 的合法取值：`none` = **默认，行为与 M13 完全一致**（`A_t = G_t`，无 b）；
@@ -608,11 +611,14 @@ def compute_returns(buf: "RolloutBuffer | dict[str, Any]", gamma: float = 1.0,
             out[i] = g
     return out
 
-def check_critic_lam(critic: str, lam: float) -> None:
+def check_critic_lam(critic: str, lam: float, ret_norm: bool = False) -> None:
     """**M14 的闸门**：`lam<1` 必须有 critic（`b≡0` 时 λ 没有意义）；`critic` 的取值必须合法。
 
     为什么必须在**入口**检查（而不是等 `compute_returns` 抛）：`--gae-lam 0.95` 配 `--critic none`
     是一个"看起来合理但没有梯度信号来源"的组合，静默退回 λ=1 会让整组消融变成同一条臂。
+
+    `ret_norm=True`（**M14b**，回报归一化）同样需要 critic：没有 V 时"把 G 除以 σ"只是换个单位，
+    policy 侧反正会 batch 归一化 ⇒ 唯一的效果是**没法再测 `vf_grad_ratio`**。
     """
     c = str(critic).lower()
     if c not in CRITICS:
@@ -623,6 +629,9 @@ def check_critic_lam(critic: str, lam: float) -> None:
     if c == "none" and abs(lam - 1.0) > 1e-12:
         raise ValueError(f"gae_lam={lam} 需要 critic：critic=none 时 b≡0 ⇒ λ<1 无意义"
                          f"（要 GAE 就加 --critic vsmall；否则用 --gae-lam 1.0）")
+    if bool(ret_norm) and c == "none":
+        raise ValueError("ret_norm=1 需要 critic：critic=none 时没有 V，"
+                         "把回报除以 σ 只是换个单位（policy 侧本来就会 batch 归一化）")
 
 def explained_var(values: torch.Tensor, returns: torch.Tensor) -> float:
     """`1 − Var(R − V)/Var(R)`（float64）。**V≡0 ⇒ 0.0**，**V 完美 ⇒ 1.0**（T24(d) 逐位断言）。
@@ -712,7 +721,8 @@ class PPOTrainer:
                apply: bool = True, gamma: float = 1.0, lam: float = 1.0,
                aux: AuxReward | None = None, aux_lam: float | None = None,
                engine: str = "unspecified", critic: str | None = None,
-               vf_coef: float = 0.5, clip_vloss: float | None = None) -> dict[str, Any]:
+               vf_coef: float = 0.5, clip_vloss: float | None = None,
+               ret_norm: bool = False) -> dict[str, Any]:
         """跑 `epochs` 个 epoch 返回日志 dict（字段见 `REQUIRED_LOG_FIELDS`）；`apply=False` 不 step。
 
         **aux 默认开启**（§5.4）：`r' = r + λ·(Q(s,a) − mean_{合法类}Q)`，进 return。
@@ -724,6 +734,13 @@ class PPOTrainer:
         **M14**：`critic="none"`（默认，跟 `policy.critic`）⇒ **老路径一字不改**（`A = G`）；
         `critic="vsmall"` ⇒ `V` 先统一算一次、`A = GAE(γ,λ)`、`loss += vf_coef·0.5·MSE(V, R^λ)`。
         `lam<1` 配 `critic="none"` ⇒ 直接 raise（`check_critic_lam`）。
+
+        **M14b `ret_norm=True`**（只在有 critic 时）：先把**有效奖励**除以本批 MC 回报的标准差
+        `σ = std(G)`（一次、标量），GAE/价值目标都在**归一化单位**里算 ⇒ `MSE` 量级 O(1)
+        （否则回报 std ≈9 ⇒ `loss_v ≈ 40`，而 `loss_pi` 只有 O(1) ⇒ 价值梯度可能压过策略梯度，
+        把**共享骨干**拉向"预测回报"）。policy 侧的 advantage 随后照旧 batch 归一化 ⇒ 策略梯度
+        **不受这个缩放影响**。日志里的 `ret_std`/`sigma`/`v_target_std`/`loss_v_scaled`/`vf_grad_ratio`
+        是这条通路的读数；`ret_norm=False` 时 `σ≡1.0`，除法是**精确恒等** ⇒ 与改动前逐位相同（T24(i)）。
         """
         for group in self.opt.param_groups:
             group["lr"] = float(lr_head)
@@ -732,7 +749,7 @@ class PPOTrainer:
             raise ValueError(f"update(critic={critic!r}) 与 policy.critic={p_critic!r} 不一致"
                              f"（policy 上没有对应的 V 头 ⇒ 算不出 GAE）")
         critic_ = p_critic
-        check_critic_lam(critic_, lam)                     # ← lam<1 & critic=none 在这里 raise
+        check_critic_lam(critic_, lam, ret_norm)            # ← lam<1 & critic=none 在这里 raise
         cols = {k: v.to(self.device) for k, v in buf.tensors().items()}
         n = int(cols["reward"].shape[0])
         if n == 0:
@@ -757,39 +774,60 @@ class PPOTrainer:
         # ② 回报 / advantage：`critic=none` ⇒ 老路径（`A = G`，逐位不变）；
         #    `critic=vsmall` ⇒ V 统一算一次 → GAE(γ,λ)，价值目标 `R^λ = A + V`
         v_all = r_target = None
+        sigma, ret_std = 1.0, None
         if critic_ == "none":
             g_eff = compute_returns({**cols, "reward": r_eff}, gamma=gamma, lam=lam)  # CPU float64
             # ③ 座位诊断：**环境**回报（aux 不反对称，会破坏 §7.2.2 的符号检查）+ 含 aux 一起记
             g_env = compute_returns({**cols, "reward": r_env}, gamma=gamma, lam=lam)  # CPU float64
             v_stat: dict[str, Any] = {"critic": "none", "gae_lam": float(lam),
                                       "loss_v": None, "explained_var": None,
-                                      "v_mean": None, "v_std": None, "clip_vloss": None}
+                                      "v_mean": None, "v_std": None, "clip_vloss": None,
+                                      "ret_norm": bool(ret_norm), "ret_std": None, "sigma": None,
+                                      "v_target_std": None, "loss_v_scaled": None,
+                                      "vf_grad_ratio": None}
         else:
+            # **M14b**：回报归一化（σ = 本批 MC 回报 std，一次、标量）。`ret_norm=False` ⇒ σ≡1.0，
+            # `r_eff / 1.0` 与 `g * 1.0` 都是**精确恒等** ⇒ 与改动前逐位相同。
+            if bool(ret_norm):
+                g_mc = compute_returns({**cols, "reward": r_eff}, gamma=gamma, lam=1.0)
+                ret_std = float(g_mc.std(unbiased=False))
+                sigma = max(ret_std, 1e-6)
             v_all = self._values_of(cols)                              # CPU float64 ×1
-            g_eff = compute_gae({**cols, "reward": r_eff}, v_all, gamma=gamma, lam=lam)
-            g_env = compute_gae({**cols, "reward": r_env}, v_all, gamma=gamma, lam=lam)
-            r_target = g_eff + v_all                                   # R^λ
+            g_eff = compute_gae({**cols, "reward": r_eff / sigma}, v_all, gamma=gamma, lam=lam)
+            g_env = compute_gae({**cols, "reward": r_env / sigma}, v_all, gamma=gamma, lam=lam)
+            g_env = g_env * sigma                                      # 诊断口径还原成 HP 单位
+            r_target = g_eff + v_all                                   # R^λ（归一化单位）
             v_stat = {"critic": critic_, "gae_lam": float(lam), "loss_v": None,
                       "explained_var": explained_var(v_all, r_target),
                       "v_mean": float(v_all.mean()),
                       "v_std": float(v_all.std(unbiased=False)),
-                      "clip_vloss": (None if clip_vloss is None else float(clip_vloss))}
+                      "clip_vloss": (None if clip_vloss is None else float(clip_vloss)),
+                      "ret_norm": bool(ret_norm), "ret_std": ret_std,
+                      "sigma": (float(sigma) if ret_std is not None else None),
+                      "v_target_std": float(r_target.std(unbiased=False)),
+                      "loss_v_scaled": None, "vf_grad_ratio": None}
         seat = cols["seat"].cpu()        # ⚠️ g_* 是 CPU 张量（compute_returns 在 CPU 上累加）⇒ 掩码也要 CPU
         m0, m1 = seat == 0, seat == 1
         n0, n1 = int(m0.sum()), int(m1.sum())
+        # `adv_*` 报**原始单位**（= 归一化单位 × σ）⇒ 与对照臂（σ≡1）**可比**；
+        # `adv_*_scaled` 是归一化单位（= 真正喂给 batch 归一化的那一份）
+        g_eff_raw = g_eff * sigma
         log: dict[str, Any] = {
             "n": n, "epochs": int(epochs), "n_minibatch": int(minibatch), "applied": bool(apply),
             "head_stats": bool(getattr(self.policy, "head_stats", False)),
             "engine": str(engine), **aux_stat, **v_stat,
             # **M13**：board 的**存储** dtype（fp32/fp16）；计算永远是 fp32
             "board_dtype": str(getattr(buf, "board_dtype", "fp32")),
-            "adv_mean": float(g_eff.mean()), "adv_std": float(g_eff.std(unbiased=False)),
+            "adv_mean": float(g_eff_raw.mean()),
+            "adv_std": float(g_eff_raw.std(unbiased=False)),
+            "adv_mean_scaled": float(g_eff.mean()),
+            "adv_std_scaled": float(g_eff.std(unbiased=False)),
             "adv_mean_seat0": float(g_env[m0].mean()) if n0 else float("nan"),
             "adv_mean_seat1": float(g_env[m1].mean()) if n1 else float("nan"),
             "adv_std_seat0": float(g_env[m0].std(unbiased=False)) if n0 > 1 else float("nan"),
             "adv_std_seat1": float(g_env[m1].std(unbiased=False)) if n1 > 1 else float("nan"),
-            "adv_mean_seat0_eff": float(g_eff[m0].mean()) if n0 else float("nan"),
-            "adv_mean_seat1_eff": float(g_eff[m1].mean()) if n1 else float("nan"),
+            "adv_mean_seat0_eff": float(g_eff_raw[m0].mean()) if n0 else float("nan"),
+            "adv_mean_seat1_eff": float(g_eff_raw[m1].mean()) if n1 else float("nan"),
             "n_seat0": n0, "n_seat1": n1, "seat_imbalance": abs(n0 - n1) / float(n)}
         if n0 and n1:                       # 两座 A_mean 必须符号相反（核对 diff 符号约定）
             log["seat_sign_opposite"] = bool(np.sign(log["adv_mean_seat0"])
@@ -804,12 +842,17 @@ class PPOTrainer:
         adv = adv.to(self.device)        # ⚠️ GPU 上 update 时 adv 必须与 logits 同设备
         rt32 = None if r_target is None else r_target.float().to(self.device)   # 价值目标（常数）
         vold32 = None if v_all is None else v_all.float().to(self.device)       # 裁剪价值损失用
+        # **M14b**：`vf_grad_ratio` = ‖∂(vf_coef·loss_v)/∂θ_shared‖ / ‖∂loss_pi/∂θ_shared‖
+        # （在**第一个 minibatch** 上用 `autograd.grad` 各取一次；代价 ≈ 2 次额外反传）
+        shared = [p for p in self.policy.enc.parameters() if p.requires_grad]
+        vf_grad_ratio: float | None = None
+        first_mb = True
 
         # ⑤ 每 epoch 打乱一次；minibatch 用**同一批下标**取状态与 logp_old（B1）
         self.policy.eval()
         gen = torch.Generator().manual_seed(self.seed)
         mb_size = max(1, min(int(minibatch), n))
-        ratios, kls, ents, losses, grads, losses_v = [], [], [], [], [], []
+        ratios, kls, ents, losses, grads, losses_v, losses_vs = [], [], [], [], [], [], []
         for _epoch in range(int(epochs)):
             perm = torch.randperm(n, generator=gen)
             for start in range(0, n, mb_size):
@@ -841,7 +884,23 @@ class PPOTrainer:
                         l_v = 0.5 * torch.max(v_err ** 2, (v_clip - rt32[mb]) ** 2).mean()
                     else:
                         l_v = 0.5 * (v_err ** 2).mean()
-                    loss = loss + float(vf_coef) * l_v
+                    l_vs = float(vf_coef) * l_v
+                    loss = loss + l_vs
+                    if first_mb and apply and shared:
+                        # **M14b 机制读数**：价值项与策略项**各自**在共享骨干上的梯度范数比
+                        try:
+                            gp = torch.autograd.grad(l_pi, shared, retain_graph=True,
+                                                     allow_unused=True)
+                            gv = torch.autograd.grad(l_vs, shared, retain_graph=True,
+                                                     allow_unused=True)
+                            npn = sum(float(g.detach().pow(2).sum()) for g in gp
+                                      if g is not None) ** 0.5
+                            nvn = sum(float(g.detach().pow(2).sum()) for g in gv
+                                      if g is not None) ** 0.5
+                            vf_grad_ratio = nvn / max(npn, 1e-12)
+                        except Exception:        # noqa: BLE001 —— 读数失败不影响训练
+                            vf_grad_ratio = None
+                    losses_vs.append(float(l_vs.detach()))
                 if apply:
                     self.opt.zero_grad(set_to_none=True)
                     loss.backward()
@@ -854,6 +913,7 @@ class PPOTrainer:
                 losses.append(float(l_pi.detach()))
                 if v_mb is not None:
                     losses_v.append(float(l_v.detach()))
+                first_mb = False
 
         all_ratio = torch.cat(ratios).double()
         dev = (all_ratio - 1.0).abs()
@@ -864,6 +924,8 @@ class PPOTrainer:
                     "approx_kl": float(np.mean(kls)),      # k3 估计量（非负）
                     "entropy": float(np.mean(ents)), "loss_pi": float(np.mean(losses)),
                     "loss_v": float(np.mean(losses_v)) if losses_v else None,
+                    "loss_v_scaled": float(np.mean(losses_vs)) if losses_vs else None,
+                    "vf_grad_ratio": vf_grad_ratio,
                     "grad_norm": float(np.mean(grads)) if grads else None})
         return log
 

@@ -1393,6 +1393,72 @@ def t24_critic_gae() -> str:
         else:
             raise AssertionError("vsmall ckpt + critic=none 竟然被接受（静默丢训过的 V）")
 
+    # ── (h) **ret_norm=1**：价值目标 = G/σ（本批 std），explained_var 对缩放不变 ──────────
+    polr = Policy(arch="small", seed=0, critic="vsmall").eval()
+    buf_r = make_synthetic_buffer(polr, 128, seed=11)
+    log_r = PPOTrainer(polr, seed=7).update(buf_r, epochs=1, minibatch=64, apply=False,
+                                            aux_lam=0.0, critic="vsmall", lam=1.0,
+                                            ret_norm=True)
+    cols_r = buf_r.tensors()
+    g_mc = compute_returns({**cols_r, "reward": cols_r["reward"].double()}, gamma=1.0, lam=1.0)
+    sig = float(g_mc.std(unbiased=False))
+    assert log_r["ret_std"] is not None and abs(float(log_r["ret_std"]) - sig) < 1e-12, \
+        f"ret_std {log_r['ret_std']} ≠ std(G) {sig}"
+    assert abs(float(log_r["sigma"]) - sig) < 1e-12
+    # `A = G/σ − V`、`R^λ = A + V = G/σ` ⇒ `v_target_std == std(G/σ) == 1`（望远镜，逐位级）
+    assert abs(float(log_r["v_target_std"]) - 1.0) < 1e-9, \
+        f"γ=1,λ=1 时 R^λ 应恰为 G/σ ⇒ std 应为 1，实测 {log_r['v_target_std']}"
+    # 归一化后 loss_v 是 O(1)（同数据不归一化时 ≈ 0.5·E[G²]，大一个量级）
+    assert float(log_r["loss_v"]) < 5.0, f"ret_norm 后 loss_v = {log_r['loss_v']} 不是 O(1)"
+    assert abs(float(log_r["adv_std_scaled"]) - 1.0) < 0.05, \
+        f"归一化单位的 adv std 应 ≈1，实测 {log_r['adv_std_scaled']}"
+    assert abs(float(log_r["adv_std"]) - sig * float(log_r["adv_std_scaled"])) < 1e-9, \
+        "adv_std（原始单位）应 = σ × adv_std_scaled"
+    # `explained_var` 对**共同的尺度缩放**不变（定义是方差比）
+    ev_a = explained_var(torch.as_tensor(g_mc.numpy()), torch.as_tensor(g_mc.numpy() * 0.5))
+    ev_b = explained_var(torch.as_tensor(g_mc.numpy() / 3.7),
+                         torch.as_tensor(g_mc.numpy() * 0.5 / 3.7))
+    assert abs(ev_a - ev_b) < 1e-12, f"explained_var 不是尺度不变：{ev_a} vs {ev_b}"
+    assert float(log_r["loss_v_scaled"]) >= 0.0
+
+    # ── (i) **ret_norm=0 与改动前逐位相同**（σ≡1.0 ⇒ 除法/乘法都是精确恒等）─────────
+    polx = Policy(arch="small", seed=0, critic="vsmall").eval()
+    cols_b = buf_r.tensors()
+    with torch.no_grad():                       # 独立复算 update 内部那一份 V（eval 模式确定）
+        v_ref = polx.forward_value({"board": cols_b["board"],
+                                    "stats": cols_b["stats"]}).double()
+    g_ref = compute_gae({**cols_b, "reward": cols_b["reward"].double()}, v_ref,
+                        gamma=1.0, lam=1.0)
+    log_0 = PPOTrainer(polx, seed=7).update(buf_r, epochs=1, minibatch=64, apply=False,
+                                            aux_lam=0.0, critic="vsmall", lam=1.0)
+    assert _same(float(log_0["adv_std"]), float(g_ref.std(unbiased=False))), \
+        "ret_norm=0 的 adv_std 与逐字复算的 GAE 不一致（σ≢1？）"
+    assert _same(float(log_0["v_mean"]), float(v_ref.mean())), "ret_norm=0 的 V 被改动了"
+    assert _same(float(log_0["v_target_std"]), float((g_ref + v_ref).std(unbiased=False)))
+    for k in ("ret_std", "sigma", "vf_grad_ratio"):
+        assert log_0[k] is None, f"ret_norm=0 时 {k} 应为 None，实测 {log_0[k]!r}"
+    # `loss_v_scaled` = vf_coef·loss_v（两种模式都报；它是价值项**对总 loss 的实际贡献**）
+    assert abs(float(log_0["loss_v_scaled"]) - 0.5 * float(log_0["loss_v"])) < 1e-9
+    assert abs(float(log_r["loss_v_scaled"]) - 0.5 * float(log_r["loss_v"])) < 1e-9
+    # 同配置再跑一次 ⇒ 逐位相同（确定性；σ 通路确实没被走）
+    polx2 = Policy(arch="small", seed=0, critic="vsmall").eval()
+    polx2.load_state_dict(polx.state_dict())
+    log_0b = PPOTrainer(polx2, seed=7).update(buf_r, epochs=1, minibatch=64, apply=False,
+                                             aux_lam=0.0, critic="vsmall", lam=1.0,
+                                             ret_norm=False)
+    for k in ("loss_v", "loss_pi", "v_mean", "explained_var", "ratio_dev_max"):
+        assert _same(float(log_0[k]), float(log_0b[k])), f"ret_norm=0 两次不一致：{k}"
+    # 归一化确实把价值损失降了一个量级（同 buffer、同一份初始权重）
+    assert float(log_0["loss_v"]) > 2.0 * float(log_r["loss_v"]), \
+        f"ret_norm 没把 loss_v 降下来：{log_0['loss_v']} vs {log_r['loss_v']}"
+    # `ret_norm=1` 配 critic=none ⇒ 抛错
+    try:
+        check_critic_lam("none", 1.0, True)
+    except ValueError as exc:
+        assert "ret_norm" in str(exc), f"拒绝理由不对：{exc}"
+    else:
+        raise AssertionError("ret_norm=1 & critic=none 竟然被接受")
+
     return (f"(a) GAE vs 朴素双重循环 max|Δ| = {d_a:.1e}（<1e-9）；"
             f"(b) lam<1 & critic=none 在 {msgs} 三处都抛错；"
             f"(c) V≡0：GAE(γ,λ) vs compute_returns(γλ) {d_c1:.1e}、λ=1 vs γ {d_c2:.1e}；"
@@ -1403,7 +1469,12 @@ def t24_critic_gae() -> str:
             f"(f) value head {pc['value_head']} 参数、BN {count_bn(polv)} 个、"
             f"各 scope 可训 {scope_out}；"
             f"(g) worker 路径（ckpt→spec→build_policy）键集合相同、"
-            f"logits max|Δ| = {d_l:.1f}、V max|Δ| = {d_v:.1f}、n_params_value_head = {n_vw}")
+            f"logits max|Δ| = {d_l:.1f}、V max|Δ| = {d_v:.1f}、n_params_value_head = {n_vw}；"
+            f"(h) ret_norm=1：σ = {sig:.4f}（= std(G)）、v_target_std = "
+            f"{log_r['v_target_std']:.12f}、loss_v = {log_r['loss_v']:.2f}（O(1)）、"
+            f"adv_std {log_r['adv_std']:.3f} ⇒ {log_r['adv_std_scaled']:.3f}（归一化单位）；"
+            f"(i) ret_norm=0：adv_std 与逐字复算的 GAE 逐位相同、ret_std/σ/vf_grad_ratio 全 None、"
+            f"loss_v = {log_0['loss_v']:.2f}（未归一化，> 2× 归一化值）、两次跑逐位相同")
 
 
 def t22_board_fp16() -> str:
