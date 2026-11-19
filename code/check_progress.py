@@ -147,21 +147,34 @@ def main(argv=None) -> int:
               f"（{cks[-1].stat().st_size/1e6:.1f} MB，{datetime.fromtimestamp(cks[-1].stat().st_mtime):%H:%M:%S}）")
 
     print(f"\n最近 {min(args.n, len(rows))} 个 iter：")
-    hdr = f"{'iter':>5} {'rollout':>8} {'update':>7} {'ent':>6} {'HOLD%':>6} {'建%':>5} {'拆%':>5} {'闪/局':>6} {'闸门':>4}"
+    hdr = (f"{'iter':>5} {'rollout':>8} {'update':>7} {'决策':>8} {'决策/局':>7} "
+           f"{'ent':>6} {'HOLD%':>6} {'建%':>5} {'拆%':>5} {'闪/局':>6} {'闸门':>4}")
     print(hdr)
     print("-" * len(hdr))
     for r in rows[-args.n:]:
         ch = r.get("class_hist") or [0] * 24
-        d = max(1, int(r.get("decisions", 1)))
-        g = r.get("gates_pass")
+        d = max(1, int(r.get("decisions", 1) or 1))
+        g = int(r.get("games", 0) or 0)
+        dpg = d / g if g else 0.0
+        gp = r.get("gates_pass")
         print(f"{int(r.get('iter', 0)):>5} "
               f"{float(r.get('wall_rollout_s', 0) or 0):>7.1f}s "
               f"{float(r.get('wall_train_s', 0) or 0):>6.1f}s "
+              f"{d:>8,} {dpg:>7.0f} "
               f"{float(r.get('entropy', 0) or 0):>6.3f} "
               f"{float(r.get('hold_pct', 0) or 0):>6.1f} "
               f"{100*ch[0]/d:>5.1f} {100*ch[16]/d:>5.1f} "
               f"{float(r.get('lightning_per_game', 0) or 0):>6.1f} "
-              f"{str(g) if g is not None else '—':>4}")
+              f"{str(gp) if gp is not None else '—':>4}")
+    # 局长度趋势：早期 vs 最近（强度/激进度的一个粗代理）
+    if len(rows) >= 4:
+        def _dpg(rr):
+            gg = int(rr.get("games", 0) or 0)
+            return (int(rr.get("decisions", 0) or 0) / gg) if gg else 0.0
+        head = sum(_dpg(r) for r in rows[:3]) / 3
+        tail3 = sum(_dpg(r) for r in rows[-3:]) / 3
+        print(f"\n局长度  最早 3 iter 均 {head:.0f} 决策/局 → 最近 3 iter 均 {tail3:.0f}"
+              f"（{tail3 - head:+.0f}；升 = 局变长/更磨，降 = 更快见分晓）")
     print()
     return 0
 
