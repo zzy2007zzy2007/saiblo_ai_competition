@@ -49,6 +49,9 @@ from my_ai.az_intent.ppo_v3_pos import (       # noqa: E402 —— 位置层/可
     direct_child_class, direct_child_types, dp_snapshot, engine_tag, macro_action_list,
     macro_classes, pos_rerank, pos_source, rule_position, step_decision, tower_type_to_class)
 
+from my_ai.az_intent.ppo_v3_arch import (      # noqa: E402 —— **M9**：零初始化残差 MLP 头
+    HEAD_MLP_CHOICES, HEAD_MLP_DEFAULT, make_residual_head)
+
 # ─── 常量 ───────────────────────────────────────────────────────────────────
 AUX_ENV = "AZAI_PPO_V3_AUX_LAMBDA"
 AUX_LAMBDA_DEFAULT = 0.1
@@ -175,6 +178,9 @@ class Policy(nn.Module):
     * `head_stats=True`（**默认**）：头输入 `[board_emb(64), stats_emb(64)]`。老类头只看 `board_emb`
       （`network.py:302`）⇒ **看不见金币/fireable**，而"放不放闪电"本质由金币决定。该取值写进每次
       `update()` 的日志（`head_stats` 列）；M2 留 `head_stats=False` 对照臂。
+    * **M9（2026-11-18）`head_mlp ∈ {0, 64}`**（默认 0 = 旧行为）：在头上再加一条**零初始化**的
+      残差 MLP 支路 `W2·ReLU(W1·x+b1)+b2`（`W2/b2` 全零）⇒ `head_mlp=64` 的 logits 与 `head_mlp=0`
+      **逐位相同**，但结构上有了 `board × stats` 的**乘性交互**通道。见 `head_logits` / `add_head_mlp`。
     """
 
     def __init__(self, macro_classes_: Sequence[int] | None = None, *,
@@ -183,6 +189,7 @@ class Policy(nn.Module):
                  backend: str = "full", stats_dim: int = 42,
                  arch: str = "bb", small_ch: int | None = None, small_conv: int | None = None,
                  small_dropout: float | None = None,
+                 head_mlp: int = HEAD_MLP_DEFAULT,
                  device: str = "cpu", seed: int = 0):
         super().__init__()
         from my_ai.az_intent.ppo_v3_arch import ARCHS, make_small_net
@@ -229,11 +236,17 @@ class Policy(nn.Module):
                             else self.hidden * 2)
         else:
             self.head_in = self.hidden
+        self.head_mlp = int(head_mlp)
+        if self.head_mlp < 0:
+            raise ValueError(f"head_mlp 必须 ≥ 0，收到 {head_mlp!r}")
         self.class_head = nn.Linear(self.head_in, self.n_macro)
         g = torch.Generator().manual_seed(int(seed))
         with torch.no_grad():                    # 近均匀起步（PPO 初值不该有强先验）
             self.class_head.weight.normal_(0.0, 0.01, generator=g)
             self.class_head.bias.zero_()
+        # **M9**：零初始化残差 MLP 头（`head_mlp=0` ⇒ `None`，行为与旧代码逐位相同）
+        self.class_head_mlp = (make_residual_head(self.head_in, self.n_macro, self.head_mlp)
+                               if self.head_mlp > 0 else None)
         self.to(self.device)
 
     @staticmethod
@@ -280,17 +293,50 @@ class Policy(nn.Module):
         if single:
             board, stats = board.unsqueeze(0), stats.unsqueeze(0)
         board_emb, stats_emb = self.encode_parts(board, stats)
-        logits = self.class_head(torch.cat([board_emb, stats_emb], dim=-1)
-                                 if self.head_stats else board_emb)
+        x = torch.cat([board_emb, stats_emb], dim=-1) if self.head_stats else board_emb
+        logits = self.head_logits(x)
         return logits.squeeze(0) if single else logits
+
+    def head_logits(self, x: torch.Tensor) -> torch.Tensor:
+        """**头的唯一出口**：`logits = (W_lin·x + b_lin) + 残差支路(x)`（M9）。
+
+        `head_mlp=0` ⇒ 与旧代码**逐位相同**（只剩线性项）；`head_mlp>0` 但残差输出层零初始化
+        ⇒ 支路输出**恰为 `0.0`** ⇒ 也与旧代码**逐位相同**（T20 的核心断言）。
+        """
+        logits = self.class_head(x)
+        if self.class_head_mlp is not None:
+            logits = logits + self.class_head_mlp(x)
+        return logits
 
     def trainable_parameters(self) -> list[nn.Parameter]:
         return [p for p in self.parameters() if p.requires_grad]
 
+    def add_head_mlp(self, head_mlp: int) -> dict[str, Any]:
+        """**原地升级**：线性头 → 线性头 + 零初始化残差 MLP 头（M9 的 `--resume` 通路）。
+
+        * `class_head` 的 `W_lin/b_lin` **一个 bit 都不动**（不重新初始化 —— 这是升级的唯一意义）；
+        * 新支路 `W2/b2` 全零 ⇒ 升级前后 logits **逐位相同**、`ratio@epoch0` 仍是 1；
+        * 只允许从 `head_mlp=0` 升级（已带残差支路还想再加 ⇒ 直接报错，不静默覆盖）。
+        """
+        h = int(head_mlp)
+        if h <= 0:
+            raise ValueError(f"add_head_mlp 的 head_mlp 必须 > 0，收到 {head_mlp!r}")
+        if self.head_mlp != 0 or self.class_head_mlp is not None:
+            raise ValueError(f"策略已经带残差头（head_mlp={self.head_mlp}）⇒ 不能再 add_head_mlp({h})")
+        self.class_head_mlp = make_residual_head(self.head_in, self.n_macro, h)
+        self.head_mlp = h
+        self.to(self.device)
+        return {"head_mlp": self.head_mlp, "head_in": int(self.head_in),
+                "n_params_residual": int(self.class_head_mlp.n_params())}
+
     def param_counts(self) -> dict[str, int]:   # 骨干大、头小（冻结骨干 ⇒ 只训 ~3k 参数）
+        n_lin = int(sum(p.numel() for p in self.class_head.parameters()))
+        n_res = (0 if self.class_head_mlp is None
+                 else int(sum(p.numel() for p in self.class_head_mlp.parameters())))
         return {"backbone": int(sum(p.numel() for p in self.enc.parameters())),
                 "trainable": int(sum(p.numel() for p in self.parameters() if p.requires_grad)),
                 "total": int(sum(p.numel() for p in self.parameters())),
+                "head_linear": n_lin, "head_mlp_branch": n_res, "head": n_lin + n_res,
                 "n_macro": int(self.n_macro)}
 
 # ─── 4. buffer（按列存；只有被执行的动作进 buffer） ─────────────────────────
@@ -556,13 +602,14 @@ def _run_selftest(argv: Sequence[str] | None = None) -> int:
 def dry_run(args: argparse.Namespace) -> int:
     """合成 buffer 跑 `iters` 个 iter：核对日志字段、热启逐位、`ratio@epoch0=1`、aux 统计。"""
     t0, ckpt = time.time(), Path(args.ckpt)
+    head_mlp = int(getattr(args, "head_mlp", HEAD_MLP_DEFAULT) or 0)
     if args.tiny or not ckpt.exists():
         if not args.tiny:
             print(f"[dry-run] ⚠️ 找不到 {ckpt} ⇒ 退回 tiny backend（不热启）", flush=True)
-        pol = Policy(backend="tiny", seed=0)
+        pol = Policy(backend="tiny", seed=0, head_mlp=head_mlp)
     else:
         cs = torch.load(str(ckpt), map_location="cpu", weights_only=False)["class_state"]
-        pol = Policy(ckpt_path=ckpt, warm_start=True, seed=0)
+        pol = Policy(ckpt_path=ckpt, warm_start=True, seed=0, head_mlp=head_mlp)
         last = len(pol.enc.resblocks) - 1
         pairs = {"initial_conv.0.weight": pol.enc.initial_conv[0].weight,
                  "resblocks.0.conv1.weight": pol.enc.resblocks[0].conv1.weight,
@@ -573,7 +620,8 @@ def dry_run(args: argparse.Namespace) -> int:
         print(f"[dry-run] 热启逐位相同 = {parity}；head_stats = {pol.head_stats}；骨干全冻结 = "
               f"{all(not p.requires_grad for p in pol.enc.parameters())}", flush=True)
     print(f"[dry-run] macro = {len(pol.macro_classes)} 类；allowed = {len(allowed_classes())} 类；"
-          f"M = {pol.n_macro}；head_stats = {pol.head_stats}；参数 = {pol.param_counts()}；"
+          f"M = {pol.n_macro}；head_stats = {pol.head_stats}；head_mlp = {pol.head_mlp}；"
+          f"参数 = {pol.param_counts()}；"
           f"aux λ = {aux_lambda()}；POS_SOURCE = {pos_source()}；POS_RERANK = {pos_rerank()}",
           flush=True)
     aux = AuxReward()
@@ -618,6 +666,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--no-step", action="store_true", help="不 apply（不 backward/step）")
     ap.add_argument("--no-aux", action="store_true", help=f"关掉 aux reward（等价 {AUX_ENV}=0）")
     ap.add_argument("--ckpt", default=str(DEFAULT_CKPT))
+    ap.add_argument("--head-mlp", type=int, default=HEAD_MLP_DEFAULT, choices=HEAD_MLP_CHOICES,
+                    help="0 = 原线性头（默认）；64 = **零初始化残差 MLP 头**（M9；与 0 逐位等价）")
     ap.add_argument("--log", default="", help="把 dry-run 的日志写成 JSONL")
     args, rest = ap.parse_known_args(argv)
     torch.set_num_threads(1)          # 纪律：单线程（不需要 GPU）

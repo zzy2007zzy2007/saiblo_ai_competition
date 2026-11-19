@@ -22,6 +22,20 @@ conv(28→32,3×3,pad1)+ReLU → 5×(conv(32→32,3×3,pad1)+ReLU) → Dropout2d
   所以 rollout 与 update 用的是同一个确定性函数；
 * 参数约 **56k**（conv1 8,096 + 5×9,248 + head 1,800 = 56,136），**全部可训练**；
 * `stats` 原样拼进来（不做 MLP）：`head_stats=False` 时头只吃 `emb(32)`（Linear 32→24），照常工作。
+
+## M9（2026-11-18）：`--head-mlp 64` 的**零初始化残差 MLP 头**
+
+骨干只看 board、`stats` 只在头里**线性**拼进来 ⇒ `board × stats` 的任何**乘性交互**结构上不存在
+（"金币够 **且** 敌蚁靠近时才建塔"表达不出来）。M9 在头里加一条**零初始化**的残差支路：
+
+```
+x = [emb(32) ⊕ stats(42)]                                    # 74
+logits = (W_lin·x + b_lin) + W2·ReLU(W1·x + b1) + b2          # W2 = 0, b2 = 0
+```
+
+`W2/b2` 零初始化 ⇒ **支路输出恒为 0.0** ⇒ `head_mlp=64` 与 `head_mlp=0` 的 logits **逐位相同**
+（T20 断言 `max|Δ| == 0.0`）；参数：头 1,800 → 8,160（+6,360），总 56,136 → **62,496**。
+本模块的 `ResidualHeadMLP` 就是这条支路；`Policy`（`ppo_v3.py`）负责把 `class_head` 与它相加。
 """
 from __future__ import annotations
 
@@ -94,3 +108,51 @@ def count_bn(net: nn.Module) -> int:
     """BatchNorm 类模块数（T17 断言必须 == 0；也用于日志）。"""
     kinds = (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d, nn.SyncBatchNorm)
     return sum(1 for m in net.modules() if isinstance(m, kinds))
+
+
+# ─── M9：**零初始化残差 MLP 头**（`--head-mlp {0,64}`） ─────────────────────
+#: `--head-mlp` 的合法取值：`0` = 原线性头（**默认**，向后兼容）；`64` = 残差 MLP 支路（隐藏 64）
+HEAD_MLP_CHOICES = (0, 64)
+HEAD_MLP_DEFAULT = 0
+
+
+class ResidualHeadMLP(nn.Module):
+    """残差 MLP 支路：`x(D) → Linear(D→H) → ReLU → Linear(H→M)`，**输出层（W2/b2）零初始化**。
+
+    ## 为什么必须"零初始化输出层"（M9 的核心约束）
+
+    ```
+    logits = (W_lin·x + b_lin) + [W2 · ReLU(W1·x + b1) + b2]        W2 = 0, b2 = 0
+           =  W_lin·x + b_lin                                        ← 与 head_mlp=0 **逐位相同**
+    ```
+
+    * `W2 = 0` ⇒ 支路输出是**精确的 `0.0`**（`0·h = 0`、`Σ0 = 0`、`+0 = 0`），不是"随机小量"；
+    * ⇒ `head_mlp=64` 的策略**行为**与 `head_mlp=0` **完全一致** ⇒ 从线性 ckpt **原地升级**时
+      `ratio@epoch0` 仍是 `1`（不引入任何分布漂移），"升级"这个动作本身**不可观测**；
+    * ⇒ `∂L/∂W1 ∝ W2 = 0`、`∂L/∂b1 ∝ W2 = 0`：**第一步 W1/b1 的梯度恰为 0**（Adam 也不动它们），
+      第一步只训 `W2/b2`；第二步起 `W2 ≠ 0` ⇒ W1/b1 才开始学。这是"零初始化残差"的**标准代价**
+      （延迟一步），换来的是**升级不破坏策略**（M9 的全部价值都在这条上）。
+    """
+
+    def __init__(self, in_dim: int, out_dim: int, hidden: int = 64):
+        super().__init__()
+        self.in_dim, self.out_dim, self.hidden = int(in_dim), int(out_dim), int(hidden)
+        if self.hidden <= 0:
+            raise ValueError(f"残差头的 hidden 必须 > 0，收到 {hidden!r}")
+        self.fc1 = nn.Linear(self.in_dim, self.hidden)
+        self.act = nn.ReLU(inplace=True)
+        self.fc2 = nn.Linear(self.hidden, self.out_dim)
+        with torch.no_grad():          # ← **唯一的初始化要求**：输出层全零（⇒ 支路输出恒 0.0）
+            self.fc2.weight.zero_()
+            self.fc2.bias.zero_()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.fc2(self.act(self.fc1(x)))
+
+    def n_params(self) -> int:
+        return int(sum(p.numel() for p in self.parameters()))
+
+
+def make_residual_head(in_dim: int, out_dim: int, hidden: int = 64) -> ResidualHeadMLP:
+    """工厂（`Policy` / `build_policy` 共用；**零初始化输出层**）。"""
+    return ResidualHeadMLP(in_dim, out_dim, hidden)

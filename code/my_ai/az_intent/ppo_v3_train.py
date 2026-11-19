@@ -121,6 +121,11 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
         p.requires_grad_(False)
     for p in policy.class_head.parameters():
         p.requires_grad_(True)
+    # **M9**：残差 MLP 头的支路也必须可训（否则 `--head-mlp 64` 只是多了一堆冻结参数）
+    head_mlp_res = getattr(policy, "class_head_mlp", None)
+    if head_mlp_res is not None:
+        for p in head_mlp_res.parameters():
+            p.requires_grad_(True)
     if arch == "small":
         for p in policy.enc.parameters():          # 小骨干全量可训（内部**没有** BN）
             p.requires_grad_(True)
@@ -137,6 +142,7 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
     assert_bn_frozen(policy)
     tr = [p for p in policy.parameters() if p.requires_grad]
     return {"train_scope": scope, "arch": arch,
+            "head_mlp": int(getattr(policy, "head_mlp", 0) or 0),
             "trainable_params": int(sum(p.numel() for p in tr)),
             "n_tensors": len(tr), **bn}
 
@@ -169,6 +175,9 @@ def save_ckpt(path: str | os.PathLike, policy: Policy, *, meta: dict[str, Any],
                 "aux_lambda": meta.get("aux_lambda"),
                 "gamma": meta.get("gamma"),          # **M4**：折扣因子（load 时校验/打印）
                 "head_stats": bool(getattr(policy, "head_stats", True)),
+                # **M9**：头的形状（0 = 线性头；64 = 线性头 + 零初始化残差 MLP）。真源是 spec["head_mlp"]，
+                # 这里平铺一份便于人看 + 便于 `load_ckpt` 交叉校验（两处不一致 ⇒ raise，绝不猜）
+                "head_mlp": int(getattr(policy, "head_mlp", 0) or 0),
                 "encoder_hash": encoder_hash(policy),
                 "iter": meta.get("iter"), "log": meta.get("log"),
                 "warm_prior": meta.get("warm_prior"),
@@ -178,11 +187,37 @@ def save_ckpt(path: str | os.PathLike, policy: Policy, *, meta: dict[str, Any],
 
 
 def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
-              ) -> tuple[Policy, dict[str, Any]]:
+              head_mlp: int | None = None) -> tuple[Policy, dict[str, Any]]:
+    """读 ckpt；`head_mlp=None` ⇒ **跟 ckpt**（默认行为）；给值 ⇒ 校验/升级（M9）。
+
+    **M9 的两条硬规则**（都在这里落地，绝不在别处偷偷改头）：
+
+    * `head_mlp > ckpt.head_mlp`（如 0 ⇒ 64）：**原地升级** —— 先按 ckpt 的形状 `strict=True` 读进
+      `W_lin/b_lin`（**不重新初始化线性头**），再 `add_head_mlp()` 挂一条**零初始化**残差支路
+      ⇒ logits 与升级前**逐位相同**；`meta["head_mlp_upgraded"] = True`（调用方必须打日志）；
+    * `head_mlp < ckpt.head_mlp`（如 64 ⇒ 0）：**直接 raise**。静默丢掉已经训过的残差支路 =
+      静默丢模型容量，这是最难发现的一类错误，所以宁可崩。
+    """
     blob = torch.load(str(path), map_location="cpu", weights_only=False)
     if blob.get("format") != CKPT_FORMAT:
         raise ValueError(f"{path} 不是 {CKPT_FORMAT}（收到 {blob.get('format')}）")
-    pol = C.build_policy(blob["spec"], blob["policy_state"], seed=0)
+    spec = blob["spec"]
+    spec_head_mlp = int(spec.get("head_mlp", 0) or 0)
+    flat = blob.get("head_mlp", None)                    # 老 ckpt 没有这个平铺字段 ⇒ None
+    if flat is not None and int(flat) != spec_head_mlp:   # 两处记录必须一致（否则 spec 坏了）
+        raise ValueError(f"{path} 的 head_mlp 自相矛盾：spec={spec_head_mlp} 平铺={int(flat)}")
+    ck_head_mlp = spec_head_mlp
+    want = ck_head_mlp if head_mlp is None else int(head_mlp)
+    if want < ck_head_mlp:
+        raise ValueError(
+            f"❌ ckpt {path} 是 head_mlp={ck_head_mlp}（带残差 MLP 头），但本次要求 head_mlp={want} "
+            f"⇒ **拒绝静默丢弃已训的残差支路**。要续训这一臂就传 `--head-mlp {ck_head_mlp}`；"
+            f"确实要从头训线性头就换个新 ckpt（不要用 --resume）")
+    pol = C.build_policy({**spec, "head_mlp": ck_head_mlp}, blob["policy_state"], seed=0)
+    upgraded = False
+    if want > ck_head_mlp:                                # 0 ⇒ 64：升级（线性头原样保留 + 零初始化残差）
+        pol.add_head_mlp(want)
+        upgraded = True
     pol.to(torch.device(device))
     pol.device = torch.device(device)               # 让 `PPOTrainer` 默认拿到同一 device
     # 老 ckpt 没有 spec["arch"] ⇒ build_policy 默认 bb；train_scope 也按 ckpt 恢复
@@ -191,8 +226,11 @@ def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
                                      "encoder_hash", "iter", "log", "warm_prior", "arch",
                                      "n_params", "gamma")}
     meta["arch"] = str(getattr(pol, "arch", meta.get("arch") or "bb"))
+    meta["head_mlp"] = int(getattr(pol, "head_mlp", 0) or 0)
+    meta["head_mlp_ckpt"] = ck_head_mlp
+    meta["head_mlp_upgraded"] = bool(upgraded)
     meta["n_params"] = int(sum(p.numel() for p in pol.parameters()))
-    meta["spec"] = blob["spec"]
+    meta["spec"] = {**spec, "head_mlp": meta["head_mlp"]}
     meta["opt_state"] = blob.get("opt_state")
     return pol, meta
 
@@ -217,6 +255,9 @@ def ckpt_roundtrip(policy: Policy, path: str | os.PathLike, *, meta: dict[str, A
         "train_scope": m2["train_scope"] == meta.get("train_scope"),
         "aux_lambda": float(m2["aux_lambda"]) == float(meta.get("aux_lambda")),
         "head_stats": bool(m2["head_stats"]) == bool(getattr(policy, "head_stats", True)),
+        # **M9**：头的形状也要往返（0/64 都对，且升级标记必须是 False —— 这是同形状往返）
+        "head_mlp": int(m2["head_mlp"]) == int(getattr(policy, "head_mlp", 0) or 0),
+        "head_mlp_upgraded": m2["head_mlp_upgraded"] is False,
         "encoder_hash": m2["encoder_hash"] == encoder_hash(policy),
         "logits_bitwise": d == 0.0,
     }
@@ -224,7 +265,8 @@ def ckpt_roundtrip(policy: Policy, path: str | os.PathLike, *, meta: dict[str, A
         raise AssertionError(f"ckpt 往返失败：{checks}（logits max|Δ| = {d:.3e}）")
     return {"path": str(path), "checks": checks, "logits_max_dev": d,
             "train_scope": m2["train_scope"], "aux_lambda": m2["aux_lambda"],
-            "head_stats": m2["head_stats"], "encoder_hash": m2["encoder_hash"]}
+            "head_stats": m2["head_stats"], "head_mlp": m2["head_mlp"],
+            "encoder_hash": m2["encoder_hash"]}
 
 
 def _probe_rec(policy: Policy, probe: dict | None, *, device: str) -> dict[str, Any] | None:
@@ -399,7 +441,6 @@ def decompose_update_cost(policy: Policy, buf: RolloutBuffer, *, device: str,
     stats = cols["stats"][idx].to(device)
     avail = cols["avail_mask"][idx].to(device)
     mid = cols["macro_id"][idx].to(device)
-    head = policy.class_head
     hidden = int(getattr(policy, "enc").LATENT_DIM) if hasattr(policy.enc, "LATENT_DIM") else 16
 
     def _sync():
@@ -412,7 +453,8 @@ def decompose_update_cost(policy: Policy, buf: RolloutBuffer, *, device: str,
         be, se = policy.encode_parts(board, stats)               # CNN 前向
         _sync(); out["cnn_fwd_s"] = _t.perf_counter() - t0
         _sync(); t0 = _t.perf_counter()
-        head(torch.cat([be, se], dim=-1) if policy.head_stats else be)   # 头前向
+        # 用 `head_logits`（= 线性头 + **M9** 残差支路）：否则 `--head-mlp 64` 的额外成本会被漏算
+        policy.head_logits(torch.cat([be, se], dim=-1) if policy.head_stats else be)   # 头前向
         _sync(); out["head_fwd_s"] = _t.perf_counter() - t0
         _sync(); t0 = _t.perf_counter()
         logp = masked_log_softmax(policy({"board": board, "stats": stats}), avail)  # 整条前向
@@ -556,6 +598,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--small-ch", type=int, default=None, help="small 的通道数（默认 32）")
     ap.add_argument("--small-conv", type=int, default=None, help="small 的卷积层数（默认 6）")
     ap.add_argument("--small-dropout", type=float, default=None, help="small 的 Dropout2d（默认 0.1）")
+    ap.add_argument("--head-mlp", type=int, default=0, choices=(0, 64),
+                    help="0 = 原线性头（默认，向后兼容）；64 = **零初始化残差 MLP 头**（M9）。"
+                         "残差输出层全零 ⇒ 64 与 0 的 logits **逐位相同**；从 0 的 ckpt --resume "
+                         "时传 64 = 原地升级（线性头原样保留、只挂零初始化支路）；反过来（64 的 ckpt "
+                         "配 --head-mlp 0）会**报错退出**，不静默丢支路")
     ap.add_argument("--device", default="auto", help="auto|cpu|cuda")
     ap.add_argument("--threads", type=int, default=8, help="训练进程的 torch 线程（GPU 上无所谓）")
     ap.add_argument("--out-dir", default=str(_REPO_ROOT / "training_history" / "ppo_v3_m2a"))
@@ -620,11 +667,23 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # ① 策略（`--arch bb`：热启大骨干 + 新头；`--arch small`：**从零训的小 CNN**，零 BN）
     if args.resume:
-        policy, resume_meta = load_ckpt(args.resume, device=str(device))
+        try:
+            policy, resume_meta = load_ckpt(args.resume, device=str(device),
+                                            head_mlp=int(args.head_mlp))
+        except ValueError as exc:      # 例：head_mlp 64 的 ckpt 配 `--head-mlp 0`（拒绝静默丢支路）
+            print(f"[train] ❌ 读 ckpt 失败：{exc}", file=sys.stderr, flush=True)
+            return 2
         _cg = resume_meta.get("gamma")
         print(f"[train] 续训 {args.resume}（iter {resume_meta.get('iter')}，"
               f"arch {resume_meta.get('arch')}，scope {resume_meta.get('train_scope')}，"
-              f"λ {resume_meta.get('aux_lambda')}，ckpt γ {_cg}）", flush=True)
+              f"λ {resume_meta.get('aux_lambda')}，ckpt γ {_cg}，"
+              f"head_mlp {resume_meta.get('head_mlp_ckpt')}→{resume_meta.get('head_mlp')}）", flush=True)
+        if resume_meta.get("head_mlp_upgraded"):
+            # **M9**：0 ⇒ 64 的原地升级。线性头是从 ckpt 原样读回的（没重新初始化），残差支路全零
+            # ⇒ 升级后的 logits 与升级前逐位相同 ⇒ ratio@epoch0 仍是 1（不引入任何分布漂移）。
+            print(f"[train] head_mlp_upgraded=True（线性头 W_lin/b_lin 从 ckpt 原样加载、**未重新初始化**；"
+                  f"残差支路 W1/b1 随机 + W2/b2 **零初始化** ⇒ 升级前后 logits 逐位相同；"
+                  f"参数 {resume_meta.get('n_params')}）", flush=True)
         if _cg is not None and abs(float(_cg) - float(args.gamma)) > 1e-12:
             # 预期会发生：M4 消融就是"同一 ckpt、不同 γ"。只提示，不覆盖 CLI（CLI 优先）。
             print(f"[train] ⚠️ ckpt 里 γ={_cg} 与本次 --gamma={args.gamma} 不同 ⇒ "
@@ -633,7 +692,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         policy = Policy(ckpt_path=args.ckpt, warm_start=True, head_stats=True,
                         seed=int(args.seed), device=str(device), arch=str(args.arch),
                         small_ch=args.small_ch, small_conv=args.small_conv,
-                        small_dropout=args.small_dropout)
+                        small_dropout=args.small_dropout, head_mlp=int(args.head_mlp))
         resume_meta = {}
     torch.set_num_threads(int(args.threads))         # Policy 构造里可能改过
     scope_info = configure_train_scope(policy, str(args.train_scope))
@@ -642,7 +701,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     from my_ai.az_intent.ppo_v3_arch import count_bn
     print(f"[train] device={dev_name}；threads={torch.get_num_threads()}；"
           f"POS_SOURCE={pos_source()}；scope={scope_info}；"
-          f"params={policy.param_counts()}；BN 模块数={count_bn(policy)}", flush=True)
+          f"params={policy.param_counts()}；BN 模块数={count_bn(policy)}；"
+          f"head_mlp={int(getattr(policy, 'head_mlp', 0) or 0)}", flush=True)
 
     # ② 类头热启动（D-M2-5）+ **热启动前后对照**（同 seed，各 `--warm-probe` 局）
     #    ③ 常驻 worker 池（D-M2-3）：**worker 永远 CPU**（单线程采样，GPU 留给 update）
@@ -791,6 +851,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "engine": sorted({s["engine"] for s in stats}),
                 "pos_source": pos_source(), "train_scope": args.train_scope,
                 "arch": str(getattr(policy, "arch", "bb")),
+                "head_mlp": int(getattr(policy, "head_mlp", 0) or 0),
                 "n_params": int(sum(p.numel() for p in policy.parameters())),
                 "trainable_params": int(sum(p.numel() for p in policy.parameters()
                                             if p.requires_grad)),

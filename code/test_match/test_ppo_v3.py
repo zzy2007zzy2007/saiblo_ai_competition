@@ -1,4 +1,4 @@
-"""PPO v3 · M0 单测（13 个，全部**不跑对弈**、不碰真实训练）。
+"""PPO v3 · M0 单测（20 个，全部**不跑对弈**、不碰真实训练）。
 
 `python code/test_match/test_ppo_v3.py`（或 `python code/my_ai/az_intent/ppo_v3.py --selftest`）。
 
@@ -17,6 +17,7 @@
 | **T11** | **超武必须当场买得起（§3.3.1②）** | `coins<90` ⇒ 闪电不在；`coins≥90` ⇒ 在；`cd>0` ⇒ 不在 |
 | **T12** | **aux 决策内中心化（§5.4）** | `Σ_{legal}(Q−mean)=0`（`<1e-6`）；合成轨迹 `|Σaux| < 10%·Σ|r|`；λ=0 ⇒ 恒等 |
 | **T13** | **真位置层接线**（s1hp，H 缩到 2） | 返回 op `can_apply`、落在合法掩码内、重复调用同解 |
+| **T20** | **零初始化残差 MLP 头（M9，`--head-mlp {0,64}`）** | `64` vs `0` 的 logits `max|Δ| == 0.0`；参数 56,136 → 62,496；BN=0 且 train/eval 逐位；`W2≠0` 后交互项 ≠ 0；`ratio@epoch0 < 1e-5`；ckpt 往返 + `64` 配 `--head-mlp 0` 抛错 |
 
 每个测试都打印 `[PASS]` 行；任一失败 ⇒ 非零退出（**不绕过**）。
 """
@@ -814,6 +815,177 @@ def t19_multiop_turn() -> str:
             f"重放 {n_checked} 个 op 全部 can_apply ✓、同回合塔无重复 ✓、奖励只记每回合最后一行 ✓")
 
 
+def t20_head_mlp_residual() -> str:
+    """T20 **零初始化残差 MLP 头（M9，`--head-mlp {0,64}`）**。
+
+    动机（结构性）：骨干只看 board、`stats` 只在头里**线性**拼进来 ⇒ `board × stats` 的**乘性交互**
+    结构上不存在（"金币够 **且** 敌蚁靠近时才建塔"表达不出来）。M9 加一条残差支路：
+
+    ```
+    logits = (W_lin·x + b_lin) + [W2·ReLU(W1·x + b1) + b2]，  W2 = 0、b2 = 0
+    ```
+
+    断言（6 组，全部实测）：
+    1. **逐位等价**：`head_mlp=0` vs `head_mlp=64`（零初始化残差）在同一输入上 `max|Δlogits| == 0.0`；
+       两条路都测：① 同 seed 新建；② 从 0 **原地升级**（`add_head_mlp`，线性头一个 bit 不动）；
+    2. **参数计数**：0 ⇒ 56,136；64 ⇒ **62,496**（±1）；
+    3. **BN 模块数仍为 0**；`dropout=0` 变体下 `train()` vs `eval()` 的 logits **逐位相同**；
+    4. **非线性真的存在**：把 `W2` 随机置非零后，可加性检验
+       `f(u,v) − f(u,0) − f(0,v) + f(0,0) ≠ 0`；而线性头（`head_mlp=0`）该项为 0
+       （严格 0 只能对"支路输出"说，已在 ① 断言 `== 0.0`；这里 `f` 是 float64 下的**四次减法**，
+       实测舍入地板 3.5e-17 ⇒ 判据取 `< 1e-10`）；
+    5. `head_mlp=64` 下 `ratio@epoch0 == 1 ±1e-5`（用现有的 tiny buffer）；
+    6. **ckpt 往返**：存 `head_mlp=64`（残差支路**非零**，否则"往返相同"是空洞的）→ 读回 →
+       `head_mlp` 字段正确、logits 逐位相同；再用 `head_mlp=0` 读 64 的 ckpt ⇒ **必须抛错**
+       （不许静默丢支路）；另测 0 的 ckpt 用 64 读 ⇒ 升级 + 逐位相同。
+    """
+    import copy
+    import tempfile
+
+    from my_ai.az_intent.ppo_v3_arch import count_bn
+
+    g = torch.Generator().manual_seed(2026)
+    board = torch.randn(8, 28, 19, 19, generator=g)
+    stats = torch.randn(8, 42, generator=g)
+
+    # ── ① 逐位等价（同 seed 新建）────────────────────────────────────────────
+    torch.manual_seed(0)
+    p0 = Policy(arch="small", seed=0, small_dropout=0.0).eval()
+    torch.manual_seed(0)
+    p64 = Policy(arch="small", seed=0, small_dropout=0.0, head_mlp=64).eval()
+    sd0, sd64 = p0.state_dict(), p64.state_dict()
+    same_body = all(torch.equal(sd0[k], sd64[k]) for k in sd0)   # 0 的键是 64 的子集
+    with torch.no_grad():
+        l0 = p0({"board": board, "stats": stats})
+        l64 = p64({"board": board, "stats": stats})
+    d_fresh = float((l0 - l64).abs().max())
+    # 残差支路的输出必须**恰为 0.0**（不是 1e-7）
+    with torch.no_grad():
+        be, se = p64.encode_parts(board, stats)
+        x = torch.cat([be, se], dim=-1)
+        res = p64.class_head_mlp(x)
+    res_zero = bool((res == 0.0).all()) and float(res.abs().max()) == 0.0
+
+    # ①-b 原地升级路径（线性头原样保留 ⇒ 逐位等价）
+    p0u = copy.deepcopy(p0)
+    _up = p0u.add_head_mlp(64)
+    with torch.no_grad():
+        l64u = p0u({"board": board, "stats": stats})
+    d_upg = float((l0 - l64u).abs().max())
+    assert same_body, "head_mlp=64 与 0 的骨干/线性头参数不一致（同 seed 新建应逐位相同）"
+    assert res_zero, f"零初始化残差支路输出不是纯 0：max|res| = {float(res.abs().max()):.3e}"
+    assert d_fresh == 0.0, f"新建 head_mlp=64 与 0 的 logits 不逐位相同：max|Δ| = {d_fresh:.3e}"
+    assert d_upg == 0.0, f"原地升级后 logits 变了：max|Δ| = {d_upg:.3e}（线性头被重新初始化了？）"
+
+    # ── ② 参数计数 ──────────────────────────────────────────────────────────
+    n0 = int(sum(p.numel() for p in p0.parameters()))
+    n64 = int(sum(p.numel() for p in p64.parameters()))
+    res_n = int(sum(p.numel() for p in p64.class_head_mlp.parameters()))
+    assert abs(n0 - 56136) <= 1, f"head_mlp=0 参数量 {n0} ≠ 56136（±1）"
+    assert abs(n64 - 62496) <= 1, f"head_mlp=64 参数量 {n64} ≠ 62496（±1）"
+    assert res_n == 6360, f"残差支路 {res_n} 参数 ≠ 6360（74→64:4736 + b1 64 + 64→24:1536 + b2 24）"
+    assert _up["n_params_residual"] == res_n
+
+    # ── ③ 零 BN + dropout=0 下 train/eval 逐位 ───────────────────────────────
+    n_bn = count_bn(p64)
+    assert n_bn == 0, f"head_mlp=64 引入了 {n_bn} 个 BatchNorm"
+    p64.train()
+    with torch.no_grad():
+        l_train = p64({"board": board, "stats": stats})
+    p64.eval()
+    d_te = float((l_train - l64).abs().max())
+    assert d_te == 0.0, f"dropout=0 时 train/eval 的 logits 不逐位相同：max|Δ| = {d_te:.3e}"
+
+    # ── ④ 非线性真的存在（可加性检验，float64 排除舍入）────────────────────
+    p0d, p64d = copy.deepcopy(p0).double(), copy.deepcopy(p64).double()
+    gg = torch.Generator().manual_seed(77)
+    hidden = int(p0.hidden)
+    u = torch.randn(1, hidden, generator=gg, dtype=torch.float64)
+    v = torch.randn(1, p0.head_in - hidden, generator=gg, dtype=torch.float64)
+    zero_u, zero_v = torch.zeros_like(u), torch.zeros_like(v)
+
+    def _inter(pol, uu, vv):
+        """`f(u,v) − f(u,0) − f(0,v) + f(0,0)`（float64；线性函数恒 0，非线性 > 0）。"""
+        with torch.no_grad():
+            f = lambda a, b: pol.head_logits(torch.cat([a, b], dim=-1))  # noqa: E731
+            return (f(uu, vv) - f(uu, zero_v) - f(zero_u, vv) + f(zero_u, zero_v))
+
+    inter_lin = float(_inter(p0d, u, v).abs().max())        # 线性头：恒 0
+    inter_mlp0 = float(_inter(p64d, u, v).abs().max())      # 零初始化残差：也恒 0
+    with torch.no_grad():                                  # 把 W2/b2 随机置非零
+        gW = torch.Generator().manual_seed(99)
+        p64d.class_head_mlp.fc2.weight.normal_(0.0, 0.1, generator=gW)
+        p64d.class_head_mlp.fc2.bias.normal_(0.0, 0.1, generator=gW)
+    inter_mlp = float(_inter(p64d, u, v).abs().max())
+    # ⚠️ 严格 0 只能对"残差支路输出"说（已在 `res_zero` 断言 `== 0.0`）；这里 f 是 float64 下的
+    #    **若干次减法**，即使是纯线性函数也有 ~1e-17 的舍入（实测 3.5e-17）⇒ 判据取 1e-10。
+    assert inter_lin < 1e-10, f"线性头的交互项应恒为 0，实测 {inter_lin:.3e}"
+    assert inter_mlp0 < 1e-10, f"W2=0 时交互项应为 0，实测 {inter_mlp0:.3e}"
+    assert inter_mlp > 1e-3, f"W2 非零后交互项仍 ~0（{inter_mlp:.3e}）⇒ 残差头没接上"
+
+    # ── ⑤ ratio@epoch0 == 1（tiny buffer）──────────────────────────────────
+    polm = Policy(backend="tiny", seed=0, head_mlp=64).eval()
+    buf = make_synthetic_buffer(polm, 128, seed=11)
+    log = PPOTrainer(polm, seed=7).update(buf, epochs=1, minibatch=64, apply=False, aux_lam=0.0)
+    dev = float(log["ratio_dev_max"])
+    assert dev < 1e-5, f"head_mlp=64 的 ratio@epoch0 = {dev:.3e} ≥ 1e-5"
+
+    # ── ⑥ ckpt 往返（64 → 读回；64 配 0 ⇒ 抛错；0 配 64 ⇒ 升级且逐位）──────
+    from my_ai.az_intent.ppo_v3_train import load_ckpt, save_ckpt
+
+    pm = Policy(arch="small", seed=0, small_dropout=0.0, head_mlp=64).eval()
+    with torch.no_grad():                     # 让残差支路**非零**（否则往返相同是空洞的）
+        gn = torch.Generator().manual_seed(3)
+        pm.class_head_mlp.fc2.weight.normal_(0.0, 0.05, generator=gn)
+        pm.class_head_mlp.fc2.bias.normal_(0.0, 0.05, generator=gn)
+    with torch.no_grad():
+        lm = pm({"board": board, "stats": stats})
+    tmpdir = tempfile.mkdtemp(prefix="t20_headmlp_")
+    path64 = Path(tmpdir) / "headmlp64.pt"
+    save_ckpt(path64, pm, meta={"iter": 1, "train_scope": "full", "aux_lambda": 0.1, "gamma": 1.0})
+    pm2, meta2 = load_ckpt(path64, device="cpu")
+    pm2.eval()
+    with torch.no_grad():
+        lm2 = pm2({"board": board, "stats": stats})
+    d_rt = float((lm - lm2).abs().max())
+    assert int(meta2["head_mlp"]) == 64, f"读回的 head_mlp = {meta2['head_mlp']} ≠ 64"
+    assert meta2["head_mlp_upgraded"] is False, "64 读 64 不该被标记为升级"
+    assert d_rt == 0.0, f"ckpt 往返 logits 不逐位相同：max|Δ| = {d_rt:.3e}"
+    # 反向兼容：64 的 ckpt 配 head_mlp=0 ⇒ **必须抛错**（不许静默丢残差支路）
+    try:
+        load_ckpt(path64, device="cpu", head_mlp=0)
+        raise AssertionError("head_mlp=64 的 ckpt 用 head_mlp=0 读竟然成功了（静默丢支路！）")
+    except ValueError as exc:
+        assert "head_mlp" in str(exc), f"抛错理由不对：{exc}"
+    # 升级通路：0 的 ckpt 用 64 读 ⇒ 线性头原样 + 零初始化支路 ⇒ 逐位相同
+    pz = Policy(arch="small", seed=0, small_dropout=0.0).eval()      # head_mlp=0
+    with torch.no_grad():
+        lz = pz({"board": board, "stats": stats})
+    path0 = Path(tmpdir) / "headmlp0.pt"
+    save_ckpt(path0, pz, meta={"iter": 1, "train_scope": "full", "aux_lambda": 0.1, "gamma": 1.0})
+    pz2, meta_z2 = load_ckpt(path0, device="cpu", head_mlp=64)
+    pz2.eval()
+    with torch.no_grad():
+        lz2 = pz2({"board": board, "stats": stats})
+    d_up = float((lz - lz2).abs().max())
+    assert meta_z2["head_mlp_upgraded"] is True and int(meta_z2["head_mlp"]) == 64
+    assert d_up == 0.0, f"0→64 升级后 logits 变了：max|Δ| = {d_up:.3e}"
+    for p in (path64, path0):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+    return (f"① 零残差支路输出 = **{float(res.abs().max()):.1f}**（全元素 == 0）；"
+            f"logits max|Δ|（新建 64 vs 0）= **{d_fresh:.1f}**、原地升级 = **{d_upg:.1f}**；"
+            f"② 参数 {n0} → {n64}（残差支路 {res_n} = 4736+64+1536+24）；"
+            f"③ BN {n_bn} 个；dropout=0 时 train-vs-eval max|Δ| = {d_te:.1f}；"
+            f"④ 可加性：线性头 {inter_lin:.1e}、W2=0 的 MLP {inter_mlp0:.1e}（均 <1e-10 = float64 舍入）、"
+            f"W2 非零后 **{inter_mlp:.4f}** ≠ 0；⑤ head_mlp=64 的 ratio@epoch0 = {dev:.1e}（<1e-5）；"
+            f"⑥ ckpt 64 往返 max|Δ| = {d_rt:.1f}（head_mlp 字段 = {int(meta2['head_mlp'])}）、"
+            f"64 配 head_mlp=0 → ValueError ✓、0→64 升级（head_mlp_upgraded=True）max|Δ| = {d_up:.1f}")
+
+
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T2 logp_old 逐位可复算", t2_logp_recompute),
          ("T3 mask 生效", t3_mask_effective),
@@ -832,7 +1004,8 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T16 可用⇒可解码(B3 不变式)", t16_available_implies_decodable),
          ("T17 小 CNN(arch=small, 零BN)", t17_small_arch),
          ("T18 γ<1 折扣回报", t18_gamma_discount),
-         ("T19 多op回合语义(multiop)", t19_multiop_turn)]
+         ("T19 多op回合语义(multiop)", t19_multiop_turn),
+         ("T20 零初始化残差MLP头(--head-mlp 64)", t20_head_mlp_residual)]
 
 
 def main(argv=None) -> int:

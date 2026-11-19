@@ -495,9 +495,13 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None) -
 
     **M2c**：多了 `arch`（`bb` | `small`）与 `n_params`。老 spec/ckpt 没有 `arch` ⇒ 默认 `bb`
     （**不会读错架构**：`small` 的 state_dict 键名完全不同，`strict=True` 会立刻报错）。
+
+    **M9**：多了 `head_mlp`（0 = 线性头；64 = 零初始化残差 MLP 头）。老 spec 没有它 ⇒ 默认 0
+    （**向后兼容**：老 ckpt 的 `policy_state` 里没有 `class_head_mlp.*` 键 ⇒ 0 才对得上）。
     """
     enc = policy.enc
     arch = str(getattr(policy, "arch", "bb"))
+    head_mlp = int(getattr(policy, "head_mlp", 0) or 0)
     backbone = None
     if arch == "bb" and str(getattr(policy, "backend", "full")) == "full":
         backbone = {"num_resblocks": int(getattr(enc, "num_resblocks", 6)),
@@ -515,6 +519,7 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None) -
             "backbone": backbone,
             "macro": [int(c) for c in policy.macro_classes],
             "head_stats": bool(getattr(policy, "head_stats", True)),
+            "head_mlp": head_mlp,
             "stats_dim": policy_stats_dim(policy),
             "device": str(getattr(policy, "device", "cpu"))}
 
@@ -534,6 +539,7 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
     device = str(spec.get("device", "cpu"))
     arch = str(spec.get("arch") or "bb")          # 老 spec 没有 arch ⇒ bb（不会读错）
     small = spec.get("small") or {}
+    head_mlp = int(spec.get("head_mlp", 0) or 0)  # 老 spec 没有 head_mlp ⇒ 0（向后兼容）
     pol = Policy(spec.get("macro"),
                  # `small` 从零训 ⇒ 不吃任何 ckpt 权重（类头 bias 的热启动走 ppo_v3_warm）
                  ckpt_path=(None if arch == "small" else spec.get("ckpt_path")),
@@ -542,7 +548,7 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
                  backend=str(spec.get("backend", "full")),
                  stats_dim=int(spec.get("stats_dim", 42)), device=device, seed=seed,
                  arch=arch, small_ch=small.get("ch"), small_conv=small.get("n_conv"),
-                 small_dropout=small.get("dropout"))
+                 small_dropout=small.get("dropout"), head_mlp=head_mlp)
     backbone = spec.get("backbone")
     if backbone is not None and arch == "bb" and pol.backend == "full" and spec.get("ckpt_path") is None:
         from my_ai.network import AntWarNetwork
@@ -561,6 +567,11 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
         with torch.no_grad():
             pol.class_head.weight.normal_(0.0, 0.01, generator=g)
             pol.class_head.bias.zero_()
+        if head_mlp > 0:                  # **M9**：头的残差支路也得跟着重建（键名要能对上 state）
+            from my_ai.az_intent.ppo_v3_arch import make_residual_head
+
+            pol.class_head_mlp = make_residual_head(pol.class_head.in_features,
+                                                    pol.n_macro, head_mlp)
         pol.to(torch.device(device))
     if state is not None:
         pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
