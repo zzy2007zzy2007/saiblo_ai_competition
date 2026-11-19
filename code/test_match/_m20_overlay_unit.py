@@ -1,14 +1,17 @@
 """`AZAI_PPO_OVERLAY` 的**纯单进程**单测（不跑对局、不加载 ckpt）。
 
-覆盖四件事：
+覆盖五件事：
 
 1. **子开关解析**（`off` / `sniper` / `midfield` / `midfield,sniper` / `diag` / 未知 ⇒ 报错）；
 2. **sniper 的四分支**判定与优先级（真对局里 ②③ 几乎触发不到：闪电 90 币、SNIPER 200 币，
    而 M20 里我们全场金币中位只有 48-86 ⇒ 只能靠假 facade 钉住）；
-3. **midfield 的距离口径与剔除格数**：`P0: dist=y` / `P1: dist=17−y`，`MAX_DIST=13` 时
-   P0 应剔掉 **25** 个高地格（y∈13..17 × x∈4..8）、P1 应剔掉 **24** 个（y∈1..4 × x∈9..14）
-   —— 这些数字直接对应父任务那张"13+ = 深入敌境 30.1%"的表；
-4. `diag` / `midfield` 单独打开时 **sniper 规则一条都不生效**（否则 O2a 的读数会被 sniper 污染）。
+3. **midfield 的深度口径与剔除格数**（2026-11-19 **修正为 x 轴**）：`P0: dist=x−2` /
+   `P1: dist=16−x` ⇒ 可建深度只有 **2..6 / 2..7**（旧版按 y 算 1..17 是**口径错误**）。
+   `MAX_DIST=13`（旧默认）现在是**纯 no-op**；`MAX_DIST=5` 时 P0 剔掉 x=7,8（深度 5,6），
+   即高地 x∈{4..8} 里的 **14** 格（每列 17 格 ⇒ 2×17=34 但 x=8 只有部分？—— 见下面真实计数）。
+4. `diag` / `midfield` 单独打开时 **sniper 规则一条都不生效**（否则 O2a 的读数会被 sniper 污染）；
+5. **M24 逐塔 HP 轨迹**（`_trace_towers` / `_sale_record` / `tower_records`）：建造回合反查、
+   结束方式三分、引擎退款公式、以及 `tower_records` 必须是**纯函数**（不能把 alive 钉死）。
 
 用法：`$P code/test_match/_m20_overlay_unit.py`（退出码 0 = 全过）
 """
@@ -74,6 +77,44 @@ class _Decider:
         self.macro = tuple(range(24))
 
 
+# ── M24：逐塔轨迹用的桩（`_TTower` 带 x/y/hp/max_hp；`_TState` 带 `ants_of`）──────────────
+class _TTower:
+    def __init__(self, tid: int, x: int, y: int, tt: int, hp: int, mx: int, level: int) -> None:
+        self.tower_id = int(tid)
+        self.x, self.y = int(x), int(y)
+        self.tower_type = int(tt)
+        self.hp, self.max_hp = int(hp), int(mx)
+        self.level = int(level)
+
+
+class _Ant:
+    def __init__(self, x: int, y: int) -> None:
+        self.x, self.y = int(x), int(y)
+
+
+class _Op:
+    """最小 op 桩：`op_type` + `arg0/arg1`（DOWNGRADE 的 arg0 = tower_id、BUILD 的 arg0/1 = x/y）。"""
+
+    def __init__(self, op_type: int, arg0: int, arg1: int = 0) -> None:
+        self.op_type, self.arg0, self.arg1 = int(op_type), int(arg0), int(arg1)
+
+
+class _TState:
+    def __init__(self, round_index: int, towers=None, enemies: int = 0) -> None:
+        self.round_index = int(round_index)
+        self.coins = [100, 100]
+        self._towers = list(towers or [])
+        #: `enemies` = 离第一座塔 `hex_distance ≤ 2` 的敌蚁数（用固定几个近格，保证 ≤2）
+        _NEAR = [(6, 9), (7, 9), (6, 8), (5, 9), (7, 8), (6, 10)]
+        self._ants = [_Ant(*_NEAR[i % len(_NEAR)]) for i in range(int(enemies))]
+
+    def towers_of(self, player: int):
+        return self._towers if int(player) == 0 else []
+
+    def ants_of(self, player: int):
+        return self._ants if int(player) == 1 else []
+
+
 FAILED: list[str] = []
 N_CHECK = [0]
 
@@ -106,29 +147,33 @@ def main() -> int:
         check("未知子开关 ⇒ SystemExit", True)
     os.environ["AZAI_PPO_OVERLAY"] = "off"
 
-    print("[unit] 2) 距离口径 `build_dist_map`（P0: y / P1: 17−y）+ 剔除格数")
+    print("[unit] 2) 深度口径 `build_dist_map`（**x 轴**：P0: x−2 / P1: 16−x）+ 剔除格数")
     import numpy as np
 
     from SDK.utils.constants import HIGHLAND_CELLS
 
     d0, d1 = BR.build_dist_map(0), BR.build_dist_map(1)
-    check("P0 dist[:,y]==y", all(int(d0[5, y]) == y for y in range(19)))
-    check("P1 dist[:,y]==17-y", all(int(d1[5, y]) == 17 - y for y in range(19)))
-    # ⚠️ 实测发现：高地是**稀疏走廊**（33 格/方），不是整行整列 ⇒ `dist>=13` 的格子只有
-    #    P0 **10** 个 / P1 **9** 个（我第一版按"整行 5×5=25"估错了）。
-    #    10/33 = **30.3%**，与父任务实测"我们 30.1% 的塔建在 13+"几乎一模一样 ⇒ 说明
-    #    **我们的建塔位置基本是"在所有可建格里均匀铺开"**，那个"两极化"主要是**地形属性**，
-    #    不是策略偏好（这条要写进报告）。
-    for player, maxd, want_blocked in ((0, 13, 10), (1, 13, 9)):
+    check("P0 dist[x,:]==x-2", all(int(d0[x, 5]) == x - 2 for x in range(19)))
+    check("P1 dist[x,:]==16-x", all(int(d1[x, 5]) == 16 - x for x in range(19)))
+    check("P0 深度与 y 无关", all(int(d0[6, y]) == 4 for y in range(19)))
+    # ⚠️ 高地是**稀疏走廊**（33 格/方）：P0 x∈[4,8]×y∈[1,17]（5×17=85 格被地形筛成 33）、
+    #    P1 x∈[9,14]（6 列）。
+    for player, want_depths in ((0, (2, 6)), (1, (2, 7))):
         mask = np.zeros((19, 19), dtype=bool)
         for (x, y) in HIGHLAND_CELLS[player]:
             mask[int(x), int(y)] = True
         dm = BR.build_dist_map(player)
-        blocked = int(mask.sum()) - int((mask & (dm < maxd)).sum())
-        check(f"P{player} + MAX_DIST={maxd} ⇒ 剔掉 {want_blocked} 格（实测 {blocked}，"
-              f"占可建格 {100.0 * blocked / max(1, int(mask.sum())):.1f}%）",
-              blocked == want_blocked, f"{blocked} != {want_blocked}")
-        check(f"P{player} 被剔的格 dist 都 >= {maxd}", bool(np.all(dm[mask & (dm >= maxd)] >= maxd)))
+        ds = sorted({int(dm[x, y]) for (x, y) in HIGHLAND_CELLS[player]})
+        check(f"P{player} 可建深度 = {list(want_depths)}", (ds[0], ds[-1]) == want_depths, str(ds))
+        # 旧默认 13 ⇒ 一格都剔不掉（**纯 no-op**，这是修正后必须显式记录的事实）
+        blocked13 = int(mask.sum()) - int((mask & (dm < 13)).sum())
+        check(f"P{player} + MAX_DIST=13 ⇒ 剔掉 0 格（旧默认已成 no-op）", blocked13 == 0, str(blocked13))
+        for maxd in (5, 6):
+            keep = mask & (dm < maxd)
+            blocked = int(mask.sum()) - int(keep.sum())
+            check(f"P{player} + MAX_DIST={maxd} ⇒ 只留 dist<{maxd}（剔 {blocked} 格，"
+                  f"剩 {int(keep.sum())}/33）", blocked > 0 and bool(np.all(dm[keep] < maxd)))
+        check(f"P{player} 被剔的格 dist 都 >= 5", bool(np.all(dm[mask & (dm >= 5)] >= 5)))
 
     print("[unit] 3) sniper 四分支（只在 sniper 打开时生效）")
 
@@ -177,14 +222,69 @@ def main() -> int:
     o2.begin_decision(_State(10, []), [(23, 23)])
     check("不 force 时 _pick 委托原函数", o2.pick(orig_pick, None, None) == sentinel)
     o3 = ov("midfield")
-    o3._record_build_dist(14)          # P0：y=14 ⇒ dist 14
-    o3._record_build_dist(3)
-    check("P0 建塔距离直方图（y=14 ⇒ 14、y=3 ⇒ 3）", o3.build_dist_hist == {"14": 1, "3": 1},
+    o3._record_build_dist(6)           # P0：x=6 ⇒ 深度 4
+    o3._record_build_dist(4)           # P0：x=4 ⇒ 深度 2
+    check("P0 建塔深度直方图（x=6 ⇒ 4、x=4 ⇒ 2）", o3.build_dist_hist == {"4": 1, "2": 1},
           str(o3.build_dist_hist))
     o4 = ov("midfield")
-    o4.player = 1                      # 换座位：dist = 17 − y
-    o4._record_build_dist(14)
-    check("P1 建塔距离直方图（y=14 ⇒ 3）", o4.build_dist_hist == {"3": 1}, str(o4.build_dist_hist))
+    o4.player = 1                      # 换座位：深度 = 16 − x
+    o4._record_build_dist(14)          # ⇒ 2
+    check("P1 建塔深度直方图（x=14 ⇒ 2）", o4.build_dist_hist == {"2": 1}, str(o4.build_dist_hist))
+
+    print("[unit] 6) M24 逐塔 HP 轨迹（建造回合反查 / 结束方式 / 引擎退款 / 纯函数）")
+    from SDK.utils.constants import OperationType as OT
+
+    _BUILD, _DOWN = int(OT.BUILD_TOWER), int(OT.DOWNGRADE_TOWER)
+    o = ov("diag")
+    # 第 1 个决策：还没有塔
+    s0 = _TState(round_index=1, towers=[])
+    o.begin_decision(s0, AV_ALL)
+    o.after_decision(s0, [_Op(_BUILD, 6, 9)])     # BUILD(x=6,y=9) 在回合 1 发出
+    # 第 2 个决策：塔出现了（满血 10/10）
+    t = _TTower(tid=1, x=6, y=9, tt=0, hp=10, mx=10, level=0)
+    s2 = _TState(round_index=2, towers=[t], enemies=3)
+    o.begin_decision(s2, AV_ALL)
+    rec = o._tw[1]
+    check("BUILD op 反查建造回合 ⇒ 1（build_round_src=op）",
+          rec["build_round"] == 1 and rec["build_round_src"] == "op", str(rec)[:120])
+    check("深度 = x−2 = 4、横向 = 9", rec["depth"] == 4 and rec["lat"] == 9, f"{rec['depth']}/{rec['lat']}")
+    check("敌蚁代理 near_sum 记到了", rec["near_sum"] == 3, str(rec["near_sum"]))
+    # 第 3 个决策：掉血到 8/10
+    t.hp = 8
+    s3 = _TState(round_index=3, towers=[t], enemies=0)
+    o.begin_decision(s3, AV_ALL)
+    # 第 3 个决策里我们把它拆了（Basic ⇒ 塔消失）⇒ 退款 = floor(9·15·8/(10·10)) = 10
+    o.after_decision(s3, [_Op(_DOWN, 1)])
+    sale = o._tw[1]["sale"]
+    check("退款走引擎公式 floor(9·price·hp/(10·max_hp))", sale["refund"] == 10, str(sale))
+    check("卖出残值率 = 0.8", abs(sale["frac"] - 0.8) < 1e-9, str(sale))
+    # 第 4 个决策：塔没了 ⇒ end=self_downgrade
+    o.begin_decision(_TState(round_index=4, towers=[]), AV_ALL)
+    rows = o.tower_records()
+    check("结束方式 = self_downgrade、存活 3 回合",
+          bool(rows) and rows[0]["end"] == "self_downgrade" and rows[0]["life"] == 3,
+          str(rows)[:160])
+    check("掉血速率 = (1.0−0.8)/3", abs(rows[0]["drop_per_round"] - 0.2 / 3) < 1e-3,
+          str(rows[0]["drop_per_round"]))
+    check("tower_records 纯函数（连调两次结果一致、不把 alive 钉成 alive_end）",
+          o.tower_records() == rows, "第二次调用变了")
+    # 被敌方打死的塔
+    o2b = ov("diag")
+    t2 = _TTower(tid=7, x=5, y=3, tt=0, hp=10, mx=10, level=0)
+    o2b.begin_decision(_TState(round_index=5, towers=[t2]), AV_ALL)
+    o2b.begin_decision(_TState(round_index=6, towers=[]), AV_ALL)
+    r2 = o2b.tower_records()[0]
+    check("消失但没拆 ⇒ end=killed", r2["end"] == "killed", str(r2["end"]))
+    # 升级不换 id ⇒ 同一座塔的 max_hp 会从 10 变 15
+    o3b = ov("diag")
+    t3 = _TTower(tid=9, x=7, y=5, tt=0, hp=10, mx=10, level=0)
+    o3b.begin_decision(_TState(round_index=2, towers=[t3]), AV_ALL)
+    t3.tower_type, t3.max_hp, t3.hp, t3.level = 2, 15, 15, 1
+    o3b.begin_decision(_TState(round_index=3, towers=[t3]), AV_ALL)
+    r3 = o3b.tower_records()[0]
+    check("升级后同一 tid 的 btype/etype 与 max_hp 都变了",
+          r3["btype"] == 0 and r3["etype"] == 2 and r3["btrace"][-1][2] == 15,
+          str(r3["btrace"]))
 
     print("")
     if FAILED:

@@ -67,6 +67,13 @@ LOGDIR="match_results/ladder_logs/$TAG"
 DEC_DIR="$OUTROOT/$TAG/dec"
 PPO_ENV="$PPO_ENV;AZAI_PPO_DEC_LOG=$DEC_DIR"
 
+# ── overlay 白名单（2026-11-19 补）：之前漏了这三项 ⇒ overlay 变量传不到桥 ⇒ 静默跑成基线
+for _v in AZAI_PPO_OVERLAY AZAI_PPO_OVERLAY_MAX_DIST AZAI_PPO_OVERLAY_QUICK_MIN_COINS \
+          AZAI_PPO_OVERLAY_SNIPER_MIN_COINS AZAI_PPO_OVERLAY_LIGHT_MAX_COINS AZAI_PPO_OVERLAY_LOG; do
+    eval "_val=\${$_v:-}"
+    [ -n "$_val" ] && PPO_ENV="$PPO_ENV;$_v=$_val"
+done
+
 # stderr / 进度文件名加后缀（照 `_us_vs_external.sh:102-106` 的理由）：`match_results/ai?_<label>_seed<N>.stderr.log`
 # **不按 tag 分目录** ⇒ 同 seed 的旧批次会被**误读**成本批的（历史踩过）。加了后缀，本脚本
 # 的 `stash_stderr` / `archive_stderr` / `finish` 才能**只认自己**的文件。

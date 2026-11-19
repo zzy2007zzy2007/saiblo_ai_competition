@@ -90,17 +90,25 @@ AZAI_PPO_MODE=sample AZAI_PPO_POS_SOURCE=s1hp \
 ### 6.2 `midfield`（**建塔位置**；2026-11-19 经济账）
 
 动机（16 局 vs 亚军，双方每回合）：收入 **3.32 vs 5.12（1.54×）**；支出/收入 **99%（月光）vs 83%**；
-建塔 **35 vs 67 座/局** ⇒ 差距在**击杀赏金**。而我们的建塔位置**两极化**（贴基地 24.6% + 深入敌境 30.1%），
-对手**集中中场**（距离 7-12 占 50.7%）。机制假设：塔只打蚂蚁、蚂蚁也打塔 ⇒ **建在敌方腹地的塔会被啃死**
+建塔 **35 vs 67 座/局** ⇒ 差距在**击杀赏金**。而我们的建塔位置**两极化**（贴基地 + 深入敌境各约三成），
+对手**集中中场**。机制假设：塔只打蚂蚁、蚂蚁也打塔 ⇒ **建在敌方腹地的塔会被啃死**
 （M17b：我们 97.5% 的塔活不过 20 回合）⇒ 那不是进攻，是**送钱**（回收还要打 6-9 折）。
 
 规则（**只作用于类 0 = 建塔的位置层**，升级/闪电/拆塔一律不管）：
 
 ```
-dist = 离自己基地的距离（P0: y；P1: 17−y；高地 y∈[1,17]）        # build_dist_map()
+dist = **深度** = 离自己基地的 x 距离（P0: x−2；P1: 16−x；可建高地 P0 x∈[4,8] ⇒ 深度 2..6、
+       P1 x∈[9,14] ⇒ 2..7）                                       # build_dist_map()
 建塔候选：dist >= AZAI_PPO_OVERLAY_MAX_DIST（默认 13）⇒ 从候选格集里剔除
           剔完没格子 ⇒ 回退原候选集（+1 fallback_no_cand）
 ```
+
+⚠️ **2026-11-19 修正（M24）**：本函数以前用 **y**（`P0: y / P1: 17−y`）——**口径错了**。
+地图的**深度轴是 x**（`PLAYER_BASES=((2,9),(16,9))`，可建区 P0 `x∈[4,8]`、P1 `x∈[9,14]`），
+**y 是横向（1..17）**。修正后真实深度只有 **2..6 / 2..7** ⇒ `MAX_DIST=13` 现在**剔不到任何格**
+（等价 off）。要真的做深度限制请给 `4`/`5`/`6`。同理 O2 那张"贴基地 24.6% / 深入敌境 30.1%"
+的建塔位置表也是按 y 算的 ⇒ **作废待重算**（`build_dist_hist` 已改成正确口径，见 M24 文档）。
+（历史事实：白名单 bug 在，`midfield` 从**没**被任何批次真正跑过 ⇒ 没有要撤回的对局读数。）
 
 **实现**：走 `ppo_v3_pos.POS_FN[0]`（**公开注入点**，`rule_position` 第一优先看它）⇒ **不改 `ppo_v3_pos.py`**。
 没剔到任何格时**直接调现役 `_pos_build`**（不重算 ⇒ 与 off 逐位一致）；剔到了才用**同一个** s1hp 打分器
@@ -108,8 +116,14 @@ dist = 离自己基地的距离（P0: y；P1: 17−y；高地 y∈[1,17]）     
 
 ### 6.3 `diag`（只装仪表，**一条规则都不改**）
 
-用来在**同一套读数**下量基线（收入/回合、支出比、建塔距离直方图、塔寿命）—— 否则 O2 臂有这些读数、
-基线没有，就没法比。**`diag` 与 `off` 的决策序列必须逐位相同**（`_m20_overlay_off_check.sh` 里有这一臂）。
+用来在**同一套读数**下量基线（收入/回合、支出比、建塔深度直方图、塔寿命、**逐塔 HP 轨迹**）——
+否则 O2 臂有这些读数、基线没有，就没法比。**`diag` 与 `off` 的决策序列必须逐位相同**
+（`_m20_overlay_off_check.sh` 里有这一臂）。
+
+**逐塔读数（M24 塔轮换探针，2026-11-19 新增）**：`towers[]` 里每座塔一条，含
+`tid/x/y/depth/lat/build_round/btrace=[[round,hp,max_hp],…]/end/end_round/life/near_sum/sale`
+—— 细节见 `_SniperOverlay._trace_towers` 的 docstring。这是"掉血 vs 轮换成本"唯一的数据源
+（旧版 `tower_life` 只有存活回合聚合，**没有 HP**）。
 
 ### 6.4 每局读数（`AZAI_PPO_OVERLAY_LOG=<目录>`，**每个决策重写一次**）
 
@@ -117,7 +131,8 @@ dist = 离自己基地的距离（P0: y；P1: 17−y；高地 y∈[1,17]）     
 `blocked{quick,sniper}_no_target`、`peak_towers{quick,sniper}`、
 **`midfield{max_dist,decisions,blocked_deep_cells,fallback_no_cand,builds,build_dist_hist}`**、
 **`econ{income_per_round,n_income,coins_first,coins_last,rounds,income_total_est,spend_ratio}`**、
-**`tower_life{n_dead,mean,median,pct_lt20,n_alive_end}`**、`last{round,coins,our_towers,...}`。
+**`tower_life{n_killed,mean,median,pct_lt20,n_alive_end,n_self_downgraded}`**、
+**`towers[]`（逐塔，见 §6.3）**、`last{round,coins,our_towers,...}`。
 * 收入用 **HOLD 决策后的那段增量**估（HOLD 那回合没花钱 ⇒ 增量≈收入）；
 * 支出比 = `(首币 + 估算总收入 − 末币) / 估算总收入`（1.0 = 月光）；
 * 塔寿命 = 同一 `tower_id` 出现到消失的回合差（升级不换 id）。
@@ -251,16 +266,22 @@ def _overlay_cfg() -> dict:
 
 
 def build_dist_map(player: int) -> "np.ndarray":
-    """**离自己基地的距离**（任务书口径，0 = 贴着自己基地，16 = 敌方基地那一排）。
+    """**深度** = 离自己基地的 **x** 距离（0 = 贴着自家基地那一列，7 = 最靠前）。
 
-    `P0: dist = y`；`P1: dist = 17 - y`（地图高地 `y ∈ [1,17]`，见 `SDK.utils.constants.HIGHLAND_CELLS`）。
-    返回 `(19,19) int32`（只对高地格有意义；非高地格不会被建塔）。
+    地图的**深度轴是 x**（`PLAYER_BASES = ((2, 9), (16, 9))`；可建高地 P0 `x ∈ [4,8]`、
+    P1 `x ∈ [9,14]`；**y 是横向 1..17**，`HIGHLAND_CELLS`）：
+      * `P0: dist = x − 2` ⇒ 可建深度 **2..6**
+      * `P1: dist = 16 − x` ⇒ 可建深度 **2..7**
+
+    ⚠️ **2026-11-19 修正**：本函数以前用 **y**（`P0: y / P1: 17−y`）—— 口径错了（y 是横向）。
+    修正后真实深度只有 2..7 ⇒ 旧默认 `MAX_DIST=13` 变成**纯 no-op**（剔不到任何格，等价 off）。
     """
     import numpy as np
 
     d = np.zeros((19, 19), dtype=np.int32)
-    for y in range(19):
-        d[:, y] = y if int(player) == 0 else (17 - y)
+    p = int(player)
+    for x in range(19):
+        d[x, :] = (x - 2) if p == 0 else (16 - x)
     return d
 
 
@@ -315,11 +336,15 @@ class _SniperOverlay:
         self._income: list[float] = []
         self._coins_first = None
         self._coins_last = None
-        self._born: dict[int, tuple[int, int]] = {}
+        self._born: dict[int, tuple[int, int]] = {}      # tid -> (首次观测回合, tower_type)
         self._life: list[int] = []
         self._self_removed: set[int] = set()   # 我们自己 DOWNGRADE 掉的塔（不算"被啃死"）
+        self._self_removed_at: dict[int, int] = {}   # tid -> 我们拆它的回合（M24 逐塔用）
         self._n_self_removed = 0
         self._life_max = 0
+        # ── 逐塔 HP 轨迹（M24，见 `_trace_towers`）──────────────────────────────
+        self._tw: dict[int, dict] = {}       # tid -> 塔记录
+        self._pending_build: list[tuple[int, int, int]] = []   # [(build_round, x, y)]
         self.log_path = None
         d = self.cfg.get("log_dir") or ""
         if d:
@@ -367,6 +392,9 @@ class _SniperOverlay:
                 del self._born[tid]
         self._life_max = max(self._life_max, rnd)
 
+        # ── M24：逐塔 HP 轨迹（**只记读数、不改决策**）──
+        self._trace_towers(state, towers, rnd)
+
         # ── sniper 的类选择规则（**没开 sniper 就恒为 ④ policy**）──
         plan = {"branch": "policy", "force": None, "ban": ()}
         if self.cfg["sniper"]:
@@ -404,6 +432,120 @@ class _SniperOverlay:
                      "our_levels": sorted(_tower_level(t) for t in towers),
                      "their_towers": len(list(state.towers_of(1 - self.player)))}
 
+    # ---- M24：逐塔 HP 轨迹（"塔存活期掉血 vs 轮换成本"探针的唯一数据源）─────────────
+    def depth_of(self, x: int) -> int:
+        """**深度**（x 轴）：P0 = `x−2`、P1 = `16−x`（见 `build_dist_map` 的修正说明）。"""
+        return (int(x) - 2) if self.player == 0 else (16 - int(x))
+
+    def _trace_towers(self, state, towers, rnd: int) -> None:
+        """每个决策点给**每座己方塔**记一条观测（`round`, `hp`, `max_hp`）+ 结束方式。
+
+        * **只读**：不碰 `plan` / 不碰可用集 ⇒ `diag` 与 `off` 的决策序列逐位相同；
+        * `build_round` 用**我们发出的 BUILD op 坐标**反查（精确）；查不到（坐标被复用/上局
+          遗留）就退"首次观测回合"并标 `build_round_src="first_seen"`；
+        * `near_sum`/`near_max` = 每个观测点 `hex_distance ≤ 2` 的**敌蚁**数累加/最大值
+          —— 引擎不暴露"被攻击次数"，这是**代理**（报告里必须标注）；
+        * 结束方式：`self_downgrade`（我们 DOWNGRADE 掉的，`_self_removed_at` 精确区分）、
+          `killed`（消失了但没拆）、`alive_end`（活到最后一个决策点，落盘时补）。
+        """
+        from SDK.utils.geometry import hex_distance
+
+        # 清掉过期/没生效的 BUILD 记录（op 被 can_apply 拒掉时不会留下塔）
+        if self._pending_build:
+            self._pending_build = [b for b in self._pending_build if int(rnd) - int(b[0]) <= 5]
+        enemy = []
+        try:
+            enemy = list(state.ants_of(1 - self.player))
+        except Exception:                     # noqa: BLE001 —— 拿不到敌蚁就只丢"密度代理"
+            enemy = []
+        seen: set[int] = set()
+        for t in towers:
+            tid = int(t.tower_id)
+            seen.add(tid)
+            hp = int(getattr(t, "hp", 0))
+            mx = max(int(getattr(t, "max_hp", 1) or 1), 1)
+            rec = self._tw.get(tid)
+            if rec is None:
+                x, y = int(getattr(t, "x", -1)), int(getattr(t, "y", -1))
+                br, src = int(rnd), "first_seen"
+                for i, (b_rnd, bx, by) in enumerate(self._pending_build):
+                    if int(bx) == x and int(by) == y:
+                        br, src = int(b_rnd), "op"
+                        del self._pending_build[i]
+                        break
+                rec = {"tid": tid, "x": x, "y": y, "depth": self.depth_of(x), "lat": int(y),
+                       "build_round": br, "build_round_src": src,
+                       "btype": int(t.tower_type), "btrace": [],
+                       "near_sum": 0, "near_max": 0}
+                self._tw[tid] = rec
+            rec["btrace"].append([int(rnd), hp, mx])
+            rec["etype"] = int(t.tower_type)
+            rec["level"] = int(getattr(t, "level", -1))
+            n_near = 0
+            for a in enemy:
+                if hex_distance(rec["x"], rec["y"], int(a.x), int(a.y)) <= 2:
+                    n_near += 1
+            rec["near_sum"] += int(n_near)
+            rec["near_max"] = max(int(rec["near_max"]), int(n_near))
+        for tid, rec in self._tw.items():
+            if tid in seen or rec.get("end"):
+                continue
+            rec["end"] = "self_downgrade" if tid in self._self_removed_at else "killed"
+            rec["end_round"] = int(rnd)
+
+    def _sale_record(self, rec: dict, count_before: int, rnd: int) -> dict:
+        """我们拆这座塔时的读数（**引擎精确退款公式**：`coin.cpp::income_tower_destroy`）。
+
+        * `level 0`（Basic，塔**消失**）：`floor(9 · price(count−1) · hp / (10 · max_hp))`
+        * `level 1/2`（**降级**，塔还在）：`floor(9 · 60|200 · hp / (10 · max_hp))`
+
+        `frac_of_price` = 退款 / 单位价（满血 Basic ⇒ 0.9，取整后可能略低）。
+        """
+        hp, mx = ((int(rec["btrace"][-1][1]), int(rec["btrace"][-1][2]))
+                  if rec.get("btrace") else (0, 1))
+        lv = int(rec.get("level", 0) if rec.get("level", 0) >= 0 else 0)
+        unit = _build_cost(max(int(count_before) - 1, 0)) if lv == 0 else (60 if lv == 1 else 200)
+        refund = (9 * int(unit) * max(int(hp), 0)) // (10 * max(int(mx), 1))
+        return {"round": int(rnd), "hp": int(hp), "mx": int(mx),
+                "frac": (float(hp) / float(mx)) if mx else 0.0,
+                "level": lv, "count_before": int(count_before),
+                "unit_price": int(unit), "refund": int(refund),
+                "frac_of_price": (float(refund) / float(unit)) if unit else 0.0}
+
+    def tower_records(self) -> list:
+        """落盘用的逐塔列表（补 `alive_end` / `life` / 残值率 / 掉血速率，按建造回合排序）。
+
+        ⚠️ **纯函数、不改内部状态**：本方法在每个决策点都会被调一次（每决策重写 JSON），
+        若在这里把"还活着的塔"标成 `alive_end`，它们就再也更新不到后面的 `killed` 了。
+        """
+        out = []
+        for rec in self._tw.values():
+            tr = rec.get("btrace") or []
+            build = int(rec["build_round"])
+            end = rec.get("end")
+            end_round = rec.get("end_round")
+            if not end:
+                end = "alive_end"
+                end_round = int(tr[-1][0]) if tr else build
+            end_round = int(end_round)
+            fracs = [(float(h[1]) / float(max(h[2], 1))) for h in tr] or [1.0]
+            life = int(end_round) - build
+            row = dict(rec)
+            row["end"] = end
+            row["end_round"] = end_round
+            row["life"] = int(life)
+            row["n_obs"] = len(tr)
+            row["frac_first"] = round(float(fracs[0]), 4)
+            row["frac_end"] = round(float(fracs[-1]), 4)
+            row["frac_min"] = round(float(min(fracs)), 4)
+            row["drop_total"] = round(float(fracs[0] - min(fracs)), 4)
+            row["drop_per_round"] = round(float(fracs[0] - min(fracs)) / float(max(life, 1)), 4)
+            row["dmg_taken"] = round(float(sum(max(0.0, fracs[i - 1] - fracs[i])
+                                              for i in range(1, len(fracs)))), 4)
+            out.append(row)
+        out.sort(key=lambda r: (int(r["build_round"]), int(r["tid"])))
+        return out
+
     # ---- `midfield`：建塔位置限制（类 0 的位置层；**其它类一律不管**）────────────────────
     def build_pos(self, state, player: int, cls: int = 0):
         """类 0（建塔）的位置层替身：**剔掉 `dist >= max_dist` 的高地格**再按 s1hp 打分。
@@ -437,7 +579,7 @@ class _SniperOverlay:
                 pos = (P._pos_build(state, player, int(cls))
                        or P._pos_legal_fallback(state, player, int(cls)))
         if pos is not None and int(pos[0]) == int(_build_op_type()):
-            self._record_build_dist(int(pos[2]))
+            self._record_build_dist(int(pos[1]))
         return pos
 
     def _pos_build_restricted(self, state, player: int, keep):
@@ -457,8 +599,9 @@ class _SniperOverlay:
         (x, y), _v = max(scores.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))
         return (int(OperationType.BUILD_TOWER), int(x), int(y))
 
-    def _record_build_dist(self, y: int) -> None:
-        d = int(y) if self.player == 0 else (17 - int(y))
+    def _record_build_dist(self, x: int) -> None:
+        """记一条"真的建出去"的**深度**（x 轴，见 `build_dist_map` 的修正说明）。"""
+        d = self.depth_of(int(x))
         self.build_dist_hist[str(d)] = self.build_dist_hist.get(str(d), 0) + 1
         self._builds += 1
 
@@ -487,14 +630,33 @@ class _SniperOverlay:
         if plan.get("force") is not None and not ops:
             self.forced_hollow += 1
         # 记下"我们自己拆掉的塔 id"（寿命统计要把它从"被啃死"里剔出去）
+        # + M24：卖出读数（引擎精确退款公式）与 BUILD 坐标（用于反查精确建造回合）
         if ops:
             try:
                 from SDK.utils.constants import OperationType as _OT
 
                 _down = int(_OT.DOWNGRADE_TOWER)
+                _build = int(_OT.BUILD_TOWER)
+                _rnd = int(getattr(state, "round_index", -1))
+                _cnt = len(list(state.towers_of(self.player)))
                 for _o in ops:
-                    if int(getattr(_o, "op_type", -1)) == _down:
-                        self._self_removed.add(int(getattr(_o, "arg0", -1)))
+                    _ot = int(getattr(_o, "op_type", -1))
+                    if _ot == _down:
+                        _tid = int(getattr(_o, "arg0", -1))
+                        _rec = self._tw.get(_tid)
+                        if _rec is not None:
+                            _sale = self._sale_record(_rec, int(_cnt), _rnd)
+                            _rec["sale"] = _sale
+                            if int(_sale["level"]) == 0:
+                                _cnt -= 1          # Basic 塔：拆掉后塔数 −1
+                        else:
+                            _cnt -= 1
+                        self._self_removed.add(_tid)
+                        self._self_removed_at[_tid] = _rnd
+                    elif _ot == _build:
+                        _cnt += 1
+                        self._pending_build.append((_rnd, int(getattr(_o, "arg0", -1)),
+                                                    int(getattr(_o, "arg1", -1))))
             except Exception:            # noqa: BLE001 —— 统计失败绝不影响对局
                 pass
         self._prev = (int(getattr(state, "round_index", -1)),
@@ -535,6 +697,8 @@ class _SniperOverlay:
                            "median": (life[len(life) // 2] if life else None),
                            "pct_lt20": (100.0 * sum(1 for x in life if x < 20) / len(life)) if life else None,
                            "n_alive_end": len(self._born)},
+            # ── M24：逐塔 HP 轨迹（"掉血 vs 轮换成本"探针）──
+            "towers": self.tower_records(),
             "cfg": {k: v for k, v in self.cfg.items() if k != "log_dir"},
             "last": self.last,
         }
@@ -543,6 +707,21 @@ class _SniperOverlay:
                 self.log_path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
             except OSError as exc:
                 _log(f"⚠️ overlay 日志写失败（不影响对局）：{exc}")
+
+
+def _build_cost(n: int) -> int:
+    """建第 `n+1` 座塔的价格（**引擎逐字**：`coin.cpp::tower_build_cost_for_count`）。
+
+    `15 / 30 / 45 / 90 / 135 / 270 / 405 …`（每两座 ×3，奇数再 ×2）。
+    ⚠️ README 里的 `15×2^i` 是**错的**（M24 已确认）。
+    """
+    n = max(int(n), 0)
+    c = 15
+    for _ in range(n // 2):
+        c *= 3
+    if n % 2 == 1:
+        c *= 2
+    return c
 
 
 def _build_op_type() -> int:
