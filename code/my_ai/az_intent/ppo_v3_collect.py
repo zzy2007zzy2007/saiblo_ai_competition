@@ -39,10 +39,31 @@ r_eff(t)  = r_env(t) + aux(t)               # aux = λ·(Q(s,a) − mean_{合法
 
 `collect_games_parallel`：`workers ≤ 8`（仓库铁律：总进程 ≤ 16，开工前用 `psutil` 数进程）。
 每个 worker：`torch.set_num_threads(1)` + **自己 `assert_cpp_engine`**（建一局试一下，失败即 raise）。
+
+## **M13**：预分配 buffer（`--buffer-mode prealloc`）+ 可选 board fp16
+
+* **为什么**：`rows_to_buffer` 的 `np.stack` 在组装时**又拷一份整表**（board 占 99%）⇒
+  128 局/iter（68k 决策、buffer 4.3 GB）时 RSS 峰值 8.7–13 GB ⇒ 换页、iter 85 s → >8 min。
+* **怎么做**（`ResidentPool.collect_prealloc`，两阶段）：
+  1. `_collect_play`：worker 打局，rows **留在 worker 进程**里，只回传 `(每局 n_rows, stats)`；
+  2. 主进程按 `Σn_rows` **一次性**分配（`column_plan` 布局；默认 `SharedMemory` 页文件后备，
+     **不占物理页**），这一块内存**就是**最终 buffer，不再有"组装"这一步；
+  3. `_collect_dump`：worker attach 同一段，把**自己那几局的行逐行 memcpy 进去**，
+     每写完一局立刻 `pop` 掉该局 rows ⇒ 任何时候 board 只有 **1 份**（+ 一局在飞）。
+  `ipc="stream"` 回退：worker 分块回传 rows，主进程 `imap_unordered` **回来一块立刻写进预分配
+  数组并释放临时对象**（峰值 2×，仍比 `np.stack` 路径省一半）。
+* **board fp16**（`--board-dtype fp16`，默认 fp32）：**必须在编码时量化**（P2 的教训）——
+  `quantize_board()` 给出 `(存储用 fp16, 前向用 fp16→fp32)`，rollout 前向与 update 前向吃**同一份
+  量化后的值**；buffer 存 fp16，update 侧 `Policy.forward` 里 `as_tensor(dtype=float32)` 抬回
+  fp32 ⇒ 计算全程 fp32（不用 autocast / GradScaler）。
+* **等价性**：`rows_to_buffer`（copy，`np.stack`）与 `rows_to_buffer_prealloc` 对同一批 rows
+  产出**逐位相同**的列（T21）；运行期还有 `--prealloc-verify` 的**指纹核对**（写进去的切片
+  与 worker 的行逐字节比对），抓的是"偏移写错"这类真风险。
 """
 from __future__ import annotations
 
 import gc
+import hashlib
 import multiprocessing as mp
 import os
 import sys
@@ -60,7 +81,8 @@ for _p in (_REPO_ROOT, _REPO_ROOT / "Ant-Game", _REPO_ROOT / "code",
         sys.path.insert(0, str(_p))
 
 from my_ai.az_intent.ppo_v3 import (          # noqa: E402 —— 训练器/aux/logπ（M0）
-    AuxReward, Policy, RolloutBuffer, aux_lambda, masked_log_softmax)
+    AuxReward, BOARD_SHAPE, Policy, RolloutBuffer, aux_lambda, board_np_dtype,
+    masked_log_softmax)
 from my_ai.az_intent.ppo_v3_pos import (     # noqa: E402 —— 位置层/可用集/引擎红线（M0）
     BUILD_CLS, DOWNGRADE_CLS, HOLD_CLS, NUM_CLASSES, assert_cpp_engine, available_classes,
     class_semantics, engine_tag, macro_classes, step_decision)
@@ -71,6 +93,8 @@ PROC_LIMIT = 16
 ACC_ENV = "AZAI_PPO_V3_COLLECT_ACC"      # 0 = 不记 per-decision 计时列（省 ~1% 内存）
 DEFAULT_MAX_ROUNDS = 512
 PAYLOAD_FORMAT = "ppo_v3_policy/1"
+#: **M13**：buffer 组装模式（`prealloc` = 两阶段预分配；`copy` = M12 的 np.stack 旧路径）
+BUFFER_MODES = ("copy", "prealloc")
 ROW_FIELDS = (
     "board", "stats", "player", "seat", "macro_id", "cls", "avail_mask", "logp_old",
     "reward", "r_env", "r_eff", "q_center", "lam", "round", "game_id", "done", "truncated",
@@ -168,19 +192,339 @@ def aux_values(aux: Any, stats: torch.Tensor, avail_mask: torch.Tensor,
     return lam_ * q_center_values(aux, stats, avail_mask)
 
 
-# ─── 1. 单局采集（核心） ────────────────────────────────────────────────────
+# ─── 0.5 **M13**：列布局 / 预分配 / 量化 / 指纹 ─────────────────────────────
+#: 非 board 列的 numpy dtype（board 由 `--board-dtype` 决定）
+COLUMN_NP_DTYPES = {"stats": "float32", "player": "int64", "seat": "int64",
+                    "macro_id": "int64", "avail_mask": "bool", "logp_old": "float32",
+                    "reward": "float64", "round": "int64", "game_id": "int64",
+                    "q_center": "float64"}
+COLUMN_ALIGN = 64          # 每列起点按 64 B 对齐（SIMD/cache 友好；也让偏移好读）
+
+
+def quantize_board(board: Any, board_dtype: str = "fp32") -> tuple[np.ndarray, np.ndarray]:
+    """**P2 的正解**：编码完立刻量化，返回 `(存储用数组, 前向要吃的数组)`。
+
+    * `board_dtype="fp32"` ⇒ 原样返回（零拷贝，与 M12 行为逐位相同）；
+    * `board_dtype="fp16"` ⇒ 存 `float16`、前向吃 `float16.astype(float32)` —— 后者与 update 侧
+      `Policy.forward` 里 `as_tensor(fp16_col, dtype=float32)` 的值**逐位相同**（fp16→fp32 是精确转换）
+      ⇒ rollout 的 `logp_old` 与 update 重算的 logp 同源 ⇒ `ratio@epoch0` 仍然 = 1。
+
+    ⚠️ **禁止**"存 fp16、rollout 用 fp32 前向"：那样 `logp_old` 是 fp32 算的、update 是 fp16 抬回来
+    的值算的 ⇒ 差 ~1e-3，`ratio@epoch0` 直接过不了 1e-5 闸门（P2 踩过）。
+    """
+    b32 = np.asarray(board, dtype=np.float32)
+    key = str(board_dtype).lower()
+    if key == "fp32":
+        return b32, b32
+    if key == "fp16":
+        b16 = b32.astype(np.float16)
+        return b16, b16.astype(np.float32)
+    raise ValueError(f"board_dtype 只能是 ('fp32','fp16')，收到 {board_dtype!r}")
+
+
+def column_shapes(n_rows: int, n_macro: int, *, stats_dim: int,
+                  board_shape: Sequence[int] = BOARD_SHAPE) -> dict[str, tuple[int, ...]]:
+    """每个列的形状（**第一维恒为行数**）。"""
+    n = int(n_rows)
+    return {"board": (n,) + tuple(int(x) for x in board_shape),
+            "stats": (n, int(stats_dim)),
+            "player": (n,), "seat": (n,), "macro_id": (n,),
+            "avail_mask": (n, int(n_macro)), "logp_old": (n,),
+            "reward": (n,), "round": (n,), "game_id": (n,), "q_center": (n,)}
+
+
+def column_plan(n_rows: int, n_macro: int, *, stats_dim: int, board_dtype: str = "fp32",
+                board_shape: Sequence[int] = BOARD_SHAPE) -> dict[str, Any]:
+    """**列布局**（主进程与 worker 共用同一份 ⇒ 双方切出来的列逐位对齐）。
+
+    `{"n", "n_macro", "stats_dim", "board_dtype", "nbytes", "specs": {col: {dtype, shape,
+    offset, nbytes}}}`；列按 `RolloutBuffer.COLUMNS + EXTRA_COLUMNS` 的顺序、64 B 对齐地排在一段
+    连续内存里（board 最大，排第一）。
+    """
+    shapes = column_shapes(n_rows, n_macro, stats_dim=stats_dim, board_shape=board_shape)
+    specs: dict[str, dict[str, Any]] = {}
+    off = 0
+    for k in (RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS):
+        dt = board_np_dtype(board_dtype) if k == "board" else np.dtype(COLUMN_NP_DTYPES[k])
+        shape = shapes[k]
+        off = ((off + COLUMN_ALIGN - 1) // COLUMN_ALIGN) * COLUMN_ALIGN
+        nbytes = int(np.prod(shape, dtype=np.int64)) * int(dt.itemsize)
+        specs[k] = {"dtype": dt.name, "shape": [int(x) for x in shape],
+                    "offset": int(off), "nbytes": int(nbytes)}
+        off += nbytes
+    return {"n": int(n_rows), "n_macro": int(n_macro), "stats_dim": int(stats_dim),
+            "board_dtype": str(board_dtype).lower(), "nbytes": int(off), "specs": specs}
+
+
+def _proc_rss_mb() -> float:
+    """本进程 RSS（MB）；拿不到 ⇒ NaN（不阻塞任何逻辑）。"""
+    try:
+        import psutil
+
+        return float(psutil.Process().memory_info().rss) / 1e6
+    except Exception:                                    # noqa: BLE001
+        return float("nan")
+
+
+def _children_rss_mb() -> float:
+    """所有子进程（rollout worker）RSS 之和（MB）。
+
+    ⚠️ **M13 注意**：共享内存的页在**主进程与 worker 的 RSS 里各算一次**（物理上只有一份）
+    ⇒ `shm` 路径下"主 + worker 合计"会**高估**；看 `psutil.virtual_memory().available` 更准。
+    """
+    try:
+        import psutil
+
+        me = psutil.Process()
+        return float(sum(c.memory_info().rss for c in me.children(recursive=True))) / 1e6
+    except Exception:                                    # noqa: BLE001
+        return float("nan")
+
+
+def columns_from_buffer(raw: Any, plan: dict[str, Any]) -> dict[str, np.ndarray]:
+    """把一段连续内存（`SharedMemory.buf` / `np.uint8` 数组）按 plan 切成**列视图**（零拷贝）。"""
+    out: dict[str, np.ndarray] = {}
+    for k, sp in plan["specs"].items():
+        lo, hi = int(sp["offset"]), int(sp["offset"]) + int(sp["nbytes"])
+        out[k] = np.ndarray(tuple(sp["shape"]), dtype=np.dtype(sp["dtype"]), buffer=raw[lo:hi])
+    return out
+
+
+class MemSampler:
+    """后台**轮询**内存（默认 0.25 s）：给一个 iter 内的 **RSS 峰值**与**最小可用内存**。
+
+    为什么需要：`rss_mb_after_rows` 只在**固定点**采一次，抓不到"组装/写入瞬间"的峰值 ——
+    而 M13 要判的正是"峰值会不会把机器吃到换页"。线程只读 psutil，不改任何状态。
+
+    ```python
+    with MemSampler() as m:            # 或 m.start() / m.stop()
+        ...一个 iter...
+    m.summary()   # {"rss_main_peak_mb", "rss_children_peak_mb", "rss_total_peak_mb",
+                  #  "mem_avail_min_mb", "samples"}
+    ```
+    """
+
+    def __init__(self, interval_s: float = 0.25):
+        self.interval_s = float(interval_s)
+        self._stop = None
+        self._thr = None
+        self.main_peak = float("nan")
+        self.children_peak = float("nan")
+        self.total_peak = float("nan")
+        self.avail_min = float("nan")
+        self.samples = 0
+
+    def _loop(self) -> None:
+        import psutil
+
+        me = psutil.Process()
+        while not self._stop.wait(self.interval_s):
+            try:
+                main = float(me.memory_info().rss) / 1e6
+                ch = float(sum(c.memory_info().rss for c in me.children(recursive=True))) / 1e6
+                avail = float(psutil.virtual_memory().available) / 1e6
+            except Exception:                            # noqa: BLE001 —— 进程没了就跳过
+                continue
+            self.main_peak = _maxnan(self.main_peak, main)
+            self.children_peak = _maxnan(self.children_peak, ch)
+            self.total_peak = _maxnan(self.total_peak, main + ch)
+            self.avail_min = _minnan(self.avail_min, avail)
+            self.samples += 1
+
+    def start(self) -> "MemSampler":
+        import threading
+
+        self._stop = threading.Event()
+        self._thr = threading.Thread(target=self._loop, name="mem-sampler", daemon=True)
+        self._thr.start()
+        return self
+
+    def stop(self) -> "MemSampler":
+        if self._stop is not None:
+            self._stop.set()
+        if self._thr is not None:
+            self._thr.join(timeout=5.0)
+            self._thr = None
+        return self
+
+    def __enter__(self) -> "MemSampler":
+        return self.start()
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+    def summary(self) -> dict[str, Any]:
+        return {"rss_main_peak_mb": self.main_peak,
+                "rss_children_peak_mb": self.children_peak,
+                "rss_total_peak_mb": self.total_peak,
+                "mem_avail_min_mb": self.avail_min, "samples": int(self.samples)}
+
+
+def _maxnan(a: float, b: float) -> float:
+    return b if a != a else max(a, b)
+
+
+def _minnan(a: float, b: float) -> float:
+    return b if a != a else min(a, b)
+
+
+def allocate_columns(n_rows: int, n_macro: int, *, stats_dim: int, board_dtype: str = "fp32",
+                     board_shape: Sequence[int] = BOARD_SHAPE,
+                     ) -> tuple[dict[str, np.ndarray], dict[str, Any], np.ndarray]:
+    """**一次 `np.empty`** 分配所有列（普通内存版；共享内存版见 `ResidentPool.collect_prealloc`）。"""
+    plan = column_plan(n_rows, n_macro, stats_dim=stats_dim, board_dtype=board_dtype,
+                       board_shape=board_shape)
+    raw = np.empty(max(int(plan["nbytes"]), 1), dtype=np.uint8)     # 页未 touch ⇒ 不占物理内存
+    return columns_from_buffer(raw, plan), plan, raw
+
+
+def write_rows_into(cols: dict[str, np.ndarray], off: int, rows: Sequence[dict], *,
+                    reward_key: str = "reward") -> int:
+    """把 `rows` **逐行**写进预分配列 `cols[off : off+len(rows)]`（**唯一**的写入实现）。
+
+    逐行 = 每行 **1 次 memcpy**（board 40 KB）**直接落进目标内存**；不建临时整表、不 `np.stack`
+    ⇒ 峰值不随行数翻倍。`worker 写共享内存` 与 `主进程写普通内存`（单测/stream 回退）走的是
+    同一个函数 ⇒ T21 的"两种模式逐位相同"才有意义。
+    """
+    cols_board, cols_stats = cols["board"], cols["stats"]
+    m_dim = int(cols["avail_mask"].shape[1])
+    s_dim = int(cols_stats.shape[1])
+    for i, r in enumerate(rows):
+        j = int(off) + i
+        b = r["board"]
+        cols_board[j] = b
+        s = r["stats"]
+        if int(np.shape(s)[-1]) != s_dim:
+            raise ValueError(f"stats 宽 {np.shape(s)[-1]} ≠ 预分配的 {s_dim}（board_dtype/维度错？）")
+        cols_stats[j] = s
+        av = r["avail_mask"]
+        if int(np.shape(av)[-1]) != m_dim:
+            raise ValueError(f"avail_mask 宽 {np.shape(av)[-1]} ≠ 预分配的 {m_dim}（n_macro 错？）")
+        cols["avail_mask"][j] = av
+        cols["player"][j] = int(r["player"])
+        cols["seat"][j] = int(r["seat"])
+        cols["macro_id"][j] = int(r["macro_id"])
+        cols["logp_old"][j] = float(r["logp_old"])
+        cols["reward"][j] = float(r.get(reward_key, r.get("r_env", 0.0)))
+        cols["round"][j] = int(r["round"])
+        cols["game_id"][j] = int(r["game_id"])
+        cols["q_center"][j] = float(r.get("q_center", 0.0))
+    return len(rows)
+
+
+def rows_to_buffer_prealloc(rows: Sequence[dict], *, n_macro: int | None = None,
+                            board_dtype: str | None = None, reward_key: str = "reward",
+                            check_fields: bool = True) -> RolloutBuffer:
+    """`rows ⇒ buffer` 的**预分配**路径（普通内存；与 `rows_to_buffer` 逐位等价，T21）。
+
+    与 `rows_to_buffer`（`np.stack` 逐列）的唯一差别是**内存怎么来**：这里先 `np.empty` 一整块，
+    再逐行写进去 ⇒ 峰值 = buffer 1×，没有"stack 的临时整表"那一份。
+    """
+    rows = list(rows)
+    if not rows:
+        raise ValueError("空 rows")
+    missing = [k for k in ROW_FIELDS if k not in rows[0]] if check_fields else []
+    if missing:
+        raise KeyError(f"rows 缺字段 {missing}（不是 `collect_game_policy` 产的？）")
+    n_macro = int(n_macro if n_macro is not None else len(rows[0]["avail_mask"]))
+    bd = str(board_dtype or ("fp16" if np.asarray(rows[0]["board"]).dtype == np.float16
+                             else "fp32")).lower()
+    stats_dim = int(np.shape(rows[0]["stats"])[-1])
+    cols, _plan, _raw = allocate_columns(len(rows), n_macro, stats_dim=stats_dim,
+                                         board_dtype=bd,
+                                         board_shape=np.shape(rows[0]["board"]))
+    write_rows_into(cols, 0, rows, reward_key=reward_key)
+    if int(cols["avail_mask"].shape[-1]) != n_macro:
+        raise ValueError(f"avail_mask 宽 {cols['avail_mask'].shape[-1]} ≠ n_macro {n_macro}")
+    return RolloutBuffer.from_tensors(cols, board_dtype=bd)
+
+
+#: 指纹覆盖的列（顺序固定；两边必须一致 —— 抓"偏移写错"用的）
+FP_COLUMNS = ("board", "stats", "player", "seat", "macro_id", "logp_old", "reward",
+              "round", "game_id", "q_center")
+
+
+def _fp_of(arrays: dict[str, np.ndarray]) -> dict[str, Any]:
+    h = hashlib.sha256()
+    for k in FP_COLUMNS:
+        a = np.ascontiguousarray(arrays[k])
+        h.update(k.encode())
+        h.update(str(a.dtype).encode())
+        h.update(a.tobytes())
+    return {"sha256": h.hexdigest(), "n": int(np.shape(arrays["player"])[0])}
+
+
+def rows_fingerprint(rows: Sequence[dict], *, reward_key: str = "reward",
+                     board_dtype: str | None = None) -> dict[str, Any]:
+    """一局（或一段）rows 的指纹（**源**侧；与 `columns_fingerprint` 必须逐字节对上）。
+
+    ⚠️ 字段顺序/dtype 必须与 `FP_COLUMNS` + buffer 的列 dtype 完全一致（fp32 的 `logp_old`、
+    float64 的 `reward`/`q_center`、int64 的 id）—— 否则"指纹不等"既不说明写错、也不说明写对。
+    """
+    cols: dict[str, list[Any]] = {k: [] for k in FP_COLUMNS}
+    for r in rows:
+        arr_b = np.asarray(r["board"])
+        if board_dtype is not None and str(board_dtype).lower() == "fp16" \
+                and arr_b.dtype != np.float16:
+            arr_b = arr_b.astype(np.float16)
+        cols["board"].append(arr_b)
+        cols["stats"].append(np.asarray(r["stats"], dtype=np.float32))
+        cols["player"].append(np.int64(r["player"]))
+        cols["seat"].append(np.int64(r["seat"]))
+        cols["macro_id"].append(np.int64(r["macro_id"]))
+        cols["logp_old"].append(np.float32(r["logp_old"]))
+        cols["reward"].append(np.float64(r.get(reward_key, r.get("r_env", 0.0))))
+        cols["round"].append(np.int64(r["round"]))
+        cols["game_id"].append(np.int64(r["game_id"]))
+        cols["q_center"].append(np.float64(r.get("q_center", 0.0)))
+    return _fp_of({k: np.asarray(v) for k, v in cols.items()})
+
+
+def columns_fingerprint(cols: dict[str, np.ndarray], off: int, n: int) -> dict[str, Any]:
+    """预分配列里 `[off, off+n)` 那一段的指纹（**目标**侧，零拷贝切片）。"""
+    lo, hi = int(off), int(off) + int(n)
+    return _fp_of({k: cols[k][lo:hi] for k in FP_COLUMNS})
+
+
+def assert_buffers_equal(a: RolloutBuffer, b: RolloutBuffer, *, tag: str = "",
+                         verbose: bool = False) -> dict[str, Any]:
+    """**逐位**比较两个 buffer 的所有列（T21 与冒烟的判据）；不一致 ⇒ raise。"""
+    ca, cb = a.tensors(), b.tensors()
+    report: dict[str, Any] = {"n_a": len(a), "n_b": len(b), "cols": {}}
+    bad: list[str] = []
+    if len(a) != len(b):
+        raise AssertionError(f"{tag} buffer 行数不同：{len(a)} vs {len(b)}")
+    for k in (RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS):
+        x, y = np.asarray(ca[k]), np.asarray(cb[k])
+        same = bool(x.dtype == y.dtype and x.shape == y.shape and np.array_equal(x, y))
+        report["cols"][k] = same
+        if not same:
+            bad.append(f"{k}（dtype {x.dtype} vs {y.dtype}）")
+    report["board_dtype_a"], report["board_dtype_b"] = a.board_dtype, b.board_dtype
+    if verbose and not bad:
+        print(f"[buffers-eq{' ' + tag if tag else ''}] {len(a)} 行、"
+              f"{len(report['cols'])} 列**逐位相同**（board dtype {a.board_dtype}）", flush=True)
+    if bad:
+        raise AssertionError(f"{tag} buffer 列不一致：{bad}")
+    return report
+
+
+
 def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_MAX_ROUNDS,
                         game_id: int = 0, feat: Any = None, aux: Any = _AUTO,
                         stats_out: dict | None = None,
-                        gen: torch.Generator | None = None) -> list[dict]:
+                        gen: torch.Generator | None = None,
+                        board_dtype: str = "fp32") -> list[dict]:
     """自对弈一局（**两个座位用同一个 policy**），返回**逐决策的行**（只有被执行的动作）。
 
     每行的 10 个 buffer 列（`RolloutBuffer.COLUMNS`）+ 诊断列（见 `ROW_FIELDS`）。
     `stats_out`（可选）被填进**本局汇总**：决策数、`class_hist(24)`、HOLD%、非法计数、耗时分解、
     `Σr_env`（分座位）、终局/截断标志。返回行里的 `reward` = `r_env`（aux 由 update 再加）。
 
-    ⚠️ `board`/`stats` **必须原样 float32 存**：若像 AZ 管线那样存 float16，update 时重算的 logits
-    会漂 ⇒ `ratio@epoch0` 不再是 1（§7.3 的第一道闸门直接挂）。M1 冒烟里实测了这一点（见交付文档）。
+    ⚠️ `board`/`stats` 的**存储精度必须等于前向精度**：M1 的教训是"存 float16、用 float32 前向"
+    ⇒ update 时重算的 logits 会漂 ⇒ `ratio@epoch0` 不再是 1（§7.3 的第一道闸门直接挂）。
+    **M13** 的 `board_dtype` 因此在**编码时**就量化、前向吃**同一份**量化值（见 `quantize_board`）：
+    `fp16` 时 `row["board"]` 是 `float16`、前向吃 `astype(float32)` 后的同值数组；`fp32` 时零拷贝原样。
     """
     t_game0 = time.perf_counter()
     torch.set_num_threads(1)                       # 纪律：单线程（本模块不开多线程）
@@ -190,6 +534,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     want_stats = policy_stats_dim(policy)
     device = _policy_device(policy)
     aux_obj = resolve_aux(aux)
+    board_dtype = str(board_dtype).lower()
     # 诊断用 λ：**只影响 row 的 `r_eff` 读数**；buffer 里存的是 λ-free 的 `q_center`，λ 在 update 时乘
     lam_diag = float(aux_lambda()) if aux_obj is not None else 0.0
     gen = torch.Generator().manual_seed(int(seed)) if gen is None else gen
@@ -252,7 +597,9 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             t1 = time.perf_counter()
             obs = feat.encode_observation(state, player, np.zeros(96))
             t2 = time.perf_counter()
-            board = np.asarray(obs["board"], dtype=np.float32)     # **float32 原样**（见 docstring）
+            # **M13**：fp16 时必须在这里量化 —— 前向吃 `board_in`（= 量化值抬回 fp32），
+            # buffer 存 `board_q`（fp16）；两者由 `quantize_board` 保证同值 ⇒ update 侧逐位同源。
+            board_q, board_in = quantize_board(obs["board"], board_dtype)
             stats = np.asarray(obs["stats"], dtype=np.float32)
             if stats.shape[0] != want_stats:
                 raise RuntimeError(
@@ -264,7 +611,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             if not avail_mask.any():
                 raise AssertionError(f"可用集为空（HOLD 恒在，不该发生）：player={player}")
 
-            board_t = torch.from_numpy(board).to(device)
+            board_t = torch.from_numpy(board_in).to(device)
             stats_t = torch.from_numpy(stats).to(device)
             mask_t = torch.from_numpy(avail_mask).to(device).view(1, -1)
             with torch.no_grad():
@@ -318,7 +665,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
 
             rows.append({
                 # ── buffer 的 10 列 ──
-                "board": board, "stats": stats, "player": int(player), "seat": int(player),
+                "board": board_q, "stats": stats, "player": int(player), "seat": int(player),
                 "macro_id": int(m_id), "avail_mask": avail_mask, "logp_old": logp_old,
                 "reward": 0.0, "round": int(state.round_index), "game_id": int(game_id),
                 # ── 诊断列 ──
@@ -382,6 +729,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "r_env_abs_sum": float(sum(abs(r["r_env"]) for r in rows)),
             "wall_s": time.perf_counter() - t_game0,
             "t_sum": dict(t_sum),
+            "board_dtype": board_dtype,          # **M13**：本局的 board 存储精度（fp32/fp16）
             "class_hist_by_seat": [np.bincount([r["cls"] for r in rows if r["seat"] == s],
                                                minlength=NUM_CLASSES).tolist() for s in (0, 1)],
             # ── 机制诊断（4 项，见 `dia` 的注释）──
@@ -404,11 +752,16 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
 
 # ─── 2. 行 → buffer（列式；可直接 torch.save） ──────────────────────────────
 def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
-                   reward_key: str = "reward", check_fields: bool = True) -> RolloutBuffer:
+                   reward_key: str = "reward", check_fields: bool = True,
+                   board_dtype: str | None = None) -> RolloutBuffer:
     """把逐决策行变成 `RolloutBuffer`：**`reward = r_env`（环境奖励，不含 aux）+ `q_center` 一列**。
 
     ⚠️ **D-M2-2**：aux 只在 rollout 算一次（存成 λ-free 的 `q_center`），λ 在 `update()` 里乘
     （`r_eff = r_env + λ·q_center`）⇒ **λ 扫描不用重采**；这里若存 `r_eff` 会与 update 重复计数。
+
+    **M13**：这是 `--buffer-mode copy` 的**旧路径**（`np.stack` 逐列 ⇒ 组装时多一份整表）；
+    `board_dtype=None` ⇒ 跟着 rows 里 board 的真实 dtype（fp16 的行不会被升成 fp32）。
+    预分配路径见 `rows_to_buffer_prealloc()` / `ResidentPool.collect_prealloc()`。
     """
     rows = list(rows)
     if not rows:
@@ -434,7 +787,7 @@ def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
     }
     if int(cols["avail_mask"].shape[-1]) != n_macro:
         raise ValueError(f"avail_mask 宽 {cols['avail_mask'].shape[-1]} ≠ n_macro {n_macro}")
-    return RolloutBuffer.from_tensors(cols)
+    return RolloutBuffer.from_tensors(cols, board_dtype=board_dtype)
 
 
 def buffer_fingerprint(rows: Sequence[dict]) -> dict[str, Any]:
@@ -460,6 +813,7 @@ def buffer_fingerprint(rows: Sequence[dict]) -> dict[str, Any]:
 def save_buffer(buf: RolloutBuffer, path: str | os.PathLike) -> str:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     torch.save({"format": "ppo_v3_buffer/1", "n_macro": buf.n_macro,
+                "board_dtype": str(getattr(buf, "board_dtype", "fp32")),   # **M13**
                 "cols": buf.tensors()},          # `tensors()` 而非 `_cols`（快速构造的 buffer 只有缓存）
                str(path))
     return str(path)
@@ -467,7 +821,8 @@ def save_buffer(buf: RolloutBuffer, path: str | os.PathLike) -> str:
 
 def load_buffer(path: str | os.PathLike) -> RolloutBuffer:
     blob = torch.load(str(path), map_location="cpu", weights_only=False)
-    return RolloutBuffer.from_tensors(blob["cols"])
+    # **M13**：老 buffer 没有 `board_dtype` ⇒ 从列 dtype 推断（fp16 的列不升回 fp32）
+    return RolloutBuffer.from_tensors(blob["cols"], board_dtype=blob.get("board_dtype"))
 
 
 # ─── 3. 并行骨架（每个 worker 自己 assert_cpp_engine） ──────────────────────
@@ -486,7 +841,8 @@ def count_python_processes() -> int:
         return 1
 
 
-def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None) -> dict[str, Any]:
+def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None,
+                board_dtype: str | None = None) -> dict[str, Any]:
     """从 Policy 实例反推重建它所需的规格（给 worker / ckpt 用）。
 
     `ckpt_path`：热启用的三网 ckpt（`Policy` 自己不存这个字段 ⇒ 显式传；不给也行，因为
@@ -498,6 +854,9 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None) -
 
     **M9**：多了 `head_mlp`（0 = 线性头；64 = 零初始化残差 MLP 头）。老 spec 没有它 ⇒ 默认 0
     （**向后兼容**：老 ckpt 的 `policy_state` 里没有 `class_head_mlp.*` 键 ⇒ 0 才对得上）。
+
+    **M13**：`board_dtype`（**只记录**，`None` ⇒ 不写）。它不影响任何权重/架构 ⇒ `build_policy`
+    直接忽略；写进 ckpt 的 spec 是为了事后能看出"这批数据是 fp16 存的"。
     """
     enc = policy.enc
     arch = str(getattr(policy, "arch", "bb"))
@@ -511,7 +870,7 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None) -
                     "gn": bool(getattr(enc, "gn", False)),
                     "gn_groups": int(getattr(enc, "gn_groups", 8)),
                     "stats_dim": int(getattr(enc, "STATS_DIM", 42))}
-    return {"arch": arch,
+    spec = {"arch": arch,
             "n_params": int(sum(p.numel() for p in policy.parameters())),
             "small": (dict(getattr(policy, "small_kw", None) or {}) if arch == "small" else None),
             "backend": str(getattr(policy, "backend", "full")),
@@ -522,6 +881,9 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None) -
             "head_mlp": head_mlp,
             "stats_dim": policy_stats_dim(policy),
             "device": str(getattr(policy, "device", "cpu"))}
+    if board_dtype is not None:
+        spec["board_dtype"] = str(board_dtype).lower()
+    return spec
 
 
 def policy_to_payload(policy: Policy, *, ckpt_path: str | os.PathLike | None = None
@@ -622,32 +984,52 @@ def _worker_init(spec: dict, state: dict, aux_lam: float | None, device: str,
     pol.eval()                                    # rollout 永远 eval（BN，P1）
     state_try = make_facade(0, what="worker 引擎自检")      # ← 每个 worker 自己过红线
     del state_try
-    _W.update({"policy": pol, "aux_lam": aux_lam, "out_dir": out_dir})
+    _W.update({"policy": pol, "aux_lam": aux_lam, "out_dir": out_dir, "games": {}})
     if os.environ.get("AZAI_PPO_V3_COLLECT_VERBOSE", "1").strip() not in ("0", "off", "false"):
         print(f"[collect][worker {os.getpid()}] init {time.perf_counter() - t0:.1f}s"
               f"（torch import + 策略 + facade 自检）", file=sys.stderr, flush=True)
 
 
-def _collect_chunk(job: tuple[dict | None, list[int], list[int], int]) -> dict[str, Any]:
-    """worker 的一**批**局：`(state_dict|None, seeds, game_ids, max_rounds)`。
+def _unpack_job(job: tuple) -> tuple[Any, list[int], list[int], int, str]:
+    """`(state, seeds, gids, max_rounds[, board_dtype])` —— 4 元组是 M12 的老格式（⇒ fp32）。"""
+    if len(job) >= 5:
+        return job[0], job[1], job[2], int(job[3]), str(job[4])
+    return job[0], job[1], job[2], int(job[3]), "fp32"
+
+
+def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_rounds: int,
+                feat: Any, aux: Any, board_dtype: str = "fp32") -> tuple[list[dict], list[dict]]:
+    """连打几局：返回 `(rows, 每局 stats)`；`stats[i]["n_rows"]` = 该局的决策数（**M13** 的清单）。"""
+    rows: list[dict] = []
+    stats: list[dict] = []
+    for seed, gid in zip(seeds, game_ids):
+        st: dict[str, Any] = {}
+        n0 = len(rows)
+        rows.extend(collect_game_policy(pol, int(seed), max_rounds=int(max_rounds),
+                                       game_id=int(gid), feat=feat, aux=aux, stats_out=st,
+                                       board_dtype=board_dtype))
+        st["n_rows"] = len(rows) - n0                     # **M13**：预分配要靠这个数
+        stats.append(st)
+    return rows, stats
+
+
+def _collect_chunk(job: tuple) -> dict[str, Any]:
+    """worker 的一**批**局：`(state_dict|None, seeds, game_ids, max_rounds[, board_dtype])`。
 
     先把 `state_dict` 装进本 worker 的策略（每次 iteration 换权重就靠这一步），再连打几局
     ⇒ **常驻池**（D-M2-3）里 spawn/import 只付一次，每 iter 只付一次 state_dict 的 pickle（~2 MB）。
+
+    ⚠️ 这是 `--buffer-mode copy` 的路径：`rows` 要**整份 pickle 回主进程**（本身就占一份内存）。
+    预分配路径走 `_collect_play` / `_collect_dump`（两阶段 + 共享内存），见 `collect_prealloc`。
     """
-    state, seeds, game_ids, max_rounds = job
+    state, seeds, game_ids, max_rounds, board_dtype = _unpack_job(job)
     pol = _W["policy"]
     if state is not None:
         pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
         pol.eval()                                # BN：必须 eval（P1）
     aux = resolve_aux(_AUTO, lam=_W["aux_lam"])
     feat = default_feat()
-    rows: list[dict] = []
-    stats: list[dict] = []
-    for seed, gid in zip(seeds, game_ids):
-        st: dict[str, Any] = {}
-        rows.extend(collect_game_policy(pol, int(seed), max_rounds=int(max_rounds),
-                                       game_id=int(gid), feat=feat, aux=aux, stats_out=st))
-        stats.append(st)
+    rows, stats = _play_games(pol, seeds, game_ids, max_rounds, feat, aux, board_dtype)
     out: dict[str, Any] = {"seeds": list(seeds), "stats": stats}
     out_dir = _W.get("out_dir")
     if out_dir:                                   # 大 batch：落到磁盘，只回传路径（省 IPC 内存）
@@ -656,6 +1038,80 @@ def _collect_chunk(job: tuple[dict | None, list[int], list[int], int]) -> dict[s
         out["path"] = str(path)
     else:
         out["rows"] = rows
+    return out
+
+
+def _collect_play(job: tuple) -> dict[str, Any]:
+    """**M13 阶段 1**：打局，但 rows **留在本 worker 里**（`_W["games"]`），只回传清单。
+
+    回传的是 `{每局 n_rows, stats}`（几十 KB）⇒ 主进程拿到总数就能**一次性分配**，
+    没有任何一份整表要跨进程搬。rows 在阶段 3 被 `_collect_dump` 写进共享内存后才 `pop` 掉。
+    """
+    state, seeds, game_ids, max_rounds, board_dtype = _unpack_job(job)
+    pol = _W["policy"]
+    if state is not None:
+        pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
+        pol.eval()
+    aux = resolve_aux(_AUTO, lam=_W["aux_lam"])
+    feat = default_feat()
+    rows, stats = _play_games(pol, seeds, game_ids, max_rounds, feat, aux, board_dtype)
+    games = _W.setdefault("games", {})
+    off = 0
+    for st in stats:                              # rows 是连续的 ⇒ 切片（**只切引用，不拷数据**）
+        n, gid = int(st["n_rows"]), int(st["game_id"])
+        games[gid] = rows[off:off + n]
+        off += n
+    return {"stats": stats,
+            "n_rows": {int(s["game_id"]): int(s["n_rows"]) for s in stats},
+            "board_dtype": str(board_dtype)}
+
+
+def _collect_dump(job: tuple) -> dict[str, Any]:
+    """**M13 阶段 3（shm）**：把自己那几局的行**逐行 memcpy 进共享内存的预分配列**。
+
+    `(targets, plan, shm_name, verify, reward_key)`；`targets = [(game_id, offset), …]`。
+    每写完一局就 `pop` 掉该局 rows ⇒ worker 侧内存随写随还，**同一时刻只有 1 份 board**。
+    `verify` 时再算一次**源**指纹（主进程在目标切片上重算并核对 ⇒ 抓"偏移写错"）。
+    """
+    from multiprocessing import shared_memory
+
+    targets, plan, shm_name, verify, reward_key = job
+    t0 = time.perf_counter()
+    games = _W.setdefault("games", {})
+    shm = shared_memory.SharedMemory(name=str(shm_name))     # ← attach 主进程建的那一段
+    written, fps, t_write = 0, [], 0.0
+    try:
+        cols = columns_from_buffer(shm.buf, plan)
+        for gid, off in targets:
+            rows = games.pop(int(gid))                        # 先摘下来（本局独占）
+            t1 = time.perf_counter()
+            written += write_rows_into(cols, int(off), rows, reward_key=reward_key)
+            t_write += time.perf_counter() - t1
+            if verify:
+                fps.append({"game_id": int(gid), "offset": int(off),
+                            "fp": rows_fingerprint(rows, reward_key=reward_key,
+                                                   board_dtype=plan["board_dtype"])})
+            del rows                                          # 本局内存立刻还回去
+    finally:
+        shm.close()                                           # 关闭视图（段本身由主进程持有）
+    return {"written": int(written), "fps": fps, "write_s": t_write,
+            "wall_s": time.perf_counter() - t0}
+
+
+def _collect_dump_stream(job: tuple) -> list[dict]:
+    """**M13 阶段 3（stream 回退）**：把这批局的行整份回传，主进程**收到一块立刻写进预分配列**。
+
+    代价：这一块的行在"主进程收到 → 写进预分配"之间**多存在一份**（一局 ≈ 20 MB），
+    但不再有 `np.stack` 的整表临时拷贝 ⇒ 峰值 ≈ 2×（vs 老路径的 2–3×）。
+    """
+    targets, verify, reward_key, board_dtype = job
+    games = _W.setdefault("games", {})
+    out: list[dict] = []
+    for gid, off in targets:
+        rows = games.pop(int(gid))
+        out.append({"game_id": int(gid), "offset": int(off), "rows": rows,
+                    "fp": (rows_fingerprint(rows, reward_key=reward_key,
+                                            board_dtype=board_dtype) if verify else None)})
     return out
 
 
@@ -702,10 +1158,22 @@ class ResidentPool:
             print(f"[collect] ResidentPool: workers={self.workers}（python 进程 {existing} 个，"
                   f"预算 {budget}）建池 {self.spawn_s:.1f}s", flush=True)
 
+    def _map(self, fn: Any, jobs: list) -> list:
+        return self._pool.map(fn, jobs) if self._pool is not None else [fn(j) for j in jobs]
+
+    def _imap(self, fn: Any, jobs: list) -> Any:
+        """**边算边取**（`imap_unordered`）：主进程收到一块就能处理一块并立刻释放。"""
+        return self._pool.imap_unordered(fn, jobs) if self._pool is not None else iter([fn(j) for j in jobs])
+
     def collect(self, state: dict, seeds: Iterable[int], *, max_rounds: int = DEFAULT_MAX_ROUNDS,
-                game_id0: int = 0, rows_out: list | None = None,
+                game_id0: int = 0, rows_out: list | None = None, board_dtype: str = "fp32",
+                sort_by_game: bool = False,
                 ) -> tuple[list[dict], list[dict], dict[str, float]]:
-        """`policy.state_dict()` + seeds ⇒ `(rows, 每局汇总, 耗时分解)`。"""
+        """`policy.state_dict()` + seeds ⇒ `(rows, 每局汇总, 耗时分解)`（**copy 路径**，M12 行为不变）。
+
+        `sort_by_game=True` ⇒ 行按 `game_id` **稳定排序**（同局内顺序不变）：这样 copy 与
+        prealloc 两条路径的**行序一致**，`assert_buffers_equal` 才能逐位比对（冒烟用）。
+        """
         seeds = [int(s) for s in seeds]
         if not seeds:
             raise ValueError("seeds 为空")
@@ -714,12 +1182,10 @@ class ResidentPool:
         n_chunk = max(1, min(self.workers, len(seeds)))
         pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
         chunks = [pairs[i::n_chunk] for i in range(n_chunk)]      # 交错切分（局长差异小，够均衡）
-        jobs = [(state, [p[0] for p in ch], [p[1] for p in ch], int(max_rounds)) for ch in chunks]
+        jobs = [(state, [p[0] for p in ch], [p[1] for p in ch], int(max_rounds),
+                 str(board_dtype)) for ch in chunks]
         t0 = time.perf_counter()
-        if self._pool is not None:
-            results = self._pool.map(_collect_chunk, jobs)
-        else:
-            results = [_collect_chunk(j) for j in jobs]
+        results = self._map(_collect_chunk, jobs)
         t_pool = time.perf_counter() - t0
         rows: list[dict] = []
         stats: list[dict] = []
@@ -731,6 +1197,8 @@ class ResidentPool:
             stats.extend(res["stats"])
             res.pop("rows", None)
         stats.sort(key=lambda s: int(s["game_id"]))               # 交错了 ⇒ 按 game_id 复位
+        if sort_by_game:                    # 稳定排序 ⇒ 同局内的顺序不变；只为与 prealloc 对齐
+            rows.sort(key=lambda r: int(r["game_id"]))
         t_assemble = time.perf_counter() - t0 - t_pool
         if rows_out is not None:
             rows_out.extend(rows)
@@ -746,6 +1214,147 @@ class ResidentPool:
                   f"{timing['total_s']:.1f}s（{len(rows) / max(timing['total_s'], 1e-9):.0f} 决策/秒，"
                   f"{self.workers} workers；pool {t_pool:.1f}s + 组装 {t_assemble:.1f}s）", flush=True)
         return rows, stats, timing
+
+    def collect_prealloc(self, state: dict | None, seeds: Iterable[int], *, n_macro: int,
+                         max_rounds: int = DEFAULT_MAX_ROUNDS, game_id0: int = 0,
+                         board_dtype: str = "fp32", ipc: str = "shm",
+                         stats_dim: int | None = None, verify: bool = True,
+                         reward_key: str = "reward",
+                         board_shape: Sequence[int] = BOARD_SHAPE,
+                         ) -> tuple[RolloutBuffer, list[dict], dict[str, Any]]:
+        """**M13 预分配路径**：两阶段 + (共享内存 | 分块流式) ⇒ `(buffer, 每局汇总, 耗时/内存)`。
+
+        1. `_collect_play`：打局，rows 留在 worker；只回传 `(每局 n_rows, stats)`；
+        2. 主进程按 `Σn_rows` **一次性**分配所有列（`column_plan` 布局）：`ipc="shm"` ⇒
+           `SharedMemory`（页文件后备，**不占物理页**）；`ipc="stream"` ⇒ 普通 `np.empty`；
+        3. `ipc="shm"`：`_collect_dump` 让 worker **直接把行 memcpy 进共享内存**（不走 pickle）；
+           `ipc="stream"`：`_collect_dump_stream` 分块回传，主进程**收到一块立刻写进预分配列**。
+
+        ⇒ board 的常驻份数：shm ≈ **1×**（worker rows 与共享内存此消彼长，全程只有一份）；
+        stream ≈ **1× + 在飞 chunk**（1/8 表；worker 交出一块、主进程写进去，worker 侧随即释放）。
+        两条都不再有 `np.stack` 的**整表**临时拷贝（那才是 2–3× 的元凶）。
+        `verify=True` 时逐局核对指纹（worker 算源、主进程算目标切片）。
+
+        行序：**按 `game_id` 升序、局内保持采集顺序**（与 `pool.collect(sort_by_game=True)` 一致）。
+        """
+        seeds = [int(s) for s in seeds]
+        if not seeds:
+            raise ValueError("seeds 为空")
+        if str(ipc) not in ("shm", "stream"):
+            raise ValueError(f"ipc 只能是 ('shm','stream')，收到 {ipc!r}")
+        bd = str(board_dtype).lower()
+        n_chunk = max(1, min(self.workers, len(seeds)))
+        pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
+        chunks = [pairs[i::n_chunk] for i in range(n_chunk)]
+        n_chunks = len(chunks)
+        t_all0 = time.perf_counter()
+
+        # ── 阶段 1：打局（rows 留在 worker，只回传清单）────────────────────────────
+        jobs = [(state, [p[0] for p in ch], [p[1] for p in ch], int(max_rounds), bd)
+                for ch in chunks]
+        t0 = time.perf_counter()
+        results = self._map(_collect_play, jobs)
+        t_play = time.perf_counter() - t0
+        n_of: dict[int, int] = {}
+        stats: list[dict] = []
+        for res in results:
+            stats.extend(res["stats"])
+            for gid, n in res["n_rows"].items():
+                n_of[int(gid)] = int(n)
+        del results
+        stats.sort(key=lambda s: int(s["game_id"]))
+        rss_play, ch_play = _proc_rss_mb(), _children_rss_mb()
+
+        # ── 阶段 2：一次性分配（**这一块内存就是最终 buffer**）──────────────────────
+        gids = sorted(n_of)
+        offsets: dict[int, int] = {}
+        off = 0
+        for g in gids:
+            offsets[g] = off
+            off += int(n_of[g])
+        n_total = off
+        sd = int(stats_dim if stats_dim is not None else self.spec.get("stats_dim", 42))
+        plan = column_plan(n_total, n_macro, stats_dim=sd, board_dtype=bd, board_shape=board_shape)
+        t0 = time.perf_counter()
+        shm = None
+        if str(ipc) == "shm":
+            from multiprocessing import shared_memory
+
+            shm = shared_memory.SharedMemory(create=True, size=max(int(plan["nbytes"]), 1))
+            cols = columns_from_buffer(shm.buf, plan)
+            resources: list[Any] = [shm]
+            shm_name: str | None = shm.name
+        else:
+            raw = np.empty(max(int(plan["nbytes"]), 1), dtype=np.uint8)
+            cols, resources, shm_name = columns_from_buffer(raw, plan), [raw], None
+        t_alloc = time.perf_counter() - t0
+        rss_alloc = _proc_rss_mb()
+
+        # ── 阶段 3：写进预分配列（shm：worker 直写；stream：分块回传后主进程写）──────
+        written, fps = 0, []
+        t0 = time.perf_counter()
+        try:
+            if str(ipc) == "shm":
+                dump_jobs = [([(g, offsets[g]) for g in [p[1] for p in ch]], plan,
+                              shm_name, bool(verify), reward_key) for ch in chunks]
+                for res in self._map(_collect_dump, dump_jobs):
+                    written += int(res["written"])
+                    fps.extend(res["fps"])
+            else:
+                stream_jobs = [([(g, offsets[g]) for g in [p[1] for p in ch]],
+                                bool(verify), reward_key, bd) for ch in chunks]
+                for chunk_res in self._imap(_collect_dump_stream, stream_jobs):
+                    for gi in chunk_res:                    # ← 收到一块**立刻**写进预分配
+                        written += write_rows_into(cols, int(gi["offset"]), gi["rows"],
+                                                   reward_key=reward_key)
+                        if gi["fp"] is not None:
+                            fps.append({"game_id": int(gi["game_id"]),
+                                        "offset": int(gi["offset"]), "fp": gi["fp"]})
+                        gi["rows"] = None                   # 立刻释放这一局
+                    del chunk_res
+            t_dump = time.perf_counter() - t0
+            if int(written) != int(n_total):
+                raise AssertionError(f"写入行数 {written} ≠ 清单总数 {n_total}")
+            if verify:                                     # 指纹核对（抓"偏移写错"）
+                bad = []
+                for f in fps:
+                    got = columns_fingerprint(cols, int(f["offset"]), int(f["fp"]["n"]))
+                    if got["sha256"] != f["fp"]["sha256"]:
+                        bad.append(int(f["game_id"]))
+                if bad:
+                    raise AssertionError(f"预分配写入校验失败：{len(bad)}/{len(fps)} 局的指纹不符"
+                                         f"（game_id {bad[:5]}…）⇒ 偏移/布局写错了")
+        except BaseException:
+            if shm is not None:
+                shm.close()                                # 失败也要把段还回去（Windows：最后一个
+            raise                                          #             句柄关掉就销毁）
+        rss_dump, ch_dump = _proc_rss_mb(), _children_rss_mb()
+
+        buf = RolloutBuffer.from_tensors(cols, board_dtype=bd, resources=resources)
+        t_total = time.perf_counter() - t_all0
+        busy = float(sum(float(s.get("wall_s", 0.0)) for s in stats))
+        timing: dict[str, Any] = {
+            "buffer_mode": "prealloc", "ipc": str(ipc), "workers": self.workers,
+            "pool_s": t_play + t_dump, "play_s": t_play, "alloc_s": t_alloc, "dump_s": t_dump,
+            "assemble_s": t_alloc, "total_s": t_total, "busy_s": busy,
+            "busy_per_worker_s": busy / max(self.workers, 1),
+            "ipc_overhead_s": max(0.0, (t_play + t_dump) - busy / max(self.workers, 1)),
+            "n_rows": int(n_total), "n_games": len(stats), "n_chunks": n_chunks,
+            "plan_bytes": int(plan["nbytes"]), "written": int(written),
+            "verified_games": len(fps),
+            "rss_mb_after_play": rss_play, "children_rss_mb_after_play": ch_play,
+            "rss_mb_after_alloc": rss_alloc,
+            "rss_mb_after_dump": rss_dump, "children_rss_mb_after_dump": ch_dump,
+        }
+        if self.verbose:
+            print(f"[collect][prealloc/{ipc}] {len(stats)} 局 / {n_total} 决策 / wall {t_total:.1f}s"
+                  f"（打局 {t_play:.1f}s + 分配 {t_alloc:.2f}s + 写入 {t_dump:.1f}s；"
+                  f"workers={self.workers}）；buffer {plan['nbytes'] / 1e6:.0f} MB "
+                  f"（board {plan['specs']['board']['nbytes'] / 1e6:.0f} MB, {bd}）；"
+                  f"RSS 主 {rss_play:.0f}→{rss_alloc:.0f}→{rss_dump:.0f} MB / "
+                  f"worker 合计 {ch_play:.0f}→{ch_dump:.0f} MB"
+                  + (f"；指纹核对 {len(fps)} 局 ✓" if verify else ""), flush=True)
+        return buf, stats, timing
 
     def close(self) -> None:
         if self._pool is not None:

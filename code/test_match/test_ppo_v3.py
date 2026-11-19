@@ -18,6 +18,8 @@
 | **T12** | **aux 决策内中心化（§5.4）** | `Σ_{legal}(Q−mean)=0`（`<1e-6`）；合成轨迹 `|Σaux| < 10%·Σ|r|`；λ=0 ⇒ 恒等 |
 | **T13** | **真位置层接线**（s1hp，H 缩到 2） | 返回 op `can_apply`、落在合法掩码内、重复调用同解 |
 | **T20** | **零初始化残差 MLP 头（M9，`--head-mlp {0,64}`）** | `64` vs `0` 的 logits `max|Δ| == 0.0`；参数 56,136 → 62,496；BN=0 且 train/eval 逐位；`W2≠0` 后交互项 ≠ 0；`ratio@epoch0 < 1e-5`；ckpt 往返 + `64` 配 `--head-mlp 0` 抛错 |
+| **T21** | **预分配 buffer 等价（M13）** | 同一批 rows 走 `copy`（`np.stack`）与 `prealloc`（`np.empty`+逐行写）⇒ **所有列逐位相同**；再测**共享内存**版（生产路径）；fp32/fp16 各一遍 |
+| **T22** | **board fp16 一致性（M13）** | (a) buffer 的 board dtype = `float16` 且 == `board32.astype(fp16)`；(b) update 侧前向（fp16 列）与 rollout 侧（`fp16→fp32`）logits **逐位相同 0.0**；(c) 与 fp32 前向的 logits 差 ≤ 1e-3；(d) `ratio@epoch0 ≤ 1e-5` |
 
 每个测试都打印 `[PASS]` 行；任一失败 ⇒ 非零退出（**不绕过**）。
 """
@@ -986,6 +988,161 @@ def t20_head_mlp_residual() -> str:
             f"64 配 head_mlp=0 → ValueError ✓、0→64 升级（head_mlp_upgraded=True）max|Δ| = {d_up:.1f}")
 
 
+# ─── T21/T22：**M13** 预分配 buffer + board fp16 ─────────────────────────────
+def _fake_m13_rows(pol: Policy, n_games: int = 4, *, rows_per_game: int = 7,
+                   board_dtype: str = "fp32", seed: int = 0,
+                   logp_from_fp32: bool = False) -> tuple[list[dict], np.ndarray]:
+    """造一批与 `collect_game_policy` **同构**的行（**不碰引擎**），返回 `(rows, board32)`。
+
+    board 走生产路径 `C.quantize_board`（fp16 时**存 fp16、前向吃 fp16→fp32**），`logp_old` 由
+    **单样本前向**（= rollout 的那一次）产出、`macro_id` 由该 logp 采样 —— 这正是 P2 的"同源"要求。
+    `logp_from_fp32=True` 是**反例**（存 fp16 但 logp 用 fp32 前向算），只用于报"闸门余量"，不断言。
+    """
+    from my_ai.az_intent import ppo_v3_collect as C
+
+    g = np.random.default_rng(int(seed))
+    m_dim = int(pol.n_macro)
+    rows: list[dict] = []
+    boards32 = []
+    for gi in range(int(n_games)):
+        for j in range(int(rows_per_game)):
+            # 值域 [0,1) + 几个**极小数**（真实 board 里有 1.14e-5/3.84e-5 这类值 ⇒ 排除 uint8 方案）
+            b32 = g.random((28, 19, 19), dtype=np.float32)
+            if j == 0:
+                b32.flat[0], b32.flat[1] = 1.14e-5, 3.84e-5
+            bq, b_in = C.quantize_board(b32, board_dtype)
+            st = g.standard_normal(42).astype(np.float32)
+            av = np.zeros(m_dim, dtype=bool)
+            av[int(g.integers(m_dim))] = True
+            av[0] = True                                   # HOLD（槽 0）恒在
+            feed = b32 if logp_from_fp32 else b_in         # ← 前向吃哪一份：同源 / 反例
+            with torch.no_grad():
+                lg = pol({"board": torch.from_numpy(feed), "stats": torch.from_numpy(st)})
+                lp = masked_log_softmax(lg.view(1, -1), torch.from_numpy(av).view(1, -1))[0]
+                gt = torch.Generator().manual_seed(int(seed) * 7919 + gi * 97 + j)
+                m_id = int(torch.multinomial(lp.exp(), 1, generator=gt).item())
+            rows.append({"board": bq, "stats": st, "player": j % 2, "seat": j % 2,
+                         "macro_id": m_id, "avail_mask": av, "logp_old": float(lp[m_id]),
+                         "reward": float(j - 3), "r_env": float(j - 3), "r_eff": float(j - 3),
+                         "q_center": float(0.25 * j), "lam": 0.1, "round": j // 2,
+                         "game_id": gi, "cls": m_id, "done": (j == rows_per_game - 1),
+                         "truncated": False, "n_avail": int(av.sum()), "hp_us": 50,
+                         "hp_opp": 50, "diff": 0, "op": None, "engine": "synthetic",
+                         "t_avail": 0.0, "t_encode": 0.0, "t_forward": 0.0, "t_aux": 0.0,
+                         "t_pos": 0.0, "t_engine": 0.0})
+            boards32.append(b32)
+    return rows, np.stack(boards32, axis=0)
+
+
+def t21_prealloc_equivalence() -> str:
+    """T21 **预分配 buffer 等价（M13）**：`copy`（`np.stack`）vs `prealloc`（`np.empty`+逐行写）。
+
+    三条路径比同一批 rows 的**所有列逐位**：
+    1. `rows_to_buffer`（copy，旧路径）；
+    2. `rows_to_buffer_prealloc`（预分配，普通内存）；
+    3. **共享内存**版（生产路径：worker 写进 `SharedMemory` 的列视图，主进程
+       `torch.from_numpy` 零拷贝接管）——这条才是长跑真正用的。
+    fp32 与 fp16 两种 board dtype 各一遍（fp16 的 board 列必须仍是 fp16，不能被悄悄升回 fp32）。
+    """
+    from multiprocessing import shared_memory
+
+    from my_ai.az_intent import ppo_v3_collect as C
+
+    pol = Policy(backend="tiny", seed=0).eval()
+    out = []
+    for bd in ("fp32", "fp16"):
+        rows, _b32 = _fake_m13_rows(pol, board_dtype=bd, seed=21)
+        a = C.rows_to_buffer(rows)                       # ① copy
+        b = C.rows_to_buffer_prealloc(rows)              # ② prealloc
+        rep = C.assert_buffers_equal(a, b, tag=f"T21-{bd}")
+        n_cols = len(rep["cols"])
+        assert all(rep["cols"].values()), f"{bd}: 列不等 {rep['cols']}"
+        # ③ 共享内存（生产路径）：布局 ⇒ 列视图 ⇒ 逐行写 ⇒ zero-copy 接管
+        plan = C.column_plan(len(rows), int(pol.n_macro), stats_dim=42, board_dtype=bd)
+        shm = shared_memory.SharedMemory(create=True, size=max(int(plan["nbytes"]), 1))
+        try:
+            cols = C.columns_from_buffer(shm.buf, plan)
+            written = C.write_rows_into(cols, 0, rows)
+            c = RolloutBuffer.from_tensors(cols, board_dtype=bd, resources=[shm])
+            fp_src = C.rows_fingerprint(rows, board_dtype=bd)
+            fp_dst = C.columns_fingerprint(cols, 0, len(rows))
+            rep3 = C.assert_buffers_equal(a, c, tag=f"T21-{bd}-shm")
+            assert written == len(rows), f"{bd}: 写入 {written} 行 ≠ {len(rows)}"
+            assert fp_src["sha256"] == fp_dst["sha256"], f"{bd}: 指纹不符（偏移/布局写错？）"
+            assert all(rep3["cols"].values())
+            plan_mb = plan["nbytes"] / 1e6
+        finally:
+            c.release()                                  # 关掉共享内存句柄（Windows：最后一个视图关掉即销毁）
+            del c
+        assert a.board.dtype == torch.float16 if bd == "fp16" else a.board.dtype == torch.float32
+        assert b.board.dtype == a.board.dtype == c_dtype(bd)
+        out.append(f"{bd}: {len(rows)} 行 × {n_cols} 列全部逐位相同（copy=prealloc=shm），"
+                   f"布局 {plan_mb:.2f} MB、指纹一致")
+    return "；".join(out) + "；board dtype 未被升回 fp32"
+
+
+def c_dtype(bd: str) -> torch.dtype:
+    return torch.float16 if str(bd) == "fp16" else torch.float32
+
+
+def t22_board_fp16() -> str:
+    """T22 **board fp16 一致性（M13）**：P2 的教训（量化必须在**编码时**发生）。
+
+    断言 4 组：
+    (a) buffer 里 board 的 dtype = `float16` 且**逐位等于** `board32.astype(float16)`；
+    (b) **前向一致性**：update 侧（读 buffer 的 fp16 列）与 rollout 侧（`fp16→fp32` 的那一份）
+        的 logits **逐位相同 = 0.0**（`Policy.forward` 里 `as_tensor(dtype=float32)` 与 numpy 的
+        `astype(float32)` 对 fp16 是同一个精确转换）；
+    (c) 与纯 fp32 前向的 logits 差 ≤ 1e-3（报实测值；差值 ≠ 0 说明量化真的发生了，非空洞）；
+    (d) 在该 buffer 上跑一次 `update(epochs=1, apply=False)` ⇒ **`ratio@epoch0 ≤ 1e-5`**（P2 闸门）。
+    另报一个**反例**读数（存 fp16、但 `logp_old` 用 fp32 前向算）的 ratio 偏差，用来显示闸门余量。
+    """
+    from my_ai.az_intent import ppo_v3_collect as C
+
+    # 用**真骨干**（M12 的 `posnet_A_k5_m32.pt`）测最有意义 —— 它是长跑/部署真正用的前向；
+    # 缺 ckpt 时退回 tiny（判据完全相同，只是量化敏感性弱一些，报告里会写清用的哪个）。
+    if Path(DEFAULT_CKPT).exists():
+        pol, who = Policy(ckpt_path=DEFAULT_CKPT, warm_start=True, seed=0).eval(), "真骨干"
+    else:
+        pol, who = Policy(backend="tiny", seed=0).eval(), "tiny(无 ckpt)"
+    rows, b32 = _fake_m13_rows(pol, board_dtype="fp16", seed=22)
+    buf = C.rows_to_buffer_prealloc(rows, board_dtype="fp16")
+    assert buf.board_dtype == "fp16", f"buffer 的 board_dtype = {buf.board_dtype} ≠ fp16"
+    # ── (a) 存储 dtype + 逐位等于 astype(fp16) ────────────────────────────────
+    assert buf.board.dtype == torch.float16, f"board 列 dtype = {buf.board.dtype} ≠ float16"
+    q16 = torch.from_numpy(np.stack([r["board"] for r in rows]))     # 行里存的就是量化值
+    assert torch.equal(buf.board, q16), "buffer 的 board 列 ≠ 行里的 fp16（写坏了）"
+    q_expect = torch.from_numpy(b32.astype(np.float16))
+    assert torch.equal(buf.board, q_expect), "buffer 的 board ≠ board32.astype(fp16)"
+    quant_delta = float((b32.astype(np.float16).astype(np.float32) - b32).__abs__().max())
+    # ── (b) 前向一致性：update 侧 vs rollout 侧（逐位 0.0）────────────────────
+    with torch.no_grad():
+        l_upd = pol({"board": buf.board, "stats": buf.stats})                  # update 侧
+        l_roll = pol({"board": torch.from_numpy(b32.astype(np.float16).astype(np.float32)),
+                      "stats": buf.stats})                                     # rollout 侧
+        l_f32 = pol({"board": torch.from_numpy(b32), "stats": buf.stats})      # 纯 fp32 对照
+    d_bit = float((l_upd - l_roll).abs().max())
+    d_f32 = float((l_upd - l_f32).abs().max())
+    assert d_bit == 0.0, f"fp16 前后向不逐位相同：max|Δlogits| = {d_bit:.3e}"
+    assert d_f32 <= 1e-3, f"fp16 vs fp32 的 logits 差 {d_f32:.3e} > 1e-3（量化太粗？）"
+    # ── (d) 该 buffer 上的 ratio@epoch0（P2 的回归闸门）──────────────────────
+    log = PPOTrainer(pol, seed=7).update(buf, epochs=1, minibatch=len(buf), apply=False,
+                                         aux_lam=0.0)
+    dev = float(log["ratio_dev_max"])
+    assert dev <= 1e-5, f"fp16 buffer 的 ratio@epoch0 = {dev:.3e} > 1e-5（P2 复发：不同源！）"
+    # ── 反例读数（不断言，只报余量）：存 fp16 但 logp_old 用 fp32 前向 ─────────
+    bad_rows, _ = _fake_m13_rows(pol, board_dtype="fp16", seed=22, logp_from_fp32=True)
+    bad = C.rows_to_buffer_prealloc(bad_rows, board_dtype="fp16")
+    dev_bad = float(PPOTrainer(pol, seed=7).update(bad, epochs=1, minibatch=len(bad),
+                                                   apply=False, aux_lam=0.0)["ratio_dev_max"])
+    return (f"[{who}] (a) board dtype **{buf.board.dtype}**、== board32.astype(fp16) **逐位相同**"
+            f"（量化 |Δ| = {quant_delta:.2e}，非零 ⇒ 确实量化了）；"
+            f"(b) update 侧 vs rollout 侧 logits max|Δ| = **{d_bit:.1f}**（逐位）；"
+            f"(c) fp16 vs fp32 logits max|Δ| = **{d_f32:.2e}**（≤1e-3）；"
+            f"(d) ratio@epoch0 = **{dev:.2e}**（≤1e-5）；"
+            f"反例（存 fp16 但 logp 用 fp32 前向算）= {dev_bad:.2e}")
+
+
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T2 logp_old 逐位可复算", t2_logp_recompute),
          ("T3 mask 生效", t3_mask_effective),
@@ -1005,7 +1162,9 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T17 小 CNN(arch=small, 零BN)", t17_small_arch),
          ("T18 γ<1 折扣回报", t18_gamma_discount),
          ("T19 多op回合语义(multiop)", t19_multiop_turn),
-         ("T20 零初始化残差MLP头(--head-mlp 64)", t20_head_mlp_residual)]
+         ("T20 零初始化残差MLP头(--head-mlp 64)", t20_head_mlp_residual),
+         ("T21 预分配等价(copy==prealloc==shm)", t21_prealloc_equivalence),
+         ("T22 board fp16 一致性(ratio@epoch0)", t22_board_fp16)]
 
 
 def main(argv=None) -> int:

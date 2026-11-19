@@ -165,6 +165,8 @@ def save_ckpt(path: str | os.PathLike, policy: Policy, *, meta: dict[str, Any],
     path.parent.mkdir(parents=True, exist_ok=True)
     spec = C.policy_spec(policy, ckpt_path=meta.get("ckpt_path"))
     spec["gamma"] = meta.get("gamma")          # **M4**：训练口径也记进 spec（架构之外的训练参数）
+    if meta.get("board_dtype") is not None:    # **M13**：board 的**存储**精度（不影响权重）
+        spec["board_dtype"] = str(meta["board_dtype"])
     torch.save({"format": CKPT_FORMAT,
                 "policy_state": {k: v.detach().cpu() for k, v in policy.state_dict().items()},
                 "spec": spec,
@@ -225,6 +227,8 @@ def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
     meta = {k: blob.get(k) for k in ("train_scope", "aux_lambda", "head_stats",
                                      "encoder_hash", "iter", "log", "warm_prior", "arch",
                                      "n_params", "gamma")}
+    # **M13**：board 的存储精度记在 spec 里（只用于人看/日志；不影响权重重载）
+    meta["board_dtype"] = spec.get("board_dtype")
     meta["arch"] = str(getattr(pol, "arch", meta.get("arch") or "bb"))
     meta["head_mlp"] = int(getattr(pol, "head_mlp", 0) or 0)
     meta["head_mlp_ckpt"] = ck_head_mlp
@@ -437,7 +441,9 @@ def decompose_update_cost(policy: Policy, buf: RolloutBuffer, *, device: str,
     n = min(int(minibatch), int(cols["reward"].shape[0]))
     g = torch.Generator().manual_seed(int(seed))
     idx = torch.randperm(int(cols["reward"].shape[0]), generator=g)[:n]
-    board = cols["board"][idx].to(device)
+    # ⚠️ **M13**：`--board-dtype fp16` 时列是 half ⇒ **先 `.float()`** 再进卷积
+    #    （`Policy.forward` 内部会抬，但这里直接调 `encode_parts`，不抬就 dtype 不匹配直接崩）
+    board = cols["board"][idx].to(device).float()
     stats = cols["stats"][idx].to(device)
     avail = cols["avail_mask"][idx].to(device)
     mid = cols["macro_id"][idx].to(device)
@@ -584,6 +590,12 @@ def _warm_start_and_probe(args: argparse.Namespace, policy: Policy, pool: C.Resi
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # ⚠️ **必须在 argparse 之前**：`--help` 的文本里有 ⇒/≈/×（GBK 控制台会 UnicodeEncodeError）
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                            # noqa: BLE001
+            pass
     ap = argparse.ArgumentParser(description="PPO v3 · M2a 训练主循环（常驻池 + GPU + 类头热启动）")
     ap.add_argument("--iters", type=int, default=5)
     ap.add_argument("--games-per-iter", type=int, default=64,
@@ -610,6 +622,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--resume", default="", help="从 ppo_v3_ckpt 续训")
     ap.add_argument("--collect-only", action="store_true",
                     help="只采集 + 建 buffer + 报内存/耗时（不跑 epoch0/update）——测 128 局上限用")
+    # **M13**：buffer 内存（128 局/iter 的前提）
+    ap.add_argument("--buffer-mode", default="prealloc", choices=C.BUFFER_MODES,
+                    help="prealloc（默认）= **两阶段预分配**（worker 直接写进预分配列，零整表拷贝）；"
+                         "copy = M12 的旧路径（rows 回主进程 + np.stack，**组装时多一份整表**，"
+                         "留作对照：同 seed/同权重下两者必须**逐位相同**）")
+    ap.add_argument("--board-dtype", default="fp32", choices=("fp32", "fp16"),
+                    help="board 的 **buffer 存储**精度（默认 fp32）。fp16 在**编码时**量化、"
+                         "rollout 与 update 吃同一份量化值（计算全程 fp32）；board 占 buffer 99%% ⇒ "
+                         "128 局时 fp16 省一半内存")
+    ap.add_argument("--prealloc-ipc", default="shm", choices=("shm", "stream"),
+                    help="预分配路径的数据回传方式：shm（默认）= worker 直接写进**共享内存**里的"
+                         "预分配列（board 常驻 ≈ 1×）；stream = 分块回传、主进程收到一块立刻写进"
+                         "预分配列（峰值 ≈ 2×，共享内存不可用时的退路）")
+    ap.add_argument("--prealloc-verify", type=int, default=1,
+                    help="1（默认）= 写入后逐局核对指纹（worker 算源、主进程算目标切片）；抓到"
+                         "偏移写错这类真问题，代价 ~1-2 s/iter")
+    ap.add_argument("--save-buffer", default="",
+                    help="把本 iter 的 buffer torch.save 到这里（冒烟时用来逐位比对 copy vs prealloc）")
     ap.add_argument("--profile", action="store_true", help="每 iter 拆一次 update 成本（CNN/头/反传）")
     ap.add_argument("--ckpt-every", type=int, default=10)
     ap.add_argument("--probe-npz", default=str(_REPO_ROOT / "training_history" / "ppo_v3_probe"
@@ -651,11 +681,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--pos-source", default="catalog", help="AZAI_PPO_V3_POS_SOURCE（默认 catalog）")
     args = ap.parse_args(argv)
 
-    for s in (sys.stdout, sys.stderr):
-        try:
-            s.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:                            # noqa: BLE001
-            pass
     os.environ[POS_SOURCE_ENV] = str(args.pos_source)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -677,6 +702,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"[train] 续训 {args.resume}（iter {resume_meta.get('iter')}，"
               f"arch {resume_meta.get('arch')}，scope {resume_meta.get('train_scope')}，"
               f"λ {resume_meta.get('aux_lambda')}，ckpt γ {_cg}，"
+              f"ckpt board {resume_meta.get('board_dtype')}，"
               f"head_mlp {resume_meta.get('head_mlp_ckpt')}→{resume_meta.get('head_mlp')}）", flush=True)
         if resume_meta.get("head_mlp_upgraded"):
             # **M9**：0 ⇒ 64 的原地升级。线性头是从 ckpt 原样读回的（没重新初始化），残差支路全零
@@ -711,6 +737,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     warm_info: dict[str, Any] | None = None
     probe: dict[str, Any] | None = None
     row_dir = (str(Path(args.row_out_dir)) if args.row_out_dir else None)
+    if row_dir and str(args.buffer_mode) == "prealloc":
+        # 预分配路径的行**从不离开 worker**（写进共享内存后立刻释放）⇒ 落盘没有意义
+        print("[train] ⚠️ --row-out-dir 只对 --buffer-mode copy 有效（prealloc 的行不落盘）⇒ 忽略",
+              file=sys.stderr, flush=True)
+        row_dir = None
     pool = C.ResidentPool(spec, {k: v.detach().cpu() for k, v in policy.state_dict().items()},
                           workers=int(args.workers), aux_lam=float(args.aux_lambda),
                           device="cpu", out_dir=row_dir)
@@ -741,27 +772,50 @@ def main(argv: Sequence[str] | None = None) -> int:
                      for i in range(int(args.games_per_iter))]
             rss0 = rss_mb()
             cuda0 = cuda_mb()
-            rows, stats, rtime = pool.collect(
-                {k: v.detach().cpu() for k, v in policy.state_dict().items()},
-                seeds, max_rounds=int(args.max_rounds), game_id0=it * 10000)
-            n_dec = len(rows)
-            rss_rows = rss_mb()
-            worker_rss = children_rss_mb()     # 8 个 rollout worker 的 RSS 之和（与主进程分开报）
-            buf = C.rows_to_buffer(rows, n_macro=len(policy.macro_classes), check_fields=False)
+            state_now = {k: v.detach().cpu() for k, v in policy.state_dict().items()}
+            # **M13**：整个 iter 采一次**峰值**（固定点采样抓不到"组装/写入瞬间"）
+            sampler = C.MemSampler().start()
+            try:
+                if str(args.buffer_mode) == "prealloc":
+                    buf, stats, rtime = pool.collect_prealloc(
+                        state_now, seeds, n_macro=len(policy.macro_classes),
+                        max_rounds=int(args.max_rounds), game_id0=it * 10000,
+                        board_dtype=str(args.board_dtype), ipc=str(args.prealloc_ipc),
+                        verify=bool(int(args.prealloc_verify)))
+                    n_dec = len(buf)
+                    rss_rows = float(rtime.get("rss_mb_after_play", rss_mb()))
+                    worker_rss = float(rtime.get("children_rss_mb_after_play",
+                                                 children_rss_mb()))
+                else:                              # ── 旧路径（对照臂）──────────────────
+                    rows, stats, rtime = pool.collect(
+                        state_now, seeds, max_rounds=int(args.max_rounds), game_id0=it * 10000,
+                        board_dtype=str(args.board_dtype), sort_by_game=True)
+                    n_dec = len(rows)
+                    rss_rows = rss_mb()
+                    worker_rss = children_rss_mb()     # 8 个 rollout worker 的 RSS 之和
+                    buf = C.rows_to_buffer(rows, n_macro=len(policy.macro_classes),
+                                           check_fields=False,
+                                           board_dtype=str(args.board_dtype))
+                    del rows
+                    gc.collect()
+                    if row_dir:                       # 行已进 buffer ⇒ worker 落盘的临时文件可以删了
+                        for p in Path(row_dir).glob("rows_chunk*.pt"):
+                            try:
+                                p.unlink()
+                            except OSError:
+                                pass
+            except BaseException:                  # 采样线程是 daemon，但显式停掉更干净
+                sampler.stop()
+                raise
             bbytes = buffer_bytes(buf)
             rss1 = rss_mb()
+            if args.save_buffer:
+                print(f"[train] buffer → {C.save_buffer(buf, args.save_buffer)}"
+                      f"（{args.buffer_mode}/{args.board_dtype}）", flush=True)
             hist = class_hist_from_buffer(buf, policy.macro_classes)
             hold_pct = 100.0 * hist[int(ROLLOUT_HOLD)] / max(n_dec, 1)
             illegal = int(sum(s.get("illegal", 0) for s in stats))
             hist_rows = np.sum([s["class_hist"] for s in stats], axis=0) if stats else hist
-            del rows
-            gc.collect()
-            if row_dir:                       # 行已进 buffer ⇒ worker 落盘的临时文件可以删了
-                for p in Path(row_dir).glob("rows_chunk*.pt"):
-                    try:
-                        p.unlink()
-                    except OSError:
-                        pass
 
             # ① B1 回归检查：**CPU + 子样本**（`logp_old` 是 CPU 前向产的 ⇒ 1e-6 才只反映下标错位）
             ep0_cpu: dict[str, Any] = {"dev": float("nan"), "n": 0}
@@ -835,6 +889,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             g_abs_mean = float(compute_returns(
                 {**_ct, "reward": _ct["reward"] + float(args.aux_lambda) * _ct["q_center"]}
             ).abs().mean())
+            del _ct          # ⚠️ 必须放掉（否则 `buf.release()` 时共享内存还有导出的视图 ⇒ 关不掉）
+            sampler.stop()             # ← 峰值覆盖"采集 + 组装 + epoch0 + update"整个 iter
+            mem = sampler.summary()
             rec = {
                 "iter": it, "decisions": n_dec, "games": len(stats),
                 "seat0_games": len(stats),       # 自对弈：每局两座位都打 ⇒ = games
@@ -845,6 +902,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "ipc_overhead_s": float(rtime.get("ipc_overhead_s", float("nan"))),
                 "busy_per_worker_s": float(rtime.get("busy_per_worker_s", float("nan"))),
                 "worker_rss_mb": worker_rss,
+                # **M13**：buffer 的内存口径（copy vs prealloc、fp32 vs fp16）
+                "buffer_mode": str(args.buffer_mode),
+                "board_dtype": str(getattr(buf, "board_dtype", args.board_dtype)),
+                "prealloc_ipc": (str(args.prealloc_ipc)
+                                 if str(args.buffer_mode) == "prealloc" else None),
+                "collect_play_s": float(rtime.get("play_s", float("nan"))),
+                "collect_alloc_s": float(rtime.get("alloc_s", float("nan"))),
+                "collect_dump_s": float(rtime.get("dump_s", float("nan"))),
+                "prealloc_verified_games": int(rtime.get("verified_games", 0)),
+                "rss_mb_after_alloc": float(rtime.get("rss_mb_after_alloc", float("nan"))),
+                "rss_mb_after_dump": float(rtime.get("rss_mb_after_dump", float("nan"))),
                 "profile": prof,
                 # 固定局面下的**策略分布**（与 `class_hist` 互补；探针集不可用则为 None）
                 "probe": _probe_rec(policy, probe_set, device=str(device)),
@@ -913,9 +981,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "update_decisions_per_s": n_dec * int(args.epochs) / max(t_update, 1e-9),
                 "buffer_mb": bbytes["total_mb"], "buffer_mb_board": bbytes["board"] / 1e6,
                 "rss_mb_before": rss0, "rss_mb_after_rows": rss_rows, "rss_mb_after": rss1,
+                # **M13**：峰值 & 最小可用内存（后台 0.25 s 轮询；固定点采样抓不到组装瞬间）
+                "rss_mb_peak": float(mem.get("rss_main_peak_mb", float("nan"))),
+                "worker_rss_mb_peak": float(mem.get("rss_children_peak_mb", float("nan"))),
+                "rss_mb_total_peak": float(mem.get("rss_total_peak_mb", float("nan"))),
+                "mem_avail_mb_min": float(mem.get("mem_avail_min_mb", float("nan"))),
                 "cuda_alloc_mb_before": cuda0[0], "cuda_reserved_mb_before": cuda0[1],
                 "n": log["n"], "epochs": log["epochs"], "n_minibatch": log["n_minibatch"],
             }
+            # ① 先还内存（`prealloc` 的 buffer 就是共享内存/预分配块本身；不 release 会随 iter 累加）
+            buf.release() if hasattr(buf, "release") else None
             del buf
             gc.collect()
             if int(bool(args.cuda_empty_cache)) and torch.cuda.is_available():
@@ -947,6 +1022,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                               meta={"iter": it + 1, "train_scope": args.train_scope,
                                     "aux_lambda": float(args.aux_lambda), "log": rec,
                                     "warm_prior": (warm_info or {}).get("prior"),
+                                    "board_dtype": str(args.board_dtype),
                                     "ckpt_path": args.ckpt})
                 print(f"[train]   ckpt → {p}", flush=True)
     finally:
@@ -959,6 +1035,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             meta={"iter": int(args.iters), "train_scope": args.train_scope,
                                   "aux_lambda": float(args.aux_lambda),
                                   "warm_prior": (warm_info or {}).get("prior"),
+                                  "board_dtype": str(args.board_dtype),
                                   "ckpt_path": args.ckpt})
         print(f"[train] ckpt 往返：{rt['checks']}；logits max|Δ| = {rt['logits_max_dev']:.1e}；"
               f"scope={rt['train_scope']} λ={rt['aux_lambda']} head_stats={rt['head_stats']} "
@@ -966,7 +1043,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     save_ckpt(out_dir / f"iter{int(args.iters):04d}.pt", policy,
               meta={"iter": int(args.iters), "train_scope": args.train_scope,
                     "aux_lambda": float(args.aux_lambda), "log": logs[-1] if logs else None,
-                    "warm_prior": (warm_info or {}).get("prior"), "ckpt_path": args.ckpt})
+                    "warm_prior": (warm_info or {}).get("prior"),
+                    "board_dtype": str(args.board_dtype), "ckpt_path": args.ckpt})
 
     # ⑤ 汇总
     total_wall = time.perf_counter() - t_start

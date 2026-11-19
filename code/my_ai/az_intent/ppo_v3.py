@@ -58,12 +58,29 @@ AUX_LAMBDA_DEFAULT = 0.1
 AUX_CKPT = _REPO_ROOT / "checkpoints" / "qmlp_leaf_stats42_search.pt"
 DEFAULT_CKPT = _REPO_ROOT / "checkpoints" / "posnet_A_k5_m32.pt"
 BOARD_SHAPE = (28, 19, 19)
+#: **M13** ②：board 的 buffer 存储 dtype（**只影响存储**，算的时候永远是 fp32）
+BOARD_DTYPES: tuple[str, ...] = ("fp32", "fp16")
+BOARD_NP_DTYPE = {"fp32": np.float32, "fp16": np.float16}
+BOARD_TORCH_DTYPE = {"fp32": torch.float32, "fp16": torch.float16}
 REQUIRED_LOG_FIELDS: tuple[str, ...] = (   # `update()` 必须返回的字段（dry-run 逐项核对）
     "ratio_p50", "ratio_p99", "ratio_dev_max", "clip_frac", "approx_kl", "entropy", "loss_pi",
     "grad_norm", "adv_mean", "adv_std", "adv_mean_seat0", "adv_mean_seat1", "adv_std_seat0",
     "adv_std_seat1", "adv_mean_seat0_eff", "adv_mean_seat1_eff", "n_seat0", "n_seat1",
     "seat_imbalance", "adv_mean_after_norm", "aux_lambda", "aux_abs_sum", "r_abs_sum",
-    "aux_over_r", "head_stats", "engine", "n", "epochs", "n_minibatch", "applied")
+    "aux_over_r", "head_stats", "engine", "n", "epochs", "n_minibatch", "applied",
+    "board_dtype")
+
+def board_np_dtype(board_dtype: str = "fp32") -> np.dtype:
+    """`"fp32"|"fp16"` ⇒ numpy dtype（**M13**；未知值直接 raise，不静默当 fp32）。"""
+    key = str(board_dtype).lower()
+    if key not in BOARD_NP_DTYPE:
+        raise ValueError(f"board_dtype 只能是 {BOARD_DTYPES}，收到 {board_dtype!r}")
+    return np.dtype(BOARD_NP_DTYPE[key])
+
+def board_torch_dtype(board_dtype: str = "fp32") -> torch.dtype:
+    """`"fp32"|"fp16"` ⇒ torch dtype（未知值直接 raise）。"""
+    board_np_dtype(board_dtype)                      # 校验（未知值在这里 raise）
+    return BOARD_TORCH_DTYPE[str(board_dtype).lower()]
 
 def aux_lambda() -> float:
     """aux reward 的 λ（`AZAI_PPO_V3_AUX_LAMBDA`，默认 0.1；0 = 关）。"""
@@ -348,18 +365,30 @@ class RolloutBuffer:
     `q_center`（float64、**λ-free**）= `Q(s,a) − mean_{a∈合法类}Q(s,a)`，**rollout 时算一次**存下来
     ⇒ update 只乘 λ（`r_eff = r_env + λ·q_center`）⇒ **λ 扫描不用重采数据**（M1 里 aux 算了两次）。
     旧数据/合成 buffer 没有这一列（全 0）⇒ `update()` 自动退回 M0 的 `aux_for_buffer` 通路。
+
+    **M13**：`board_dtype ∈ {fp32, fp16}`（默认 fp32）只改 **board 这一列的存储 dtype**，
+    计算永远是 fp32（`Policy.forward` 里 `torch.as_tensor(board, dtype=torch.float32)`）；
+    `resources` 用来挂**外部内存的所有者**（预分配路径的 `SharedMemory` 句柄）—— 所有者一被 GC，
+    列就是悬空指针 ⇒ 释放必须走显式的 `release()`（`del buf` 不够早也不够稳）。
     """
 
     COLUMNS = ("board", "stats", "player", "seat", "macro_id", "avail_mask",
                "logp_old", "reward", "round", "game_id")
     #: 可选列（缺省 0.0；只有 M2 的采集器会填 `q_center`）
     EXTRA_COLUMNS = ("q_center",)
+    #: **默认真源**（fp32 board）；实例的实际 dtype 在 `self.dtypes`（M13 之后**不要**再直接吃类属性）
     DTYPES = {"board": torch.float32, "stats": torch.float32, "player": torch.int64,
               "seat": torch.int64, "macro_id": torch.int64, "avail_mask": torch.bool,
               "logp_old": torch.float32, "reward": torch.float64, "round": torch.int64,
               "game_id": torch.int64, "q_center": torch.float64}
-    def __init__(self, n_macro: int):
+    def __init__(self, n_macro: int, *, board_dtype: str = "fp32",
+                 resources: Sequence[Any] | None = None):
         self.n_macro = int(n_macro)
+        self.board_dtype = str(board_dtype).lower()
+        self.dtypes = {**RolloutBuffer.DTYPES,
+                       "board": board_torch_dtype(self.board_dtype)}   # ← 会校验取值
+        #: 外部内存的所有者（shared memory 句柄等）：buffer 活着就**别让它们被 GC**
+        self._res: list[Any] = list(resources or [])
         self._cols: dict[str, list[torch.Tensor]] = {
             k: [] for k in (self.COLUMNS + self.EXTRA_COLUMNS)}
         self._cache: dict[str, torch.Tensor] | None = None
@@ -370,11 +399,14 @@ class RolloutBuffer:
                "macro_id": macro_id, "avail_mask": avail_mask, "logp_old": logp_old,
                "reward": reward, "round": round, "game_id": game_id, "q_center": q_center}
         for k, v in row.items():
-            self._cols[k].append(torch.as_tensor(v).to(self.DTYPES[k]).clone())
+            t = torch.as_tensor(v)
+            self._cols[k].append((t if t.dtype == self.dtypes[k] else t.to(self.dtypes[k])).clone())
         self._cache = None
     @classmethod
-    def from_arrays(cls, columns: dict[str, Any]) -> "RolloutBuffer":   # 列式数组 ⇒ buffer
-        buf = cls(n_macro=int(torch.as_tensor(columns["avail_mask"]).shape[-1]))
+    def from_arrays(cls, columns: dict[str, Any],
+                    *, board_dtype: str | None = None) -> "RolloutBuffer":   # 列式数组 ⇒ buffer
+        buf = cls(n_macro=int(torch.as_tensor(columns["avail_mask"]).shape[-1]),
+                  board_dtype=_infer_board_dtype(columns["board"], board_dtype))
         n = int(torch.as_tensor(columns["reward"]).shape[0])
         for i in range(n):
             kw = {k: columns[k][i] for k in cls.COLUMNS}
@@ -383,17 +415,26 @@ class RolloutBuffer:
             buf.add(**kw)
         return buf
     @classmethod
-    def from_tensors(cls, cols: dict[str, Any]) -> "RolloutBuffer":
+    def from_tensors(cls, cols: dict[str, Any], *, board_dtype: str | None = None,
+                     resources: Sequence[Any] | None = None) -> "RolloutBuffer":
         """**快速构造**：列已经是整块张量 ⇒ 直接当缓存用（**一次拷贝都不做**）。
 
         为什么需要：`from_arrays` 逐行 `add()` 会为每行的 board（40 KB）各建一个 float32 拷贝，
         再 `stack` 一次 ⇒ 17k 决策的 buffer（700 MB）峰值要吃 ~2.1 GB 额外内存（M2a 实测 RSS 峰值
         5.0 GB）。这里改成"每列一次 `np.stack` / 直接引用"，峰值 ≈ 1×（源 rows）+ 1×（buffer）。
+
+        **M13**：`board_dtype=None` ⇒ 从 `cols["board"]` 的 dtype **推断**（fp16 列不会被悄悄升成
+        fp32）；dtype 已对得上时 `.to()` 是**零拷贝**，预分配路径（`columns_from_buffer` +
+        共享内存）因此全程 0 次拷贝。`resources` = 这块内存的**所有者**（如 `SharedMemory`）。
         ⚠️ 用本方法构造的 buffer **不要再 `add()`**（`_cols` 是空的）。
         """
-        buf = cls(n_macro=int(torch.as_tensor(cols["avail_mask"]).shape[-1]))
-        cache = {k: torch.as_tensor(cols[k]).to(cls.DTYPES[k])
-                 for k in (cls.COLUMNS + cls.EXTRA_COLUMNS)}
+        buf = cls(n_macro=int(torch.as_tensor(cols["avail_mask"]).shape[-1]),
+                  board_dtype=_infer_board_dtype(cols["board"], board_dtype),
+                  resources=resources)
+        cache = {}
+        for k in (cls.COLUMNS + cls.EXTRA_COLUMNS):
+            t = torch.as_tensor(cols[k])
+            cache[k] = t if t.dtype == buf.dtypes[k] else t.to(buf.dtypes[k])
         buf._cache = cache
         return buf
     def __len__(self) -> int:
@@ -404,18 +445,41 @@ class RolloutBuffer:
         """是否带**非全零** `q_center`（⇒ update 不必再跑 Q 网算 aux）。"""
         if len(self) == 0:
             return False
-        return bool(torch.any(torch.stack(self._cols["q_center"]) != 0.0))
+        return bool(torch.any(self.tensors()["q_center"] != 0.0))
     def tensors(self) -> dict[str, torch.Tensor]:
         if self._cache is None:
             if len(self) == 0:
                 raise ValueError("空 buffer")
-            self._cache = {k: torch.stack(self._cols[k]).to(self.DTYPES[k])
-                           for k in (self.COLUMNS + self.EXTRA_COLUMNS)}
+            self._cache = {}
+            for k in (self.COLUMNS + self.EXTRA_COLUMNS):
+                t = torch.stack(self._cols[k])
+                self._cache[k] = t if t.dtype == self.dtypes[k] else t.to(self.dtypes[k])
         return self._cache
+    def release(self) -> None:
+        """释放**外部所有者**（预分配路径的 shared memory）⇒ 这块内存才真正还给系统。
+
+        ⚠️ 调用之后 `tensors()` 会当"空 buffer"报错（而不是读到悬空内存）—— 这是有意的：
+        静默读野指针比崩更糟。`del buf` 不会自动释放（`torch.save`/子样本还要用），必须显式调。
+        """
+        res, self._res = self._res, []
+        self._cache = None
+        self._cols = {k: [] for k in (self.COLUMNS + self.EXTRA_COLUMNS)}
+        for r in res:
+            try:
+                r.close()
+            except Exception:                    # noqa: BLE001 —— 已经关过的句柄不值一崩
+                pass
     def __getattr__(self, name: str) -> torch.Tensor:
         if name in RolloutBuffer.COLUMNS or name in RolloutBuffer.EXTRA_COLUMNS:
             return self.tensors()[name]          # `buf.logp_old` / `buf.q_center` 直接取列
         raise AttributeError(name)
+
+
+def _infer_board_dtype(board: Any, board_dtype: str | None) -> str:
+    """`board_dtype` 未显式给 ⇒ 从 board 列的真实 dtype 推断（fp16 不能被悄悄升成 fp32）。"""
+    if board_dtype is not None:
+        return str(board_dtype).lower()
+    return "fp16" if torch.as_tensor(board).dtype == torch.float16 else "fp32"
 
 # ─── 5. 回报（γ=1, λ=1 ⇒ 纯 MC；按 game_id+seat 分轨迹） ───────────────────
 def compute_returns(buf: "RolloutBuffer | dict[str, Any]", gamma: float = 1.0,
@@ -501,6 +565,8 @@ class PPOTrainer:
             "n": n, "epochs": int(epochs), "n_minibatch": int(minibatch), "applied": bool(apply),
             "head_stats": bool(getattr(self.policy, "head_stats", False)),
             "engine": str(engine), **aux_stat,
+            # **M13**：board 的**存储** dtype（fp32/fp16）；计算永远是 fp32
+            "board_dtype": str(getattr(buf, "board_dtype", "fp32")),
             "adv_mean": float(g_eff.mean()), "adv_std": float(g_eff.std(unbiased=False)),
             "adv_mean_seat0": float(g_env[m0].mean()) if n0 else float("nan"),
             "adv_mean_seat1": float(g_env[m1].mean()) if n1 else float("nan"),
