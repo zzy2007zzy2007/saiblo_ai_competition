@@ -1,0 +1,411 @@
+"""PPO v3 · **M10 —— 零和 PPO-vs-PPO 评测器**（进程内、C++ facade、每 seed 两座位对称）。
+
+## 为什么需要它（M9 遗留的判据缺口）
+
+M4/M5/M6 的臂间比较一直是"**各打 rule_v4 再配对**"：两条臂打**同一个对手**、用**同一批
+`(seed, seat)`** ⇒ 只能比"谁更会打 rv4"，**不是零和**，胜负也不是互为镜像。两个后果：
+
+1. **分辨率低**：`a 赢 rv4 而 b 输 rv4` 与 `a 输 rv4 而 b 赢 rv4` 的局，在"共打 rv4"口径下
+   只体现为两条独立的胜率，配对差里混着"rv4 的随机性"和"两局不同的局面轨迹"；
+2. **方向可能反**：若一条臂专门学会了"打 rv4 的弱点"，另一条学会了"更强的通用下法"，
+   共打 rv4 会给前者高分 —— 这与"谁更强"不是同一个问题。
+
+**零和 head-to-head 是唯一无混杂的口径**：A 与 B 直接对打、每 seed 交换座位 ⇒
+`a_wins + b_wins + draws = 总局数`，胜率差与 Δhp 都有直接含义（`dhp = hp(A) − hp(B)`，正 = A 强）。
+
+## 口径（与训练严格同口径）
+
+| 项 | 口径 |
+|---|---|
+| 引擎 | `GameStateFacade`（C++）；**建局即过 `assert_cpp_engine`**，每回合前再确认，且**两侧各自首次决策前各确认一次** |
+| 双方 | **纯策略，不许搜索**：`available_classes` → `encode_observation` → 前向 → **mask 后采样** → `step_decision`（= 训练时的分布，规则位置 + B3 守卫） |
+| 座位 | **paired**：每个 seed 打两局，A 分别坐座位 0 / 1（B 坐对面）⇒ 消座位/先手偏差 |
+| 策略形状 | **两侧各自从自己的 ckpt spec 读** `arch / small / head_mlp / macro / stats_dim / gamma`（不假设相同；M9 之后 A、B 可以是 `head_mlp=0` 与 `64`） |
+| 判据 | `a_winrate` + Wilson 95%CI、`Δhp(A−B)` 的配对均值 ± se、**配对胜场分布**（A 两局全胜 / 一胜一负 / B 两局全胜） |
+| 非法 | 每个 op 复核 `can_apply`（**必须 0**；非 0 ⇒ 退出码 3，读数不可用） |
+
+⚠️ `--policy-mode argmax` 会塌成恒 HOLD（实测 iter5 的 ckpt 170/170 全 HOLD）⇒ **默认 `sample`**。
+
+## 用法
+
+```bash
+P=D:/anaconda3/envs/pytorch-gpu/python.exe
+# ① 对称性自检：A = B = 同一 ckpt ⇒ a_winrate 必须 ≈ 50%（偏离 ⇒ 座位/先手有 bug，别往下用）
+$P code/test_match/eval_ppo_v3_vs_ppo.py \
+   --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt \
+   --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt \
+   --games 8 --workers 4 --json match_results/m10_symmetry.json
+# ② 分辨强弱：A=iter0050 vs B=iter0200（已知对 rv4 是 54.7% vs 84.4%）⇒ A 应明显更差
+$P code/test_match/eval_ppo_v3_vs_ppo.py \
+   --ckpt-a training_history/ppo_v3_m5_long/iter0050.pt \
+   --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt \
+   --games 8 --workers 4 --pos-source s1hp --json match_results/m10_50_vs_200.json
+```
+
+⚠️ **成本**：`--pos-source catalog` 时每决策 ~1-2 ms；`s1hp` 时建塔 ~107 ms / 闪电 ~67 ms
+⇒ 一局 40-90 s。`--workers` 建议 ≤4（机器上可能还有训练在跑；每局一个进程）。
+
+⚠️ s1hp 有引擎护栏 `AZAI_PPO_V3_POS_MAX_MS`（默认 500 ms）：机器满载时会被拖到 >500 ms 而 raise
+⇒ 用 `AZAI_PPO_V3_POS_MAX_MS=1500` 放行（M6 文档已记过同一现象）。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+import torch
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT, _REPO_ROOT / "code", _REPO_ROOT / "Ant-Game",
+           _REPO_ROOT / "code" / "cpp_engine", _REPO_ROOT / "code" / "test_match"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from my_ai.az_intent.ppo_v3 import masked_log_softmax                        # noqa: E402
+from my_ai.az_intent.ppo_v3_collect import (                                # noqa: E402
+    default_feat, make_facade, policy_stats_dim)
+from my_ai.az_intent.ppo_v3_pos import (                                    # noqa: E402
+    HOLD_CLS, POS_SOURCE_ENV, assert_cpp_engine, available_classes, class_semantics,
+    engine_tag, step_decision)
+
+SIDES = ("a", "b")
+#: 每进程的全局（worker 里由 `_worker_init` 填）——spawn 语义下**每个 worker 一份**
+_W: dict[str, Any] = {}
+
+
+# ─── 1. 一方的**一个决策**（纯策略，无搜索） ────────────────────────────────
+def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
+                   ) -> tuple[list, int]:
+    """`side` 在 `player` 座位的一个决策 ⇒ `(ops, cls)`；`ops=[]` 即 HOLD。
+
+    **与训练同一条前向**：`available_classes` → `encode_observation` → 策略 → `masked_log_softmax`
+    → 采样 → `step_decision`（规则位置 + B3 守卫）。**没有** MCTS / 没有候选重排。
+    """
+    pol = _W["pol"][side]
+    macro = _W["macro"][side]
+    feat = _W["feat"]
+    t_av = time.perf_counter()
+    av = available_classes(state, player, macro=macro)
+    t_enc = time.perf_counter()
+    obs = feat.encode_observation(state, player, np.zeros(96))
+    board = np.asarray(obs["board"], dtype=np.float32)
+    stats = np.asarray(obs["stats"], dtype=np.float32)
+    want = _W["stats_dim"][side]
+    if stats.shape[0] != want:
+        raise RuntimeError(f"side {side}: obs stats 维度 {stats.shape[0]} ≠ 策略期望 {want}"
+                           f"（`AZAI_FEAT_FIREABLE` 开着？默认 0 ⇒ 42 维）")
+    mask = np.zeros(len(macro), dtype=bool)
+    for m_id, _cls in av:
+        mask[int(m_id)] = True
+    if not mask.any():
+        raise AssertionError(f"side {side}: 可用集为空（HOLD 恒在，不该发生）player={player}")
+    with torch.no_grad():
+        logits = pol({"board": torch.from_numpy(board).unsqueeze(0),
+                      "stats": torch.from_numpy(stats).unsqueeze(0)})
+        logp = masked_log_softmax(logits.view(1, -1),
+                                  torch.from_numpy(mask).view(1, -1))[0]
+    mode = _W["mode"][side]
+    if mode == "sample":                                  # 与训练同分布（推荐）
+        m_id = int(torch.multinomial(logp.exp(), 1, generator=gen).item())
+    elif mode == "argmax-no-hold":                         # 对照臂：HOLD 只在它唯一合法时才选
+        lp = logp.clone()
+        if len(av) > 1:
+            for i, c in enumerate(macro):
+                if int(c) == HOLD_CLS:
+                    lp[i] = float("-inf")
+        m_id = int(torch.argmax(lp).item())
+    else:                                                  # argmax（会塌成恒 HOLD，只留作对照）
+        m_id = int(torch.argmax(logp).item())
+    cls = int(macro[m_id])
+    op, _snap = step_decision(state, player, cls, av=av, macro=macro)
+    _W["t"][side]["avail"] += t_enc - t_av
+    _W["t"][side]["encode"] += time.perf_counter() - t_enc
+    _W["t"][side]["n"] += 1
+    return ([] if op is None else [op]), cls
+
+
+# ─── 2. 一局：A vs B（`seat_a` 指定 A 坐哪一侧；另一侧给 B） ────────────────
+def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
+    """`(seed, seat_a, max_rounds)` ⇒ 一局结果（在 worker 里跑）。"""
+    seed, seat_a, max_rounds = int(job[0]), int(job[1]), int(job[2])
+    gen = {s: torch.Generator().manual_seed(seed * 1000 + seat_a * 10 + i)
+           for i, s in enumerate(SIDES)}          # 每一局每个 side 一条独立可复现的随机流
+    _W["t"] = {s: {"avail": 0.0, "encode": 0.0, "n": 0} for s in SIDES}
+    state = make_facade(seed, what=f"m10 seed={seed} seat_a={seat_a}")   # ① 建局即红线
+    hist = {s: {} for s in SIDES}
+    decided = {s: False for s in SIDES}
+    dec_ms: list[float] = []
+    n_illegal = 0
+    t0 = time.perf_counter()
+    for _r in range(max_rounds):
+        if state.terminal:
+            break
+        assert_cpp_engine(state, what=f"m10 round {state.round_index} 前")   # ② 每回合前
+        for player in (0, 1):
+            if state.terminal:
+                break
+            side = "a" if player == seat_a else "b"
+            if not decided[side]:              # ③ **两侧各自首次决策前**各确认一次引擎
+                assert_cpp_engine(state, what=f"m10 side={side} 首次决策前")
+                decided[side] = True
+            t_d = time.perf_counter()
+            ops, cls = actor_decision(side, state, player, gen=gen[side])
+            dec_ms.append((time.perf_counter() - t_d) * 1000.0)
+            hist[side][cls] = hist[side].get(cls, 0) + 1
+            good = []
+            for op in ops:                     # 复核：非法 op 不喂给引擎，只记账（必须 0）
+                if state.can_apply_operation(int(player), op):
+                    good.append(op)
+                else:
+                    n_illegal += 1
+            state.apply_operation_list(int(player), good)
+        if not state.terminal:
+            state.advance_round()
+    hp = [int(state.bases[0].hp), int(state.bases[1].hp)]
+    b_seat = 1 - seat_a
+    w = state.winner
+    winner = None if w is None else ("a" if int(w) == seat_a else "b")
+    return {"seed": seed, "seat_a": seat_a, "seat_b": b_seat,
+            "hp": hp, "a_hp": hp[seat_a], "b_hp": hp[b_seat], "winner": winner,
+            "terminal": bool(state.terminal), "rounds": int(state.round_index),
+            "decisions": len(dec_ms), "dec_ms": dec_ms, "illegal": n_illegal,
+            "engine": engine_tag(state), "wall_s": time.perf_counter() - t0,
+            "hist_a": {str(k): int(v) for k, v in hist["a"].items()},
+            "hist_b": {str(k): int(v) for k, v in hist["b"].items()},
+            "t_avail_s": _W["t"]["a"]["avail"] + _W["t"]["b"]["avail"],
+            "t_encode_s": _W["t"]["a"]["encode"] + _W["t"]["b"]["encode"]}
+
+
+# ─── 3. worker 初始化：**两侧各建各自的策略**（arch/head_mlp/macro 都可能不同） ──
+def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
+                 modes: tuple[str, str]) -> None:
+    torch.set_num_threads(1)
+    from my_ai.az_intent.ppo_v3_collect import build_policy
+
+    pol, macro, sd, mode = {}, {}, {}, {}
+    for side, spec, state in (("a", spec_a, state_a), ("b", spec_b, state_b)):
+        p = build_policy({**spec, "device": "cpu"}, state, seed=0)
+        p.eval()
+        p.device = torch.device("cpu")
+        pol[side], macro[side], sd[side], mode[side] = (
+            p, tuple(int(c) for c in spec["macro"]), int(policy_stats_dim(p)),
+            str(modes[0] if side == "a" else modes[1]))
+    _W.update({"pol": pol, "macro": macro, "stats_dim": sd, "mode": mode,
+               "feat": default_feat(), "t": {s: {"avail": 0.0, "encode": 0.0, "n": 0}
+                                             for s in SIDES}})
+
+
+# ─── 4. 统计 ────────────────────────────────────────────────────────────────
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson 95%CI（小样本/极端比例下仍正常；见 `eval_ppo_v3_vs_rv4.wilson`）。"""
+    if n <= 0:
+        return float("nan"), float("nan")
+    p = k / n
+    d = 1 + z * z / n
+    c = p + z * z / (2 * n)
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return (c - h) / d, (c + h) / d
+
+
+def pair_summary(res: list[dict]) -> dict[str, Any]:
+    """按 seed 的**配对胜场分布**：A 两局全胜 / 一胜一负 / B 两局全胜（含"未决"= 有截断局）。
+
+    零和口径下这才是"谁更强"的直接读数（比逐局胜率多一层配对信息：A 若只在先手赢，
+    逐局 50% 但配对全是 1-1 ⇒ 交互效应；A 若两边都赢 ⇒ 配对全 2-0 ⇒ 真强）。
+    ⚠️ 截断局（`winner=None`）不算任何一方赢 ⇒ 该 seed 记 `undecided`，**不要**当成 B 全胜。
+    """
+    by_seed: dict[int, list[str | None]] = {}
+    for r in res:
+        by_seed.setdefault(int(r["seed"]), []).append(r["winner"])
+    sw = sp = bw = und = 0
+    for _seed, ws in by_seed.items():
+        n_a = sum(1 for w in ws if w == "a")
+        n_b = sum(1 for w in ws if w == "b")
+        if n_a == len(ws):
+            sw += 1
+        elif n_b == len(ws):
+            bw += 1
+        elif n_a == 1 and n_b == 1:
+            sp += 1
+        else:                                   # 含截断局 ⇒ 未决
+            und += 1
+    return {"a_sweeps": sw, "splits": sp, "b_sweeps": bw, "undecided": und,
+            "n_seeds": len(by_seed)}
+
+
+def _hist_line(hist: dict[str, int], n: int) -> str:
+    tot = max(sum(hist.values()), 1)
+    top = sorted(((int(k), int(v)) for k, v in hist.items()), key=lambda kv: -kv[1])[:6]
+    return (f"n={n}；" + " ".join(f"{k}:{class_semantics(k)}={100.0 * v / tot:.1f}%"
+                                  for k, v in top)) if n else "n=0"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="PPO v3 **零和 head-to-head**（进程内、C++ facade、每 seed 两座位对称）")
+    ap.add_argument("--ckpt-a", required=True, help="A 臂（被测试/挑战臂）的 ppo_v3_ckpt")
+    ap.add_argument("--ckpt-b", required=True, help="B 臂（现役/对照臂）的 ppo_v3_ckpt")
+    ap.add_argument("--games", type=int, default=8,
+                    help="**seed 个数**（每 seed 打两局、A 换座位 ⇒ 2×games 局）")
+    ap.add_argument("--seed0", type=int, default=7000000)
+    ap.add_argument("--workers", type=int, default=4, help="并行局数（每局 1 进程；机器满载时 ≤4）")
+    ap.add_argument("--max-rounds", type=int, default=512)
+    ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp"),
+                    help="位置来源：catalog = 官方启发式（快，与训练同口径）；"
+                         "s1hp = 决策时现算 Δhp（建塔 ~107 ms / 闪电 ~67 ms，**正式配对建议用它**）")
+    ap.add_argument("--policy-mode-a", default="sample",
+                    choices=("sample", "argmax-no-hold", "argmax"), help="A 侧的出招规则")
+    ap.add_argument("--policy-mode-b", default="sample",
+                    choices=("sample", "argmax-no-hold", "argmax"), help="B 侧的出招规则")
+    ap.add_argument("--json", default="", help="把**一行 JSON** 结果写进这个文件（同时打到 stdout）")
+    ap.add_argument("--tag", default="", help="只用于日志前缀")
+    args = ap.parse_args(argv)
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:                                # noqa: BLE001
+            pass
+    os.environ[POS_SOURCE_ENV] = str(args.pos_source)
+    torch.set_num_threads(1)
+    tag = f"[m10 {args.tag}]" if args.tag else "[m10]"
+    if args.pos_source != "catalog":
+        print(f"{tag} POS_SOURCE={args.pos_source}（非训练同口径；位置层明显变慢）", flush=True)
+    if int(args.workers) > 8:
+        print(f"{tag} ⚠️ workers={args.workers} > 8（仓库铁律：总进程 ≤16）", file=sys.stderr,
+              flush=True)
+
+    # ① 两侧各自从**自己的 ckpt spec** 建（arch / small / head_mlp / macro / stats_dim 都可能不同）
+    from my_ai.az_intent.ppo_v3_collect import policy_spec
+    from my_ai.az_intent.ppo_v3_train import load_ckpt
+
+    loaded: dict[str, dict[str, Any]] = {}
+    for side, path in (("a", args.ckpt_a), ("b", args.ckpt_b)):
+        pol, meta = load_ckpt(path, device="cpu")
+        spec = {**policy_spec(pol, ckpt_path=None), "device": "cpu"}
+        loaded[side] = {"spec": spec, "state": {k: v.detach().cpu() for k, v in
+                                                 pol.state_dict().items()},
+                        "meta": meta, "path": str(path),
+                        "stats_dim": int(policy_stats_dim(pol)),
+                        "n_params": int(sum(p.numel() for p in pol.parameters()))}
+        print(f"{tag} {side.upper()} = {Path(path).name}（arch={spec['arch']}，"
+              f"head_mlp={spec.get('head_mlp')}，M={len(spec['macro'])}，"
+              f"stats_dim={loaded[side]['stats_dim']}，params={loaded[side]['n_params']}，"
+              f"iter={meta.get('iter')}，γ={meta.get('gamma')}，"
+              f"mode={args.policy_mode_a if side == 'a' else args.policy_mode_b}）", flush=True)
+    if loaded["a"]["stats_dim"] != loaded["b"]["stats_dim"]:
+        print(f"{tag} ❌ 两侧 stats_dim 不同（{loaded['a']['stats_dim']} vs "
+              f"{loaded['b']['stats_dim']}）⇒ 共用一个 obs 编码器无法同时喂两边", file=sys.stderr,
+              flush=True)
+        return 2
+
+    games = 2 * int(args.games)
+    jobs = [(int(args.seed0) + i, seat, int(args.max_rounds))
+            for i in range(int(args.games)) for seat in (0, 1)]     # paired：A 各坐一次两边
+    print(f"{tag} 零和配对：{args.games} seed × 2 座位 = **{games} 局**；"
+          f"workers={args.workers}；POS_SOURCE={args.pos_source}", flush=True)
+    t0 = time.perf_counter()
+    import multiprocessing as mp
+    modes = (str(args.policy_mode_a), str(args.policy_mode_b))
+    if int(args.workers) > 1:
+        ctx = mp.get_context("spawn")
+        with ctx.Pool(int(args.workers), initializer=_worker_init,
+                      initargs=(loaded["a"]["spec"], loaded["a"]["state"],
+                                loaded["b"]["spec"], loaded["b"]["state"], modes)) as pool:
+            res = pool.map(play_one, jobs)
+    else:
+        _worker_init(loaded["a"]["spec"], loaded["a"]["state"],
+                     loaded["b"]["spec"], loaded["b"]["state"], modes)
+        res = [play_one(j) for j in jobs]
+    wall = time.perf_counter() - t0
+
+    # ② 汇总
+    n = len(res)
+    a_wins = sum(1 for r in res if r["winner"] == "a")
+    b_wins = sum(1 for r in res if r["winner"] == "b")
+    draws = n - a_wins - b_wins
+    lo, hi = wilson(a_wins, n)
+    dhp = np.asarray([r["a_hp"] - r["b_hp"] for r in res], dtype=np.float64)
+    dhp_se = float(dhp.std(ddof=1) / math.sqrt(n)) if n > 1 else float("nan")
+    all_ms = np.asarray([ms for r in res for ms in r["dec_ms"]], dtype=np.float64)
+    p50, p95 = (float(np.percentile(all_ms, 50)), float(np.percentile(all_ms, 95))) \
+        if all_ms.size else (float("nan"), float("nan"))
+    illegal = int(sum(r["illegal"] for r in res))
+    pr = pair_summary(res)
+    per_seed = [[int(r["seed"]), int(r["seat_a"]), int(r["a_hp"]), int(r["b_hp"]), r["winner"]]
+                for r in sorted(res, key=lambda r: (r["seed"], r["seat_a"]))]
+
+    print(f"\n{tag} {n} 局 / {wall:.1f}s（{wall / max(n, 1):.1f}s/局；"
+          f"engine {sorted({r['engine'] for r in res})}；"
+          f"terminated {sum(1 for r in res if r['terminal'])}/{n}；非法 **{illegal}**）", flush=True)
+    print(f"{tag} **A 胜 {a_wins}/{n} = {100.0 * a_wins / max(n, 1):.1f}%**"
+          f"（Wilson 95%CI {100 * lo:.1f}%–{100 * hi:.1f}%）；B 胜 {b_wins}、平/截断 {draws}",
+          flush=True)
+    print(f"{tag} Δhp(A−B) = {dhp.mean():+.2f} ± {dhp_se:.2f}(se)；"
+          f"hp_A 均值 {np.mean([r['a_hp'] for r in res]):.1f} / "
+          f"hp_B 均值 {np.mean([r['b_hp'] for r in res]):.1f}", flush=True)
+    print(f"{tag} **配对胜场**：A 两局全胜 {pr['a_sweeps']} / 一胜一负 {pr['splits']} / "
+          f"B 两局全胜 {pr['b_sweeps']} / 未决(含截断) {pr['undecided']}（共 {pr['n_seeds']} seed）",
+          flush=True)
+    for seat in (0, 1):
+        sub = [r for r in res if r["seat_a"] == seat]
+        w = sum(1 for r in sub if r["winner"] == "a")
+        d = np.asarray([r["a_hp"] - r["b_hp"] for r in sub], dtype=np.float64)
+        print(f"{tag}   A 坐座位 {seat}：{w}/{len(sub)} = {100.0 * w / max(len(sub), 1):.1f}%，"
+              f"Δhp {d.mean():+.2f}", flush=True)
+    seat0 = sum(1 for r in res if r["winner"] is not None
+                and r["winner"] == ("a" if r["seat_a"] == 0 else "b"))
+    print(f"{tag}   座位 0（先手）胜 {seat0}/{n} = {100.0 * seat0 / max(n, 1):.1f}%"
+          f"（A=B 时这条与 A 胜率一起看，才能分清'座位偏差'与'强弱'）", flush=True)
+    print(f"{tag} 每局：rounds {min(r['rounds'] for r in res)}-{max(r['rounds'] for r in res)}；"
+          f"决策 {min(r['decisions'] for r in res)}-{max(r['decisions'] for r in res)}；"
+          f"{min(r['wall_s'] for r in res):.1f}-{max(r['wall_s'] for r in res):.1f}s/局；"
+          f"每决策 p50 {p50:.2f} ms / p95 {p95:.2f} ms", flush=True)
+    for side in SIDES:
+        agg: dict[str, int] = {}
+        for r in res:
+            for k, v in r[f"hist_{side}"].items():
+                agg[k] = agg.get(k, 0) + int(v)
+        tot = sum(agg.values())
+        print(f"{tag} {side.upper()} 侧实际出招 {tot} 次（{args.policy_mode_a if side == 'a' else args.policy_mode_b}）："
+              + _hist_line(agg, tot), flush=True)
+
+    out = {"ckpt_a": loaded["a"]["path"], "ckpt_b": loaded["b"]["path"],
+           "games": n, "seeds": int(args.games), "seed0": int(args.seed0),
+           "a_wins": a_wins, "b_wins": b_wins, "draws": draws,
+           "a_winrate": a_wins / n if n else float("nan"), "wilson": [lo, hi],
+           "dhp_mean": float(dhp.mean()), "dhp_se": dhp_se,
+           "pair": pr, "per_seed": per_seed,
+           "engine": (sorted({r["engine"] for r in res})[0]
+                      if len({r["engine"] for r in res}) == 1 else
+                      sorted({r["engine"] for r in res})),
+           "decisions": int(sum(r["decisions"] for r in res)),
+           "p50_ms": p50, "p95_ms": p95, "illegal": illegal,
+           "policy_mode_a": str(args.policy_mode_a), "policy_mode_b": str(args.policy_mode_b),
+           "pos_source": str(args.pos_source), "max_rounds": int(args.max_rounds),
+           "arch_a": loaded["a"]["spec"]["arch"], "arch_b": loaded["b"]["spec"]["arch"],
+           "head_mlp_a": int(loaded["a"]["spec"].get("head_mlp") or 0),
+           "head_mlp_b": int(loaded["b"]["spec"].get("head_mlp") or 0),
+           "n_params_a": loaded["a"]["n_params"], "n_params_b": loaded["b"]["n_params"],
+           "wall_s": wall}
+    line = json.dumps(out, ensure_ascii=False)
+    print(f"\n{tag} JSON: {line}", flush=True)
+    if args.json:
+        p = Path(args.json)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(line + "\n", encoding="utf-8")
+        print(f"{tag} → {p}", flush=True)
+    if illegal:                    # 非法 op = 读数不可用（**不**当成功）
+        print(f"{tag} ❌ illegal={illegal} > 0 ⇒ 这批读数不可用", file=sys.stderr, flush=True)
+        return 3
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
