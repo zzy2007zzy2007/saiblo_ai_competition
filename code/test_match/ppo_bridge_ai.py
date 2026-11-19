@@ -69,14 +69,14 @@ AZAI_PPO_MODE=sample AZAI_PPO_POS_SOURCE=s1hp \
      --ai1=code/test_match/rv4_pkg/main.py --rounds=24 7
 ```
 
-## 6. M20b：部署层规则覆盖 `AZAI_PPO_OVERLAY=sniper`（默认 **off ⇒ 一个钩子都不装、逐位不变**）
+## 6. 部署层 overlay：`AZAI_PPO_OVERLAY`（默认 **off ⇒ 一个钩子都不装、逐位不变**）
 
-M20 的轨迹诊断给了一条因果链（`docs/ppo_v3_m20_vs_runnerup_20261119.md` §6）：亚军**不放闪电**
-（0.83/100 决策 vs 我们 2.57）⇒ 攒钱（终局金币中位 468 vs 我们 57）⇒ 造 **SNIPER**（全游戏唯一
-射程 4 的塔；16 局 33 座，我们 0 座）⇒ 我们的蚂蚁被打死、敌方基地 HP 钉在 ~32 ⇒ 我们被线性磨死。
-本 overlay 就是**不动训练**、只在部署端把这条链的动作补上，用来**因果验证**它。
+`AZAI_PPO_OVERLAY` 是**逗号分隔的子开关列表**（`off` / 空 = 全关），可叠加：`midfield,sniper`。
 
-**四个分支（优先级从上到下，互斥；每个决策只记一个）**
+### 6.1 `sniper`（类选择；M20 轨迹诊断的因果链）
+
+亚军**不放闪电**（0.83/100 决策 vs 我们 2.57）⇒ 攒钱（终局金币中位 468 vs 57）⇒ 造 **SNIPER**
+（射程 4 唯一；16 局 33 座 vs 我们 0 座）⇒ 我们的蚂蚁半路被打死、敌方基地 HP 钉在 ~32 ⇒ 被线性磨死。
 
 | 分支 | 条件 | 动作 |
 |---|---|---|
@@ -85,22 +85,51 @@ M20 的轨迹诊断给了一条因果链（`docs/ppo_v3_m20_vs_runnerup_20261119
 | ② `ban_light` | 有 level≥1 的塔 **且** `coins < 200` | **把类 17（闪电）从可用集剔掉** ⇒ 概率为 0（等价"重采样"，但只花一次前向） |
 | ④ `policy` | 其它 | 策略原动作 |
 
-优先级说明：③ 的 `coins≥200` 蕴含 ① 的 `coins≥60`，但 ③ 要求场上**有 QUICK 塔**
-（类 8 只从 QUICK 升），与 ① 的"没有 level≥1 的塔"互斥 ⇒ 两条不会同时满足，顺序只是保险。
+（③ 的 `coins≥200` 蕴含 ① 的 `coins≥60`，但 ③ 要求场上有 QUICK 塔、与 ① 的"没有 level≥1 的塔"互斥 ⇒ 顺序只是保险。）
 
-**实现（不改 `ppo_v3_ai.py` / `ppo_v3_pos.py` / 训练代码）**：只替换 **decider 实例**上的三个属性 ——
-`available_classes`（在 mask 构造**之前**过滤可用集）、`_pick`（返回被强制类的槽位）、
-`__call__`（事后统计）。`PpoDecider.__call__` 本来就是
-`av → mask → logits → _pick → cls = macro[m_id] → step_decision`，所以
-"过滤" = 少给一个类；"强制" = `_pick` 直接返回那个类的槽位 ⇒ 后面的位置层 / `can_apply` 复核 /
-`class_hist` / 逐决策 dump **全部照旧**（被强制的类在读数里如实出现，不污染统计）。
+### 6.2 `midfield`（**建塔位置**；2026-11-19 经济账）
+
+动机（16 局 vs 亚军，双方每回合）：收入 **3.32 vs 5.12（1.54×）**；支出/收入 **99%（月光）vs 83%**；
+建塔 **35 vs 67 座/局** ⇒ 差距在**击杀赏金**。而我们的建塔位置**两极化**（贴基地 24.6% + 深入敌境 30.1%），
+对手**集中中场**（距离 7-12 占 50.7%）。机制假设：塔只打蚂蚁、蚂蚁也打塔 ⇒ **建在敌方腹地的塔会被啃死**
+（M17b：我们 97.5% 的塔活不过 20 回合）⇒ 那不是进攻，是**送钱**（回收还要打 6-9 折）。
+
+规则（**只作用于类 0 = 建塔的位置层**，升级/闪电/拆塔一律不管）：
+
+```
+dist = 离自己基地的距离（P0: y；P1: 17−y；高地 y∈[1,17]）        # build_dist_map()
+建塔候选：dist >= AZAI_PPO_OVERLAY_MAX_DIST（默认 13）⇒ 从候选格集里剔除
+          剔完没格子 ⇒ 回退原候选集（+1 fallback_no_cand）
+```
+
+**实现**：走 `ppo_v3_pos.POS_FN[0]`（**公开注入点**，`rule_position` 第一优先看它）⇒ **不改 `ppo_v3_pos.py`**。
+没剔到任何格时**直接调现役 `_pos_build`**（不重算 ⇒ 与 off 逐位一致）；剔到了才用**同一个** s1hp 打分器
+（`score_cells_s1hp` + `make_build_op` + `S1HP_H`，argmax 排序键逐字相同）在受限格集上取点。
+
+### 6.3 `diag`（只装仪表，**一条规则都不改**）
+
+用来在**同一套读数**下量基线（收入/回合、支出比、建塔距离直方图、塔寿命）—— 否则 O2 臂有这些读数、
+基线没有，就没法比。**`diag` 与 `off` 的决策序列必须逐位相同**（`_m20_overlay_off_check.sh` 里有这一臂）。
+
+### 6.4 每局读数（`AZAI_PPO_OVERLAY_LOG=<目录>`，**每个决策重写一次**）
+
+`branches{quick,sniper,ban_light,policy}`、`forced{5,8}`、`forced_hollow`、`light_removed`、
+`blocked{quick,sniper}_no_target`、`peak_towers{quick,sniper}`、
+**`midfield{max_dist,decisions,blocked_deep_cells,fallback_no_cand,builds,build_dist_hist}`**、
+**`econ{income_per_round,n_income,coins_first,coins_last,rounds,income_total_est,spend_ratio}`**、
+**`tower_life{n_dead,mean,median,pct_lt20,n_alive_end}`**、`last{round,coins,our_towers,...}`。
+* 收入用 **HOLD 决策后的那段增量**估（HOLD 那回合没花钱 ⇒ 增量≈收入）；
+* 支出比 = `(首币 + 估算总收入 − 末币) / 估算总收入`（1.0 = 月光）；
+* 塔寿命 = 同一 `tower_id` 出现到消失的回合差（升级不换 id）。
+
+### 6.5 门槛 env
+
+`AZAI_PPO_OVERLAY_MAX_DIST`(13)、`AZAI_PPO_OVERLAY_QUICK_MIN_COINS`(60)、
+`AZAI_PPO_OVERLAY_SNIPER_MIN_COINS`(200)、`AZAI_PPO_OVERLAY_LIGHT_MAX_COINS`(200)、
+`AZAI_PPO_OVERLAY_LOG`(<目录>)。O2b 臂 = `AZAI_PPO_OVERLAY=midfield,sniper`。
 
 ⚠️ **判"有没有塔"必须用 facade 的 `towers`**（`state.towers_of(player)`），不能靠"造过几座"——
 `DOWNGRADE` 会**移除**塔（M20 里全场塔数中位只有 2 座，拆塔占 6.8% 决策）。
-
-**门槛都可 env 覆盖**（O2 臂就是只改 `AZAI_PPO_OVERLAY_LIGHT_MAX_COINS`）：
-`AZAI_PPO_OVERLAY_QUICK_MIN_COINS`(60)、`AZAI_PPO_OVERLAY_SNIPER_MIN_COINS`(200)、
-`AZAI_PPO_OVERLAY_LIGHT_MAX_COINS`(200)、`AZAI_PPO_OVERLAY_LOG`(<目录> = 逐局摘要 JSON)。
 """
 from __future__ import annotations
 
@@ -189,17 +218,50 @@ OVERLAY_LOG_ENV = "AZAI_PPO_OVERLAY_LOG"
 CLS_UP_QUICK, CLS_UP_SNIPER, CLS_LIGHT = 5, 8, 17
 #: TowerType 值（`SDK.utils.constants.TowerType`）：只用于统计"最后有几座 QUICK/SNIPER"
 TT_QUICK, TT_SNIPER, TT_BASIC = 2, 23, 0
+#: 可叠加的子开关（`AZAI_PPO_OVERLAY=midfield,sniper`）。`diag` = **只装仪表、一条规则都不改**
+#: （用来在**同一套读数**下量基线：收入/回合、塔寿命、建塔距离直方图）。
+OVERLAY_MODES = ("diag", "midfield", "sniper")
 
 
 def _overlay_cfg() -> dict:
-    """overlay 的门槛与日志目录（全部可 env 覆盖；默认 = 任务书的 O1 臂）。"""
+    """overlay 的开关与门槛（全部可 env 覆盖）。
+
+    `AZAI_PPO_OVERLAY` 是**逗号分隔的子开关列表**（`off`/空 = 全关）：
+      * `midfield`：建塔位置限制（`AZAI_PPO_OVERLAY_MAX_DIST`，默认 13 ⇒ 剔掉 dist≥13 的高地格）
+      * `sniper`  ：类选择规则（① QUICK / ② 禁闪电 / ③ SNIPER，门槛三个 env）
+      * `diag`    ：只装仪表，**不改任何决策**（基线读数用）
+    """
+    raw = _env(OVERLAY_ENV, "off").strip().lower()
+    modes = [m.strip() for m in raw.replace(";", ",").split(",") if m.strip()]
+    if modes in ([], ["off"]):
+        modes = []
+    for m in modes:
+        if m not in OVERLAY_MODES:
+            raise SystemExit(f"[ppo-bridge] !! {OVERLAY_ENV}={raw!r}：未知子开关 {m!r}"
+                             f"（{'|'.join(OVERLAY_MODES)}，或 off 用逗号叠加）")
     return {
-        "mode": _env(OVERLAY_ENV, "off").strip().lower(),
+        "modes": modes, "mode": ",".join(modes) or "off",
+        "midfield": "midfield" in modes, "sniper": "sniper" in modes,
+        "max_dist": int(float(_env("AZAI_PPO_OVERLAY_MAX_DIST", "13"))),
         "quick_min": float(_env("AZAI_PPO_OVERLAY_QUICK_MIN_COINS", "60")),
         "sniper_min": float(_env("AZAI_PPO_OVERLAY_SNIPER_MIN_COINS", "200")),
         "light_max": float(_env("AZAI_PPO_OVERLAY_LIGHT_MAX_COINS", "200")),
         "log_dir": _env(OVERLAY_LOG_ENV, "").strip(),
     }
+
+
+def build_dist_map(player: int) -> "np.ndarray":
+    """**离自己基地的距离**（任务书口径，0 = 贴着自己基地，16 = 敌方基地那一排）。
+
+    `P0: dist = y`；`P1: dist = 17 - y`（地图高地 `y ∈ [1,17]`，见 `SDK.utils.constants.HIGHLAND_CELLS`）。
+    返回 `(19,19) int32`（只对高地格有意义；非高地格不会被建塔）。
+    """
+    import numpy as np
+
+    d = np.zeros((19, 19), dtype=np.int32)
+    for y in range(19):
+        d[:, y] = y if int(player) == 0 else (17 - y)
+    return d
 
 
 def _tower_level(t) -> int:
@@ -215,10 +277,16 @@ def _tower_level(t) -> int:
 
 
 class _SniperOverlay:
-    """`AZAI_PPO_OVERLAY=sniper`：在策略给出动作**之后**、写协议**之前**加一层规则（4 个分支）。
+    """部署层 overlay（`AZAI_PPO_OVERLAY`）：类选择规则（`sniper`）+ 建塔位置限制（`midfield`）。
 
     每局的读数写进 `AZAI_PPO_OVERLAY_LOG` 目录下的 `overlay_seed<N>_p<座位>.json`
     （**每个决策重写一次**：bridge 收尾会硬杀子进程，收尾才写会丢；文件很小，500 次重写可忽略）。
+
+    `diag`（或任何子开关）装上都**顺带**记录这些**经济/位置读数**（同一套公式 ⇒ 各臂可比）：
+      * `income_per_round`：用 **HOLD 决策后的那段增量**估（HOLD 那回合没花钱 ⇒ 增量≈收入）；
+      * `spend_ratio`：`(首币 + 估算总收入 − 末币) / 估算总收入`（1.0 = 月光）；
+      * `build_dist_hist`：**真的建出去**的塔的"离自己基地距离"直方图；
+      * `tower_life`：塔的存活回合数（用 `tower_id` 出现/消失的回合差；升级不换 id）。
     """
 
     def __init__(self, decider, cfg: dict, repo_root: Path | str | None = None) -> None:
@@ -236,6 +304,22 @@ class _SniperOverlay:
         self.blocked = {"quick_no_target": 0, "sniper_no_target": 0}
         self.peak = {"quick": 0, "sniper": 0}     # 任一决策时刻"我方 QUICK/SNIPER 塔"的最大座数
         self.last: dict = {}
+        # ── midfield（建塔位置限制，2026-11-19）──────────────────────────────
+        self.blocked_deep = 0        # 被剔掉的**高地格次数**（每次建塔决策累加被剔的格数）
+        self.midfield_decisions = 0  # 建塔决策数（位置层被调用次数）
+        self.fallback_no_cand = 0    # 剔完没格子 ⇒ 回退原候选集的次数
+        self.build_dist_hist: dict[str, int] = {}   # 真的建出去的距离直方图
+        self._builds = 0
+        # ── 经济/寿命读数（任何子开关装上都会记）──────────────────────────────
+        self._prev = None            # (round, our_coins, prev_ops_empty)
+        self._income: list[float] = []
+        self._coins_first = None
+        self._coins_last = None
+        self._born: dict[int, tuple[int, int]] = {}
+        self._life: list[int] = []
+        self._self_removed: set[int] = set()   # 我们自己 DOWNGRADE 掉的塔（不算"被啃死"）
+        self._n_self_removed = 0
+        self._life_max = 0
         self.log_path = None
         d = self.cfg.get("log_dir") or ""
         if d:
@@ -246,31 +330,64 @@ class _SniperOverlay:
             out.mkdir(parents=True, exist_ok=True)
             self.log_path = out / f"overlay_seed{self.seed:05d}_p{self.player}.json"
 
-    # ---- 每决策：算计划（①③④ 分派 + ①③ 的"门槛到了但没目标"诊断）------------------
+    # ---- 每个决策：算计划（sniper 的 ①③④ 分派）+ 记账 -------------------------------
     def begin_decision(self, state, av: list) -> None:
         self.dec_n += 1
+        rnd = int(getattr(state, "round_index", -1))
         cls_set = {int(c) for _m, c in av}
         coins = int(state.coins[self.player])
         towers = list(state.towers_of(self.player))
         level_any = any(_tower_level(t) >= 1 for t in towers)
+
+        # ── 收入估计：上一个决策是 HOLD ⇒ 这段增量就是"这回合的收入"（没花钱）──
+        if self._prev is not None:
+            pr, pc, ph = self._prev
+            if ph and rnd > pr:
+                self._income.append(max(0.0, (coins - pc) / float(rnd - pr)))
+        if self._coins_first is None:
+            self._coins_first = coins
+        self._coins_last = coins
+
+        # ── 塔的寿命：按 `tower_id` 出现/消失的回合差（升级不换 id）──
+        #   ⚠️ **必须把"我们自己拆的"分出去**：`DOWNGRADE` 是退钱手段（M20 里 6.8% 的决策），
+        #   把那些算成"被啃死"会把存活期读成假的（实测会从 ~4 回合涨回来一截）。
+        present = {}
+        for t in towers:
+            present[int(t.tower_id)] = int(t.tower_type)
+        for tid, tet in present.items():
+            if tid not in self._born:
+                self._born[tid] = (rnd, tet)
+        for tid, (r0, _tt) in list(self._born.items()):
+            if tid not in present:
+                if tid in self._self_removed:
+                    self._self_removed.discard(tid)
+                    self._n_self_removed += 1
+                else:
+                    self._life.append(max(0, rnd - r0))
+                del self._born[tid]
+        self._life_max = max(self._life_max, rnd)
+
+        # ── sniper 的类选择规则（**没开 sniper 就恒为 ④ policy**）──
         plan = {"branch": "policy", "force": None, "ban": ()}
-        if coins >= self.cfg["sniper_min"] and CLS_UP_SNIPER in cls_set:
-            plan = {"branch": "sniper", "force": CLS_UP_SNIPER, "ban": ()}
-        elif coins >= self.cfg["quick_min"] and not level_any and CLS_UP_QUICK in cls_set:
-            plan = {"branch": "quick", "force": CLS_UP_QUICK, "ban": ()}
-        elif level_any and coins < self.cfg["light_max"] and CLS_LIGHT in cls_set:
-            plan = {"branch": "ban_light", "force": None, "ban": (CLS_LIGHT,)}
+        if self.cfg["sniper"]:
+            if coins >= self.cfg["sniper_min"] and CLS_UP_SNIPER in cls_set:
+                plan = {"branch": "sniper", "force": CLS_UP_SNIPER, "ban": ()}
+            elif coins >= self.cfg["quick_min"] and not level_any and CLS_UP_QUICK in cls_set:
+                plan = {"branch": "quick", "force": CLS_UP_QUICK, "ban": ()}
+            elif level_any and coins < self.cfg["light_max"] and CLS_LIGHT in cls_set:
+                plan = {"branch": "ban_light", "force": None, "ban": (CLS_LIGHT,)}
+            # 诊断：门槛满足了但"没有目标"（这类决策不计入 ①/③，会被算成 ④ policy）
+            if coins >= self.cfg["quick_min"] and not level_any and CLS_UP_QUICK not in cls_set:
+                self.blocked["quick_no_target"] += 1
+            if coins >= self.cfg["sniper_min"] and CLS_UP_SNIPER not in cls_set:
+                self.blocked["sniper_no_target"] += 1
         self.plan = plan
         self.branches[plan["branch"]] += 1
         if plan["force"] is not None:
             self.forced[str(plan["force"])] += 1
         if plan["ban"]:
             self.light_removed += 1
-        # 诊断：门槛满足了但"没有目标"（这类决策不计入 ①/③，会被算成 ④ policy）
-        if coins >= self.cfg["quick_min"] and not level_any and CLS_UP_QUICK not in cls_set:
-            self.blocked["quick_no_target"] += 1
-        if coins >= self.cfg["sniper_min"] and CLS_UP_SNIPER not in cls_set:
-            self.blocked["sniper_no_target"] += 1
+
         # 塔的实时读数（峰值 + 最后一次快照）
         nq = sum(1 for t in towers if int(t.tower_type) == TT_QUICK)
         ns = sum(1 for t in towers if int(t.tower_type) == TT_SNIPER)
@@ -280,12 +397,70 @@ class _SniperOverlay:
         for t in towers:
             k = str(int(t.tower_type))
             by_type[k] = by_type.get(k, 0) + 1
-        self.last = {"round": int(getattr(state, "round_index", -1)),
+        self.last = {"round": rnd,
                      "coins": [int(c) for c in state.coins],
                      "our_coins": coins,
                      "our_towers": len(towers), "our_towers_by_type": by_type,
                      "our_levels": sorted(_tower_level(t) for t in towers),
                      "their_towers": len(list(state.towers_of(1 - self.player)))}
+
+    # ---- `midfield`：建塔位置限制（类 0 的位置层；**其它类一律不管**）────────────────────
+    def build_pos(self, state, player: int, cls: int = 0):
+        """类 0（建塔）的位置层替身：**剔掉 `dist >= max_dist` 的高地格**再按 s1hp 打分。
+
+        * 一个格子都没被剔 ⇒ **直接调现役 `_pos_build`**（保证与 off 逐位一致，不做任何重算）；
+        * 剔完没格子 ⇒ **回退原候选集** + `fallback_no_cand += 1`（绝不返回 None 让上层退 HOLD）；
+        * 其余情况 ⇒ 用**同一个** s1hp 打分器（`score_cells_s1hp` + `make_build_op` + `S1HP_H`）
+          在**受限格集**上打分，取 argmax（排序键与现役 `_pos_build` 逐字相同）。
+        ⚠️ 不改 `ppo_v3_pos.py`：走它公开的注入点 `POS_FN[0]`（`rule_position` 第一优先看它）。
+        """
+        from my_ai.az_intent import ppo_v3_pos as P
+
+        player = int(player)
+        self.midfield_decisions += 1
+        mask = P._position_mask(state, player)[P.BUILD_CLS]
+        keep = mask & (build_dist_map(player) < int(self.cfg["max_dist"]))
+        blocked = int(mask.sum()) - int(keep.sum())
+        if blocked > 0:
+            self.blocked_deep += blocked
+        if not keep.any():                       # 全被剔掉 ⇒ 回退（计数，不发 HOLD）
+            self.fallback_no_cand += 1
+            pos = (P._pos_build(state, player, int(cls))
+                   or P._pos_legal_fallback(state, player, int(cls)))
+        elif blocked == 0:                       # 没剔到东西 ⇒ 原样走现役实现
+            pos = (P._pos_build(state, player, int(cls))
+                   or P._pos_legal_fallback(state, player, int(cls)))
+        else:
+            pos = self._pos_build_restricted(state, player, keep)
+            if pos is None:                      # 受限集被 s1hp 预筛空 ⇒ 同样回退
+                self.fallback_no_cand += 1
+                pos = (P._pos_build(state, player, int(cls))
+                       or P._pos_legal_fallback(state, player, int(cls)))
+        if pos is not None and int(pos[0]) == int(_build_op_type()):
+            self._record_build_dist(int(pos[2]))
+        return pos
+
+    def _pos_build_restricted(self, state, player: int, keep):
+        """在**给定的布尔格集**上跑现役 s1hp 建塔打分（与 `ppo_v3_pos._pos_build` 同一套调用）。"""
+        import time as _time
+
+        from my_ai.az_intent import ppo_v3_pos as P
+        from my_ai.az_intent.light_s1hp import make_build_op, score_cells_s1hp
+        from SDK.utils.constants import OperationType
+
+        t0 = _time.perf_counter()
+        scores = score_cells_s1hp(state, player, keep, horizon=P.S1HP_H,
+                                  make_op=make_build_op, prescreen=False)
+        P._check_slow(t0, "建塔 s1hp(midfield)")
+        if not scores:
+            return None
+        (x, y), _v = max(scores.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))
+        return (int(OperationType.BUILD_TOWER), int(x), int(y))
+
+    def _record_build_dist(self, y: int) -> None:
+        d = int(y) if self.player == 0 else (17 - int(y))
+        self.build_dist_hist[str(d)] = self.build_dist_hist.get(str(d), 0) + 1
+        self._builds += 1
 
     # ---- ①/③ 的"过滤"：在 mask 构造之前把被 ban 的类剔掉 ----------------------------
     def filter_av(self, av: list) -> list:
@@ -311,6 +486,29 @@ class _SniperOverlay:
         plan = self.plan or {}
         if plan.get("force") is not None and not ops:
             self.forced_hollow += 1
+        # 记下"我们自己拆掉的塔 id"（寿命统计要把它从"被啃死"里剔出去）
+        if ops:
+            try:
+                from SDK.utils.constants import OperationType as _OT
+
+                _down = int(_OT.DOWNGRADE_TOWER)
+                for _o in ops:
+                    if int(getattr(_o, "op_type", -1)) == _down:
+                        self._self_removed.add(int(getattr(_o, "arg0", -1)))
+            except Exception:            # noqa: BLE001 —— 统计失败绝不影响对局
+                pass
+        self._prev = (int(getattr(state, "round_index", -1)),
+                      int(state.coins[self.player]), not ops)
+        rnd = int(getattr(state, "round_index", -1))
+        n_inc = len(self._income)
+        inc = (sum(self._income) / n_inc) if n_inc else float("nan")
+        rounds = max(1, rnd)
+        inc_total = inc * rounds if n_inc else float("nan")
+        spend_ratio = float("nan")
+        if n_inc and inc_total > 0 and self._coins_first is not None and self._coins_last is not None:
+            spend = float(self._coins_first) + inc_total - float(self._coins_last)
+            spend_ratio = spend / inc_total
+        life = sorted(self._life)
         rec = {
             "tag": "ppo_overlay", "mode": self.cfg["mode"], "seed": self.seed,
             "player": self.player, "decisions": self.dec_n,
@@ -318,6 +516,25 @@ class _SniperOverlay:
             "forced": dict(self.forced), "forced_hollow": int(self.forced_hollow),
             "light_removed": int(self.light_removed), "blocked": dict(self.blocked),
             "peak_towers": dict(self.peak),
+            # ── midfield ──
+            "midfield": {"max_dist": int(self.cfg["max_dist"]),
+                         "decisions": int(self.midfield_decisions),
+                         "blocked_deep_cells": int(self.blocked_deep),
+                         "fallback_no_cand": int(self.fallback_no_cand),
+                         "builds": int(self._builds),
+                         "build_dist_hist": dict(sorted(self.build_dist_hist.items(),
+                                                        key=lambda kv: int(kv[0])))},
+            # ── 经济（估算；公式见类 docstring）──
+            "econ": {"income_per_round": inc, "n_income": int(n_inc),
+                     "coins_first": self._coins_first, "coins_last": self._coins_last,
+                     "rounds": rounds, "income_total_est": inc_total,
+                     "spend_ratio": spend_ratio},
+            # ── 塔寿命（回合；**只算被对手打死的**，我们自己 DOWNGRADE 掉的单列）──
+            "tower_life": {"n_killed": len(life), "n_self_downgraded": int(self._n_self_removed),
+                           "mean": (sum(life) / len(life)) if life else None,
+                           "median": (life[len(life) // 2] if life else None),
+                           "pct_lt20": (100.0 * sum(1 for x in life if x < 20) / len(life)) if life else None,
+                           "n_alive_end": len(self._born)},
             "cfg": {k: v for k, v in self.cfg.items() if k != "log_dir"},
             "last": self.last,
         }
@@ -328,17 +545,21 @@ class _SniperOverlay:
                 _log(f"⚠️ overlay 日志写失败（不影响对局）：{exc}")
 
 
+def _build_op_type() -> int:
+    from SDK.utils.constants import OperationType
+
+    return int(OperationType.BUILD_TOWER)
+
+
 def _install_overlay(PPO) -> dict | None:
-    """把 `_SniperOverlay` 装到 `PPO.PpoDecider` 上；`mode=off` ⇒ **什么都不做**并返回 None。
+    """把 `_SniperOverlay` 装到 `PPO.PpoDecider` 上；**空/`off` ⇒ 什么都不做**并返回 None。
 
     为什么替换的是"类"而不是"实例"：`ppo_v3_ai.main()` 里 `decider = PpoDecider(...)` 是自己
     构造的，我们拿不到那个对象 ⇒ 只能包一层子类（`__init__` 里装钩子）。
     """
     cfg = _overlay_cfg()
-    if cfg["mode"] in ("", "off", "0", "none", "false", "no"):
+    if not cfg["modes"]:
         return None
-    if cfg["mode"] not in ("sniper",):
-        raise SystemExit(f"[ppo-bridge] !! AZAI_PPO_OVERLAY={cfg['mode']!r} 不认识（off|sniper）")
     base = PPO.PpoDecider
     try:
         _root = Path(PPO.MVS.REPO_ROOT)
@@ -367,13 +588,21 @@ def _install_overlay(PPO) -> dict | None:
 
             self.available_classes, self._pick = avail, pick
 
+            # `midfield`：把**类 0 的位置层**换成"先剔深层格"的版本（走 `ppo_v3_pos.POS_FN` 注入点，
+            #   不 import 就别改文件）。**只有开了 midfield 才注册**；注册是幂等的。
+            if cfg["midfield"]:
+                from my_ai.az_intent import ppo_v3_pos as _P
+
+                _P.POS_FN[int(0)] = ov.build_pos
+
         def __call__(self, state):
             ops = super().__call__(state)           # ← 原决策路径，一行不改
             self._overlay.after_decision(state, ops)
             return ops
 
     PPO.PpoDecider = _OverlayDecider
-    _log(f"overlay=sniper 已装载（quick_min={cfg['quick_min']:g} sniper_min={cfg['sniper_min']:g} "
+    _log(f"overlay={cfg['mode']} 已装载（max_dist={cfg['max_dist']} "
+         f"quick_min={cfg['quick_min']:g} sniper_min={cfg['sniper_min']:g} "
          f"light_max={cfg['light_max']:g} log={cfg['log_dir'] or '<off>'}）")
     return cfg
 

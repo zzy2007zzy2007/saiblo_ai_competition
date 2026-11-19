@@ -64,6 +64,9 @@ run_arm() {
 run_arm prev  "$PREV"                                  "AZAI_PPO_OVERLAY=off"
 run_arm prev2 "$PREV"                                  "AZAI_PPO_OVERLAY=off"
 run_arm cur   "code/test_match/ppo_bridge_ai.py"       "AZAI_PPO_OVERLAY=off"
+# 第四臂 `diag` = **装了仪表但一条规则都不改** ⇒ 决策序列必须与 off 逐字段相同
+# （否则 O2a/O2b 的读数被"仪表本身"污染；2026-11-19 加 midfield 时补的这一臂）
+run_arm diag  "code/test_match/ppo_bridge_ai.py"       "AZAI_PPO_OVERLAY=diag"
 
 echo ""
 echo "-------- 比对（逐决策 JSONL：只比 dec/round/seat/cls/navail/op，**剔除 ms**）--------"
@@ -127,9 +130,19 @@ for f in sorted(glob.glob(os.path.join(out, "prev", "dec", "*.jsonl"))):
         if len(a) != len(c):
             print(f"       决策数也不同：prev={len(a)} cur={len(c)}")
         fail += 1
+    d = decisions(os.path.join(out, "diag", "dec", base))
+    if a == d:
+        print(f"  OK  `diag`（只装仪表）== off: {base}（{len(a)} 个决策逐字段相同）")
+    else:
+        print(f"  FAIL `diag` != off: {base} ⇒ 仪表改变了决策（必须修）")
+        for i, (x, y) in enumerate(zip(a, d)):
+            if x != y:
+                print(f"       首个分歧 @idx{i}: prev={x} diag={y}")
+                break
+        fail += 1
 
 ra = result_fields(os.path.join(out, "prev", "run.log"))
-for arm, tag in (("prev2", "A==B"), ("cur", "A==C")):
+for arm, tag in (("prev2", "A==B"), ("cur", "A==C"), ("diag", "A==D(diag)")):
     rb = result_fields(os.path.join(out, arm, "run.log"))
     if ra == rb:
         print(f"  OK  RESULT {tag}（判词/数值全等）：{ra}")
