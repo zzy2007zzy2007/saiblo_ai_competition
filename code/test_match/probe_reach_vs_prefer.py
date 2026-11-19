@@ -228,12 +228,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--max-rounds", type=int, default=512)
     ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp"))
     ap.add_argument("--l3-cost", type=int, default=275)
+    ap.add_argument("--ban-classes", default="",
+                    help="**M17**：透传给 AZAI_PPO_V3_BAN_CLASSES（探针 X 臂时必须与训练一致）")
     ap.add_argument("--json", default="")
     args = ap.parse_args(argv)
 
     import os
 
     os.environ[POS_SOURCE_ENV] = str(args.pos_source)
+    if str(getattr(args, "ban_classes", "")).strip():
+        from my_ai.az_intent.ppo_v3_pos import BAN_ENV
+
+        os.environ[BAN_ENV] = str(args.ban_classes).strip()
+        print(f"[m17r] ban_classes = {os.environ[BAN_ENV]}", flush=True)
     torch.set_num_threads(1)
     from my_ai.az_intent.ppo_v3_train import load_ckpt
 

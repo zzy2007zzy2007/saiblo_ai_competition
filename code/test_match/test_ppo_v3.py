@@ -1738,6 +1738,90 @@ def t25_ban_classes() -> str:
             f"mask 里 17 恒 False 的 buffer 上 ratio@epoch0 = {dev:.1e}（≤1e-5）")
 
 
+def t26_widen_channels() -> str:
+    """T26 **通道加宽（net2net，函数保持）**：`ch=32 → 48`。
+
+    为什么要它：M18 要测"容量是不是瓶颈"，做法是从瓶颈 ckpt **加宽后继续训**——
+    前提是**加宽本身不改变函数**（否则"容量"这个变量被随机初始化污染）。
+
+    断言：
+    (a) 参数 56,136 → **118,248**（2.11×）、BN 仍 0；
+    (b) **logits 逐位不变**（`max|Δ| ≤ 1e-6`，实测报 0.0）；
+    (c) `--head-mlp 64` 与 `--critic vsmall` 两种组合也保持（logits 与 V 都 ≤1e-6）；
+    (d) 变窄 / 对已加宽的再加宽 ⇒ 抛错（不静默重建、不丢已训权重）；
+    (e) 存成 ckpt 后 `spec["small"]["ch"] == 48` ⇒ `load_ckpt` 按新通道数重建、logits 逐位相同。
+    """
+    import copy
+    import tempfile
+
+    from my_ai.az_intent.ppo_v3_arch import count_bn
+    from my_ai.az_intent.ppo_v3_train import load_ckpt, save_ckpt
+    from my_ai.az_intent.widen_small import check_function_preserved, widen_channels
+
+    torch.manual_seed(0)
+    pol = Policy(arch="small", seed=0).eval()
+    n0 = int(sum(p.numel() for p in pol.parameters()))
+    assert n0 == 56136, f"ch=32 的参数 {n0} ≠ 56,136"
+    old = copy.deepcopy(pol)
+    info = widen_channels(pol, 48, verbose=False)
+    n1 = int(sum(p.numel() for p in pol.parameters()))
+    assert n1 == 118248, f"ch=48 的参数 {n1} ≠ 118,248（预期 2.11×）"
+    assert int(count_bn(pol)) == 0, "加宽后出现了 BatchNorm"
+    dev = check_function_preserved(old, pol)
+    assert dev["logits_max_dev"] <= 1e-6, f"加宽后 logits 变了：{dev['logits_max_dev']:.3e}"
+
+    # (c) head_mlp=64
+    torch.manual_seed(0)
+    p_mlp = Policy(arch="small", seed=0, head_mlp=64).eval()
+    old_mlp = copy.deepcopy(p_mlp)
+    widen_channels(p_mlp, 48, verbose=False)
+    d_mlp = check_function_preserved(old_mlp, p_mlp)["logits_max_dev"]
+    assert d_mlp <= 1e-6, f"head_mlp=64 加宽后 logits 变了：{d_mlp:.3e}"
+    # (c) critic=vsmall
+    torch.manual_seed(0)
+    p_cr = Policy(arch="small", seed=0, critic="vsmall").eval()
+    with torch.no_grad():                    # 让 V 不是常数（否则 0.0 的等价性是空洞的）
+        for q in p_cr.value_head.fc2.parameters():
+            q.normal_(0.0, 0.5)
+    old_cr = copy.deepcopy(p_cr)
+    widen_channels(p_cr, 48, verbose=False)
+    dc = check_function_preserved(old_cr, p_cr)
+    assert dc["logits_max_dev"] <= 1e-6, f"critic=vsmall 加宽后 logits 变了：{dc['logits_max_dev']:.3e}"
+    assert dc.get("V_max_dev", 0.0) <= 1e-6, f"critic=vsmall 加宽后 V 变了：{dc.get('V_max_dev')}"
+    _gv = torch.Generator().manual_seed(77)
+    with torch.no_grad():
+        v_std = float(p_cr.forward_value({"board": torch.randn(8, 28, 19, 19, generator=_gv),
+                                          "stats": torch.randn(8, 42, generator=_gv)}).std())
+    assert v_std > 0.0, "V 恒为常数 ⇒ (c) 的 V 等价性检验是空洞的"
+
+    # (d) 变窄 / 再加宽 ⇒ 抛错
+    for bad in (32, 40):
+        try:
+            widen_channels(copy.deepcopy(pol), bad, verbose=False)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"widen 到 {bad}（≤ 当前 48）竟然被接受")
+
+    # (e) ckpt 往返：spec 记 ch=48，load 回来逐位相同
+    with tempfile.TemporaryDirectory() as td:
+        ck = Path(td) / "wide.pt"
+        save_ckpt(ck, pol, meta={"iter": 0, "train_scope": "full", "aux_lambda": 0.1,
+                                 "gamma": 0.98})
+        pol2, m2 = load_ckpt(ck, device="cpu")
+        n2 = int(sum(p.numel() for p in pol2.parameters()))
+        ch2 = int(getattr(pol2.enc, "ch", -1))
+        assert ch2 == 48 and n2 == 118248, f"load 回来 ch={ch2}、参数 {n2}（应为 48 / 118,248）"
+        d2 = check_function_preserved(pol, pol2)["logits_max_dev"]
+        assert d2 == 0.0, f"加宽 ckpt 往返后 logits 变了：{d2:.3e}"
+
+    return (f"(a) 参数 56,136 → **{n1}**（{n1 / n0:.2f}×、BN {count_bn(pol)} 个）；"
+            f"(b) 加宽前后 logits max|Δ| = **{dev['logits_max_dev']:.1f}**（≤1e-6）；"
+            f"(c) head_mlp=64：{d_mlp:.1e}；critic=vsmall：logits {dc['logits_max_dev']:.1e} / "
+            f"V {dc.get('V_max_dev', 0.0):.1e}（V 的 std {v_std:.3f} ⇒ 非空洞）；"
+            f"(d) 变窄/再加宽都抛错；(e) ckpt 往返 ch=48、参数 {n2}、logits max|Δ| = {d2:.1f}")
+
+
 TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T2 logp_old 逐位可复算", t2_logp_recompute),
          ("T3 mask 生效", t3_mask_effective),
@@ -1762,7 +1846,8 @@ TESTS = [("T1 ratio@epoch0==1", t1_ratio_epoch0),
          ("T22 board fp16 一致性(ratio@epoch0)", t22_board_fp16),
          ("T23 critic=none 逐位回归(M14)", t23_critic_none_bitwise),
          ("T24 critic=vsmall + GAE(λ<1)(M14)", t24_critic_gae),
-         ("T25 --ban-classes(M17)", t25_ban_classes)]
+         ("T25 --ban-classes(M17)", t25_ban_classes),
+         ("T26 通道加宽(net2net, M18)", t26_widen_channels)]
 
 
 def main(argv=None) -> int:
