@@ -16291,3 +16291,135 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261118_234959_m8_build_decision/output.log`
 - **result**: **M8 建塔/拆塔决策分析（只读，12 局 vs rv4、4,843 决策、PPO 胜 11/12）**：① **条件比例分布极宽** —— `P(建塔|建塔合法)` 均值 0.162、**p10/p50/p90 = 0.005/0.066/0.473**；`P(拆塔|拆塔合法)` 0.350、**0.008/0.213/0.875** ⇒ **有强择时**（不是固定比例）；`P(闪电|可放)` 0.959（≈有就放）；只有 HOLD 合法时 P(HOLD)=1.0000 ✓。② 分桶：建塔随 coins 下降（0.67→0.10）、随塔数上升、残血更建塔；拆塔随 coins **上升**（0.20→0.60）、随塔数**下降**（1 塔 0.49 → 3 塔 0.11）、**对 hp 不敏感**。③ 线性头系数：`d(建)` top = `cd_us_LIGHT +0.508`、`tower_level_sum +0.342`、`base_arc_coverage −0.303`、`hp_us/50 −0.190`；**`coins_us/300` 只有 +0.1375**；**方差分解 Var(w·emb)=98.0% vs Var(w·stats)=22.1%（2Cov −20.0%）⇒ 建塔决策几乎全靠棋盘 embedding**；`d(拆)` 则是 stats 48.6% / emb 36.6%（top `tower_level_sum +0.430`、`coins_us +0.039`）。⇒ 建塔靠『看图』、拆塔靠『算账』；金币不是主因。文档 `docs/ppo_v3_m8_build_decision_20261118.md`。
+
+## 2026-11-18 23:31:37 — ppo_v3_m7_long2
+
+- **commit**: `37e9d62` (dirty: 2 files)
+- **exit**: 1，用时 39252s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m5_long/iter0200.pt --iters 200 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --gamma 0.98019867 --ckpt-every 10 --seed 0 --profile --out-dir training_history/ppo_v3_m7_long2 --row-out-dir training_history/ppo_v3_m7_rows
+  ```
+- **output**: `training_history/runs/20261118_233137_ppo_v3_m7_long2/output.log`
+- **result**: _待填_
+
+## 2026-11-19 13:03:26 — m14_base
+
+- **commit**: `614cc9a` (dirty: 3 files)
+- **exit**: 1，用时 23s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --warm-start-head --iters 80 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --seed 0 --ckpt-every 10 --gamma 0.98 --out-dir training_history/ppo_v3_m14_base
+  ```
+- **output**: `training_history/runs/20261119_130326_m14_base/output.log`
+- **result**: **对照臂（γ=0.98，无 critic，iter 0 起）80 iter 完成**：4,205,344 决策 / 2,961 s / 36.5 s·iter / 闸门 7 项全 PASS；末窗 HOLD 63.6%、建 16.7%、拆 16.2%、entropy 0.530、adv_std 2.25。作为 M14 四臂的对照。详见 docs/ppo_v3_m14_critic_20261119.md §5.1
+
+## 2026-11-19 13:03:50 — m14_g099c
+
+- **commit**: `614cc9a` (dirty: 3 files)
+- **exit**: 1，用时 21s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --warm-start-head --iters 80 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --seed 0 --ckpt-every 10 --gamma 0.99 --critic vsmall --gae-lam 0.95 --out-dir training_history/ppo_v3_m14_g099c
+  ```
+- **output**: `training_history/runs/20261119_130350_m14_g099c/output.log`
+- **result**: _待填_
+
+## 2026-11-19 13:04:12 — m14_g1c
+
+- **commit**: `614cc9a` (dirty: 3 files)
+- **exit**: 1，用时 23s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --warm-start-head --iters 80 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --seed 0 --ckpt-every 10 --gamma 1.0 --critic vsmall --gae-lam 0.95 --out-dir training_history/ppo_v3_m14_g1c
+  ```
+- **output**: `training_history/runs/20261119_130412_m14_g1c/output.log`
+- **result**: _待填_
+
+## 2026-11-19 13:09:35 — m14_base
+
+- **commit**: `e15f86e` (dirty: 3 files)
+- **exit**: 0，用时 2975s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --warm-start-head --iters 80 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --seed 0 --ckpt-every 10 --gamma 0.98 --out-dir training_history/ppo_v3_m14_base
+  ```
+- **output**: `training_history/runs/20261119_130935_m14_base/output.log`
+- **result**: **对照臂（γ=0.98，无 critic，iter 0 起）80 iter 完成**：4,205,344 决策 / 2,961 s / 36.5 s·iter / 闸门 7 项全 PASS；末窗 HOLD 63.6%、建 16.7%、拆 16.2%、entropy 0.530、adv_std 2.25。作为 M14 四臂的对照。详见 docs/ppo_v3_m14_critic_20261119.md §5.1
+
+## 2026-11-19 13:59:43 — m14_g1c_lam1
+
+- **commit**: `1b647e6` (dirty: 6 files)
+- **exit**: 0，用时 3222s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --warm-start-head --iters 80 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --seed 0 --ckpt-every 10 --ret-norm 1 --gamma 1.0 --critic vsmall --gae-lam 1.0 --out-dir training_history/ppo_v3_m14_g1c_lam1
+  ```
+- **output**: `training_history/runs/20261119_135943_m14_g1c_lam1/output.log`
+- **result**: **臂C（γ=1.0 + critic=vsmall 共享骨干 + λ=1.0 + ret-norm）80 iter 完成**：3,210 s / 39.6 s·iter（对照 +8.4%）；`explained_var` 0.077（全程不升）、方差削减 **7.9%**、`vf_grad_ratio` iter10+ 均值 **18×**（最大 57）、`grad_norm` 1.15（对照 0.73）；H2H vs 对照 **46.9% / Δhp −0.44±1.67**（不可分辨）。见 §6.1/§6.2/§7
+
+## 2026-11-19 14:53:55 — m14_g1c_vsep
+
+- **commit**: `16e7ee3` (dirty: 3 files)
+- **exit**: 0，用时 3678s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --warm-start-head --iters 80 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --seed 0 --ckpt-every 10 --ret-norm 1 --gamma 1.0 --critic vsep --gae-lam 1.0 --out-dir training_history/ppo_v3_m14_g1c_vsep
+  ```
+- **output**: `training_history/runs/20261119_145355_m14_g1c_vsep/output.log`
+- **result**: **臂E（γ=1.0 + critic=vsep 独立骨干 + λ=1.0 + ret-norm）80 iter 完成**：3,665 s / 45.2 s·iter（对照 +23.8%）；`explained_var` 0.082（末20 0.094）、方差削减 **9.4%**、`vf_grad_ratio` 恒 0.00（无共享参数）；H2H vs 对照 **56.2% / Δhp +2.75±1.84（t=1.50，不显著）**。见 §6.3/§7
+
+## 2026-11-19 15:56:13 — m14_g098_vsep
+
+- **commit**: `3d91375` (dirty: 4 files)
+- **exit**: 0，用时 3687s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --warm-start-head --iters 80 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --seed 0 --ckpt-every 10 --ret-norm 1 --gamma 0.98 --critic vsep --gae-lam 1.0 --out-dir training_history/ppo_v3_m14_g098_vsep
+  ```
+- **output**: `training_history/runs/20261119_155613_m14_g098_vsep/output.log`
+- **result**: **臂F（γ=0.98 + critic=vsep 独立骨干 + λ=1.0 + ret-norm）80 iter 完成**：3,676 s / 45.4 s·iter；`explained_var` **0.424**（末20 0.467）、方差削减 **46.8%**（σ 2.13→1.56）；HOLD 63.6→**77.2%** 但 **H2H vs 对照 46.9% / Δhp +0.50±1.84（打平）** ⇒ 47% 的无偏方差削减**没有**变成强度。见 §6.4/§7
+
+## 2026-11-19 16:58:12 — m14_h2h_F_vs_base
+
+- **commit**: `3d91375` (dirty: 4 files)
+- **exit**: 0，用时 104s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m14_g098_vsep/iter0080.pt --ckpt-b training_history/ppo_v3_m14_base/iter0080.pt --games 16 --workers 8 --pos-source s1hp --json match_results/m14_h2h_F_vs_base.json
+  ```
+- **output**: `training_history/runs/20261119_165812_m14_h2h_F_vs_base/output.log`
+- **result**: F vs 对照：**46.9%（15/32，Wilson 30.9–63.6%）/ Δhp +0.50±1.84 / t=+0.27**；配对 3/9/4；101 s。⇒ 在最优 γ 上加 critic 无收益
+
+## 2026-11-19 16:59:57 — m14_h2h_E_vs_base
+
+- **commit**: `3d91375` (dirty: 4 files)
+- **exit**: 0，用时 134s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m14_g1c_vsep/iter0080.pt --ckpt-b training_history/ppo_v3_m14_base/iter0080.pt --games 16 --workers 8 --pos-source s1hp --json match_results/m14_h2h_E_vs_base.json
+  ```
+- **output**: `training_history/runs/20261119_165957_m14_h2h_E_vs_base/output.log`
+- **result**: E vs 对照：**56.2%（18/32，Wilson 39.3–71.8%）/ Δhp +2.75±1.84 / t=+1.50**；配对 4/10/2；128 s。⇒ 点估计略正、不显著；γ=1+独立 critic 不再明显更差，但也没更好
+
+## 2026-11-19 17:02:12 — m14_h2h_E_vs_F
+
+- **commit**: `3d91375` (dirty: 4 files)
+- **exit**: 0，用时 104s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m14_g1c_vsep/iter0080.pt --ckpt-b training_history/ppo_v3_m14_g098_vsep/iter0080.pt --games 16 --workers 8 --pos-source s1hp --json match_results/m14_h2h_E_vs_F.json
+  ```
+- **output**: `training_history/runs/20261119_170212_m14_h2h_E_vs_F/output.log`
+- **result**: E vs F：**40.6%（13/32，Wilson 25.5–57.7%）/ Δhp −4.75±1.94 / t=−2.45**；配对 2/9/5；100 s。⚠️ 与 (E−base)−(F−base)=+2.25 不自洽（差 7 HP≈2.6 se）⇒ 只读作'四臂在 32 局分辨率下全部不可分辨'
+
+## 2026-11-19 17:03:57 — m14_h2h_C_vs_base
+
+- **commit**: `3d91375` (dirty: 4 files)
+- **exit**: 0，用时 131s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m14_g1c_lam1/iter0080.pt --ckpt-b training_history/ppo_v3_m14_base/iter0080.pt --games 16 --workers 8 --pos-source s1hp --json match_results/m14_h2h_C_vs_base.json
+  ```
+- **output**: `training_history/runs/20261119_170357_m14_h2h_C_vs_base/output.log`
+- **result**: C vs 对照：**46.9%（15/32）/ Δhp −0.44±1.67 / t=−0.26**；配对 3/9/4；122 s。⇒ 共享骨干的污染在强度上无可测代价
