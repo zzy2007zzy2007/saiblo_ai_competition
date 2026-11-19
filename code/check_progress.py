@@ -68,6 +68,20 @@ def _total_from_cmd(run_name: str) -> int | None:
     return None
 
 
+def _w(s: str) -> int:
+    """字符串的**终端显示宽度**（CJK/全角算 2）——`str.rjust` 按字符数补空格，中文会错位。"""
+    import unicodedata
+
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in s)
+
+
+def _pad(s: str, width: int, right: bool = True) -> str:
+    """按显示宽度补齐（`right=True` 右对齐）。"""
+    s = str(s)
+    gap = max(0, width - _w(s))
+    return (" " * gap + s) if right else (s + " " * gap)
+
+
 def _fmt_eta(sec: float | None) -> str:
     if sec is None or sec != sec or sec <= 0 or sec > 10 * 86400:
         return "—"
@@ -147,25 +161,27 @@ def main(argv=None) -> int:
               f"（{cks[-1].stat().st_size/1e6:.1f} MB，{datetime.fromtimestamp(cks[-1].stat().st_mtime):%H:%M:%S}）")
 
     print(f"\n最近 {min(args.n, len(rows))} 个 iter：")
-    hdr = (f"{'iter':>5} {'rollout':>8} {'update':>7} {'决策':>8} {'决策/局':>7} "
-           f"{'ent':>6} {'HOLD%':>6} {'建%':>5} {'拆%':>5} {'闪/局':>6} {'闸门':>4}")
+    cols = [("iter", 5), ("rollout", 8), ("update", 7), ("决策", 8), ("决策/局", 8),
+            ("ent", 6), ("HOLD%", 6), ("建%", 5), ("拆%", 5), ("闪/局", 6), ("闸门", 4)]
+    hdr = " ".join(_pad(name, w) for name, w in cols)
     print(hdr)
-    print("-" * len(hdr))
+    print("-" * _w(hdr))
     for r in rows[-args.n:]:
         ch = r.get("class_hist") or [0] * 24
         d = max(1, int(r.get("decisions", 1) or 1))
         g = int(r.get("games", 0) or 0)
         dpg = d / g if g else 0.0
         gp = r.get("gates_pass")
-        print(f"{int(r.get('iter', 0)):>5} "
-              f"{float(r.get('wall_rollout_s', 0) or 0):>7.1f}s "
-              f"{float(r.get('wall_train_s', 0) or 0):>6.1f}s "
-              f"{d:>8,} {dpg:>7.0f} "
-              f"{float(r.get('entropy', 0) or 0):>6.3f} "
-              f"{float(r.get('hold_pct', 0) or 0):>6.1f} "
-              f"{100*ch[0]/d:>5.1f} {100*ch[16]/d:>5.1f} "
-              f"{float(r.get('lightning_per_game', 0) or 0):>6.1f} "
-              f"{str(gp) if gp is not None else '—':>4}")
+        cells = [int(r.get("iter", 0)),
+                 f"{float(r.get('wall_rollout_s', 0) or 0):.1f}s",
+                 f"{float(r.get('wall_train_s', 0) or 0):.1f}s",
+                 f"{d:,}", f"{dpg:.0f}",
+                 f"{float(r.get('entropy', 0) or 0):.3f}",
+                 f"{float(r.get('hold_pct', 0) or 0):.1f}",
+                 f"{100*ch[0]/d:.1f}", f"{100*ch[16]/d:.1f}",
+                 f"{float(r.get('lightning_per_game', 0) or 0):.1f}",
+                 str(gp) if gp is not None else "—"]
+        print(" ".join(_pad(c, w) for c, (_, w) in zip(cells, cols)))
     # 局长度趋势：早期 vs 最近（强度/激进度的一个粗代理）
     if len(rows) >= 4:
         def _dpg(rr):
