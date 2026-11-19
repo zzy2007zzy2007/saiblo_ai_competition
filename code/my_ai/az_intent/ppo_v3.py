@@ -73,12 +73,14 @@ REQUIRED_LOG_FIELDS: tuple[str, ...] = (   # `update()` 必须返回的字段（
     "critic", "gae_lam", "loss_v", "explained_var", "v_mean", "v_std",
     # **M14b**：回报归一化（`ret_norm=0` 时 `ret_std`/`sigma`/… 恒为 None，`sigma≡1`）
     "ret_norm", "ret_std", "sigma", "v_target_std", "loss_v_scaled", "vf_grad_ratio",
-    "adv_mean_scaled", "adv_std_scaled")
+    "adv_mean_scaled", "adv_std_scaled", "vf_detach")
 
 # ─── **M14**：critic（value head + GAE λ<1）的常量 ─────────────────────────
 #: `--critic` 的合法取值：`none` = **默认，行为与 M13 完全一致**（`A_t = G_t`，无 b）；
-#: `vsmall` = 在策略头的同一份特征上加一个 `head_in→64→ReLU→1` 的 value head（零 BN）。
-CRITICS: tuple[str, ...] = ("none", "vsmall")
+#: `vsmall` = 在策略头的同一份特征上加一个 `head_in→64→ReLU→1` 的 value head（零 BN）；
+#: `vsep` = **独立骨干**的小 CNN（`ppo_v3_value.SmallValueNet`，≈31.5k 参数、零 BN）
+#: ⇒ 价值梯度**结构上**到不了策略骨干（M14 实测：共享版的 `vf_grad_ratio` 中后期 18×、`grad_norm` 1.27）。
+CRITICS: tuple[str, ...] = ("none", "vsmall", "vsep")
 CRITIC_DEFAULT = "none"
 #: value head 的隐藏宽度（参数 74·64+64 + 64·1+1 = 4,865 @ arch=small、head_stats=True）
 VALUE_HIDDEN = 64
@@ -259,6 +261,7 @@ class Policy(nn.Module):
                  small_dropout: float | None = None,
                  head_mlp: int = HEAD_MLP_DEFAULT,
                  critic: str = CRITIC_DEFAULT,
+                 value_ch: int | None = None, value_conv: int | None = None,
                  device: str = "cpu", seed: int = 0):
         super().__init__()
         from my_ai.az_intent.ppo_v3_arch import ARCHS, make_small_net
@@ -320,8 +323,18 @@ class Policy(nn.Module):
         self.class_head_mlp = (make_residual_head(self.head_in, self.n_macro, self.head_mlp)
                                if self.head_mlp > 0 else None)
         # **M14**：critic（`critic=none` ⇒ `None`，**结构与数值都一字不改**）
-        self.value_head = (ValueHead(self.head_in, VALUE_HIDDEN, seed=int(seed))
-                           if self.critic == "vsmall" else None)
+        # `vsmall` = 共享策略特征的小 value head；`vsep` = **独立骨干**（`ppo_v3_value.SmallValueNet`）
+        self.value_ch, self.value_conv = value_ch, value_conv
+        if self.critic == "vsmall":
+            self.value_head = ValueHead(self.head_in, VALUE_HIDDEN, seed=int(seed))
+        elif self.critic == "vsep":
+            from my_ai.az_intent.ppo_v3_value import make_value_net
+
+            self.value_head = make_value_net(
+                stats_dim=int(getattr(self.enc, "STATS_DIM", stats_dim)),
+                ch=value_ch, n_conv=value_conv, seed=int(seed))
+        else:
+            self.value_head = None
         self.to(self.device)
 
     @staticmethod
@@ -378,14 +391,26 @@ class Policy(nn.Module):
         logits = self.head_logits(self.features(board, stats))
         return logits.squeeze(0) if single else logits
 
-    def value_logits(self, x: torch.Tensor) -> torch.Tensor:
-        """从**已有的特征** `x` 出 `V(s)` `(B,)`（`critic=none` ⇒ raise；避免重复跑 CNN）。"""
+    def value_logits(self, x: torch.Tensor, detach: bool = False) -> torch.Tensor:
+        """从**已有的特征** `x` 出 `V(s)` `(B,)`（`critic=none` ⇒ raise；避免重复跑 CNN）。
+
+        `detach=True`（**M14c `--vf-detach 1`**）：先 `x = x.detach()` 再进 value head ⇒
+        价值项的梯度**到不了共享骨干**（conv/stats），只更新 value head 自己的参数。
+        这是"价值损失污染共享骨干"的直接解药：实测共享版中后期 `vf_grad_ratio ≈ 18×`、
+        `grad_norm` 1.27（对照 0.73、100% 被 `clip_grad_norm_` 裁到 0.5）⇒ 骨干基本在学预测 V。
+        """
         if self.value_head is None:
             raise RuntimeError("policy 没有 value head（critic=none）⇒ 不能算 V")
-        return self.value_head(x)
+        if self.critic == "vsep":
+            raise RuntimeError("critic=vsep 的 V 走**自己的骨干**（请用 forward_value(board, stats)），"
+                               "不能从策略的特征算")
+        return self.value_head(x.detach() if detach else x)
 
     def forward_value(self, obs: Any) -> torch.Tensor:
-        """`obs` ⇒ `V(s)`：`(B,)`；单样本 ⇒ 0 维标量张量。**`critic=none` ⇒ raise**。"""
+        """`obs` ⇒ `V(s)`：`(B,)`；单样本 ⇒ 0 维标量张量。**`critic=none` ⇒ raise**。
+
+        `critic="vsep"` ⇒ V 走**自己的 CNN**（`SmallValueNet(board, stats)`），与策略的特征无关。
+        """
         if self.value_head is None:
             raise RuntimeError("policy 没有 value head（critic=none）⇒ 不能算 V")
         board, stats = (obs["board"], obs["stats"]) if isinstance(obs, dict) else (obs[0], obs[1])
@@ -394,7 +419,10 @@ class Policy(nn.Module):
         single = board.dim() == 3
         if single:
             board, stats = board.unsqueeze(0), stats.unsqueeze(0)
-        v = self.value_logits(self.features(board, stats))
+        if self.critic == "vsep":
+            v = self.value_head(board, stats)
+        else:
+            v = self.value_logits(self.features(board, stats))
         return v.squeeze(0) if single else v
 
     def head_logits(self, x: torch.Tensor) -> torch.Tensor:
@@ -429,17 +457,28 @@ class Policy(nn.Module):
         return {"head_mlp": self.head_mlp, "head_in": int(self.head_in),
                 "n_params_residual": int(self.class_head_mlp.n_params())}
 
-    def add_value_head(self, seed: int = 0) -> dict[str, Any]:
-        """**原地加 critic**（M14 的 `--resume` 通路：从 `critic=none` 的 ckpt 升级到 `vsmall`）。
+    def add_value_head(self, seed: int = 0, critic: str = "vsmall") -> dict[str, Any]:
+        """**原地加 critic**（M14 的 `--resume` 通路：从 `critic=none` 的 ckpt 升级）。
 
-        * 策略头的 `W_lin/b_lin`、骨干**一个 bit 都不动**（升级只加一条旁路）；
+        * 策略头的 `W_lin/b_lin`、骨干**一个 bit 都不动**（升级只加一条旁路/一个独立网）；
         * 新加的是 value head，**不参与** logits ⇒ `ratio@epoch0` 仍是 1；
-        * 已经是 `vsmall` 时再调 ⇒ 直接报错（不静默重建、不丢已训的 V）。
+        * 已经是 critic 时再调 ⇒ 直接报错（不静默重建、不丢已训的 V）。
+        `critic ∈ {vsmall, vsep}`：`vsep` 用本实例已有的 `value_ch/value_conv`（缺省 = 默认值）。
         """
         if self.critic != "none" or self.value_head is not None:
             raise ValueError(f"策略已经带 critic（critic={self.critic}）⇒ 不能再 add_value_head()")
-        self.value_head = ValueHead(self.head_in, VALUE_HIDDEN, seed=int(seed))
-        self.critic = "vsmall"
+        want = str(critic).lower()
+        if want not in ("vsmall", "vsep"):
+            raise ValueError(f"add_value_head 的 critic 只能是 vsmall/vsep，收到 {critic!r}")
+        if want == "vsep":
+            from my_ai.az_intent.ppo_v3_value import make_value_net
+
+            self.value_head = make_value_net(
+                stats_dim=int(getattr(self.enc, "STATS_DIM", 42)),
+                ch=self.value_ch, n_conv=self.value_conv, seed=int(seed))
+        else:
+            self.value_head = ValueHead(self.head_in, VALUE_HIDDEN, seed=int(seed))
+        self.critic = want
         self.to(self.device)
         return {"critic": self.critic, "head_in": int(self.head_in),
                 "value_hidden": int(VALUE_HIDDEN),
@@ -611,7 +650,8 @@ def compute_returns(buf: "RolloutBuffer | dict[str, Any]", gamma: float = 1.0,
             out[i] = g
     return out
 
-def check_critic_lam(critic: str, lam: float, ret_norm: bool = False) -> None:
+def check_critic_lam(critic: str, lam: float, ret_norm: bool = False,
+                     vf_detach: bool = False) -> None:
     """**M14 的闸门**：`lam<1` 必须有 critic（`b≡0` 时 λ 没有意义）；`critic` 的取值必须合法。
 
     为什么必须在**入口**检查（而不是等 `compute_returns` 抛）：`--gae-lam 0.95` 配 `--critic none`
@@ -632,6 +672,8 @@ def check_critic_lam(critic: str, lam: float, ret_norm: bool = False) -> None:
     if bool(ret_norm) and c == "none":
         raise ValueError("ret_norm=1 需要 critic：critic=none 时没有 V，"
                          "把回报除以 σ 只是换个单位（policy 侧本来就会 batch 归一化）")
+    if bool(vf_detach) and c == "none":
+        raise ValueError("vf_detach=1 需要 critic：critic=none 时根本没有价值项")
 
 def explained_var(values: torch.Tensor, returns: torch.Tensor) -> float:
     """`1 − Var(R − V)/Var(R)`（float64）。**V≡0 ⇒ 0.0**，**V 完美 ⇒ 1.0**（T24(d) 逐位断言）。
@@ -722,7 +764,7 @@ class PPOTrainer:
                aux: AuxReward | None = None, aux_lam: float | None = None,
                engine: str = "unspecified", critic: str | None = None,
                vf_coef: float = 0.5, clip_vloss: float | None = None,
-               ret_norm: bool = False) -> dict[str, Any]:
+               ret_norm: bool = False, vf_detach: bool = False) -> dict[str, Any]:
         """跑 `epochs` 个 epoch 返回日志 dict（字段见 `REQUIRED_LOG_FIELDS`）；`apply=False` 不 step。
 
         **aux 默认开启**（§5.4）：`r' = r + λ·(Q(s,a) − mean_{合法类}Q)`，进 return。
@@ -749,7 +791,7 @@ class PPOTrainer:
             raise ValueError(f"update(critic={critic!r}) 与 policy.critic={p_critic!r} 不一致"
                              f"（policy 上没有对应的 V 头 ⇒ 算不出 GAE）")
         critic_ = p_critic
-        check_critic_lam(critic_, lam, ret_norm)            # ← lam<1 & critic=none 在这里 raise
+        check_critic_lam(critic_, lam, ret_norm, vf_detach)  # ← lam<1 & critic=none 在这里 raise
         cols = {k: v.to(self.device) for k, v in buf.tensors().items()}
         n = int(cols["reward"].shape[0])
         if n == 0:
@@ -783,6 +825,7 @@ class PPOTrainer:
                                       "loss_v": None, "explained_var": None,
                                       "v_mean": None, "v_std": None, "clip_vloss": None,
                                       "ret_norm": bool(ret_norm), "ret_std": None, "sigma": None,
+                                      "vf_detach": bool(vf_detach),
                                       "v_target_std": None, "loss_v_scaled": None,
                                       "vf_grad_ratio": None}
         else:
@@ -803,6 +846,7 @@ class PPOTrainer:
                       "v_std": float(v_all.std(unbiased=False)),
                       "clip_vloss": (None if clip_vloss is None else float(clip_vloss)),
                       "ret_norm": bool(ret_norm), "ret_std": ret_std,
+                      "vf_detach": bool(vf_detach),
                       "sigma": (float(sigma) if ret_std is not None else None),
                       "v_target_std": float(r_target.std(unbiased=False)),
                       "loss_v_scaled": None, "vf_grad_ratio": None}
@@ -846,6 +890,9 @@ class PPOTrainer:
         # （在**第一个 minibatch** 上用 `autograd.grad` 各取一次；代价 ≈ 2 次额外反传）
         shared = [p for p in self.policy.enc.parameters() if p.requires_grad]
         vf_grad_ratio: float | None = None
+        if critic_ == "vsep":
+            # V 走独立骨干 ⇒ 策略骨干的空间里"价值梯度"**结构上**是 0（不是测出 0，而是没有共享参数）
+            vf_grad_ratio = 0.0
         first_mb = True
 
         # ⑤ 每 epoch 打乱一次；minibatch 用**同一批下标**取状态与 logp_old（B1）
@@ -862,13 +909,19 @@ class PPOTrainer:
                         self.policy, cols["board"][mb], cols["stats"][mb],
                         cols["avail_mask"][mb], cols["macro_id"][mb])
                     v_mb = None
+                elif critic_ == "vsep":          # **独立骨干**：V 走自己的一次前向（不共享特征）
+                    logp, logp_taken = logprobs_by_macro(
+                        self.policy, cols["board"][mb], cols["stats"][mb],
+                        cols["avail_mask"][mb], cols["macro_id"][mb])
+                    v_mb = self.policy.forward_value({"board": cols["board"][mb],
+                                                      "stats": cols["stats"][mb]})
                 else:                            # critic：**一次**前向同时出 logits 与 V（共享特征）
                     x = self.policy.features(cols["board"][mb], cols["stats"][mb])
                     logp = masked_log_softmax(self.policy.head_logits(x),
                                               cols["avail_mask"][mb])
                     logp_taken = logp.gather(1, cols["macro_id"][mb].view(-1, 1).long()
                                              ).squeeze(1)
-                    v_mb = self.policy.value_logits(x)
+                    v_mb = self.policy.value_logits(x, detach=bool(vf_detach))
                 log_ratio = logp_taken - cols["logp_old"][mb]
                 ratio = torch.exp(log_ratio)
                 a = adv[mb]
@@ -886,8 +939,9 @@ class PPOTrainer:
                         l_v = 0.5 * (v_err ** 2).mean()
                     l_vs = float(vf_coef) * l_v
                     loss = loss + l_vs
-                    if first_mb and apply and shared:
+                    if first_mb and apply and shared and critic_ != "vsep":
                         # **M14b 机制读数**：价值项与策略项**各自**在共享骨干上的梯度范数比
+                        # （`critic=vsep` 时"共享参数集合"是空的 ⇒ 结构上恒为 0.0，不测）
                         try:
                             gp = torch.autograd.grad(l_pi, shared, retain_graph=True,
                                                      allow_unused=True)

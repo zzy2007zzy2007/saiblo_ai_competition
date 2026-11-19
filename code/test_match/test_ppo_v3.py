@@ -1459,6 +1459,120 @@ def t24_critic_gae() -> str:
     else:
         raise AssertionError("ret_norm=1 & critic=none 竟然被接受")
 
+    # ── (j) **vf_detach=1**：价值项对共享骨干**零梯度**，但 value head 自己还在学 ────────
+    #    动机（实测）：共享骨干版中后期 `vf_grad_ratio ≈ 18×`、`grad_norm` 1.27（对照 0.73、
+    #    100% 被 clip 到 0.5）⇒ 骨干基本在学预测 V。detach 是这件事的直接解药。
+    def _one(seed: int, **kw):
+        torch.manual_seed(int(seed) + 1234)     # ⚠️ small 的卷积权重吃**全局** RNG ⇒ 必须种
+        p = Policy(arch="small", seed=0, critic="vsmall").eval()
+        b = make_synthetic_buffer(p, 96, seed=11)
+        lg = PPOTrainer(p, seed=7).update(b, epochs=1, minibatch=48, clip=0.2, ent_coef=0.01,
+                                          lr_head=3e-4, apply=True, gamma=1.0, lam=1.0,
+                                          aux_lam=0.0, critic="vsmall", **kw)
+        gsum = float(sum(q.grad.abs().sum() for q in p.value_head.parameters()
+                         if q.grad is not None))
+        return lg, gsum, p
+
+    log_d, gsum_d, pol_d = _one(0, vf_detach=True)
+    assert float(log_d["vf_grad_ratio"]) == 0.0, \
+        f"vf_detach=1 时 vf_grad_ratio = {log_d['vf_grad_ratio']}（应**恰好** 0.0）"
+    assert gsum_d > 0.0, "vf_detach=1 时 value head 自己也没梯度（V 学不动 ⇒ 这是冻住而不是 detach）"
+    assert bool(log_d["vf_detach"]) is True
+    log_s, gsum_s, _pol_s = _one(0)                     # 共享版：比值应 > 0
+    assert float(log_s["vf_grad_ratio"]) > 0.0, "共享版的 vf_grad_ratio 竟然是 0（读数没接上）"
+    assert log_s["vf_detach"] is False
+    # detach=0 与"显式 vf_detach=False"逐位相同（默认路径没被动过）
+    log_s2, _g2, _p2 = _one(0, vf_detach=False)
+    for k in ("loss_v", "loss_pi", "vf_grad_ratio", "explained_var", "v_mean", "ratio_dev_max"):
+        assert _same(float(log_s[k]), float(log_s2[k])), f"detach=0 两次不一致：{k}"
+    # `vf_detach=1` 配 critic=none ⇒ 抛错
+    try:
+        check_critic_lam("none", 1.0, False, True)
+    except ValueError as exc:
+        assert "vf_detach" in str(exc), f"拒绝理由不对：{exc}"
+    else:
+        raise AssertionError("vf_detach=1 & critic=none 竟然被接受")
+
+    # ── (k) **critic=vsep（独立骨干）**：结构上不可能污染策略骨干 ──────────────────
+    from my_ai.az_intent.ppo_v3_value import make_value_net
+
+    torch.manual_seed(7)
+    pol_v = Policy(arch="small", seed=0, critic="vsep").eval()
+    pcv = pol_v.param_counts()
+    v_net = pol_v.value_head
+    ids_pi = {id(q) for q in list(pol_v.enc.parameters())
+              + list(pol_v.class_head.parameters())}
+    ids_v = {id(q) for q in v_net.parameters()}
+    assert not (ids_pi & ids_v), "vsep 与策略**共享**了参数（那就不是独立骨干了）"
+    assert count_bn(v_net) == 0, "vsep 的 value CNN 里有 BatchNorm"
+    assert int(v_net.n_params()) == 31457, f"vsep value CNN 参数 {v_net.n_params()} ≠ 31,457"
+    assert pcv["value_head"] == 31457 and pcv["total"] == 56136 + 31457, \
+        f"vsep 总参数 {pcv['total']} ≠ 56,136 + 31,457"
+    # (k1) 价值头**能学**：合成数据 y = w·stats，小号 vsep（ch=8、1 层）跑 150 步 Adam
+    g3 = torch.Generator().manual_seed(31)
+    b_v = torch.zeros(128, 28, 19, 19)
+    s_v = torch.randn(128, 42, generator=g3)
+    w_v = torch.randn(42, generator=g3)
+    y_v = s_v @ w_v
+    net = make_value_net(stats_dim=42, ch=8, n_conv=1, seed=0)
+    opt_v = torch.optim.Adam(net.parameters(), lr=1e-2)
+    for _step in range(150):
+        opt_v.zero_grad(set_to_none=True)
+        ((net(b_v, s_v) - y_v) ** 2).mean().backward()
+        opt_v.step()
+    with torch.no_grad():
+        ev_learn = explained_var(net(b_v, s_v), y_v)
+    assert ev_learn > 0.9, f"vsep 的价值头学不动：explained_var = {ev_learn:.3f}"
+
+    # (k2) **不污染**：vf_coef=0 与 vf_coef=0.5 两次 update ⇒ **策略侧参数逐位相同**
+    #      ⚠️ 必须把 max_grad_norm 放大（默认 0.5 会把两臂的梯度按不同比例裁剪 ⇒ 耦合）
+    def _upd_vsep(vf: float):
+        torch.manual_seed(9)
+        p = Policy(arch="small", seed=0, critic="vsep").eval()
+        b = make_synthetic_buffer(p, 96, seed=11)
+        PPOTrainer(p, seed=7, max_grad_norm=1e9).update(
+            b, epochs=1, minibatch=48, clip=0.2, ent_coef=0.01, lr_head=3e-4, apply=True,
+            gamma=1.0, lam=1.0, aux_lam=0.0, critic="vsep", ret_norm=True, vf_coef=vf)
+        return p
+
+    p_v0, p_v5 = _upd_vsep(0.0), _upd_vsep(0.5)
+    sd0, sd5 = p_v0.state_dict(), p_v5.state_dict()
+    bad_pi = [k for k in sd0 if not str(k).startswith("value_head.")
+              and not torch.equal(sd0[k], sd5[k])]
+    assert not bad_pi, f"vf_coef 改了**策略侧**参数：{bad_pi[:3]}"
+    d_vh = max(float((sd0[k].double() - sd5[k].double()).abs().max())
+               for k in sd0 if str(k).startswith("value_head."))
+    assert d_vh > 0.0, "vf_coef=0.5 时 value head 没变（价值项没生效？）"
+    # vsep 的 vf_grad_ratio 口径：**结构上** 0.0（没有共享参数），不是"测出来很小"
+    log_vsep = PPOTrainer(pol_v, seed=7).update(
+        make_synthetic_buffer(pol_v, 96, seed=11), epochs=1, minibatch=48, apply=True,
+        aux_lam=0.0, critic="vsep", gamma=1.0, lam=1.0, ret_norm=True)
+    assert float(log_vsep["vf_grad_ratio"]) == 0.0 and bool(log_vsep["vf_detach"]) is False
+
+    # (k3) ckpt 往返 + worker 路径（与 (g) 同款），V 由**自己的骨干**算
+    with tempfile.TemporaryDirectory() as td:
+        ckv = Path(td) / "vsep.pt"
+        save_ckpt(ckv, pol_v, meta={"iter": 0, "train_scope": "full", "aux_lambda": 0.1,
+                                    "gamma": 1.0, "gae_lam": 1.0})
+        pv2, mv2 = load_ckpt(ckv, device="cpu")
+        assert mv2["critic"] == "vsep"
+        specv = C.policy_spec(pv2, ckpt_path=None)
+        assert specv["critic"] == "vsep" and int(specv["value_cnn"]["ch"]) == 32, \
+            f"vsep 的 value_cnn 没进 spec：{specv.get('value_cnn')}"
+        pwv = C.build_policy({**specv, "device": "cpu"},
+                             {k: v.detach().cpu() for k, v in pv2.state_dict().items()}, seed=0)
+        assert pwv.critic == "vsep" and int(pwv.value_head.n_params()) == 31457
+        assert set(pwv.state_dict()) == set(pv2.state_dict())
+        with torch.no_grad():
+            lv_a = pol_v({"board": b_probe, "stats": s_probe})
+            vv_a = pol_v.forward_value({"board": b_probe, "stats": s_probe})
+            lv_b = pwv({"board": b_probe, "stats": s_probe})
+            vv_b = pwv.forward_value({"board": b_probe, "stats": s_probe})
+        d_lv = float((lv_a - lv_b).abs().max())
+        d_vv = float((vv_a - vv_b).abs().max())
+        assert d_lv == 0.0 and d_vv == 0.0, \
+            f"vsep 的 worker 路径不逐位：logits {d_lv:.3e}、V {d_vv:.3e}"
+
     return (f"(a) GAE vs 朴素双重循环 max|Δ| = {d_a:.1e}（<1e-9）；"
             f"(b) lam<1 & critic=none 在 {msgs} 三处都抛错；"
             f"(c) V≡0：GAE(γ,λ) vs compute_returns(γλ) {d_c1:.1e}、λ=1 vs γ {d_c2:.1e}；"
@@ -1474,7 +1588,15 @@ def t24_critic_gae() -> str:
             f"{log_r['v_target_std']:.12f}、loss_v = {log_r['loss_v']:.2f}（O(1)）、"
             f"adv_std {log_r['adv_std']:.3f} ⇒ {log_r['adv_std_scaled']:.3f}（归一化单位）；"
             f"(i) ret_norm=0：adv_std 与逐字复算的 GAE 逐位相同、ret_std/σ/vf_grad_ratio 全 None、"
-            f"loss_v = {log_0['loss_v']:.2f}（未归一化，> 2× 归一化值）、两次跑逐位相同")
+            f"loss_v = {log_0['loss_v']:.2f}（未归一化，> 2× 归一化值）、两次跑逐位相同；"
+            f"(j) vf_detach=1：vf_grad_ratio = {log_d['vf_grad_ratio']:.1f}（**恰好 0**）、"
+            f"value head 自己的 |grad| 和 = {gsum_d:.2e}（还在学）；共享版比值 "
+            f"{log_s['vf_grad_ratio']:.2f} > 0；detach=0 两次逐位相同；"
+            f"(k) **critic=vsep（独立骨干）**：参数 {pcv['value_head']}（总 {pcv['total']} = 56,136 + "
+            f"{pcv['value_head']}）、与策略参数 id 不相交、BN {count_bn(v_net)} 个；"
+            f"小号 vsep 学 y=w·stats 150 步后 explained_var = {ev_learn:.3f}（>0.9）；"
+            f"**vf_coef 0 vs 0.5 的策略侧参数逐位相同**（value head 自身差 {d_vh:.1e} ⇒ 价值项真在生效）"
+            f"；vk 的 worker 路径 logits {d_lv:.1f}/V {d_vv:.1f} 逐位相同")
 
 
 def t22_board_fp16() -> str:

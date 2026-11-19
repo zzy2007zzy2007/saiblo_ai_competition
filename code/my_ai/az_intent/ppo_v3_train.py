@@ -725,6 +725,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "用户提议 γ=e^{-1/τ}，τ≈50 ⇒ 0.98019867（M4 消融）。"
                          "**M14**：允许 0.99 / 1.0（三臂对照用）")
     # **M14**：critic + GAE
+    ap.add_argument("--vch", type=int, default=None, help="critic=vsep 的独立 value CNN 通道数（默认 32）")
+    ap.add_argument("--vconv", type=int, default=None, help="critic=vsep 的独立 value CNN 卷积层数（默认 3）")
     ap.add_argument("--critic", default=CRITIC_DEFAULT, choices=CRITICS,
                     help="none（默认，= 老行为，A_t=G_t）；vsmall = 在同一份 small CNN 特征上加"
                          " value head（74→64→ReLU→1、4,865 参数、零 BN）+ GAE")
@@ -740,6 +742,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                          " std（σ=std(G)，一次标量）后再算 GAE/价值目标 ⇒ MSE 量级 O(1)，"
                          "价值梯度不会压过策略梯度把**共享骨干**拉歪。policy 侧 advantage 随后仍"
                          "做 batch 归一化 ⇒ 策略梯度不受缩放影响。`ret_norm=1` 需要 critic")
+    ap.add_argument("--vf-detach", type=int, default=0, choices=(0, 1),
+                    help="**M14c** 0 = 关（默认，与改动前逐位相同）；1 = `V(value_head)` 的输入"
+                         " `emb.detach() ⊕ stats` ⇒ 价值项的梯度**到不了共享骨干**，只训 value head。"
+                         "实测共享版中后期 `vf_grad_ratio ≈ 18×`、`grad_norm` 1.27（对照 0.73、"
+                         "100% 被裁剪）⇒ 骨干基本在学预测 V。`vf_detach=1` 需要 critic")
     ap.add_argument("--ent-coef", type=float, default=0.01)
     ap.add_argument("--max-grad-norm", type=float, default=0.5)
     ap.add_argument("--seed", type=int, default=0)
@@ -764,7 +771,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # **M14 的前置闸门**：`--gae-lam <1` 配 `--critic none` 是"没有梯度信号来源"的组合 ⇒ 直接退出，
     # 绝不静默退回 λ=1（那会让整组消融悄悄变成同一条臂）。
     try:
-        check_critic_lam(str(args.critic), float(args.gae_lam), bool(int(args.ret_norm)))
+        check_critic_lam(str(args.critic), float(args.gae_lam), bool(int(args.ret_norm)),
+                         bool(int(args.vf_detach)))
     except ValueError as exc:
         print(f"[train] ❌ 参数非法：{exc}", file=sys.stderr, flush=True)
         return 2
@@ -813,7 +821,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         seed=int(args.seed), device=str(device), arch=str(args.arch),
                         small_ch=args.small_ch, small_conv=args.small_conv,
                         small_dropout=args.small_dropout, head_mlp=int(args.head_mlp),
-                        critic=str(args.critic))
+                        critic=str(args.critic), value_ch=args.vch, value_conv=args.vconv)
         resume_meta = {}
     torch.set_num_threads(int(args.threads))         # Policy 构造里可能改过
     scope_info = configure_train_scope(policy, str(args.train_scope))
@@ -826,7 +834,7 @@ def main(argv: Sequence[str] | None = None) -> int:
           f"head_mlp={int(getattr(policy, 'head_mlp', 0) or 0)}；"
           f"critic={policy.critic}；gae_lam={float(args.gae_lam)}；"
           f"vf_coef={float(args.vf_coef)}；clip_vloss={float(args.clip_vloss)}；"
-          f"ret_norm={int(args.ret_norm)}", flush=True)
+          f"ret_norm={int(args.ret_norm)}；vf_detach={int(args.vf_detach)}", flush=True)
 
     # ② 类头热启动（D-M2-5）+ **热启动前后对照**（同 seed，各 `--warm-probe` 局）
     #    ③ 常驻 worker 池（D-M2-3）：**worker 永远 CPU**（单线程采样，GPU 留给 update）
@@ -935,6 +943,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    "loss_v": None, "explained_var": None,
                                    "v_mean": None, "v_std": None, "clip_vloss": None,
                                    "ret_norm": bool(int(args.ret_norm)), "ret_std": None,
+                                   "vf_detach": bool(int(args.vf_detach)),
                                    "sigma": None, "v_target_std": None,
                                    "loss_v_scaled": None, "vf_grad_ratio": None,
                                    "adv_mean_scaled": None, "adv_std_scaled": None}
@@ -969,6 +978,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                     clip_vloss=(None if float(args.clip_vloss) <= 0.0
                                                 else float(args.clip_vloss)),
                                     ret_norm=bool(int(args.ret_norm)),
+                                    vf_detach=bool(int(args.vf_detach)),
                                     engine="cpp_native")
                 t_update = time.perf_counter() - t0
                 if bool(args.profile):
@@ -1068,6 +1078,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "loss_v": log.get("loss_v"),
                 # **M14b**：回报归一化的读数（`ret_norm=0` 时全为 None）
                 "ret_norm": bool(int(args.ret_norm)),
+                "vf_detach": bool(int(args.vf_detach)),
                 "ret_std": log.get("ret_std"), "sigma": log.get("sigma"),
                 "v_target_std": log.get("v_target_std"),
                 "loss_v_scaled": log.get("loss_v_scaled"),
@@ -1155,7 +1166,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                     "gamma": float(args.gamma),
                                     "gae_lam": float(args.gae_lam),
                                     "vf_coef": float(args.vf_coef),
-                    "ret_norm": int(args.ret_norm),
+                    "ret_norm": int(args.ret_norm), "vf_detach": int(args.vf_detach),
                                     "ckpt_path": args.ckpt})
                 print(f"[train]   ckpt → {p}", flush=True)
     finally:
@@ -1172,7 +1183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                   "gamma": float(args.gamma),
                                   "gae_lam": float(args.gae_lam),
                                   "vf_coef": float(args.vf_coef),
-                    "ret_norm": int(args.ret_norm),
+                    "ret_norm": int(args.ret_norm), "vf_detach": int(args.vf_detach),
                                   "ckpt_path": args.ckpt})
         print(f"[train] ckpt 往返：{rt['checks']}；logits max|Δ| = {rt['logits_max_dev']:.1e}；"
               f"scope={rt['train_scope']} λ={rt['aux_lambda']} head_stats={rt['head_stats']} "
@@ -1185,7 +1196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "gamma": float(args.gamma),
                     "gae_lam": float(args.gae_lam),
                     "vf_coef": float(args.vf_coef),
-                    "ret_norm": int(args.ret_norm), "ckpt_path": args.ckpt})
+                    "ret_norm": int(args.ret_norm), "vf_detach": int(args.vf_detach), "ckpt_path": args.ckpt})
 
     # ⑤ 汇总
     total_wall = time.perf_counter() - t_start

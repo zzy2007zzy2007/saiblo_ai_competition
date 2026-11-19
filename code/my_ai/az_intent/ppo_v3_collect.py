@@ -841,6 +841,13 @@ def count_python_processes() -> int:
         return 1
 
 
+def _vsep_kw(policy: Policy) -> dict[str, int]:
+    """`critic=vsep` 的独立 value CNN 的构造参数（`spec["value_cnn"]`）。"""
+    from my_ai.az_intent.ppo_v3_value import vsep_kwargs
+
+    return vsep_kwargs(getattr(policy, "value_head", None))
+
+
 def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None,
                 board_dtype: str | None = None) -> dict[str, Any]:
     """从 Policy 实例反推重建它所需的规格（给 worker / ckpt 用）。
@@ -884,7 +891,10 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None,
             "macro": [int(c) for c in policy.macro_classes],
             "head_stats": bool(getattr(policy, "head_stats", True)),
             "head_mlp": head_mlp,
-            "critic": str(getattr(policy, "critic", "none")),     # **M14**：none | vsmall
+            "critic": str(getattr(policy, "critic", "none")),     # **M14**：none | vsmall | vsep
+            # **M14d**：`critic=vsep` 的独立 value CNN 形状（worker/评测端重建用；其他情况不写）
+            **({"value_cnn": _vsep_kw(policy)} if str(getattr(policy, "critic", "none")) == "vsep"
+               else {}),
             "stats_dim": policy_stats_dim(policy),
             "device": str(getattr(policy, "device", "cpu"))}
     if board_dtype is not None:
@@ -909,6 +919,7 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
     small = spec.get("small") or {}
     head_mlp = int(spec.get("head_mlp", 0) or 0)  # 老 spec 没有 head_mlp ⇒ 0（向后兼容）
     critic = str(spec.get("critic") or "none")    # **M14**：老 spec 没有 critic ⇒ none（向后兼容）
+    vcnn = spec.get("value_cnn") or {}            # **M14d**：vsep 的独立 value CNN 形状
     pol = Policy(spec.get("macro"),
                  # `small` 从零训 ⇒ 不吃任何 ckpt 权重（类头 bias 的热启动走 ppo_v3_warm）
                  ckpt_path=(None if arch == "small" else spec.get("ckpt_path")),
@@ -917,7 +928,8 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
                  backend=str(spec.get("backend", "full")),
                  stats_dim=int(spec.get("stats_dim", 42)), device=device, seed=seed,
                  arch=arch, small_ch=small.get("ch"), small_conv=small.get("n_conv"),
-                 small_dropout=small.get("dropout"), head_mlp=head_mlp, critic=critic)
+                 small_dropout=small.get("dropout"), head_mlp=head_mlp, critic=critic,
+                 value_ch=vcnn.get("ch"), value_conv=vcnn.get("n_conv"))
     backbone = spec.get("backbone")
     if backbone is not None and arch == "bb" and pol.backend == "full" and spec.get("ckpt_path") is None:
         from my_ai.network import AntWarNetwork
