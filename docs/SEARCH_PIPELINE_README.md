@@ -190,6 +190,31 @@ env 名字不通用。当有人说"现役 BASE"时，先问是**哪个入口**�
 ```
 ⇒ **以后每个实验臂都该写 `AZAI_EXPECT_MECH`**（M30 那种误标当场就能抓）。
 
+**实测输出原文**（2026-11-20，直接调 `build_engine`）：
+
+负例 —— M30 的 B 臂配置（`AZAI_MODE=joint` + `AZAI_POSPIN=mc_quiet`）+ `AZAI_EXPECT_MECH=pospin`：
+
+```
+✓ 启动即 raise: [FATAL][mech] AZAI_EXPECT_MECH 里的 ['pospin'] 在当前配置下**不可能被读到**
+（MODE=joint POSPIN=mc_quiet MC_CELLS=None SPARSE_UCB=None PERDECISION=None）
+⇒ 这就是'配了但不生效'，实验会作废
+```
+
+（M30 真正犯的就是这个：`POSPIN=mc_quiet` 在 joint 下从没被读过，B 臂实际跑成"无菜单 + 网络自身采样"。
+把 `EXPECT_MECH=pospin` 写进臂里，这类事故**在启动第一秒就炸**，不用等 16 局跑完。）
+
+正例 —— `AZAI_MODE=pos-only` + `AZAI_POSPIN=mc_quiet` + `AZAI_MC_CELLS=4` + `EXPECT_MECH=pospin,mc_cell`：
+
+```
+✓ 正例通过（没有 raise）；armed = {'pospin': True, 'mc_cell': True}
+```
+
+臂启动时的一行（M32 的 A 臂）：
+
+```
+[arm] MODE=pos-only POSPIN=ppo MC_CELLS=4 SKIP1=1 SPARSE_UCB=None PERDECISION=None EXPECT_MECH='cand_fn'
+```
+
 ---
 
 ## §2 参数全表
