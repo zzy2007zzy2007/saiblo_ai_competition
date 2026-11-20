@@ -16500,3 +16500,69 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261119_212140_m20_main_vs_runnerup/output.log`
 - **result**: **0W-16L-0D = 0.0%**（Wilson [0.0, 19.4]%），Δhp **−26.38 ± 2.12**，座位 P0 0/8 与 P1 0/8 全败；三条硬断言全过（`verdict=engine` 16/16、裁判侧 `illegal=0`、我们侧 `illegal_total=0`、`mismatch=0`、`decode_fail/error_hold/illegal_self` 全 0）。成本：**墙钟 41 min / 16 局**（每局中位 14.0 min，最长 16.3），其中**我们自己的决策只占 7.9 s/局（1.4%）**⇒ 瓶颈是对手 exe。每决策 p50 2.3 ms / p95 145 ms / max 266 ms（远低于 10 s 规则线）。动作：HOLD 83.3%（vs rv4 是 67.1%）、BUILD 7.2%、DOWNGRADE 6.8%、LIGHTNING 2.6%。**与搜索家族同 seed 同座位的 0W-16L 批（`VS_RU_k48rand`，Δhp −27.94）统计上无法区分（Δhp 差 +1.56 ± 2.99，t=+0.52）；明显不如 `US_VS_RU_ECON` 的 4W-11L（Δhp −11.40，差 −15.69 ± 5.11，t=−3.07）**。详见 `docs/ppo_v3_m20_vs_runnerup_20261119.md`
+
+## 2026-11-19 22:37:38 — ppo_v3_m23_release
+
+- **commit**: `81a0f0f` (dirty: 3 files)
+- **exit**: 1，用时 1294s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_m17_ban17/iter0040.pt --iters 40 --games-per-iter 64 --workers 8 --device cuda --minibatch 4096 --aux-lambda 0.1 --gamma 0.98 --ckpt-every 5 --seed 0 --profile --out-dir training_history/ppo_v3_m23_release
+  ```
+- **output**: `training_history/runs/20261119_223738_ppo_v3_m23_release/output.log`
+- **result**: _待填_
+
+## 2026-11-19 23:03:18 — m23_release_vs_rv4
+
+- **commit**: `c4ea186` (dirty: 3 files)
+- **exit**: 0，用时 145s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m23_release/iter0040.pt --games 4 --workers 2 --pos-source catalog --json match_results/m23_release_vs_rv4.json
+  ```
+- **output**: `training_history/runs/20261119_230318_m23_release_vs_rv4/output.log`
+- **result**: _待填_
+
+## 2026-11-19 23:07:23 — m23_baseline_m5_vs_rv4
+
+- **commit**: `c4ea186` (dirty: 3 files)
+- **exit**: 0，用时 164s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m5_long/iter0200.pt --games 4 --workers 2 --pos-source catalog --json match_results/m23_baseline_m5_vs_rv4.json
+  ```
+- **output**: `training_history/runs/20261119_230723_m23_baseline_m5_vs_rv4/output.log`
+- **result**: _待填_
+
+## 2026-11-19 23:10:19 — m23_release_vs_rv4_s1hp
+
+- **commit**: `c4ea186` (dirty: 3 files)
+- **exit**: 0，用时 193s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m23_release/iter0040.pt --games 4 --workers 2 --pos-source s1hp --json match_results/m23_release_vs_rv4_s1hp.json
+  ```
+- **output**: `training_history/runs/20261119_231019_m23_release_vs_rv4_s1hp/output.log`
+- **result**: _待填_
+
+## 2026-11-19 23:14:23 — m23_baseline_m5_vs_rv4_s1hp
+
+- **commit**: `c4ea186` (dirty: 3 files)
+- **exit**: 0，用时 177s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt training_history/ppo_v3_m5_long/iter0200.pt --games 4 --workers 2 --pos-source s1hp --json match_results/m23_baseline_m5_vs_rv4_s1hp.json
+  ```
+- **output**: `training_history/runs/20261119_231423_m23_baseline_m5_vs_rv4_s1hp/output.log`
+- **result**: _待填_
+
+## 2026-11-20 09:40:57 — m24_tower_rotation
+
+- **commit**: `22caf60` (dirty: 3 files)
+- **exit**: 0，用时 1622s
+- **cmd**:
+  ```bash
+  env JOBS=4 OPP=runnerup SEEDS=7 7r 8 8r 9 9r 10 10r TAG=M24_ROT AZAI_PPO_OVERLAY=diag AZAI_PPO_OVERLAY_LOG=match_results/m24_tower_rotation/logs bash code/test_match/_m20_ppo_vs_external.sh
+  ```
+- **output**: `training_history/runs/20261120_094057_m24_tower_rotation/output.log`
+- **result**: **0W-8L-0D**，Δhp **−26.62 ± 2.82**（与 M20 的 0W-16L / −26.38 ± 2.12 同口径）；8/8 `verdict=engine`、`illegal=0`（两侧）、`mismatch=0`。**284 座塔**的逐塔 HP 轨迹（`AZAI_PPO_OVERLAY=diag` 新增 `towers[]`）⇒ ① **塔基本不掉血**：88.0% 全程 `hp/max_hp=1.0`，掉血速率 p50 **0** / p90 **0**，只有 **6.7%** 掉到 <87%，只有 12.0% 的塔受过伤（累计伤害 p50 0.30/max_hp），血量是**离散台阶**（10/10 → 5/10 → 死）；② **深度（x 轴）与掉血无关**：Spearman **−0.069**，最靠前的 depth=7 反而最安全（死亡率 2.8% vs 全样本 6.7%），而代理 `near_sum` ↔ 掉血 Spearman **+0.500** 说明代理有效 ⇒ 不是代理失灵；③ **满血就拆**：262 次 Basic 卖出里 **92.7% 残值 1.0**、5.7% 是 0.9、1.5% 是 0.5-0.9；④ 套利：纯残值口径**恒 −10%/轮换**（与 f 无关，因为残值只有 90%），只在"本来就要卖的塔"上的早卖套利 = **+5.57 金币/局**（4.2% 的卖出，收入的 0.46%）。**判定（预注册第 1 行）：没有套利空间 ⇒ 轮换不值得 ⇒ 关掉这条线**，转"少建少拆"——顺带量到真洞：**卖塔→重建的往返手续费 = 680 金币 = 85.0 金币/局 = 收入的 6.96%**（35.5 建 / 32.9 拆每局，而在场只有 1-3 座塔，`spend_ratio` 1.01）。另：**被啃死 = 19 座 = 6.7%（2.4 座/局）**，与 M17b 的"0 次"不符（已用 dec 日志里 270 个 DOWNGRADE op 交叉验证分类）⇒ "0 次"这个引用停用。详见 `docs/ppo_v3_tower_rotation_20261119.md`
