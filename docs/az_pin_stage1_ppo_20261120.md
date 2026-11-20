@@ -149,7 +149,32 @@ PPO 菜单把建塔类放进候选后，A 臂场上有 16 倍的塔、并且 9.3
 **93.8% 的胜率差不是"类仲裁更聪明"，而是"B 臂根本不建塔"** —— 与 M26-M29 一路的结论
 （"这个管线几乎不用塔"）完全咬合。
 
-### 4.4 阶段 1 的每决策成本（与"更便宜"的期望相反）
+### 4.5 ⚠️ **重要口径更正：本轮的 B 臂不是"现役 BASE"**
+
+`_us_vs_external.sh:68` 的 BASE 是 **`AZAI_MODE=pos-only`** + `AZAI_POSPIN=mc_quiet` +
+`AZAI_MC_CELLS=4` + `AZAI_SAMPLE_MULT=15` + `AZAI_SKIP1=1` + `AZAI_SEARCH=flat` + 一整套 `AZAI_FLAT_*`。
+而本轮两个薄壳（`az_bridge_ai_ppo.py` / `_quiet.py`）用的是 **`AZAI_MODE=joint`**
+（我从 `_m20_ppo_vs_external.sh` 的 PPO 口径抄的），**`pos_pin` 只在 `pos-only` 模式下才被读取**
+（`bundle_mcts.py:` 的 `if self.search_mode == "pos-only":` 分支）⇒
+
+> **`AZAI_POSPIN=mc_quiet` 在 `joint` 模式下是死参数** ⇒ 本轮的 B 臂实际上是
+> "**没有候选菜单 = 用网络自己的类分布采样** + flat rollout 打分"，**不是 mc_quiet 仲裁**。
+
+所以 §4.1 的 93.8% 应读成：
+
+| 对照的真实含义 | 读数 |
+|---|---|
+| **PPO 类先验菜单** vs **无菜单（网络自身采样）**，`MODE=joint` | **15-1 / Δhp +8.69** |
+| **PPO 菜单** vs **真·现役 BASE（`pos-only` + mc_quiet + MC_CELLS=4）** | **未测**（要重跑，~2 h）|
+
+而机制读数（§4.2）**反而更清楚**：B 臂几乎不建塔（0.06 塔/回合、0.002 建塔/回合）说明
+**网络自身采样 + flat rollout 也不建塔** —— 与"阶段 2 只会在菜单里挑、菜单里没有建塔候选就等于不建塔"
+这条**从 M26 一路下来的结论**完全一致。⇒ 真正被验证的是：
+**"把建塔类放进菜单"这件事本身价值 +8.7 HP**，而不是"PPO 仲裁比 mc_quiet 更聪明"。
+
+要拿到"PPO 菜单 vs 真 BASE"的干净读数，把两个薄壳里的 `AZAI_MODE` 换成 `pos-only` 并补上
+BASE 的 `AZAI_MC_*`/`AZAI_FLAT_*`（照 `az_bridge_ai_flat.py` 的 BASE 字典），重跑同样 16 局即可。
+
 
 | 配置 | 隔离（JOBS=1-2）| 8 并发下 |
 |---|---|---|

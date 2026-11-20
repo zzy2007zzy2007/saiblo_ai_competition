@@ -145,10 +145,14 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
 def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
     """`(seed, seat_a, max_rounds)` ⇒ 一局结果（在 worker 里跑）。"""
     seed, seat_a, max_rounds = int(job[0]), int(job[1]), int(job[2])
-    if str(_W.get("rng_mode", "seat")) == "actor":
-        # **精确镜像**：种子只依赖 (seed, 角色) ⇒ A/B 交换座位后各自的随机流**完全不变**
-        gen = {s: torch.Generator().manual_seed(seed * 1000 + i)
-               for i, s in enumerate(SIDES)}
+    _actor_rng = str(_W.get("rng_mode", "seat")) == "actor"
+    if _actor_rng:
+        # **精确镜像**：随机流按 **座位(player)** 播种、与"哪个臂坐哪"无关
+        #   ⇒ 交换座位后，p0 永远是同一条流、p1 永远是另一条流
+        #   ⇒ 两局互为镜像（A=B 时应当逐个 seed 的 Δhp 互为相反数、总账 16-16）。
+        #   ⚠️ 第一版按**臂**（A/B）播种是错的轴：那样"同一个臂"两局用同一条流 ⇒ 角色没换。
+        gen = {0: torch.Generator().manual_seed(seed * 1000 + 0),
+               1: torch.Generator().manual_seed(seed * 1000 + 1)}
     else:                                      # 默认 = 现状（逐位不变）：种子含 seat_a
         gen = {s: torch.Generator().manual_seed(seed * 1000 + seat_a * 10 + i)
                for i, s in enumerate(SIDES)}   # 每一局每个 side 一条独立可复现的随机流
@@ -173,7 +177,8 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
                 assert_cpp_engine(state, what=f"m10 side={side} 首次决策前")
                 decided[side] = True
             t_d = time.perf_counter()
-            ops, cls = actor_decision(side, state, player, gen=gen[side])
+            ops, cls = actor_decision(
+                side, state, player, gen=(gen[int(player)] if _actor_rng else gen[side]))
             dec_ms.append((time.perf_counter() - t_d) * 1000.0)
             hist[side][cls] = hist[side].get(cls, 0) + 1
             good = []
