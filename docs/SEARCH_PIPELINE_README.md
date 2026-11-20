@@ -557,12 +557,17 @@ AZAI_CKPT=checkpoints/posnet_A_k5_m32.pt;AZAI_ITERS=256;AZAI_DEPTH=4;AZAI_SAMPLE
 
 ### 4.2 A4 / V1（"对 rule_v4 那个 100%"）—— C 层（已打折）
 
-**名字**：`A4 = flat + MC_EVERY=1`（pin 候选 + flat 评估器，**H=256、K=24、CELLS=0、idle rollout**）
-**来源**：`code/test_match/_ab_2x2.sh:15-20,38`
+**名字**：`A4 = flat + MC_EVERY=1`（pin 候选 + flat 评估器，**H=256、K=24、CELLS=0、idle 确定性 rollout**）
+**来源**：`code/test_match/_ab_2x2.sh:15-20,38`（**逐字核对过脚本**，不是从日志抄的）
 
 ```bash
-AZAI_CKPT=training_history/vprior/posnet_A_k5_m32.pt;AZAI_ITERS=256;AZAI_DEPTH=4;AZAI_K=24;AZAI_MODE=pos-only;AZAI_POSPIN=mc_quiet;AZAI_MC_EVERY=1;AZAI_MC_HORIZON=256;AZAI_SAMPLE_MULT=15;AZAI_SKIP1=1;AZAI_TCLASS=0.5;AZAI_TPOS=1.0;AZAI_TEMP=1e-6;AZAI_POSPRIOR=off;AZAI_SEARCH=flat;AZAI_FLAT_ROUNDS=39000
+AZAI_CKPT=checkpoints/posnet_A_k5_m32.pt;AZAI_ITERS=256;AZAI_DEPTH=4;AZAI_K=24;AZAI_SAMPLE_MULT=15;AZAI_MODE=pos-only;AZAI_POSPIN=mc_quiet;AZAI_MC_HORIZON=256;AZAI_MC_ROOTONLY=1;AZAI_MC_EVERY=1;AZAI_SKIP1=1;AZAI_TCLASS=0.5;AZAI_TPOS=1.0;AZAI_TEMP=1e-6;AZAI_POSPRIOR=off;AZAI_SEARCH=flat;AZAI_TRACE=1;AZAI_VERIFY=1
 ```
+
+⚠️ **这条串里没有任何 `AZAI_FLAT_*`** —— 脚本全靠默认值：
+`FLAT_ROLLOUTS=16 / FLAT_HORIZON=64 / FLAT_ROLLOUT_MODE=idle / FLAT_PROB_MODE=const(0.6/3.0) / FLAT_SHARE_PREFIX=0 / FLAT_ROUNDS=39000 / FLAT_SEED=0`。
+（早期日志里 `AZAI_CKPT=training_history/vprior/posnet_A_k5_m32.pt` 那个路径**现在已不存在**，
+`checkpoints/posnet_A_k5_m32.pt` 才是活的副本 ⇒ 照日志抄会 `FileNotFoundError`。）
 
 **读数**
 
@@ -576,6 +581,33 @@ AZAI_CKPT=training_history/vprior/posnet_A_k5_m32.pt;AZAI_ITERS=256;AZAI_DEPTH=4
 **已知局限（必须读）**：A4 的 1.000 **已被它自己的内部对打判为"rule_v4 天花板假象"**——
 同配置 `every1` vs `every5` 内部对打只有 **34W-30L = 53.1%（不显著）**，Δhp +1.44 CI[−1.0,+3.8]。
 原文教训："**所有 vs `rule_v4` 在 0.89 以上的读数都要打折，判别必须用内部对打**"（`findings_flat_rollout_vs_tree.md:98-110`，commit `ceeae5d`）。
+
+#### 4.2b ⭐ §4.1 与 §4.2 的逐项 diff（最常被问的问题）
+
+两者**同源**（同一份 ckpt、同一套 pin 候选、同一个 flat 评估器、`MC_EVERY` 都是 1），差别**只在"MC 怎么打分"和"rollout 怎么跑"两处制度**：
+
+| 维度 | §4.1 现役 BASE（V2，2026-10-28 后） | §4.2 A4（V1，2026-10-21） | 后果 |
+|---|---|---|---|
+| `AZAI_K` | **48** | **24** | 候选束上限减半 ⇒ 阶段 2 可选项更少 |
+| `AZAI_MC_CELLS` | **4** | 不设（=0） | BASE 的 MC 菜单 = `{闪电?}∪{HOLD}∪{经济类×最热4格}∪{经济类×每座塔格}`；A4 只有 `{闪电?, HOLD, 经济类}`，**没有"类×格"** ⇒ A4 结构上不可能表达"选格" |
+| `AZAI_MC_SCORE` | **net** | 不设（`""`） | BASE 用**叶值网均值**打分；A4 用**终局 HP 差**（`quiet_value`）。两者分数**不可比** |
+| `AZAI_MC_NET_SAMPLES` | 4 | 不设（默认 4，但无意义） | 只在 `MC_SCORE=net` 生效 |
+| `AZAI_MC_HORIZON` | **16** | **256** | BASE=每个叶子只推 16 回合（便宜、短视）；A4=推到接近终局（贵、更"真"但更慢） |
+| `AZAI_FLAT_ROLLOUTS` | **64** | 不设（默认 **16**） | 每候选 rollout 次数 4× |
+| `AZAI_FLAT_HORIZON` | **16** | 不设（默认 **64**） | 单次 rollout 长度 4×（与上一行**恰好反向**，总回合数因此接近） |
+| `AZAI_FLAT_ROLLOUT_MODE` | **random** | 不设（默认 **idle**） | BASE=对手随机 churn（测"这一手的抗性"）；A4=**双方都不出招 = 完全确定性** |
+| `AZAI_FLAT_PROB_MODE` / `_DECAY_C` | **decay / 1.0** | 不设（**const / 0.6**） | 随机概率随回合衰减（BASE）vs 恒定（A4，但 idle 下不生效） |
+| `AZAI_FLAT_SHARE_PREFIX` | **1** | 不设（默认 0） | 前缀树记忆化（BASE 省 21~91%） |
+| `AZAI_FLAT_ROUNDS` | **49152** | 不设（默认 39000） | 每决策引擎回合硬预算 |
+| `AZAI_FLAT_SEED` | **53** | 不设（默认 **0**） | 随机流种子；53 vs 61 就能挪 10-30pp ⇒ 这一项本身就让两边读数**不可配对** |
+| `AZAI_MC_ROOTONLY` | 1 | **1**（脚本设了） | 相同 |
+| `AZAI_FLAT_RANDOM_SIDE` / `_BATCH` / `_DECAY_K` | opponent / 32 / 3.0 | 不设（默认同值） | **相同**（A4 靠默认值恰好一致） |
+| `AZAI_ITERS` / `DEPTH` / `TCLASS` / `SKIP1` / `TPOS` / `TEMP` / `POSPRIOR` / `MODE` / `POSPIN` / `MC_EVERY` | 256/4/0.5/1/1.0/1e-6/off/pos-only/mc_quiet/1 | 完全相同 | 相同；其中 `ITERS/DEPTH/TCLASS/SKIP1` 在 flat 下**本来就不生效**（§2.9） |
+| 成本（实测） | **≈3.1-3.4 s/决策**（49152 回合 + net 打分仲裁 0.33 s） | **≈1-2 s/决策**（`findings_flat_rollout_vs_tree.md:52-58`） | BASE 慢约 2× |
+
+**一句话**：A4 = "**确定性 rollout + 打到终局的 MC 打分 + 少候选**"；BASE = "**对手随机 churn + 16 回合叶值网打分 + 多候选 + 前缀共享 + 固定种子**"。
+⇒ **两组读数不在同一制度下**，A4 的 1.000 不能拿来和 BASE 的 75.0%/26.7% 比（§4.1 表）。
+要复现 A4 就用 §4.2 那串原样（**别把 BASE 的 `AZAI_FLAT_*` 混进去**，那会变成第三个配置）。
 
 ### 4.3 P1 = L4 优化 + 稀疏 UCB v1（打外部的最好稀疏配置）—— A 层
 
