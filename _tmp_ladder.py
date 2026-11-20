@@ -625,8 +625,26 @@ def run_one(token: str, log_path: Path, fwd: list[str], sem: threading.Semaphore
                     if _ws not in ("p0", "p1"):
                         _inv += 1
                         continue
-                    _ours_p0 = "az_bridge_ai" in str(_g.get("p0_label") or "")
-                    _won = (_ws == "p0") == _ours_p0
+                    # ⚠️ **2026-11-20 修复**：原来用"label 含 `az_bridge_ai`"猜"哪边是我们"。
+                    #   自对弈批次（两臂都是 `az_bridge_ai_*`）⇒ 该启发式**恒为 True**
+                    #   ⇒ `_won` 实际是"P0 是否赢" ⇒ status 的 W/L 在自对弈批次里**完全不可信**
+                    #   （实例：M31 的 `9` winner=p0 记"胜"、`9r` winner=p1 记"负"，但 9r 里 AI0 坐 P1
+                    #     ⇒ AI0 其实也赢 ⇒ 真实 2:0 被报成 1:1）。
+                    #   现在改成用 **token 的 `r` 后缀**（= 座位交换）判定 AI0 的标签，
+                    #   与最终配对表（本文件 `:989-990` 的同一逻辑）**同口径**。
+                    _a0_label = str(_g.get("p1_label") if str(_tok).endswith("r")
+                                    else _g.get("p0_label") or "")
+                    _p0l = str(_g.get("p0_label") or "")
+                    _p1l = str(_g.get("p1_label") or "")
+                    if ("az_bridge_ai" in _p0l) and ("az_bridge_ai" in _p1l) and not _a0_label:
+                        # 两边都"像我们"且推不出 AI0 标签 ⇒ **不猜**，只打警告、不计 W/L
+                        print(f"[ladder][WARN] {_tok}: 双方标签都是我们的 AI "
+                              f"({_p0l} / {_p1l}) ⇒ status 的 W/L 不可信，请读最终配对表",
+                              flush=True)
+                        _recs.append((_lg.stat().st_mtime, f"{_tok} ? hp={_g.get('hp')}"))
+                        continue
+                    _ws_label = _p0l if _ws == "p0" else _p1l
+                    _won = bool(_a0_label) and (_ws_label == _a0_label)
                     if _won:
                         _w += 1
                     else:
