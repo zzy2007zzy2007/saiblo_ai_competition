@@ -97,12 +97,17 @@ POS_RANDOM_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_SEED"
 POS_RANDOM_GAME_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_GAME_SEED"
 #: 位置来源的全部合法取值（`random` = M26 的**真零假设**臂：合法候选里均匀采样；
 #: `rollout` = **追加 A（M34）**：每个候选做 M 次"N 回合双方按策略下"的 rollout 取 mean Δhp）
-POS_SOURCES = ("s1hp", "catalog", "random", "rollout")
+POS_SOURCES = ("s1hp", "catalog", "random", "rollout", "posnet")
+#: **M34 插队**：`posnet` = 用已训好的 0.23 MB 小位置网
+#: （`checkpoints/posnet_rng_smallgeo_20261117.pt`，58,584 参数）给合法格打分取 argmax。
+POSNET_CKPT_ENV = "AZAI_PPO_V3_POSNET_CKPT"
+POSNET_CLASSES_ENV = "AZAI_PPO_V3_POSNET_CLASSES"   # 默认 "0,17"（与 s1hp 覆盖面一致，便于 A/B）
 #: 追加 A 的旋钮（都只在 `POS_SOURCE=rollout` 时读）
 POS_ROLLOUT_N_ENV = "AZAI_PPO_V3_POS_ROLLOUT_N"          # 每次 rollout 的回合数（默认 8）
 POS_ROLLOUT_M_ENV = "AZAI_PPO_V3_POS_ROLLOUT_M"          # 每个候选做几次（默认 1）
 POS_ROLLOUT_K_ENV = "AZAI_PPO_V3_POS_ROLLOUT_K"          # 只评前 K 个候选（默认 8）
 POS_ROLLOUT_CKPT_ENV = "AZAI_PPO_V3_POS_ROLLOUT_CKPT"    # 用哪个策略下（默认 m5_long/iter0200）
+POS_ROLLOUT_CLASSES_ENV = "AZAI_PPO_V3_POS_ROLLOUT_CLASSES"  # 只对哪些类启用（默认 "0,17"）
 #: 第三道防线：单次位置层耗时超过这个数就 raise（facade H=32 实测 107/67 ms；Python 引擎 3812 ms）
 POS_MAX_MS = float(os.environ.get("AZAI_PPO_V3_POS_MAX_MS", "500"))
 DEFAULT_MACRO_CLASSES = tuple(range(NUM_CLASSES))          # 设计 §3.5 方案 B：全部 24 类
@@ -858,9 +863,87 @@ def _pos_s1hp_tower(state: Any, player: int, cls: int) -> tuple[int, int, int] |
     _check_slow(t0, f"{class_semantics(cls)} s1hp（{len(cands)} 个候选）")
     return _op_to_pos(best_op)
 
+# ─── **M34 插队**：`posnet` 位置层（已训好的小位置网，单次前向 ~ms）─────────────
+_POSNET: dict = {"ps": None, "feat": None, "stats": {"calls": 0, "ms": []},
+                 "ckpt": "checkpoints/posnet_rng_smallgeo_20261117.pt"}
+
+
+def posnet_classes() -> frozenset[int]:
+    """`AZAI_PPO_V3_POSNET_CLASSES`（默认 `0,17`）—— 只对这两类启用，其余回落 catalog。"""
+    raw = (os.environ.get(POSNET_CLASSES_ENV, "") or "").strip()
+    if not raw:
+        return frozenset({BUILD_CLS, 17})
+    return frozenset(int(x) for x in raw.replace(";", ",").split(",") if x.strip())
+
+
+def _posnet_ctx():
+    """懒加载小位置网 + 特征编码器（口径见 `pos_small.py` 的三条硬约束）。"""
+    if _POSNET["ps"] is not None:
+        return _POSNET["ps"], _POSNET["feat"]
+    from my_ai.az_intent.pos_small import PosSmall, ckpt_from_env, load_pos_small
+    from my_ai.az_intent.ppo_v3_collect import default_feat
+
+    ck = (os.environ.get(POSNET_CKPT_ENV, "") or "").strip() or _POSNET["ckpt"]
+    pth = Path(ck)
+    if not pth.is_absolute():
+        pth = _REPO_ROOT / pth
+    _POSNET["ps"] = load_pos_small(str(pth))
+    _POSNET["feat"] = default_feat()
+    _POSNET["ckpt"] = str(pth)
+    return _POSNET["ps"], _POSNET["feat"]
+
+
+def _pos_posnet(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
+    """**M34 插队**：小位置网的 `action_map[cls]` 在**合法格**上取 argmax（与 s1hp 同一接口）。
+
+    * 只处理"格子型"的类（0 / 17 / 18-20）：得分 = `action_map[cls][x, y]`；
+    * 逐个 `can_apply` 校验（同分取 `(x,y)` 字典序，与 s1hp 的 `-x` 破平一致）；
+    * 非格子型（1-16）⇒ 返回 None（由调用方回落到 catalog）。
+    """
+    import time as _time
+
+    if int(cls) not in _SUPER_SCORE and int(cls) != BUILD_CLS:
+        return None
+    t0 = _time.perf_counter()
+    ps, feat = _posnet_ctx()
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import OperationType
+
+    am = np.asarray(ps.action_map_state(state, int(player), feat), dtype=np.float32)
+    legal = np.asarray(_position_mask(state, int(player))[int(cls)], dtype=bool)
+    xs, ys = np.nonzero(legal)                       # row-major ⇒ (x,y) 字典序
+    if xs.size == 0:
+        return None
+    scores = am[int(cls)][xs, ys]
+    order = np.lexsort((ys, xs, -scores))            # 主键 -score、次 x、再 y（与 s1hp 同序）
+    op_type = (OperationType.BUILD_TOWER if int(cls) == BUILD_CLS
+               else getattr(OperationType, _SUPER_SCORE[int(cls)][1]))
+    for i in order:
+        x, y = int(xs[i]), int(ys[i])
+        op = Operation(op_type, x, y)
+        try:
+            if state.can_apply_operation(int(player), op):
+                _POSNET["stats"]["calls"] += 1
+                _POSNET["stats"]["ms"].append((_time.perf_counter() - t0) * 1000.0)
+                return (int(op_type), x, y)
+        except Exception:                                      # noqa: BLE001
+            continue
+    _POSNET["stats"]["calls"] += 1
+    _POSNET["stats"]["ms"].append((_time.perf_counter() - t0) * 1000.0)
+    return None
+
+
 # ─── **追加 A（M34）**：`rollout` 位置层 —— 候选逐个做"**双方按策略下**"的 M×N rollout ──
 _ROLLOUT: dict = {"on": False, "pol": None, "feat": None, "macro": None, "sd": None,
                   "stats": {"calls": 0, "cands": 0, "ms": []}}
+
+
+def pos_rollout_classes() -> frozenset[int]:
+    """`AZAI_PPO_V3_POS_ROLLOUT_CLASSES`（默认 `0,17` = 建塔 + 闪电）—— R_cheap 口径。"""
+    raw = (os.environ.get(POS_ROLLOUT_CLASSES_ENV, "") or "").strip()
+    if not raw:
+        return frozenset({BUILD_CLS, 17})
+    return frozenset(int(x) for x in raw.replace(";", ",").split(",") if x.strip())
 
 
 def _rollout_env_int(name: str, default: int) -> int:
@@ -943,12 +1026,23 @@ def _pos_rollout(state: Any, player: int, cls: int) -> tuple[int, int, int] | No
     from my_ai.az_intent.light_s1hp import rollout_hp_us
 
     t0 = _time.perf_counter()
-    K = max(1, _rollout_env_int(POS_ROLLOUT_K_ENV, 8))
+    K = max(1, _rollout_env_int(POS_ROLLOUT_K_ENV, 4))
     N = max(1, _rollout_env_int(POS_ROLLOUT_N_ENV, 8))
     M = max(1, _rollout_env_int(POS_ROLLOUT_M_ENV, 1))
     sample = (os.environ.get("AZAI_PPO_V3_POS_ROLLOUT_MODE", "sample").strip().lower()
               != "argmax")
-    cands = _random_candidate_ops(state, int(player), int(cls))[:K]
+    # ⚠️ 必须先过 can_apply 再截 top-K：否则前 K 个候选可能全是占位/不合法格
+    #   ⇒ 全部 rollout 都拿到 -1e9 ⇒ 返回不可执行的 op（冒烟实测 18/20 次）。
+    _all = _random_candidate_ops(state, int(player), int(cls))
+    cands = []
+    for _op in _all:
+        try:
+            if state.can_apply_operation(int(player), _op):
+                cands.append(_op)
+        except Exception:                                      # noqa: BLE001
+            continue
+        if len(cands) >= K:
+            break
     if not cands:
         return None
     _rollout_ctx()
@@ -1043,8 +1137,16 @@ def rule_position(state: Any, player: int, cls: int,
         return _pos_lightning(state, player, cls) or _pos_legal_fallback(state, player, cls)
     if src == "s1hp" and (cls == DOWNGRADE_CLS or cls in TUPGRADE_CLASSES):
         return _pos_s1hp_tower(state, player, cls) or _pos_legal_fallback(state, player, cls)
+    if src == "posnet":
+        if int(cls) in posnet_classes():
+            return _pos_posnet(state, player, cls) or _pos_legal_fallback(state, player, cls)
+        return _pos_catalog(state, player, cls)
     if src == "rollout" and not _ROLLOUT["on"]:
-        return _pos_rollout(state, player, cls) or _pos_legal_fallback(state, player, cls)
+        # **R_cheap 口径**：只对 `AZAI_PPO_V3_POS_ROLLOUT_CLASSES`（默认 0,17）启用；
+        # 其余类回落到 catalog（类 16 / 1-15 本来就走 catalog，见 M27 的默认值）。
+        if int(cls) in pos_rollout_classes():
+            return _pos_rollout(state, player, cls) or _pos_legal_fallback(state, player, cls)
+        return _pos_catalog(state, player, cls)
     if src == "random":
         return _pos_random(state, player, cls) or _pos_legal_fallback(state, player, cls)
     return _pos_catalog(state, player, cls)
