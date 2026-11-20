@@ -162,6 +162,34 @@ env 名字不通用。当有人说"现役 BASE"时，先问是**哪个入口**�
    而且 `pin` 构造出的类**就是** `FlatRolloutGreedy`（同一个类，`:1448-1449`）。
    所以历史串里"没有 `AZAI_CAND_MODE`"和"写了 `=pin`"是一回事。
 
+### 1.4 **模式-参数有效性矩阵**（2026-11-20 补：哪些参数在哪种 `AZAI_MODE` 下**根本不生效**）
+
+> 这是今天**三次事故**换来的表（都是"配了但静默不生效"）：
+> ① `AZAI_POSPIN` 在 `joint` 下是**死参数**（`pos_pin` 分支只在 `if self.search_mode == "pos-only":` 里读，
+>    `bundle_mcts.py:691`）⇒ M30 的 B 臂写了 `POSPIN=mc_quiet` 却跑成了"无菜单 + 网络自身采样"；
+> ② `AZAI_TCLASS` 只在 `pos-only` 被读（`class_probs_arg=None` 那条分支）；
+> ③ `AZAI_MC_TOPK` 在 `MC_CELLS>0` 的 `elif` 链里根本走不到。
+
+| 参数 | `AZAI_MODE=joint`（默认） | `AZAI_MODE=pos-only` | `AZAI_MODE=class-only` | 不生效时的表现 |
+|---|---|---|---|---|
+| `AZAI_POSPIN`（argmax/playable/reserve/mc_light/**mc_quiet**/…） | **不读**（死参数） | **读**（类由 pos_pin 定） | **不读** | 静默退化成"策略采样" |
+| `AZAI_MC_CELLS` / `AZAI_MC_TOPK` / `AZAI_MC_M4` / `AZAI_MC_UPG` | **不读** | 读（`pos_pin=mc_quiet` 时） | 不读 | 菜单仍是纯类、没有"类+格"候选 |
+| `AZAI_TCLASS`（类采样温度） | 读 | **不读**（`class_probs_arg=None`） | 读 | 温度调了没反应 |
+| `AZAI_TPOS`（位置温度） | 读 | 读 | **不读**（位置被钉成 argmax） | 位置分布不变 |
+| `candidate_fn`（`AZAI_MENU3=1` / **`AZAI_POSPIN=ppo`**） | **读**（优先级最高，`expand()` 里先短路） | 读 | 读 | — |
+| `AZAI_FLAT_SPARSE_UCB` / `AZAI_SPARSE_UCB_PERDECISION` | 读（属阶段 2，与 MODE 无关） | 读 | 读 | 拼错/没设 ⇒ 静默用 flat |
+
+**护栏（`az_bridge_ai.py`，`AZAI_EXPECT_MECH=<a,b,c>`）**：
+启动即按上表校验"你声明的机制在当前配置下**可能**被读到"（不可能 ⇒ **raise**），
+逐回合落盘 `mech=pospin:N,mc_cell:N`，收尾断言 N>0，否则打 `[FATAL][mech]` 且 **rc=2**。
+可用机制名：`pospin` / `mc_cell` / `sparse_ucb` / `perdecision` / `cand_fn` / `tiebreak`。
+负例（M30 的 B 臂配置 `MODE=joint POSPIN=mc_quiet` + `AZAI_EXPECT_MECH=pospin`）实测：
+```
+[FATAL][mech] AZAI_EXPECT_MECH 里的 ['pospin'] 在当前配置下**不可能被读到**
+（MODE=joint POSPIN=mc_quiet MC_CELLS=None SPARSE_UCB=None PERDECISION=None）⇒ 这就是'配了但不生效'，实验会作废
+```
+⇒ **以后每个实验臂都该写 `AZAI_EXPECT_MECH`**（M30 那种误标当场就能抓）。
+
 ---
 
 ## §2 参数全表

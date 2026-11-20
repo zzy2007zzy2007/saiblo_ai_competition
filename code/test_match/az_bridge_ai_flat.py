@@ -29,6 +29,9 @@ BASE = {
 
 for _k, _v in BASE.items():
     os.environ[_k] = _v
+# **M33**：声明本臂期望生效的机制（空 = 不声明）
+if os.environ.get("AZAI_EXPECT_MECH") is None:
+    os.environ["AZAI_EXPECT_MECH"] = ""
 for _k in ("AZAI_VERIFY", "AZAI_TRACE"):
     os.environ.setdefault(_k, "1")
 
@@ -40,6 +43,17 @@ print(f"[m31 arm=base-flat] SPARSE_UCB={_ucb!r} PERDECISION={_pd!r} "
       file=sys.stderr, flush=True)
 assert not _ucb, f"BASE 臂不能有 AZAI_FLAT_SPARSE_UCB，实际 {_ucb!r}"
 assert not _pd, f"BASE 臂不能有 AZAI_SPARSE_UCB_PERDECISION，实际 {_pd!r}"
+
+
+# ── **M33**：启动打印"实际生效"的关键配置（防"配了不生效"）────────────────────
+print(f"[arm] MODE={os.environ.get('AZAI_MODE')} POSPIN={os.environ.get('AZAI_POSPIN')} "
+      f"MC_CELLS={os.environ.get('AZAI_MC_CELLS')} SKIP1={os.environ.get('AZAI_SKIP1')} "
+      f"SPARSE_UCB={os.environ.get('AZAI_FLAT_SPARSE_UCB')!r} "
+      f"PERDECISION={os.environ.get('AZAI_SPARSE_UCB_PERDECISION')!r} "
+      f"EXPECT_MECH={os.environ.get('AZAI_EXPECT_MECH')!r}", file=sys.stderr, flush=True)
+if os.environ.get("AZAI_EXPECT_MECH"):
+    print(f"[arm] 跑完会断言这些机制计数器 >0：{os.environ['AZAI_EXPECT_MECH']}",
+          file=sys.stderr, flush=True)
 
 import az_bridge_ai  # noqa: E402
 

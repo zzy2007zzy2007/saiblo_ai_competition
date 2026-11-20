@@ -312,6 +312,32 @@ _ENGINE = {}   # 2026-10-22：模块级持有 mcts/model，供 _report 读取
 _OP_LABEL_WARNED = False   # 2026-10-22：op 标签解析失败只提示一次
 #: **M30**：阶段 1 = PPO 菜单时的持有者（由 `build_engine` 填；`decide()` 里数"从 ppo 来的决策"）。
 _M30: dict = {"menu": None}
+
+# ── **M33 通用护栏**："我以为在测的机制，必须证明它被读过" ────────────────────────
+#   背景：今天**三次**同类事故都是"配了但静默不生效" —— `AZAI_POSPIN` 在 `AZAI_MODE=joint`
+#   下是死参数（`bundle_mcts` 的 pos_pin 分支只在 `pos-only` 里读）、`AZAI_TCLASS` 同理、
+#   以及 `MODE=joint` 时 mc_quiet 的 `MC_CELLS` 根本不执行。`bundle_mcts` / flat 搜索对
+#   **不认识的取值/开关一律静默忽略** ⇒ 只能靠"事后证明机制真的被读到"。
+#
+#   用法：
+#     `AZAI_EXPECT_MECH=pospin,mc_cell` 声明本臂期望生效的机制 ⇒
+#       ① **启动即校验**（模式-参数矩阵：在当前 `AZAI_MODE`/其它开关下它**不可能**被读 ⇒ raise）；
+#       ② 逐回合落盘计数器（bridge 收尾常被硬杀，收尾行会丢）；
+#       ③ 收尾断言：期望的计数器必须 > 0，否则打 `[FATAL]` 并让 rc≠0。
+_MECH_MATRIX = {
+    # 机制 → 它在**当前配置下**是否可能被读到（做粗但正确的条件判断）
+    "pospin": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                         and e.get("AZAI_POSPIN", "argmax") not in ("", "argmax")),
+    "mc_cell": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                          and e.get("AZAI_POSPIN", "argmax") == "mc_quiet"
+                          and int(e.get("AZAI_MC_CELLS", "0") or 0) > 0),
+    "sparse_ucb": lambda e: bool(e.get("AZAI_FLAT_SPARSE_UCB")),
+    "perdecision": lambda e: (bool(e.get("AZAI_FLAT_SPARSE_UCB"))
+                              and bool(e.get("AZAI_SPARSE_UCB_PERDECISION"))),
+    "cand_fn": lambda e: e.get("AZAI_POSPIN") == "ppo",
+    "tiebreak": lambda e: bool(e.get("AZAI_PPO_POS_TIEBREAK")),
+}
+_MECH: dict = {"on": False, "armed": {}, "expect": (), "fatal": ""}
 STATS = {"rounds": 0, "mismatch": 0, "illegal": 0, "dec_max_s": 0.0, "dec_slow": 0, "dec_n": 0,
          "dec_times": []}   # 2026-10-26：每决策墙钟（算 p50/p95；只用于日志，不参与决策）
 # 2026-10-28（规则内口径）：**固定阈值**的超时计数。`dec_slow` 的阈值来自 `AZAI_SLOW_DECISION_SEC`
@@ -1279,6 +1305,23 @@ def build_engine(seed: int, player: int):
     #   `BundleMCTS` 本身不认识 "ppo" 这个 pos_pin ⇒ 内部落回 "argmax"
     #   （此时 pos_pin 分支根本走不到，candidate_fn 已经短路了）。
     #   默认 `mc_quiet`/`argmax` 等旧值 ⇒ 本分支不进 ⇒ 现役行为**逐位不变**。
+    # **M33**：机制护栏（`AZAI_EXPECT_MECH` / `AZAI_MECH_COUNTERS`）
+    _MECH["expect"] = tuple(x.strip() for x in _env("AZAI_EXPECT_MECH", "").split(",") if x.strip())
+    _MECH["on"] = bool(_MECH["expect"]) or _env("AZAI_MECH_COUNTERS", "0") == "1"
+    if _MECH["on"]:
+        _envs = dict(os.environ)
+        _MECH["armed"] = {k: bool(f(_envs)) for k, f in _MECH_MATRIX.items()}
+        _bad = [k for k in _MECH["expect"] if not _MECH["armed"].get(k, False)]
+        if _bad:
+            _MECH["fatal"] = (f"AZAI_EXPECT_MECH 里的 {_bad} 在当前配置下**不可能被读到**"
+                              f"（MODE={_envs.get('AZAI_MODE')} POSPIN={_envs.get('AZAI_POSPIN')} "
+                              f"MC_CELLS={_envs.get('AZAI_MC_CELLS')} "
+                              f"SPARSE_UCB={_envs.get('AZAI_FLAT_SPARSE_UCB')!r} "
+                              f"PERDECISION={_envs.get('AZAI_SPARSE_UCB_PERDECISION')!r}）"
+                              f"⇒ 这就是'配了但不生效'，实验会作废")
+            raise RuntimeError("[FATAL][mech] " + _MECH["fatal"])
+        _log("[mech] armed=" + repr({k: v for k, v in _MECH["armed"].items() if v})
+             + " expect=" + repr(_MECH["expect"]))
     _pospin_raw = _env("AZAI_POSPIN", "argmax")
     # ⚠️ **硬断言**：`bundle_mcts.py` 的 pos_pin 只认 8 个旧值，**不认识的值静默落 else = argmax**
     #   （`bundle_mcts.py:970` 附近的 else 分支）⇒ 拼错/没接上就**静默变成 argmax 臂**、实验作废。
@@ -2814,6 +2857,10 @@ def main() -> int:
         # **M30 护栏**：每一决策都必须真的走了 ppo 的候选菜单（`stage1_from_ppo` 应 == `dec_n`）。
         if _M30.get("menu") is not None:
             STATS["stage1_from_ppo"] = int(STATS.get("stage1_from_ppo", 0)) + 1
+        if _MECH["on"]:                      # **M33**：本决策里"可能被读到"的机制各 +1
+            for _mk, _mv in _MECH["armed"].items():
+                if _mv:
+                    STATS["mech_" + _mk] = int(STATS.get("mech_" + _mk, 0)) + 1
         # 2026-10-28（E4R）：`AZAI_ONLY_EXTRA_RANDOM=1` 时**不看分数**随机挑一个候选；
         #   默认（random=False）⇒ 原样返回，一个字节都不改。
         res = _only_extra_pick(res)
@@ -3104,7 +3151,10 @@ def main() -> int:
                      f"lv={[(t.x, t.y, int(getattr(t, 'level', -1)), int(t.tower_type)) for t in facade.towers_of(int(player))]} "
                      f"lv_opp={[(t.x, t.y, int(getattr(t, 'level', -1))) for t in facade.towers_of(1 - int(player))]} "
                      f"mismatch={STATS['mismatch']} illegal={STATS['illegal']} "
-                     f"stage1_ppo={int(STATS.get('stage1_from_ppo', 0))} "
+                     + (("mech=" + ",".join(f"{k}:{int(STATS.get('mech_' + k, 0))}"
+                                            for k in _MECH["expect"]) + " ")
+                        if _MECH["on"] and _MECH["expect"] else "")
+                     + f"stage1_ppo={int(STATS.get('stage1_from_ppo', 0))} "
                      f"dec_n={int(STATS.get('dec_n', 0))}"
                      + (f" menu_calls={int(getattr(_M30['menu'], 'n_calls', -1))}"
                         f" menu_empty={int(getattr(_M30['menu'], 'n_empty', -1))}"
@@ -3148,6 +3198,14 @@ def main() -> int:
         _log(f"[pospin=ppo] 阶段 1 核对: stage1_from_ppo={_n_ppo} dec_n={_n_dec} "
              f"menu_empty={_bad} ⇒ {'✓ 全部决策都来自 ppo 菜单' if (_n_ppo == _n_dec and _bad <= 0) else '!! 不一致'}")
         _log(_mn.summary())
+    if _MECH["on"] and _MECH["expect"]:
+        _miss = [k for k in _MECH["expect"] if int(STATS.get("mech_" + k, 0)) <= 0]
+        _cnt = {k: int(STATS.get("mech_" + k, 0)) for k in _MECH["expect"]}
+        if _miss:
+            _MECH["fatal"] = f"期望的机制从未被读到：{_miss}（counters={_cnt}）"
+            _log("[FATAL][mech] " + _MECH["fatal"])
+        else:
+            _log(f"[mech] ✓ 期望机制都被读到：{_cnt}（决定数={STATS.get('dec_n', 0)}）")
     _log(f"结束: rounds={STATS['rounds']} terminal={facade.terminal} winner={facade.winner} "
          f"hp={[b.hp for b in facade.bases]} mismatch={STATS['mismatch']} "
          f"illegal={STATS['illegal']} illegal_checked={STATS.get('illegal_checked', 0)} "
@@ -3155,6 +3213,8 @@ def main() -> int:
     # ⚠️ 显式在这里 dump：bridge 收尾时会**硬杀**子进程（Windows TerminateProcess ⇒ atexit/SIGTERM
     # 都不一定跑得到）⇒ 不能只靠 atexit（实测：只挂 atexit 时一个文件都没写出来）。
     _dump_value_data()
+    if _MECH.get("fatal"):          # **M33**：机制没生效 ⇒ 不假装成功
+        return 2
     return 0
 
 

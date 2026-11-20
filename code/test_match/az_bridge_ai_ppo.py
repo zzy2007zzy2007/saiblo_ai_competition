@@ -34,6 +34,19 @@ for _k, _v in (
 ):
     os.environ.setdefault(_k, _v)
 
+if os.environ.get("AZAI_EXPECT_MECH") is None:
+    os.environ["AZAI_EXPECT_MECH"] = "cand_fn"
+
+# ── **M33**：启动打印"实际生效"的关键配置（防"配了不生效"）────────────────────
+print(f"[arm] MODE={os.environ.get('AZAI_MODE')} POSPIN={os.environ.get('AZAI_POSPIN')} "
+      f"MC_CELLS={os.environ.get('AZAI_MC_CELLS')} SKIP1={os.environ.get('AZAI_SKIP1')} "
+      f"SPARSE_UCB={os.environ.get('AZAI_FLAT_SPARSE_UCB')!r} "
+      f"PERDECISION={os.environ.get('AZAI_SPARSE_UCB_PERDECISION')!r} "
+      f"EXPECT_MECH={os.environ.get('AZAI_EXPECT_MECH')!r}", file=sys.stderr, flush=True)
+if os.environ.get("AZAI_EXPECT_MECH"):
+    print(f"[arm] 跑完会断言这些机制计数器 >0：{os.environ['AZAI_EXPECT_MECH']}",
+          file=sys.stderr, flush=True)
+
 import az_bridge_ai  # noqa: E402
 
 if __name__ == "__main__":

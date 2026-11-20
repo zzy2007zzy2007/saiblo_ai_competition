@@ -339,8 +339,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="**A 臂**：建塔后 N 回合内不许拆（0 = off，默认）；M29 的塔租赁干预")
     ap.add_argument("--ban-downgrade-building-b", type=int, default=0,
                     help="**B 臂**：同上；0 = off（默认 = 现状）")
-    ap.add_argument("--rng-mode", default="seat", choices=("seat", "actor"),
-                    help="随机流播种：**seat**（默认 = 现状，种子含 seat_a ⇒ 两局是**两次独立抽样**）"
+    ap.add_argument("--rng-mode", default="actor", choices=("seat", "actor"),
+                    help="随机流播种：**actor**（默认，种子按**座位**播种 ⇒ 两局精确镜像、方差减半）"
+                         "| **seat**（旧行为 = 两次独立抽样，种子含 seat_a）"
                          "| **actor**（种子只含 seed+角色下标 ⇒ 换座位后每方的随机流不变 ⇒ **精确镜像**，"
                          "A=B 时应当恰好 16-16 / 0 sweeps）")
     ap.add_argument("--policy-mode-a", default="sample",
@@ -391,6 +392,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     os.environ["AZAI_RNG_MODE"] = str(args.rng_mode)   # spawn 的 worker 继承；默认 seat = 现状
     torch.set_num_threads(1)
     tag = f"[m10 {args.tag}]" if args.tag else "[m10]"
+    print(f"{tag} rng_mode={args.rng_mode}"
+          f"（actor = 精确镜像：A=B 时必须 16-16 / 0 sweeps；seat = 旧行为）", flush=True)
     if pos_a != "catalog" or pos_b != "catalog":
         print(f"{tag} POS_SOURCE A={pos_a}(build {build_a}, light {light_a}, "
               f"down {down_a}, up {up_a}) / B={pos_b}(build {build_b}, light {light_b}, "
@@ -477,6 +480,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"{tag} Δhp(A−B) = {dhp.mean():+.2f} ± {dhp_se:.2f}(se)；"
           f"hp_A 均值 {np.mean([r['a_hp'] for r in res]):.1f} / "
           f"hp_B 均值 {np.mean([r['b_hp'] for r in res]):.1f}", flush=True)
+    same_cfg = (str(args.ckpt_a) == str(args.ckpt_b)
+                and pos_a == pos_b and light_a == light_b and build_a == build_b
+                and down_a == down_b and up_a == up_b and tie_a == tie_b
+                and int(ban_a) == int(ban_b)
+                and str(args.policy_mode_a) == str(args.policy_mode_b))
+    mirror_ok = True
+    if same_cfg and str(args.rng_mode) == "actor" and (pr["a_sweeps"] or pr["b_sweeps"]):
+        mirror_ok = False
+        print(f"{tag} ❌ **镜像自检失败**：A=B 同配置 + rng_mode=actor 时不该有任何 sweep"
+              f"（a_sweeps={pr['a_sweeps']}, b_sweeps={pr['b_sweeps']}）⇒ 镜像播种被破坏",
+              file=sys.stderr, flush=True)
+    elif same_cfg and str(args.rng_mode) == "actor":
+        print(f"{tag} ✓ 镜像自检通过：A=B 同配置 + actor ⇒ 0 sweeps（每 seed 都 1-1）", flush=True)
     print(f"{tag} **配对胜场**：A 两局全胜 {pr['a_sweeps']} / 一胜一负 {pr['splits']} / "
           f"B 两局全胜 {pr['b_sweeps']} / 未决(含截断) {pr['undecided']}（共 {pr['n_seeds']} seed）",
           flush=True)
@@ -540,6 +556,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if illegal:                    # 非法 op = 读数不可用（**不**当成功）
         print(f"{tag} ❌ illegal={illegal} > 0 ⇒ 这批读数不可用", file=sys.stderr, flush=True)
         return 3
+    if not mirror_ok:              # 镜像播种坏了 ⇒ 读数不可信（**不**当成功）
+        return 4
     return 0
 
 
