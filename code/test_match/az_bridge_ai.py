@@ -310,6 +310,8 @@ def _log(msg: str) -> None:
 # 统计（模块级：收尾报告要在被 bridge kill 之前打出来）
 _ENGINE = {}   # 2026-10-22：模块级持有 mcts/model，供 _report 读取
 _OP_LABEL_WARNED = False   # 2026-10-22：op 标签解析失败只提示一次
+#: **M30**：阶段 1 = PPO 菜单时的持有者（由 `build_engine` 填；`decide()` 里数"从 ppo 来的决策"）。
+_M30: dict = {"menu": None}
 STATS = {"rounds": 0, "mismatch": 0, "illegal": 0, "dec_max_s": 0.0, "dec_slow": 0, "dec_n": 0,
          "dec_times": []}   # 2026-10-26：每决策墙钟（算 p50/p95；只用于日志，不参与决策）
 # 2026-10-28（规则内口径）：**固定阈值**的超时计数。`dec_slow` 的阈值来自 `AZAI_SLOW_DECISION_SEC`
@@ -1271,6 +1273,35 @@ def build_engine(seed: int, player: int):
         ppf = _make_value_pos_prior(feat, _vm, mode=_pp)
         _log(f"pos_prior={_pp}（根节点位置先验已启用）")
 
+    # ── M30：阶段 1 的**菜单来源**（`AZAI_POSPIN=ppo`）─────────────────────────────
+    #   架构：`candidate_fn` 这条现成通道（`bundle_mcts.py:648-669`）**接管候选生成**并完全
+    #   跳过策略采样 ⇒ 阶段 2（FlatRolloutGreedy / SparseUcbTree）**一行不用改**。
+    #   `BundleMCTS` 本身不认识 "ppo" 这个 pos_pin ⇒ 内部落回 "argmax"
+    #   （此时 pos_pin 分支根本走不到，candidate_fn 已经短路了）。
+    #   默认 `mc_quiet`/`argmax` 等旧值 ⇒ 本分支不进 ⇒ 现役行为**逐位不变**。
+    _pospin_raw = _env("AZAI_POSPIN", "argmax")
+    # ⚠️ **硬断言**：`bundle_mcts.py` 的 pos_pin 只认 8 个旧值，**不认识的值静默落 else = argmax**
+    #   （`bundle_mcts.py:970` 附近的 else 分支）⇒ 拼错/没接上就**静默变成 argmax 臂**、实验作废。
+    #   所以这里把合法集合列全（含新增的 `ppo`），不认识就**直接 raise**。
+    _POSPIN_KNOWN = ("argmax", "playable", "reserve", "reserve_up", "masked", "q",
+                     "mc_light", "mc_quiet", "ppo")
+    if _pospin_raw not in _POSPIN_KNOWN:
+        raise RuntimeError(
+            f"AZAI_POSPIN={_pospin_raw!r} 不合法（合法：{'/'.join(_POSPIN_KNOWN)}）。"
+            f"注意 bundle_mcts 对未知值会**静默落 argmax** ⇒ 必须在这里拦住。")
+    _ppo_menu = None
+    _pospin_eff = _pospin_raw
+    if _pospin_raw == "ppo":
+        from pos_menu_ppo import make_ppo_menu_fn as _make_ppo_menu
+        _ppo_menu = _make_ppo_menu(
+            _env("AZAI_POSPIN_PPO_CKPT", "training_history/ppo_v3_m5_long/iter0200.pt"))
+        _pospin_eff = "argmax"
+        _M30["menu"] = _ppo_menu
+        _log("[pospin=ppo] 阶段 1 = PPO 类先验菜单（topk_cls="
+             + _env("AZAI_POSPIN_PPO_TOPK", "1") + ", k_pos="
+             + _env("AZAI_POSPIN_PPO_KPOS", "8") + ", build_score="
+             + _env("AZAI_POSPIN_PPO_BUILD_SCORE", "s1hp") + "）；阶段 2 不变")
+
     # ── E3 小位置网（2026-11-17；`AZAI_POS_SMALL_CKPT=<path>`；**默认空 = 一个字节都不执行**）──
     #   `checkpoints/posnet_rng_smallgeo_20261117.pt` = 58,584 参数的从零小 CNN + 12 张现算几何图
     #   （`docs/checkpoints.md` §2.13）。它不是三网 ckpt ⇒ 只能走 `pos_prior_fn` 这条**现役注入点**
@@ -1302,7 +1333,7 @@ def build_engine(seed: int, player: int):
         c_puct=float(_env("AZAI_C_PUCT", "1.25")),
         seed=seed,
         search_mode=_env("AZAI_MODE", "joint"),
-        pos_pin=_env("AZAI_POSPIN", "argmax"),
+        pos_pin=_pospin_eff,
         skip_single_candidate=bool(int(_env("AZAI_SKIP1", "0"))),
         # 「类探索」（只用于**采集**，默认 0 = 关）：见 docs/class_head_outcome_plan.md
         class_pin_random_prob=float(_env("AZAI_CLASSPIN_PROB", "0")),
@@ -1345,7 +1376,9 @@ def build_engine(seed: int, player: int):
         #   见 docs/why_effective_candidates_collapse_20261028.md（78% 的决策被钉在 HOLD ⇒ n_cand=1）。
         pin_k=int(_env("AZAI_PIN_K", "0")),
         # 方法侧 M5：3 候选菜单（AZAI_MENU3=1 时接管候选来源）
-        candidate_fn=(_menu3_fn(_menu3_holder) if int(_env("AZAI_MENU3", "0")) else None),
+        # M30：`AZAI_POSPIN=ppo` ⇒ 同一条通道被 **PPO 类先验菜单** 接管（阶段 2 一行不动）
+        candidate_fn=(_ppo_menu if _ppo_menu is not None
+                      else (_menu3_fn(_menu3_holder) if int(_env("AZAI_MENU3", "0")) else None)),
         pos_prior_fn=ppf,
     )
     # ── 控制实验（2026-10-21）：MC_SCORE=net 时给仲裁挂**批量值函数** ────────────────
@@ -2778,6 +2811,9 @@ def main() -> int:
         from my_ai.az_intent.timing import T as _T
         with _T("search"):
             res = mcts.search(facade, player, temperature=temperature)
+        # **M30 护栏**：每一决策都必须真的走了 ppo 的候选菜单（`stage1_from_ppo` 应 == `dec_n`）。
+        if _M30.get("menu") is not None:
+            STATS["stage1_from_ppo"] = int(STATS.get("stage1_from_ppo", 0)) + 1
         # 2026-10-28（E4R）：`AZAI_ONLY_EXTRA_RANDOM=1` 时**不看分数**随机挑一个候选；
         #   默认（random=False）⇒ 原样返回，一个字节都不改。
         res = _only_extra_pick(res)
@@ -3067,7 +3103,12 @@ def main() -> int:
                      f"coins={list(facade.coins)} towers={len(facade.towers)} "
                      f"lv={[(t.x, t.y, int(getattr(t, 'level', -1)), int(t.tower_type)) for t in facade.towers_of(int(player))]} "
                      f"lv_opp={[(t.x, t.y, int(getattr(t, 'level', -1))) for t in facade.towers_of(1 - int(player))]} "
-                     f"mismatch={STATS['mismatch']} illegal={STATS['illegal']}")
+                     f"mismatch={STATS['mismatch']} illegal={STATS['illegal']} "
+                     f"stage1_ppo={int(STATS.get('stage1_from_ppo', 0))} "
+                     f"dec_n={int(STATS.get('dec_n', 0))}"
+                     + (f" menu_calls={int(getattr(_M30['menu'], 'n_calls', -1))}"
+                        f" menu_empty={int(getattr(_M30['menu'], 'n_empty', -1))}"
+                        if _M30.get("menu") is not None else ""))
     except BrokenPipeError:
         _log("bridge 关掉了管道（正常收尾）")
     except Exception as exc:  # noqa: BLE001
@@ -3099,6 +3140,14 @@ def main() -> int:
     # 2026-10-27：非法操作自检汇总（**本进程自己发出去的那一手**；裁判侧另有一份，见 bridge 的
     # `illegal-summary`）。这里用 `illegal_total=` 措辞、且不加前缀大写 ILLEGAL。
     _log("非法操作自检汇总: " + ILLEGAL_STATS.summary(int(seed), False))
+    if _M30.get("menu") is not None:
+        _mn = _M30["menu"]
+        _n_ppo = int(STATS.get("stage1_from_ppo", 0))
+        _n_dec = int(STATS.get("dec_n", 0))
+        _bad = int(getattr(_mn, "n_empty", -1))
+        _log(f"[pospin=ppo] 阶段 1 核对: stage1_from_ppo={_n_ppo} dec_n={_n_dec} "
+             f"menu_empty={_bad} ⇒ {'✓ 全部决策都来自 ppo 菜单' if (_n_ppo == _n_dec and _bad <= 0) else '!! 不一致'}")
+        _log(_mn.summary())
     _log(f"结束: rounds={STATS['rounds']} terminal={facade.terminal} winner={facade.winner} "
          f"hp={[b.hp for b in facade.bases]} mismatch={STATS['mismatch']} "
          f"illegal={STATS['illegal']} illegal_checked={STATS.get('illegal_checked', 0)} "
