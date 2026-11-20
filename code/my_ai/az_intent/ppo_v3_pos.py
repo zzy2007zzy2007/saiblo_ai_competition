@@ -78,6 +78,8 @@ MACRO_ENV, CLASSES_ENV = "AZAI_PPO_V3_MACRO", "AZAI_PPO_V3_CLASSES"
 POS_SOURCE_ENV, POS_RERANK_ENV = "AZAI_PPO_V3_POS_SOURCE", "AZAI_PPO_V3_POS_RERANK"
 #: **M26**：闪电（类 17）的落点可以**独立**配置；不设（或 `follow`）= 跟随 `POS_SOURCE`（⇒ 现役逐位不变）。
 POS_SOURCE_LIGHT_ENV = "AZAI_PPO_V3_POS_SOURCE_LIGHT"
+#: **M26b**：建塔（类 0）的落点也可以**独立**配置（分解"建塔格 vs 拆/升哪座塔"）；不设 = 跟随 `POS_SOURCE`。
+POS_SOURCE_BUILD_ENV = "AZAI_PPO_V3_POS_SOURCE_BUILD"
 #: **M26**：`random` 位置层的种子（固定默认值 + 本局 seed 组合 ⇒ 同 seed 对局可复现）。
 POS_RANDOM_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_SEED"
 POS_RANDOM_GAME_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_GAME_SEED"
@@ -215,21 +217,22 @@ def _validate_source(raw: Any, where: str) -> str:
 
 #: **M26**：进程内按"臂"覆盖位置来源（`eval_ppo_v3_vs_ppo.py` 的两臂在**同一个进程**里
 #: 互相对打 ⇒ 光靠 env 无法让 A、B 用不同位置层）。`None` = 回到 env（训练/单臂路径逐位不变）。
-_OVERRIDE: dict[str, str | None] = {"pos": None, "light": None}
+_OVERRIDE: dict[str, str | None] = {"pos": None, "light": None, "build": None}
 
-def set_pos_source_override(pos: Any = None, light: Any = None, *,
+def set_pos_source_override(pos: Any = None, light: Any = None, build: Any = None, *,
                             reset: bool = False) -> None:
-    """按臂覆盖 `POS_SOURCE` / `POS_SOURCE_LIGHT`（**只影响本进程**；`None` = 回 env）。
+    """按臂覆盖 `POS_SOURCE` / `POS_SOURCE_LIGHT` / `POS_SOURCE_BUILD`（**只影响本进程**；`None` = 回 env）。
 
     ⚠️ 用途只有一个：镜像 A/B 里 A、B 要在**同一个 worker 进程**里用**不同**的位置层
     （零和配对要求同一进程内交替决策）。训练/单臂评测**不设** ⇒ `pos_source()` 读 env，
     行为与 M26 之前**逐位相同**。
     """
     if reset:
-        _OVERRIDE["pos"] = _OVERRIDE["light"] = None
+        _OVERRIDE["pos"] = _OVERRIDE["light"] = _OVERRIDE["build"] = None
         return
     _OVERRIDE["pos"] = None if pos is None else _validate_source(pos, "pos 覆盖")
     _OVERRIDE["light"] = None if light is None else _validate_source(light, "POS_SOURCE_LIGHT 覆盖")
+    _OVERRIDE["build"] = None if build is None else _validate_source(build, "POS_SOURCE_BUILD 覆盖")
 
 def pos_source() -> str:
     """`AZAI_PPO_V3_POS_SOURCE`：`s1hp`（默认）| `catalog` | `random`（M26 零假设臂）。
@@ -308,6 +311,20 @@ def _random_rng(state: Any, player: int, cls: int) -> np.random.Generator:
     ))
     h = int.from_bytes(hashlib.sha256(key.encode("utf-8")).digest()[:8], "big")
     return np.random.default_rng(h)
+
+def pos_source_build() -> str:
+    """**M26b**：建塔（类 0）的落点来源；`AZAI_PPO_V3_POS_SOURCE_BUILD`。
+
+    未设 / 空串 / `follow` ⇒ **跟随 `pos_source()`** ⇒ 与 M26 之前逐位相同。
+    分开这个开关是为了**归因**：`random` 整臂同时改了"建塔格"和"拆/升哪座塔"，
+    用 `POS_SOURCE_BUILD=random` + 其余 `catalog` 就能把功劳/责任分给建塔格。
+    """
+    if _OVERRIDE["build"] is not None:
+        return str(_OVERRIDE["build"])
+    raw = os.environ.get(POS_SOURCE_BUILD_ENV, "").strip().lower()
+    if not raw or raw == "follow":
+        return pos_source()
+    return _validate_source(raw, POS_SOURCE_BUILD_ENV)
 
 def pos_rerank() -> bool:
     """`AZAI_PPO_V3_POS_RERANK=1`：走 `build(rerank=True)` 的"一步推演重排"（**对照臂，默认关**）。
@@ -609,9 +626,14 @@ def rule_position(state: Any, player: int, cls: int,
     fn = pos_fn if pos_fn is not None else POS_FN.get(cls)
     if fn is not None:
         return fn(state, player, cls)
-    # **M26**：闪电（17）有独立开关；未设 ⇒ `pos_source_light()` 返回 `pos_source()`
-    # （⇒ `POS_SOURCE=s1hp` 且 LIGHT 不设时，两条分支与改动前**逐位相同**）。
-    src = pos_source_light() if cls == 17 else pos_source()
+    # **M26**：闪电（17）与建塔（0）各有独立开关；未设 ⇒ 返回 `pos_source()`
+    # （⇒ `POS_SOURCE=s1hp` 且两个子开关不设时，各分支与改动前**逐位相同**）。
+    if cls == BUILD_CLS:
+        src = pos_source_build()
+    elif cls == 17:
+        src = pos_source_light()
+    else:
+        src = pos_source()
     # s1hp 臂也可能返回 None（预筛把格筛空 / 无可打分格）⇒ 同样要兜底，否则
     # "available_classes 说可选、decode 说 None" 的 B3 违例会出现在 s1hp 训练里。
     if src == "s1hp" and cls == BUILD_CLS:
