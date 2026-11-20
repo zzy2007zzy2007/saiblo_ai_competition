@@ -80,6 +80,16 @@ POS_SOURCE_ENV, POS_RERANK_ENV = "AZAI_PPO_V3_POS_SOURCE", "AZAI_PPO_V3_POS_RERA
 POS_SOURCE_LIGHT_ENV = "AZAI_PPO_V3_POS_SOURCE_LIGHT"
 #: **M26b**：建塔（类 0）的落点也可以**独立**配置（分解"建塔格 vs 拆/升哪座塔"）；不设 = 跟随 `POS_SOURCE`。
 POS_SOURCE_BUILD_ENV = "AZAI_PPO_V3_POS_SOURCE_BUILD"
+#: **M27**：拆塔（类 16）/ 升级（类 1-15）的**候选塔**打分，各自独立开关。
+#: 不设 ⇒ **`catalog`**（不是 follow！）—— 这三类在 M26 之前都走 `_pos_catalog`，
+#: 所以 `POS_SOURCE=s1hp` 的现役配置必须保持 catalog 才逐位不变。
+POS_SOURCE_DOWNGRADE_ENV = "AZAI_PPO_V3_POS_SOURCE_DOWNGRADE"
+POS_SOURCE_UPGRADE_ENV = "AZAI_PPO_V3_POS_SOURCE_UPGRADE"
+#: **M27**：s1hp 打分里"金币返还"折成 hp 的系数（默认 **0** = 纯 Δhp，看不见拆塔返还的金币）。
+S1HP_REFUND_LAMBDA_ENV = "AZAI_PPO_V3_S1HP_REFUND_LAMBDA"
+#: **M28**：`_pos_catalog` 的**平局键**：`first`（默认 = 现状逐位不变，取枚举顺序第一个）| `random`（同分里均匀随机）。
+CATALOG_TIEBREAK_ENV = "AZAI_PPO_V3_CATALOG_TIEBREAK"
+CATALOG_TIEBREAKS = ("first", "random")
 #: **M26**：`random` 位置层的种子（固定默认值 + 本局 seed 组合 ⇒ 同 seed 对局可复现）。
 POS_RANDOM_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_SEED"
 POS_RANDOM_GAME_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_GAME_SEED"
@@ -217,22 +227,50 @@ def _validate_source(raw: Any, where: str) -> str:
 
 #: **M26**：进程内按"臂"覆盖位置来源（`eval_ppo_v3_vs_ppo.py` 的两臂在**同一个进程**里
 #: 互相对打 ⇒ 光靠 env 无法让 A、B 用不同位置层）。`None` = 回到 env（训练/单臂路径逐位不变）。
-_OVERRIDE: dict[str, str | None] = {"pos": None, "light": None, "build": None}
+_OVERRIDE: dict[str, str | None] = {"pos": None, "light": None, "build": None,
+                                    "downgrade": None, "upgrade": None, "cat_tie": None}
 
-def set_pos_source_override(pos: Any = None, light: Any = None, build: Any = None, *,
+def _validate_tiebreak(raw: Any, where: str) -> str:
+    s = str(raw).strip().lower()
+    if s not in CATALOG_TIEBREAKS:
+        raise ValueError(f"{where} 只能是 {'/'.join(CATALOG_TIEBREAKS)}，收到 {s!r}")
+    return s
+
+def set_pos_source_override(pos: Any = None, light: Any = None, build: Any = None,
+                            downgrade: Any = None, upgrade: Any = None,
+                            catalog_tiebreak: Any = None, *,
                             reset: bool = False) -> None:
-    """按臂覆盖 `POS_SOURCE` / `POS_SOURCE_LIGHT` / `POS_SOURCE_BUILD`（**只影响本进程**；`None` = 回 env）。
+    """按臂覆盖 6 路位置来源（整体 / 建塔 / 闪电 / 拆塔 / 升级 / catalog 平局键）；`None` = 回 env。
 
     ⚠️ 用途只有一个：镜像 A/B 里 A、B 要在**同一个 worker 进程**里用**不同**的位置层
-    （零和配对要求同一进程内交替决策）。训练/单臂评测**不设** ⇒ `pos_source()` 读 env，
+    （零和配对要求同一进程内交替决策）。训练/单臂评测**不设** ⇒ 读 env，
     行为与 M26 之前**逐位相同**。
     """
     if reset:
-        _OVERRIDE["pos"] = _OVERRIDE["light"] = _OVERRIDE["build"] = None
+        for k in _OVERRIDE:
+            _OVERRIDE[k] = None
         return
     _OVERRIDE["pos"] = None if pos is None else _validate_source(pos, "pos 覆盖")
-    _OVERRIDE["light"] = None if light is None else _validate_source(light, "POS_SOURCE_LIGHT 覆盖")
-    _OVERRIDE["build"] = None if build is None else _validate_source(build, "POS_SOURCE_BUILD 覆盖")
+    _OVERRIDE["light"] = None if light is None else _validate_source(light, "light 覆盖")
+    _OVERRIDE["build"] = None if build is None else _validate_source(build, "build 覆盖")
+    _OVERRIDE["downgrade"] = (None if downgrade is None
+                              else _validate_source(downgrade, "downgrade 覆盖"))
+    _OVERRIDE["upgrade"] = None if upgrade is None else _validate_source(upgrade, "upgrade 覆盖")
+    _OVERRIDE["cat_tie"] = (None if catalog_tiebreak is None
+                            else _validate_tiebreak(catalog_tiebreak, "catalog 平局键覆盖"))
+
+def catalog_tiebreak() -> str:
+    """**M28**：`_pos_catalog` 的平局键（`AZAI_PPO_V3_CATALOG_TIEBREAK`，默认 **`first`**）。
+
+    为什么需要这个开关：官方候选生成器的打分很粗 ⇒ **大量同分**；原来是 `>` 严格比较，
+    等价于"永远取**枚举顺序第一个**"⇒ `_pos_catalog` 的行为其实由**平局**决定，
+    不是由"打分多好"决定（M26 实测：518 次建塔只落在 43 个不同格，p0 有 55% 在 (6,9)）。
+    `random` = 同分里**均匀随机**（用与 `random` 位置层同一套纯函数随机流 ⇒ 同 seed 可复现）。
+    """
+    if _OVERRIDE["cat_tie"] is not None:
+        return str(_OVERRIDE["cat_tie"])
+    raw = os.environ.get(CATALOG_TIEBREAK_ENV, "first").strip().lower() or "first"
+    return _validate_tiebreak(raw, CATALOG_TIEBREAK_ENV)
 
 def pos_source() -> str:
     """`AZAI_PPO_V3_POS_SOURCE`：`s1hp`（默认）| `catalog` | `random`（M26 零假设臂）。
@@ -325,6 +363,45 @@ def pos_source_build() -> str:
     if not raw or raw == "follow":
         return pos_source()
     return _validate_source(raw, POS_SOURCE_BUILD_ENV)
+
+def _resolve_tower_source(key: str, env: str) -> str:
+    """**M27**：拆塔/升级的候选塔来源。**不设 ⇒ `catalog`**（现役逐位不变的关键）。
+
+    * 覆盖（镜像 A/B 的按臂设置）优先；
+    * env 不设/空 ⇒ `catalog`（M26 之前这三类就是 catalog）；
+    * env = `follow` ⇒ 跟随 `pos_source()`（想整臂同源时用）。
+    """
+    if _OVERRIDE[key] is not None:
+        return str(_OVERRIDE[key])
+    raw = os.environ.get(env, "").strip().lower()
+    if not raw:
+        return "catalog"
+    if raw == "follow":
+        return pos_source()
+    return _validate_source(raw, env)
+
+def pos_source_downgrade() -> str:
+    """**M27**：拆塔（类 16）的候选塔来源；`AZAI_PPO_V3_POS_SOURCE_DOWNGRADE`（默认 `catalog`）。"""
+    return _resolve_tower_source("downgrade", POS_SOURCE_DOWNGRADE_ENV)
+
+def pos_source_upgrade() -> str:
+    """**M27**：升级（类 1-15）的候选塔来源；`AZAI_PPO_V3_POS_SOURCE_UPGRADE`（默认 `catalog`）。"""
+    return _resolve_tower_source("upgrade", POS_SOURCE_UPGRADE_ENV)
+
+def s1hp_refund_lambda() -> float:
+    """**M27**：`Δhp + λ·金币净变化` 里的 λ（`AZAI_PPO_V3_S1HP_REFUND_LAMBDA`，默认 **0**）。
+
+    λ=0 ⇒ 纯 Δhp（口径与建塔/闪电完全一致）；λ>0 ⇒ 把"拆塔返还的金币 / 升级花掉的金币"
+    也折成 hp 计入分数。为什么需要它：H=32 的静默 rollout **看不见金币**，
+    所以纯 Δhp 对所有"拆哪座塔"几乎都打 0 分（平局）⇒ 打分器退化成 tie-break。
+    """
+    raw = os.environ.get(S1HP_REFUND_LAMBDA_ENV, "").strip()
+    if not raw:
+        return 0.0
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{S1HP_REFUND_LAMBDA_ENV}: 无法解析浮点 {raw!r}") from exc
 
 def pos_rerank() -> bool:
     """`AZAI_PPO_V3_POS_RERANK=1`：走 `build(rerank=True)` 的"一步推演重排"（**对照臂，默认关**）。
@@ -522,21 +599,34 @@ def _pos_legal_fallback(state: Any, player: int, cls: int) -> tuple[int, int, in
     return None
 
 def _pos_catalog(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
-    """官方朴素打分 argmax（默认路径）；`pos_rerank()` 时改走 `build(rerank=True)`（对照臂）。"""
+    """官方朴素打分 argmax（默认路径）；`pos_rerank()` 时改走 `build(rerank=True)`（对照臂）。
+
+    **M28**：平局由 `catalog_tiebreak()` 决定 —— `first`（默认）= 原样（`>` 严格比较 ⇒ 枚举顺序
+    第一个）；`random` = **同分里均匀随机**（官方打分很粗 ⇒ 大量同分 ⇒ 平局键才是真正决定行为的变量）。
+    """
     if pos_rerank():
         bundles = _catalog().build(state, int(player), rerank=True)
     else:
         bundles = _bundles_for_class(state, player, cls)
     best: tuple[float, Any] | None = None
+    ties: list[Any] = []                     # 与 best 同分的 op（顺序 = 枚举顺序）
     for bundle in bundles:
         if not bundle.operations:            # `build()` 的 hold bundle 是空的（rerank 臂会碰到）
             continue
         op = bundle.operations[0]
         if _op_class(op) != int(cls):
             continue
-        if best is None or bundle.score > best[0]:
-            best = (float(bundle.score), op)
-    return _op_to_pos(best[1]) if best is not None else _pos_legal_fallback(state, player, cls)
+        score = float(bundle.score)
+        if best is None or score > best[0]:
+            best, ties = (score, op), [op]
+        elif score == best[0]:
+            ties.append(op)
+    if best is None:
+        return _pos_legal_fallback(state, player, cls)
+    if len(ties) > 1 and catalog_tiebreak() == "random":
+        rng = _random_rng(state, player, cls)     # 与 `random` 位置层同一套纯函数随机流
+        return _op_to_pos(ties[int(rng.integers(len(ties)))])
+    return _op_to_pos(ties[0])               # = 原 `best[1]`（第一个极大）
 
 # ─── **M26**：`random` 位置层（真零假设：合法候选里均匀采样） ──────────────
 def _random_candidate_ops(state: Any, player: int, cls: int) -> list[Any]:
@@ -601,6 +691,69 @@ def _pos_random(state: Any, player: int, cls: int) -> tuple[int, int, int] | Non
             continue
     return None
 
+# ─── **M27**：把 s1hp 的 Δhp 口径推广到"拆/升**哪座塔**"（类 16 / 1-15） ──────
+def _s1hp_tower_candidates(state: Any, player: int, cls: int) -> list[Any]:
+    """类 16 / 1-15 的**候选 op**（与 `_pos_legal_fallback` / catalog 的候选集同口径）。
+
+    * 16 拆塔：己方每座塔 → `DOWNGRADE_TOWER(id)`；
+    * 1-15 升级：己方每座塔 × **直接子类型**（关意图解码）→ `UPGRADE_TOWER(id, child)`。
+
+    只保留 `can_apply` 通过的（候选本来就少：塔通常 1-3 座 ⇒ ≤12 个）。
+    """
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import OperationType
+
+    out: list[Any] = []
+    for t in sorted(state.towers_of(int(player)), key=lambda t: int(t.tower_id)):
+        if int(cls) == DOWNGRADE_CLS:
+            ops = [Operation(OperationType.DOWNGRADE_TOWER, int(t.tower_id))]
+        else:
+            child = direct_child_class(t.tower_type, int(cls))
+            ops = ([] if child is None else
+                   [Operation(OperationType.UPGRADE_TOWER, int(t.tower_id), int(child))])
+        for op in ops:
+            if state.can_apply_operation(int(player), op):
+                out.append(op)
+    return out
+
+def _pos_s1hp_tower(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
+    """**M27**：拆塔/升级的 `s1hp` —— 对每个候选 op 做一次"落子 + 静默 H 回合"的 Δhp。
+
+    口径**与建塔/闪电完全一致**（复用 `light_s1hp` 的 rollout，不另写）：
+    `clone → apply([op]) → 双方 HOLD 推进 H=32 → hp_us(after) − hp_us(HOLD)`。
+
+    * 候选天然 CRN 配对：HOLD 基线与每个候选都从**同一个** clone 起点出发；
+    * **金币**：H=32 的静默 rollout 看不见金币 ⇒ 纯 Δhp 对"拆哪座塔"常常全是 0（平局）。
+      `s1hp_refund_lambda() > 0` 时把 `λ · operation_income(op)`（拆塔为正=返还、升级为负=花钱）
+      加进分数；默认 λ=0 ⇒ 纯 Δhp。
+    * 平局用 `(tower_id, 子类型)` 字典序破（**确定性**）。
+
+    成本：候选 ≤12（塔通常 1-3 座）⇒ 比建塔的 33 格便宜一个量级。
+    """
+    from my_ai.az_intent.light_s1hp import rollout_hp_us, rollout_hp_us_after
+
+    assert_cpp_engine(state, what="拆/升 s1hp")
+    t0 = time.perf_counter()
+    cands = _s1hp_tower_candidates(state, player, cls)
+    if not cands:
+        return None
+    horizon = int(S1HP_H)
+    lam = s1hp_refund_lambda()
+    hold = rollout_hp_us(state, player, horizon)          # HOLD 基线（CRN 起点）
+    best_key: tuple[float, int, int] | None = None
+    best_op = None
+    for op in cands:
+        s2 = state.clone()
+        s2.apply_operation_list(int(player), [op])
+        score = float(rollout_hp_us_after(s2, player, horizon) - hold)
+        if lam:
+            score += lam * float(state.operation_income(int(player), op))   # 拆>0 返还 / 升<0 花费
+        key = (-score, int(op.arg0), int(op.arg1))
+        if best_key is None or key < best_key:
+            best_key, best_op = key, op
+    _check_slow(t0, f"{class_semantics(cls)} s1hp（{len(cands)} 个候选）")
+    return _op_to_pos(best_op)
+
 #: 可注入的位置层（默认空 = 按 `pos_source()`/`POS_RERANK` 分派）。测试按类塞 stub 用。
 POS_FN: dict[int, Callable[..., Any]] = {}
 
@@ -626,20 +779,27 @@ def rule_position(state: Any, player: int, cls: int,
     fn = pos_fn if pos_fn is not None else POS_FN.get(cls)
     if fn is not None:
         return fn(state, player, cls)
-    # **M26**：闪电（17）与建塔（0）各有独立开关；未设 ⇒ 返回 `pos_source()`
-    # （⇒ `POS_SOURCE=s1hp` 且两个子开关不设时，各分支与改动前**逐位相同**）。
+    # **M26/M27**：5 路独立开关；不设时
+    #   建塔/闪电 ⇒ 跟随 `POS_SOURCE`（M26 之前就是这样）；
+    #   拆塔/升级 ⇒ **catalog**（M26 之前它们也走 `_pos_catalog`）⇒ 现役配置逐位不变。
     if cls == BUILD_CLS:
         src = pos_source_build()
     elif cls == 17:
         src = pos_source_light()
+    elif cls == DOWNGRADE_CLS:
+        src = pos_source_downgrade()
+    elif cls in TUPGRADE_CLASSES:
+        src = pos_source_upgrade()
     else:
         src = pos_source()
-    # s1hp 臂也可能返回 None（预筛把格筛空 / 无可打分格）⇒ 同样要兜底，否则
+    # s1hp 臂也可能返回 None（预筛把格筛空 / 无可打分格 / 候选全不合法）⇒ 同样要兜底，否则
     # "available_classes 说可选、decode 说 None" 的 B3 违例会出现在 s1hp 训练里。
     if src == "s1hp" and cls == BUILD_CLS:
         return _pos_build(state, player, cls) or _pos_legal_fallback(state, player, cls)
     if src == "s1hp" and cls == 17:
         return _pos_lightning(state, player, cls) or _pos_legal_fallback(state, player, cls)
+    if src == "s1hp" and (cls == DOWNGRADE_CLS or cls in TUPGRADE_CLASSES):
+        return _pos_s1hp_tower(state, player, cls) or _pos_legal_fallback(state, player, cls)
     if src == "random":
         return _pos_random(state, player, cls) or _pos_legal_fallback(state, player, cls)
     return _pos_catalog(state, player, cls)

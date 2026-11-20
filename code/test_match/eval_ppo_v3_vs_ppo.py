@@ -128,8 +128,10 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
     else:                                                  # argmax（会塌成恒 HOLD，只留作对照）
         m_id = int(torch.argmax(logp).item())
     cls = int(macro[m_id])
-    # M26：按臂装位置层（三路：整体 / 建塔 / 闪电；未设的项 = 跟随整体）
-    set_pos_source_override(_W["pos"][side], _W["pos_light"][side], _W["pos_build"][side])
+    # M26/M27：按臂装位置层（五路：整体 / 建塔 / 闪电 / 拆塔 / 升级）
+    cfg = _W["pos_cfg"][side]
+    set_pos_source_override(cfg["pos"], cfg["light"], cfg["build"],
+                            cfg["downgrade"], cfg["upgrade"], cfg["cat_tie"])
     op, _snap = step_decision(state, player, cls, av=av, macro=macro)
     _W["t"][side]["avail"] += t_enc - t_av
     _W["t"][side]["encode"] += time.perf_counter() - t_enc
@@ -193,8 +195,11 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
 # ─── 3. worker 初始化：**两侧各建各自的策略**（arch/head_mlp/macro 都可能不同） ──
 def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
                  modes: tuple[str, str], poss: tuple[str, str],
-                 pos_lights: tuple[str, str], pos_builds: tuple[str, str]) -> None:
-    """`poss`/`pos_lights`/`pos_builds` = (A 侧, B 侧) 的 整体/闪电/建塔 位置来源（M26：两臂可不同）。"""
+                 pos_lights: tuple[str, str], pos_builds: tuple[str, str],
+                 pos_downs: tuple[str, str] = ("catalog", "catalog"),
+                 pos_ups: tuple[str, str] = ("catalog", "catalog"),
+                 pos_ties: tuple[str, str] = ("first", "first")) -> None:
+    """`poss`/`pos_lights`/`pos_builds`/`pos_downs`/`pos_ups` = (A 侧, B 侧) 的五路位置来源。"""
     torch.set_num_threads(1)
     from my_ai.az_intent.ppo_v3_collect import build_policy
 
@@ -209,7 +214,12 @@ def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
     _W.update({"pol": pol, "macro": macro, "stats_dim": sd, "mode": mode,
                "pos": {"a": str(poss[0]), "b": str(poss[1])},
                "pos_light": {"a": str(pos_lights[0]), "b": str(pos_lights[1])},
-               "pos_build": {"a": str(pos_builds[0]), "b": str(pos_builds[1])},
+               "pos_cfg": {
+                   s: {"pos": str(poss[i]), "light": str(pos_lights[i]),
+                       "build": str(pos_builds[i]), "downgrade": str(pos_downs[i]),
+                       "upgrade": str(pos_ups[i]),
+                       "cat_tie": str(pos_ties[i] if pos_ties else "first")}
+                   for i, s in enumerate(SIDES)},
                "feat": default_feat(), "t": {s: {"avail": 0.0, "encode": 0.0, "n": 0}
                                              for s in SIDES}})
 
@@ -290,6 +300,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--pos-build-b", default="",
                     choices=("", "follow", "catalog", "s1hp", "random"),
                     help="**B 臂**的建塔（类 0）位置来源；空/follow = 跟随 `--pos-b`")
+    ap.add_argument("--pos-downgrade-a", default="",
+                    choices=("", "follow", "catalog", "s1hp", "random"),
+                    help="**A 臂**拆塔（类 16）的候选塔来源；**空 = catalog**（M27 默认，"
+                         "= 现役/训练口径；`follow` 才跟随 `--pos-a`）")
+    ap.add_argument("--pos-downgrade-b", default="",
+                    choices=("", "follow", "catalog", "s1hp", "random"),
+                    help="**B 臂**拆塔（类 16）的候选塔来源；空 = catalog")
+    ap.add_argument("--pos-upgrade-a", default="",
+                    choices=("", "follow", "catalog", "s1hp", "random"),
+                    help="**A 臂**升级（类 1-15）的候选塔来源；空 = catalog")
+    ap.add_argument("--pos-upgrade-b", default="",
+                    choices=("", "follow", "catalog", "s1hp", "random"),
+                    help="**B 臂**升级（类 1-15）的候选塔来源；空 = catalog")
+    ap.add_argument("--catalog-tiebreak-a", default="",
+                    choices=("", "first", "random"),
+                    help="**A 臂** `_pos_catalog` 的平局键；空 = first（现状）")
+    ap.add_argument("--catalog-tiebreak-b", default="",
+                    choices=("", "first", "random"),
+                    help="**B 臂** `_pos_catalog` 的平局键；空 = first（现状）")
     ap.add_argument("--policy-mode-a", default="sample",
                     choices=("sample", "argmax-no-hold", "argmax"), help="A 侧的出招规则")
     ap.add_argument("--policy-mode-b", default="sample",
@@ -318,11 +347,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         build_a = pos_a
     if build_b == "follow":
         build_b = pos_b
+    # M27：拆塔/升级**空 = catalog**（沿用 M26 之前的口径 ⇒ 现役逐位不变）
+    down_a = str(args.pos_downgrade_a or "catalog")
+    down_b = str(args.pos_downgrade_b or "catalog")
+    up_a = str(args.pos_upgrade_a or "catalog")
+    up_b = str(args.pos_upgrade_b or "catalog")
+    if down_a == "follow":
+        down_a = pos_a
+    if down_b == "follow":
+        down_b = pos_b
+    if up_a == "follow":
+        up_a = pos_a
+    if up_b == "follow":
+        up_b = pos_b
+    tie_a = str(args.catalog_tiebreak_a or "first")     # M28：默认 first = 现状逐位不变
+    tie_b = str(args.catalog_tiebreak_b or "first")
     torch.set_num_threads(1)
     tag = f"[m10 {args.tag}]" if args.tag else "[m10]"
     if pos_a != "catalog" or pos_b != "catalog":
-        print(f"{tag} POS_SOURCE A={pos_a}(build {build_a}, light {light_a}) / "
-              f"B={pos_b}(build {build_b}, light {light_b})"
+        print(f"{tag} POS_SOURCE A={pos_a}(build {build_a}, light {light_a}, "
+              f"down {down_a}, up {up_a}) / B={pos_b}(build {build_b}, light {light_b}, "
+              f"down {down_b}, up {up_b})"
               f"（非训练同口径；位置层可能明显变慢）", flush=True)
     if int(args.workers) > 8:
         print(f"{tag} ⚠️ workers={args.workers} > 8（仓库铁律：总进程 ≤16）", file=sys.stderr,
@@ -356,8 +401,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     jobs = [(int(args.seed0) + i, seat, int(args.max_rounds))
             for i in range(int(args.games)) for seat in (0, 1)]     # paired：A 各坐一次两边
     print(f"{tag} 零和配对：{args.games} seed × 2 座位 = **{games} 局**；"
-          f"workers={args.workers}；POS_SOURCE A={pos_a}(light {light_a}) / "
-          f"B={pos_b}(light {light_b})", flush=True)
+          f"workers={args.workers}；POS_SOURCE A={pos_a}(build {build_a}, light {light_a}, "
+          f"down {down_a}, up {up_a}) / B={pos_b}(build {build_b}, light {light_b}, "
+          f"down {down_b}, up {up_b})；λ={os.environ.get('AZAI_PPO_V3_S1HP_REFUND_LAMBDA', '0')}",
+          flush=True)
     t0 = time.perf_counter()
     import multiprocessing as mp
     modes = (str(args.policy_mode_a), str(args.policy_mode_b))
@@ -367,12 +414,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                       initargs=(loaded["a"]["spec"], loaded["a"]["state"],
                                 loaded["b"]["spec"], loaded["b"]["state"], modes,
                                 (pos_a, pos_b), (light_a, light_b),
-                                (build_a, build_b))) as pool:
+                                (build_a, build_b), (down_a, down_b),
+                                (up_a, up_b), (tie_a, tie_b))) as pool:
             res = pool.map(play_one, jobs)
     else:
         _worker_init(loaded["a"]["spec"], loaded["a"]["state"],
                      loaded["b"]["spec"], loaded["b"]["state"], modes,
-                     (pos_a, pos_b), (light_a, light_b), (build_a, build_b))
+                     (pos_a, pos_b), (light_a, light_b), (build_a, build_b),
+                     (down_a, down_b), (up_a, up_b), (tie_a, tie_b))
         res = [play_one(j) for j in jobs]
     wall = time.perf_counter() - t0
 
@@ -442,6 +491,10 @@ def main(argv: Sequence[str] | None = None) -> int:
            "pos_source": str(args.pos_source), "max_rounds": int(args.max_rounds),
            "pos_a": pos_a, "pos_b": pos_b, "pos_light_a": light_a, "pos_light_b": light_b,
            "pos_build_a": build_a, "pos_build_b": build_b,
+           "pos_downgrade_a": down_a, "pos_downgrade_b": down_b,
+           "pos_upgrade_a": up_a, "pos_upgrade_b": up_b,
+           "catalog_tiebreak_a": tie_a, "catalog_tiebreak_b": tie_b,
+           "s1hp_refund_lambda": os.environ.get("AZAI_PPO_V3_S1HP_REFUND_LAMBDA", "0"),
            "pos_random_seed": os.environ.get("AZAI_PPO_V3_POS_RANDOM_SEED", "20261120"),
            "arch_a": loaded["a"]["spec"]["arch"], "arch_b": loaded["b"]["spec"]["arch"],
            "head_mlp_a": int(loaded["a"]["spec"].get("head_mlp") or 0),
