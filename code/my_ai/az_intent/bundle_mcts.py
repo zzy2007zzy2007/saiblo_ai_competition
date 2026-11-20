@@ -318,6 +318,86 @@ def sample_bundle(
 # ─── Tree ───────────────────────────────────────────────────────────────────
 
 
+# ── **M33**：候选菜单**增广**（`AZAI_MENU_EXTRA=build,upgrade,light`，默认空 = 逐位不变）──
+#   背景（`docs/m33_menu_20261120.md`）：真 BASE 的菜单在**有塔的决策上 100% 没有建塔候选、
+#   100% 没有升级候选**（`MC_CELLS` 那组"已有塔格"解码出来是**降级**），
+#   而 50% 的决策只有 **1 个**候选 ⇒ 阶段 2 再准也没得选。
+#   这里在 `_expand` 的**末尾**往 `node.bundles` 追加显式候选（走和 `candidate_fn` 同一条
+#   建子节点代码），只加"类型 + 位置"明确的候选，不改既有候选。
+_MENU_COMPOSE: dict = {"n": 0, "added": 0, "kinds": {}}
+
+
+def menu_extra_spec() -> tuple[str, ...]:
+    """`AZAI_MENU_EXTRA` 的取值（逗号分隔）：`build` / `upgrade` / `light` / `downgrade`。"""
+    import os as _os33
+    raw = (_os33.environ.get("AZAI_MENU_EXTRA", "") or "").strip().lower()
+    return tuple(x.strip() for x in raw.split(",") if x.strip())
+
+
+def menu_extra_stats() -> dict:
+    return {"calls": _MENU_COMPOSE["n"], "added": _MENU_COMPOSE["added"],
+            "kinds": dict(_MENU_COMPOSE["kinds"])}
+
+
+def _menu_extra_bundles(node, per_kind: int = 4) -> list:
+    """生成本次要追加的 bundle 列表（`((op_type,arg0,arg1),)` 的列表）。**只读 node.state**。"""
+    spec = menu_extra_spec()
+    if not spec:
+        return []
+    from SDK.utils.constants import HIGHLAND_CELLS, OperationType
+    from my_ai.az_intent.ppo_v3_pos import (direct_child_class, TUPGRADE_CLASSES)
+
+    st, pl = node.state, int(node.player)
+    out: list = []
+
+    def _ok(op_type, a0, a1) -> bool:
+        try:
+            return bool(st.can_apply_operation(pl, Operation(OperationType(int(op_type)),
+                                                            int(a0), int(a1))))
+        except Exception:                                       # noqa: BLE001
+            return False
+
+    if "build" in spec:
+        n = 0
+        for (x, y) in HIGHLAND_CELLS[pl]:
+            if n >= per_kind:
+                break
+            if _ok(OperationType.BUILD_TOWER, x, y):
+                out.append(((int(OperationType.BUILD_TOWER), int(x), int(y)),))
+                n += 1
+    if "upgrade" in spec:
+        n = 0
+        for t in sorted(st.towers_of(pl), key=lambda t: int(t.tower_id)):
+            if n >= per_kind:
+                break
+            for cls in TUPGRADE_CLASSES:
+                child = direct_child_class(t.tower_type, cls)
+                if child is None:
+                    continue
+                if _ok(OperationType.UPGRADE_TOWER, int(t.tower_id), int(child)):
+                    out.append(((int(OperationType.UPGRADE_TOWER), int(t.tower_id),
+                                 int(child)),))
+                    n += 1
+                    break
+    if "downgrade" in spec:
+        n = 0
+        for t in sorted(st.towers_of(pl), key=lambda t: int(t.tower_id)):
+            if n >= per_kind:
+                break
+            if _ok(OperationType.DOWNGRADE_TOWER, int(t.tower_id), -1):
+                out.append(((int(OperationType.DOWNGRADE_TOWER), int(t.tower_id), -1),))
+                n += 1
+    if "light" in spec:
+        n = 0
+        for (x, y) in HIGHLAND_CELLS[pl]:
+            if n >= per_kind:
+                break
+            if _ok(OperationType.USE_LIGHTNING_STORM, x, y):
+                out.append(((int(OperationType.USE_LIGHTNING_STORM), int(x), int(y)),))
+                n += 1
+    return out
+
+
 @dataclass(slots=True)
 class BundleNode:
     state: BackendState
@@ -1112,6 +1192,30 @@ class BundleMCTS:
             )
             node.bundles.append(key)
             node.intent_counts.append(info["heads"])
+        # **M33**：菜单增广（`AZAI_MENU_EXTRA`；默认空 ⇒ 零开销、逐位不变）
+        _extra = _menu_extra_bundles(node)
+        if _extra:
+            _MENU_COMPOSE["n"] += 1
+            _seen = {tuple(b) for b in node.bundles}
+            _pri = 1.0 / float(len(node.bundles) + len(_extra))
+            for key in _extra:
+                if key in _seen:                       # 已在菜单里 ⇒ 不重复加
+                    continue
+                ops = [Operation(OperationType(int(x[0])), int(x[1]), int(x[2])) for x in key]
+                child_state = node.state.clone()
+                if ops:
+                    child_state.apply_operation_list(node.player, ops)
+                if node.player == 1:
+                    child_state.advance_round()
+                node.children.append(
+                    BundleNode(state=child_state, player=1 - node.player, prior=_pri))
+                node.bundles.append(key)
+                node.intent_counts.append([dict(), dict(), dict()])
+                _seen.add(key)
+                _MENU_COMPOSE["added"] += 1
+                _k = {11: "build", 12: "upgrade", 13: "downgrade", 21: "light"}.get(
+                    int(key[0][0]), str(int(key[0][0])))
+                _MENU_COMPOSE["kinds"][_k] = _MENU_COMPOSE["kinds"].get(_k, 0) + 1
         node.expanded = True
         return node.net_value
 
