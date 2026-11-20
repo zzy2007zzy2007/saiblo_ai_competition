@@ -95,8 +95,14 @@ BAN_DOWNGRADE_BUILDING_ENV = "AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING"
 #: **M26**：`random` 位置层的种子（固定默认值 + 本局 seed 组合 ⇒ 同 seed 对局可复现）。
 POS_RANDOM_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_SEED"
 POS_RANDOM_GAME_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_GAME_SEED"
-#: 位置来源的全部合法取值（`random` = M26 的**真零假设**臂：合法候选里均匀采样）。
-POS_SOURCES = ("s1hp", "catalog", "random")
+#: 位置来源的全部合法取值（`random` = M26 的**真零假设**臂：合法候选里均匀采样；
+#: `rollout` = **追加 A（M34）**：每个候选做 M 次"N 回合双方按策略下"的 rollout 取 mean Δhp）
+POS_SOURCES = ("s1hp", "catalog", "random", "rollout")
+#: 追加 A 的旋钮（都只在 `POS_SOURCE=rollout` 时读）
+POS_ROLLOUT_N_ENV = "AZAI_PPO_V3_POS_ROLLOUT_N"          # 每次 rollout 的回合数（默认 8）
+POS_ROLLOUT_M_ENV = "AZAI_PPO_V3_POS_ROLLOUT_M"          # 每个候选做几次（默认 1）
+POS_ROLLOUT_K_ENV = "AZAI_PPO_V3_POS_ROLLOUT_K"          # 只评前 K 个候选（默认 8）
+POS_ROLLOUT_CKPT_ENV = "AZAI_PPO_V3_POS_ROLLOUT_CKPT"    # 用哪个策略下（默认 m5_long/iter0200）
 #: 第三道防线：单次位置层耗时超过这个数就 raise（facade H=32 实测 107/67 ms；Python 引擎 3812 ms）
 POS_MAX_MS = float(os.environ.get("AZAI_PPO_V3_POS_MAX_MS", "500"))
 DEFAULT_MACRO_CLASSES = tuple(range(NUM_CLASSES))          # 设计 §3.5 方案 B：全部 24 类
@@ -852,6 +858,144 @@ def _pos_s1hp_tower(state: Any, player: int, cls: int) -> tuple[int, int, int] |
     _check_slow(t0, f"{class_semantics(cls)} s1hp（{len(cands)} 个候选）")
     return _op_to_pos(best_op)
 
+# ─── **追加 A（M34）**：`rollout` 位置层 —— 候选逐个做"**双方按策略下**"的 M×N rollout ──
+_ROLLOUT: dict = {"on": False, "pol": None, "feat": None, "macro": None, "sd": None,
+                  "stats": {"calls": 0, "cands": 0, "ms": []}}
+
+
+def _rollout_env_int(name: str, default: int) -> int:
+    raw = (os.environ.get(name, "") or "").strip()
+    if not raw:
+        return int(default)
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name}: 无法解析整数 {raw!r}") from exc
+
+
+def _rollout_ctx():
+    """懒加载"用来自我对弈的策略"（默认 `training_history/ppo_v3_m5_long/iter0200.pt`）。"""
+    if _ROLLOUT["pol"] is not None:
+        return _ROLLOUT["pol"], _ROLLOUT["feat"], _ROLLOUT["macro"]
+    import torch
+
+    from my_ai.az_intent.ppo_v3_collect import default_feat, policy_spec, policy_stats_dim
+    from my_ai.az_intent.ppo_v3_train import load_ckpt
+
+    ck = os.environ.get(POS_ROLLOUT_CKPT_ENV, "").strip() \
+        or "training_history/ppo_v3_m5_long/iter0200.pt"
+    pth = Path(ck)
+    if not pth.is_absolute():
+        pth = _REPO_ROOT / pth
+    pol, _meta = load_ckpt(str(pth), device="cpu")
+    pol.eval()
+    spec = policy_spec(pol, ckpt_path=None)
+    _ROLLOUT["pol"] = pol
+    _ROLLOUT["feat"] = default_feat()
+    _ROLLOUT["macro"] = tuple(int(c) for c in spec["macro"])
+    _ROLLOUT["sd"] = int(policy_stats_dim(pol))
+    _ROLLOUT["torch"] = torch
+    return _ROLLOUT["pol"], _ROLLOUT["feat"], _ROLLOUT["macro"]
+
+
+def _policy_op(state: Any, player: int, *, sample: bool, gen: Any = None):
+    """用策略给一方出一手（**位置层走 catalog**：靠 `_ROLLOUT["on"]` 防递归）。"""
+    import numpy as np
+
+    from my_ai.az_intent.ppo_v3 import masked_log_softmax
+
+    pol, feat, macro = _rollout_ctx()
+    torch = _ROLLOUT["torch"]
+    av = available_classes(state, int(player), macro=macro)
+    obs = feat.encode_observation(state, int(player), np.zeros(96))
+    board = np.asarray(obs["board"], dtype=np.float32)
+    stats = np.asarray(obs["stats"], dtype=np.float32)
+    mask = np.zeros(len(macro), dtype=bool)
+    for m_id, _c in av:
+        mask[int(m_id)] = True
+    if not mask.any():
+        return None
+    with torch.no_grad():
+        logits = pol({"board": torch.from_numpy(board).unsqueeze(0),
+                      "stats": torch.from_numpy(stats).unsqueeze(0)})
+        logp = masked_log_softmax(logits.view(1, -1),
+                                  torch.from_numpy(mask).view(1, -1))[0]
+    if sample:
+        probs = logp.exp()
+        probs = probs / probs.sum().clamp(min=1e-12)
+        m_id = int(torch.multinomial(probs, 1, generator=gen).item())
+    else:
+        m_id = int(torch.argmax(logp).item())
+    cls = int(macro[m_id])
+    return decode_action(state, int(player), cls)
+
+
+def _pos_rollout(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
+    """**追加 A**：候选逐个 clone → 落 op → **双方按策略**推进 N 回合 → mean Δhp 最大者。
+
+    * 与 `s1hp` 的唯一差别：rollout 里**双方都按策略出招**（s1hp 是双方 HOLD）；
+    * **防递归**：rollout 期间 `_ROLLOUT["on"]=True` ⇒ `rule_position` 对 `rollout` 源回落到
+      `catalog`（否则每个内层决策又会再跑一遍 rollout，指数爆炸）；
+    * 成本：`#候选(≤K) × M × N × 2` 次策略前向；**必须实测**（默认 N=8/M=1/K=8）。
+    """
+    import time as _time
+
+    from my_ai.az_intent.light_s1hp import rollout_hp_us
+
+    t0 = _time.perf_counter()
+    K = max(1, _rollout_env_int(POS_ROLLOUT_K_ENV, 8))
+    N = max(1, _rollout_env_int(POS_ROLLOUT_N_ENV, 8))
+    M = max(1, _rollout_env_int(POS_ROLLOUT_M_ENV, 1))
+    sample = (os.environ.get("AZAI_PPO_V3_POS_ROLLOUT_MODE", "sample").strip().lower()
+              != "argmax")
+    cands = _random_candidate_ops(state, int(player), int(cls))[:K]
+    if not cands:
+        return None
+    _rollout_ctx()
+    torch = _ROLLOUT["torch"]
+    gen = torch.Generator().manual_seed(
+        hash((int(getattr(state, "round_index", 0)), int(player), int(cls))) & 0x7FFFFFFF)
+    hold = rollout_hp_us(state, int(player), N)          # HOLD 基线（同 s1hp 口径）
+    best: tuple[float, int, int] | None = None
+    best_op = None
+    _ROLLOUT["on"] = True
+    try:
+        for op in cands:
+            tot = 0.0
+            for _m in range(M):
+                s2 = state.clone()
+                try:
+                    s2.apply_operation_list(int(player), [op])
+                except Exception:                                  # noqa: BLE001
+                    tot = -1e9
+                    break
+                for _r in range(N):
+                    if s2.terminal:
+                        break
+                    for pl in (0, 1):
+                        o = _policy_op(s2, pl, sample=sample, gen=gen)
+                        if o is not None:
+                            try:
+                                s2.apply_operation_list(pl, [o])
+                            except Exception:                      # noqa: BLE001
+                                pass
+                    if not s2.terminal:
+                        s2.advance_round()
+                tot += float(int(s2.bases[int(player)].hp) - hold)
+            score = tot / float(M)
+            key = (-score, int(op.arg0), int(op.arg1))
+            if best is None or key < best:
+                best, best_op = key, op
+    finally:
+        _ROLLOUT["on"] = False
+    _ROLLOUT["stats"]["calls"] += 1
+    _ROLLOUT["stats"]["cands"] += len(cands)
+    _ROLLOUT["stats"]["ms"].append((_time.perf_counter() - t0) * 1000.0)
+    if os.environ.get("AZAI_PPO_V3_POS_MAX_MS", ""):
+        _check_slow(t0, f"rollout 位置层（{len(cands)} 候选 × M={M} × N={N}）")
+    return None if best_op is None else _op_to_pos(best_op)
+
+
 #: 可注入的位置层（默认空 = 按 `pos_source()`/`POS_RERANK` 分派）。测试按类塞 stub 用。
 POS_FN: dict[int, Callable[..., Any]] = {}
 
@@ -899,6 +1043,8 @@ def rule_position(state: Any, player: int, cls: int,
         return _pos_lightning(state, player, cls) or _pos_legal_fallback(state, player, cls)
     if src == "s1hp" and (cls == DOWNGRADE_CLS or cls in TUPGRADE_CLASSES):
         return _pos_s1hp_tower(state, player, cls) or _pos_legal_fallback(state, player, cls)
+    if src == "rollout" and not _ROLLOUT["on"]:
+        return _pos_rollout(state, player, cls) or _pos_legal_fallback(state, player, cls)
     if src == "random":
         return _pos_random(state, player, cls) or _pos_legal_fallback(state, player, cls)
     return _pos_catalog(state, player, cls)
