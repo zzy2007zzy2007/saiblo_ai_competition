@@ -286,11 +286,66 @@ def main() -> int:
           r3["btype"] == 0 and r3["etype"] == 2 and r3["btrace"][-1][2] == 15,
           str(r3["btrace"]))
 
+    print("[unit] 7) `posdiag` 平局探针（`_pos_tie_stats`：纯函数 + 与现役 argmax **逐位相同**）")
+    import random as _rnd
+
+    # ① 全平局（s1hp 的 Δhp 全 0 是最常见的情形）
+    sc = {(4, 1): 0.0, (4, 9): 0.0, (5, 3): 0.0, (6, 7): 0.0}
+    st = BR._pos_tie_stats(sc, [(6, 8)], 0)
+    check("全 0 ⇒ n_tie = 候选数、n_pos=0、chosen = x 最小再 y 最小（4,1）",
+          st["n_tie"] == 4 and st["n_pos"] == 0 and st["chosen"] == [4, 1], str(st))
+    check("全 0 ⇒ is_minx_all=True（= 永远贴最左列）", st["is_minx_all"] is True)
+    check("mid_tied：平局格里中间带（x∈5-7）离带中心最近的 = (6,7)",
+          st["mid_tied"] == [6, 7], str(st["mid_tied"]))
+    check("band_best：候选先限中间带再 argmax = (5,3)（平局取最小 x）",
+          st["band_best"] == [5, 3], str(st["band_best"]))
+    check("maxcov/nearant：平局格里离敌蚁最近/最多的 = (6,7)",
+          st["maxcov"] == [6, 7] and st["nearant"] == [6, 7],
+          f"{st['maxcov']}/{st['nearant']}")
+    # ② 唯一最大分
+    st2 = BR._pos_tie_stats({(4, 1): 0.0, (4, 9): 1.5}, [(4, 1)], 0)
+    check("唯一最大 ⇒ n_tie=1、chosen=它", st2["n_tie"] == 1 and st2["chosen"] == [4, 9], str(st2))
+    # ③ 空
+    st3 = BR._pos_tie_stats({}, [], 0)
+    check("空 scores ⇒ chosen=None", st3["n_cand"] == 0 and st3["chosen"] is None)
+    # ④ **关键不变量**：chosen 必须与 `ppo_v3_pos._pos_build` 的 max 键逐位相同（含大量平局）
+    _rnd.seed(0)
+    bad = 0
+    for _ in range(200):
+        cells = {}
+        for _i in range(_rnd.randint(1, 8)):
+            x, y = _rnd.randint(1, 18), _rnd.randint(1, 17)
+            cells[(x, y)] = float(_rnd.choice([0.0, 0.0, 0.0, 1.0, 1.5, 2.0]))
+        want = max(cells.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))[0]
+        got = BR._pos_tie_stats(cells, [], 0)["chosen"]
+        if [int(want[0]), int(want[1])] != got:
+            bad += 1
+    check("200 组随机 scores：chosen == 现役 max((v,−x,−y)) 的格（含平局）", bad == 0, f"{bad} 组不一致")
+    # ⑤ 座位镜像的中间带
+    check("MID_BAND 互为镜像（P0 5-7 / P1 11-13）",
+          BR.MID_BAND[0] == (5, 7) and BR.MID_BAND[1] == (11, 13), str(BR.MID_BAND))
+    os.environ["AZAI_PPO_OVERLAY"] = "posdiag"
+    _c = BR._overlay_cfg()
+    check("`posdiag` 能解析且不误开其它开关",
+          _c["posdiag"] and not _c["midfield"] and not _c["sniper"], str(_c))
+    os.environ["AZAI_PPO_OVERLAY"] = "off"
+    os.environ["AZAI_PPO_POS_TIEBREAK"] = "mid"
+    _c2 = BR._overlay_cfg()
+    check("`AZAI_PPO_POS_TIEBREAK=mid` ⇒ 隐式装 tiebreak（不用再写 AZAI_PPO_OVERLAY）",
+          _c2["tiebreak"] == "mid" and _c2["tiebreak_on"] and "tiebreak" in _c2["modes"], str(_c2))
+    os.environ["AZAI_PPO_POS_TIEBREAK"] = "minx"
+    _c3 = BR._overlay_cfg()
+    check("`AZAI_PPO_POS_TIEBREAK=minx`（默认）⇒ 不装任何东西（逐位不变）",
+          (not _c3["tiebreak_on"]) and not _c3["modes"], str(_c3))
+    os.environ.pop("AZAI_PPO_POS_TIEBREAK", None)
+    check("默认值 = minx", BR.pos_tiebreak() == "minx", BR.pos_tiebreak())
+
     print("")
     if FAILED:
         print(f"[unit] ❌ {len(FAILED)} 项失败：{FAILED}")
         return 1
-    print(f"[unit] ✅ 全过（{N_CHECK[0]} 项：子开关解析 / 距离口径 / sniper 四分支 / diag 不生效 / 委托 / 直方图）")
+    print(f"[unit] ✅ 全过（{N_CHECK[0]} 项：子开关解析 / 距离口径 / sniper 四分支 / diag 不生效 / "
+          f"委托 / 直方图 / 逐塔轨迹 / posdiag 平局）")
     return 0
 
 

@@ -235,21 +235,45 @@ CLS_UP_QUICK, CLS_UP_SNIPER, CLS_LIGHT = 5, 8, 17
 TT_QUICK, TT_SNIPER, TT_BASIC = 2, 23, 0
 #: 可叠加的子开关（`AZAI_PPO_OVERLAY=midfield,sniper`）。`diag` = **只装仪表、一条规则都不改**
 #: （用来在**同一套读数**下量基线：收入/回合、塔寿命、建塔距离直方图）。
-OVERLAY_MODES = ("diag", "midfield", "sniper")
+#: `posdiag` = **位置层平局探针**（M25-prep，2026-11-20）：跑与 `_pos_build` **完全相同**的 s1hp
+#: 打分，只记"最高分被几个格共享 / 各平局规则会选哪一格"，**返回的格子与现役逐位相同**。
+OVERLAY_MODES = ("diag", "midfield", "sniper", "posdiag", "tiebreak")
+#: `posdiag` 的"中间带"（x 轴；P0/P1 互为镜像 `18−x`，都对应**深度 3-5**）
+MID_BAND = {0: (5, 7), 1: (11, 13)}
+#: **位置层平局规则**（M25-prep）。`minx` = 现役（`max(key=(score,−x,−y))`，平局取最小 x）
+#: ⇒ **默认值，逐位不变**；其余只在"最高分被多个格共享"时换一个选择：
+#:   * `mid`     ：平局格里优先 x 落在**中间带**（P0 5-7 / P1 11-13 = 深度 3-5）；
+#:   * `maxcov`  ：平局格里优先"2 格内敌蚁最多"的格（拦截点）；
+#:   * `nearant` ：平局格里优先"离最近敌蚁最近"的格。
+TIEBREAK_ENV = "AZAI_PPO_POS_TIEBREAK"
+TIEBREAK_MODES = ("minx", "mid", "maxcov", "nearant")
+
+
+def pos_tiebreak() -> str:
+    """`AZAI_PPO_POS_TIEBREAK`：`minx`（默认）| `mid` | `maxcov` | `nearant`（见 `TIEBREAK_MODES`）。"""
+    raw = _env(TIEBREAK_ENV, "minx").strip().lower()
+    if raw not in TIEBREAK_MODES:
+        raise SystemExit(f"[ppo-bridge] !! {TIEBREAK_ENV}={raw!r} 不认识（{'|'.join(TIEBREAK_MODES)}）")
+    return raw
 
 
 def _overlay_cfg() -> dict:
     """overlay 的开关与门槛（全部可 env 覆盖）。
 
     `AZAI_PPO_OVERLAY` 是**逗号分隔的子开关列表**（`off`/空 = 全关）：
-      * `midfield`：建塔位置限制（`AZAI_PPO_OVERLAY_MAX_DIST`，默认 13 ⇒ 剔掉 dist≥13 的高地格）
+      * `midfield`：建塔位置限制（`AZAI_PPO_OVERLAY_MAX_DIST`，默认 13 ⇒ 现口径下**已是 no-op**）
       * `sniper`  ：类选择规则（① QUICK / ② 禁闪电 / ③ SNIPER，门槛三个 env）
-      * `diag`    ：只装仪表，**不改任何决策**（基线读数用）
+      * `diag`    ：只装仪表，**不改任何决策**（基线读数用：经济/塔寿命/逐塔 HP）
+      * `posdiag` ：位置层**平局探针**（只读：记 s1hp 最高分的共享格数 + 各平局规则会选哪）
+      * `tiebreak`：换成 `AZAI_PPO_POS_TIEBREAK` 指定的**平局规则**（默认 `minx` ⇒ 不装）
     """
     raw = _env(OVERLAY_ENV, "off").strip().lower()
     modes = [m.strip() for m in raw.replace(";", ",").split(",") if m.strip()]
     if modes in ([], ["off"]):
         modes = []
+    tb = pos_tiebreak()
+    if tb != "minx" and "tiebreak" not in modes:
+        modes = modes + ["tiebreak"]          # 隐式：只要 POS_TIEBREAK 不是 minx 就装（默认 minx ⇒ 不装）
     for m in modes:
         if m not in OVERLAY_MODES:
             raise SystemExit(f"[ppo-bridge] !! {OVERLAY_ENV}={raw!r}：未知子开关 {m!r}"
@@ -257,12 +281,87 @@ def _overlay_cfg() -> dict:
     return {
         "modes": modes, "mode": ",".join(modes) or "off",
         "midfield": "midfield" in modes, "sniper": "sniper" in modes,
+        "posdiag": "posdiag" in modes, "tiebreak": tb,
+        "tiebreak_on": tb != "minx",
         "max_dist": int(float(_env("AZAI_PPO_OVERLAY_MAX_DIST", "13"))),
         "quick_min": float(_env("AZAI_PPO_OVERLAY_QUICK_MIN_COINS", "60")),
         "sniper_min": float(_env("AZAI_PPO_OVERLAY_SNIPER_MIN_COINS", "200")),
         "light_max": float(_env("AZAI_PPO_OVERLAY_LIGHT_MAX_COINS", "200")),
         "log_dir": _env(OVERLAY_LOG_ENV, "").strip(),
     }
+
+
+def _pos_tie_stats(scores: dict, enemy_xy=(), player: int = 0) -> dict:
+    """**位置层平局结构**（纯函数，`posdiag` 与单测共用）。
+
+    输入 `scores = {(x, y): Δhp}`（`score_cells_s1hp` 的原样输出）、`enemy_xy` = 敌蚁坐标列表。
+    输出（全部可 JSON 序列化）：
+
+    | 键 | 含义 |
+    |---|---|
+    | `n_cand` / `n_pos` / `n_zero` | 候选格数 / 分数 >0 / 分数 ==0 |
+    | `max_score` / `n_tie` | 最高分 / **最高分被几个格共享**（平局数） |
+    | `chosen` | **现役规则**（`max(key=(score,−x,−y))`）选中的格 = 平局里 x 最小、再 y 最小 |
+    | `chosen_x` / `chosen_y` | 同上，便于分组统计 |
+    | `is_minx_all` | 选中的 x 是否等于**全体候选**的最小 x（= "永远贴最左列"的检验） |
+    | `tied_xs` | 平局格的 x 取值集合（排序后） |
+    | `mid_tied` | 平局规则 `mid`：平局格里落在中间带的最佳格（没有则 None） |
+    | `band_best` | 把候选**先限制在中间带**再取 argmax 的格（= `midfield` 式约束） |
+    | `maxcov` / `nearant` | 平局规则 `maxcov`（平局格里 2 格内敌蚁最多）/ `nearant`（离最近敌蚁最近） |
+
+    ⚠️ `chosen` 必须与 `ppo_v3_pos._pos_build` 的 `max(scores.items(), key=(v,−x,−y))` **逐位相同**：
+    `min(tied, key=(x, y))` 就是它（tie 里 x 最小、再 y 最小）。
+    """
+    from SDK.utils.geometry import hex_distance
+
+    out = {"n_cand": len(scores), "n_pos": 0, "n_zero": 0,
+           "max_score": None, "n_tie": 0, "chosen": None, "chosen_x": None,
+           "chosen_y": None, "is_minx_all": None, "tied_xs": [],
+           "mid_tied": None, "band_best": None, "maxcov": None, "nearant": None}
+    if not scores:
+        return out
+    bv = max(scores.values())
+    cands = sorted(scores)                                   # [(x, y), …] 按 x 再 y
+    tied = [k for k in cands if scores[k] == bv]
+    out["max_score"] = float(bv)
+    out["n_tie"] = len(tied)
+    out["n_pos"] = sum(1 for v in scores.values() if v > 0)
+    out["n_zero"] = sum(1 for v in scores.values() if v == 0)
+    chosen = min(tied, key=lambda k: (int(k[0]), int(k[1])))
+    out["chosen"] = [int(chosen[0]), int(chosen[1])]
+    out["chosen_x"], out["chosen_y"] = int(chosen[0]), int(chosen[1])
+    minx_all = min(cands, key=lambda k: (int(k[0]), int(k[1])))
+    out["is_minx_all"] = int(chosen[0]) == int(minx_all[0])
+    out["tied_xs"] = sorted({int(k[0]) for k in tied})
+    lo, hi = MID_BAND.get(int(player), (0, 18))
+
+    def _mid_dist(k):
+        cx = (lo + hi) / 2.0
+        inside = 0 if lo <= int(k[0]) <= hi else 1
+        return (inside, abs(int(k[0]) - cx), int(k[1]))
+
+    in_band_tied = [k for k in tied if lo <= int(k[0]) <= hi]
+    if in_band_tied:
+        b = min(in_band_tied, key=_mid_dist)
+        out["mid_tied"] = [int(b[0]), int(b[1])]
+    band_cands = [k for k in cands if lo <= int(k[0]) <= hi]
+    if band_cands:
+        bb = max(band_cands, key=lambda k: (scores[k], -int(k[0]), -int(k[1])))
+        out["band_best"] = [int(bb[0]), int(bb[1])]
+    ants = [(int(a[0]), int(a[1])) for a in enemy_xy]
+
+    def _near2(k):
+        return sum(1 for ax, ay in ants if hex_distance(int(k[0]), int(k[1]), ax, ay) <= 2)
+
+    def _nearest(k):
+        return min((hex_distance(int(k[0]), int(k[1]), ax, ay) for ax, ay in ants), default=99)
+
+    if ants and len(tied) > 1:
+        c = min(tied, key=lambda k: (-_near2(k), int(k[0]), int(k[1])))
+        out["maxcov"] = [int(c[0]), int(c[1])]
+        n = min(tied, key=lambda k: (_nearest(k), int(k[0]), int(k[1])))
+        out["nearant"] = [int(n[0]), int(n[1])]
+    return out
 
 
 def build_dist_map(player: int) -> "np.ndarray":
@@ -345,6 +444,11 @@ class _SniperOverlay:
         # ── 逐塔 HP 轨迹（M24，见 `_trace_towers`）──────────────────────────────
         self._tw: dict[int, dict] = {}       # tid -> 塔记录
         self._pending_build: list[tuple[int, int, int]] = []   # [(build_round, x, y)]
+        #: `posdiag` 的平局读数（每局落盘）
+        self.pos_diag = {"n_dec": 0, "n_tie": 0, "n_all_zero": 0, "n_empty": 0,
+                         "n_minx_all": 0, "n_rule_diff": 0,
+                         "n_mid_tied_diff": 0, "n_band_diff": 0,
+                         "n_maxcov_diff": 0, "n_nearant_diff": 0, "rows": []}
         self.log_path = None
         d = self.cfg.get("log_dir") or ""
         if d:
@@ -546,6 +650,69 @@ class _SniperOverlay:
         out.sort(key=lambda r: (int(r["build_round"]), int(r["tid"])))
         return out
 
+    # ---- `posdiag`：位置层**平局探针**（只读；返回的格子与现役逐位相同）────────────────
+    def build_pos_probe(self, state, player: int, cls: int = 0, rule: str = "minx"):
+        """类 0 的位置层替身：**跑与 `_pos_build` 完全相同的 s1hp 打分**，只记平局结构。
+
+        * 打分调用与 `ppo_v3_pos._pos_build` **逐字相同**
+          （`_position_mask[BUILD_CLS]` + `score_cells_s1hp(..., horizon=S1HP_H, make_op=make_build_op,
+          prescreen=False)`）⇒ 分数一样、代价一样（**不重复计算**）；
+        * `rule="minx"`（默认）⇒ 用**同一个 argmax 键** `(score, −x, −y)` ⇒ 与 `off` **逐位相同**；
+        * `rule="mid"|"maxcov"|"nearant"` ⇒ **只在平局格里**换一个选择（无平局/无候选时退回 minx）；
+        * 每一项读数见 `_pos_tie_stats`。
+        """
+        import time as _time
+
+        from my_ai.az_intent import ppo_v3_pos as P
+        from my_ai.az_intent.light_s1hp import make_build_op, score_cells_s1hp
+        from SDK.utils.constants import OperationType
+
+        player = int(player)
+        t0 = _time.perf_counter()
+        cells = P._position_mask(state, player)[P.BUILD_CLS]
+        scores = score_cells_s1hp(state, player, cells, horizon=P.S1HP_H,
+                                  make_op=make_build_op, prescreen=False)
+        P._check_slow(t0, "建塔 s1hp(posdiag)")
+        if not scores:
+            self.pos_diag["n_empty"] += 1
+            return (P._pos_build(state, player, int(cls))
+                    or P._pos_legal_fallback(state, player, int(cls)))
+        try:
+            enemy = [(int(a.x), int(a.y)) for a in state.ants_of(1 - player)]
+        except Exception:                     # noqa: BLE001 —— 拿不到敌蚁就只丢 maxcov/nearant
+            enemy = []
+        row = _pos_tie_stats(scores, enemy, player)
+        row["round"] = int(getattr(state, "round_index", -1))
+        row["ms"] = round((_time.perf_counter() - t0) * 1000.0, 2)
+        pick = row["chosen"]
+        if rule != "minx":
+            alt = row.get({"mid": "mid_tied", "maxcov": "maxcov", "nearant": "nearant"}.get(rule, ""))
+            if alt is not None:
+                pick = alt
+        row["rule"] = rule
+        row["picked"] = pick
+        self.pos_diag["rows"].append(row)
+        self.pos_diag["n_dec"] += 1
+        if int(row["n_tie"]) >= 2:
+            self.pos_diag["n_tie"] += 1
+        if int(row["n_pos"]) == 0:
+            self.pos_diag["n_all_zero"] += 1
+        if row["is_minx_all"]:
+            self.pos_diag["n_minx_all"] += 1
+        if pick != row["chosen"]:
+            self.pos_diag["n_rule_diff"] += 1
+        if row["mid_tied"] is not None and row["mid_tied"] != row["chosen"]:
+            self.pos_diag["n_mid_tied_diff"] += 1
+        if row["band_best"] is not None and row["band_best"] != row["chosen"]:
+            self.pos_diag["n_band_diff"] += 1
+        if row["maxcov"] is not None and row["maxcov"] != row["chosen"]:
+            self.pos_diag["n_maxcov_diff"] += 1
+        if row["nearant"] is not None and row["nearant"] != row["chosen"]:
+            self.pos_diag["n_nearant_diff"] += 1
+        x, y = pick
+        self._record_build_dist(int(x))
+        return (int(OperationType.BUILD_TOWER), int(x), int(y))
+
     # ---- `midfield`：建塔位置限制（类 0 的位置层；**其它类一律不管**）────────────────────
     def build_pos(self, state, player: int, cls: int = 0):
         """类 0（建塔）的位置层替身：**剔掉 `dist >= max_dist` 的高地格**再按 s1hp 打分。
@@ -699,6 +866,8 @@ class _SniperOverlay:
                            "n_alive_end": len(self._born)},
             # ── M24：逐塔 HP 轨迹（"掉血 vs 轮换成本"探针）──
             "towers": self.tower_records(),
+            # ── posdiag：位置层平局结构（M25-prep）──
+            "posdiag": dict(self.pos_diag, rows=list(self.pos_diag["rows"])),
             "cfg": {k: v for k, v in self.cfg.items() if k != "log_dir"},
             "last": self.last,
         }
@@ -773,6 +942,14 @@ def _install_overlay(PPO) -> dict | None:
                 from my_ai.az_intent import ppo_v3_pos as _P
 
                 _P.POS_FN[int(0)] = ov.build_pos
+            # `posdiag` / `tiebreak`：同一个注入点（类 0 的位置层）。
+            #   `posdiag` 只记平局结构（`rule=minx` ⇒ 与 off 逐位相同）；`tiebreak` 才真的换规则。
+            if not cfg["midfield"] and (cfg["posdiag"] or cfg["tiebreak_on"]):
+                from my_ai.az_intent import ppo_v3_pos as _P
+
+                _rule = cfg["tiebreak"] if cfg["tiebreak_on"] else "minx"
+                _P.POS_FN[int(0)] = (
+                    lambda _st, _pl, _c, _r=_rule, _ov=ov: _ov.build_pos_probe(_st, _pl, _c, rule=_r))
 
         def __call__(self, state):
             ops = super().__call__(state)           # ← 原决策路径，一行不改

@@ -16566,3 +16566,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261120_094057_m24_tower_rotation/output.log`
 - **result**: **0W-8L-0D**，Δhp **−26.62 ± 2.82**（与 M20 的 0W-16L / −26.38 ± 2.12 同口径）；8/8 `verdict=engine`、`illegal=0`（两侧）、`mismatch=0`。**284 座塔**的逐塔 HP 轨迹（`AZAI_PPO_OVERLAY=diag` 新增 `towers[]`）⇒ ① **塔基本不掉血**：88.0% 全程 `hp/max_hp=1.0`，掉血速率 p50 **0** / p90 **0**，只有 **6.7%** 掉到 <87%，只有 12.0% 的塔受过伤（累计伤害 p50 0.30/max_hp），血量是**离散台阶**（10/10 → 5/10 → 死）；② **深度（x 轴）与掉血无关**：Spearman **−0.069**，最靠前的 depth=7 反而最安全（死亡率 2.8% vs 全样本 6.7%），而代理 `near_sum` ↔ 掉血 Spearman **+0.500** 说明代理有效 ⇒ 不是代理失灵；③ **满血就拆**：262 次 Basic 卖出里 **92.7% 残值 1.0**、5.7% 是 0.9、1.5% 是 0.5-0.9；④ 套利：纯残值口径**恒 −10%/轮换**（与 f 无关，因为残值只有 90%），只在"本来就要卖的塔"上的早卖套利 = **+5.57 金币/局**（4.2% 的卖出，收入的 0.46%）。**判定（预注册第 1 行）：没有套利空间 ⇒ 轮换不值得 ⇒ 关掉这条线**，转"少建少拆"——顺带量到真洞：**卖塔→重建的往返手续费 = 680 金币 = 85.0 金币/局 = 收入的 6.96%**（35.5 建 / 32.9 拆每局，而在场只有 1-3 座塔，`spend_ratio` 1.01）。另：**被啃死 = 19 座 = 6.7%（2.4 座/局）**，与 M17b 的"0 次"不符（已用 dec 日志里 270 个 DOWNGRADE op 交叉验证分类）⇒ "0 次"这个引用停用。详见 `docs/ppo_v3_tower_rotation_20261119.md`
+
+## 2026-11-20 10:18:04 — m25_pos_tiebreak_probe
+
+- **commit**: `ed5dce3` (dirty: 4 files)
+- **exit**: 0，用时 792s
+- **cmd**:
+  ```bash
+  env JOBS=4 OPP=runnerup SEEDS=7 7r 8 8r TAG=M25_POSDIAG AZAI_PPO_OVERLAY=posdiag AZAI_PPO_OVERLAY_LOG=match_results/m25_pos_tiebreak/logs bash code/test_match/_m20_ppo_vs_external.sh
+  ```
+- **output**: `training_history/runs/20261120_101804_m25_pos_tiebreak_probe/output.log`
+- **result**: 0W-4L / Δhp −26.75 ± 5.30（8/8 硬断言过；**与 M24 同 seed 同座位局逐字段相同** ⇒ 探针不改决策）。143 次建塔决策的位置层平局结构：**平局率 78.3%**（P0 73.7% / P1 83.6%），**所有候选全 0 的决策 34.3%**（P1 43.3%），选中 x == 全体候选最小 x 51.7%；`max_score` p50 **1.0**、`score>0` 的格 p50 **4 个**（P1 只有 1 个）⇒ **位置大半由平局键 `−x` 决定**，不是由 Δhp 决定。建塔 x 分布 P0: x=4 占 39.5%、P1: x=9 占 65.7%（两个座位都压最左列，但战术含义相反）。换平局规则的"改选率"上界：`mid` 53.9%/73.1%、`band` 46.1%/80.6%、`maxcov` 32.9%/37.3%、`nearant` 53.9%/59.7% ⇒ 平局规则是真杠杆但只是"在无信息的平局里挑"。已实现 `AZAI_PPO_POS_TIEBREAK={minx,mid,maxcov,nearant}`（默认 minx = 逐位不变，58 项单测全过），**32 局 A/B 未跑**（优先级让给"换评分函数 = 价值网"）。详见 `docs/ppo_v3_pos_tiebreak_20261120.md`
