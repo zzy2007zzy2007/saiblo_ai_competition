@@ -17,6 +17,20 @@
 | 1-15 升级 / 16 降级 / 18-20 超武 | 官方 `ActionCatalog` 的**候选生成器朴素打分** argmax（**不 build、不 rerank**） | `_pos_catalog` |
 | 21/22 | 无位置 | — |
 
+## M26：`random` 位置层 + 闪电独立开关
+
+| 开关 | 取值 | 作用 |
+|---|---|---|
+| `AZAI_PPO_V3_POS_SOURCE` | `s1hp`（默认）/ `catalog` / **`random`** | `random` = **合法候选里均匀采样**（`_pos_random`）＝"位置根本没用"的**真零假设**臂 |
+| `AZAI_PPO_V3_POS_SOURCE_LIGHT` | 不设 / `follow`（默认，跟随上面的值）/ `s1hp` / `catalog` / `random` | **只**管闪电（类 17）⇒ 三臂 A/B 里 `random` 可以不把闪电一起随机化 |
+| `AZAI_PPO_V3_POS_RANDOM_SEED` | 默认 `20261120` | `random` 的固定种子基 |
+| `AZAI_PPO_V3_POS_RANDOM_GAME_SEED` / `set_random_game_seed()` | 默认 0 | 本局 seed；与种子基**组合**成 `_random_rng` 的键 ⇒ 同 seed 对局可复现 |
+
+`random` 的均匀性做法：候选集合取**均匀随机排列**，再取"第一个 `can_apply` 通过的"
+⇒ 等价于在**合法子集**上均匀（典型成本 1 次 `can_apply`）。随机流是
+`f(种子, 本局 seed, 玩家, 类, 回合, 局面指纹)` 的**纯函数** ⇒ **与调用次数/顺序无关**，
+同 seed 对局只要轨迹一致就逐位复现。
+
 ⚠️ **`POS_SOURCE` 默认 `s1hp`，但"catalog vs s1hp"从未直接比过**（我们只比过 s1hp vs 战略序 /
 vs 敌蚁最多）⇒ **这是未验证的默认值**；`AZAI_PPO_V3_POS_SOURCE=catalog` 是 M2 的对照臂之一。
 
@@ -62,6 +76,13 @@ TUPGRADE_CLASSES = tuple(range(1, 16))
 BASE_UPGRADE_CLASSES = (21, 22)
 MACRO_ENV, CLASSES_ENV = "AZAI_PPO_V3_MACRO", "AZAI_PPO_V3_CLASSES"
 POS_SOURCE_ENV, POS_RERANK_ENV = "AZAI_PPO_V3_POS_SOURCE", "AZAI_PPO_V3_POS_RERANK"
+#: **M26**：闪电（类 17）的落点可以**独立**配置；不设（或 `follow`）= 跟随 `POS_SOURCE`（⇒ 现役逐位不变）。
+POS_SOURCE_LIGHT_ENV = "AZAI_PPO_V3_POS_SOURCE_LIGHT"
+#: **M26**：`random` 位置层的种子（固定默认值 + 本局 seed 组合 ⇒ 同 seed 对局可复现）。
+POS_RANDOM_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_SEED"
+POS_RANDOM_GAME_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_GAME_SEED"
+#: 位置来源的全部合法取值（`random` = M26 的**真零假设**臂：合法候选里均匀采样）。
+POS_SOURCES = ("s1hp", "catalog", "random")
 #: 第三道防线：单次位置层耗时超过这个数就 raise（facade H=32 实测 107/67 ms；Python 引擎 3812 ms）
 POS_MAX_MS = float(os.environ.get("AZAI_PPO_V3_POS_MAX_MS", "500"))
 DEFAULT_MACRO_CLASSES = tuple(range(NUM_CLASSES))          # 设计 §3.5 方案 B：全部 24 类
@@ -185,16 +206,108 @@ def _catalog() -> Any:
         _CATALOG = ActionCatalog(max_actions=96)
     return _CATALOG
 
+def _validate_source(raw: Any, where: str) -> str:
+    """`where` 里的取值只许 `POS_SOURCES`（`follow` 由调用方先处理成"跟随"）。"""
+    s = str(raw).strip().lower()
+    if s not in POS_SOURCES:
+        raise ValueError(f"{where} 只能是 {'/'.join(POS_SOURCES)}，收到 {s!r}")
+    return s
+
+#: **M26**：进程内按"臂"覆盖位置来源（`eval_ppo_v3_vs_ppo.py` 的两臂在**同一个进程**里
+#: 互相对打 ⇒ 光靠 env 无法让 A、B 用不同位置层）。`None` = 回到 env（训练/单臂路径逐位不变）。
+_OVERRIDE: dict[str, str | None] = {"pos": None, "light": None}
+
+def set_pos_source_override(pos: Any = None, light: Any = None, *,
+                            reset: bool = False) -> None:
+    """按臂覆盖 `POS_SOURCE` / `POS_SOURCE_LIGHT`（**只影响本进程**；`None` = 回 env）。
+
+    ⚠️ 用途只有一个：镜像 A/B 里 A、B 要在**同一个 worker 进程**里用**不同**的位置层
+    （零和配对要求同一进程内交替决策）。训练/单臂评测**不设** ⇒ `pos_source()` 读 env，
+    行为与 M26 之前**逐位相同**。
+    """
+    if reset:
+        _OVERRIDE["pos"] = _OVERRIDE["light"] = None
+        return
+    _OVERRIDE["pos"] = None if pos is None else _validate_source(pos, "pos 覆盖")
+    _OVERRIDE["light"] = None if light is None else _validate_source(light, "POS_SOURCE_LIGHT 覆盖")
+
 def pos_source() -> str:
-    """`AZAI_PPO_V3_POS_SOURCE`：`s1hp`（默认）| `catalog`（对照臂）。
+    """`AZAI_PPO_V3_POS_SOURCE`：`s1hp`（默认）| `catalog` | `random`（M26 零假设臂）。
 
     ⚠️ **`catalog` vs `s1hp` 从未直接比过**（只比过 s1hp vs 战略序 / vs 敌蚁最多）⇒ s1hp 作为默认
     是**未验证的选择**，M2 要把它当一个对照臂（`AZAI_PPO_V3_POS_SOURCE=catalog`）。
+
+    **M26** 加 `random`：在**合法候选**里均匀采样 —— 用来测"位置层到底重不重要"：
+    若 `random` 与 `catalog` 打起来没差别，位置（非闪电）就**彻底不重要**。
     """
-    raw = os.environ.get(POS_SOURCE_ENV, "s1hp").strip().lower()
-    if raw not in ("s1hp", "catalog"):
-        raise ValueError(f"{POS_SOURCE_ENV} 只能是 s1hp/catalog，收到 {raw!r}")
-    return raw
+    if _OVERRIDE["pos"] is not None:
+        return str(_OVERRIDE["pos"])
+    return _validate_source(os.environ.get(POS_SOURCE_ENV, "s1hp").strip().lower(), POS_SOURCE_ENV)
+
+def pos_source_light() -> str:
+    """**M26**：闪电（类 17）的落点来源；`AZAI_PPO_V3_POS_SOURCE_LIGHT`。
+
+    未设 / 空串 / `follow` ⇒ **跟随 `pos_source()`** ⇒ 现役配置（`POS_SOURCE=s1hp` 且本变量不设）
+    的落点逐位不变。这个开关的意义：三臂里 **A1 = random + light=catalog**，
+    这样"随机位置"与"catalog 闪电"分得开，闪电不被混进随机化。
+    """
+    if _OVERRIDE["light"] is not None:
+        return str(_OVERRIDE["light"])
+    raw = os.environ.get(POS_SOURCE_LIGHT_ENV, "").strip().lower()
+    if not raw or raw == "follow":
+        return pos_source()
+    return _validate_source(raw, POS_SOURCE_LIGHT_ENV)
+
+#: 本局训练/对局 seed（`random` 位置层的种子 = 它 ⨯ `random_seed_base()`）。
+#: `None` = 未告知（单测/探针）⇒ 用 env 值或 0；对局评测在每个 worker 内按 seed 设一次。
+RANDOM_GAME_SEED: int | None = None
+
+def random_seed_base() -> int:
+    """`AZAI_PPO_V3_POS_RANDOM_SEED`（默认 **20261120**）：`random` 位置层的固定种子基。"""
+    raw = os.environ.get(POS_RANDOM_SEED_ENV, "").strip()
+    if not raw:
+        return 20261120
+    try:
+        return int(raw, 0)
+    except ValueError as exc:
+        raise ValueError(f"{POS_RANDOM_SEED_ENV}: 无法解析整数 {raw!r}") from exc
+
+def set_random_game_seed(seed: Any) -> None:
+    """告知"本局"的 seed（`random` 位置层复现用；`None` = 撤销）。"""
+    global RANDOM_GAME_SEED
+    RANDOM_GAME_SEED = None if seed is None else int(seed)
+
+def random_game_seed() -> int:
+    if RANDOM_GAME_SEED is not None:
+        return int(RANDOM_GAME_SEED)
+    raw = os.environ.get(POS_RANDOM_GAME_SEED_ENV, "").strip()
+    if raw:
+        try:
+            return int(raw, 0)
+        except ValueError as exc:
+            raise ValueError(f"{POS_RANDOM_GAME_SEED_ENV}: 无法解析整数 {raw!r}") from exc
+    return 0
+
+def _random_rng(state: Any, player: int, cls: int) -> np.random.Generator:
+    """`random` 位置层的随机流：**纯函数** = f(种子, 玩家, 类, 回合, 局面指纹)。
+
+    为什么不用"计数器/全局流"：那会让随机结果依赖**调用次数**（多调一次、换个顺序就全变），
+    同 seed 对局只要轨迹一致就必须给出**同一条**随机流。这里每一决策独立派生 ⇒
+    **同 seed 对局逐位可复现**，且与调用顺序无关（rollout 里只会对"被采到的类"调一次）。
+    """
+    import hashlib
+
+    player, cls = int(player), int(cls)
+    key = "|".join((
+        f"seed={random_seed_base()}", f"game={random_game_seed()}",
+        f"player={player}", f"cls={cls}",
+        f"round={int(getattr(state, 'round_index', -1))}",
+        f"coins={int(np.asarray(state.coins)[player])}",
+        f"ntower={len(state.towers_of(player))}",
+        f"nant={len(state.ants_of(player))}/{len(state.ants_of(1 - player))}",
+    ))
+    h = int.from_bytes(hashlib.sha256(key.encode("utf-8")).digest()[:8], "big")
+    return np.random.default_rng(h)
 
 def pos_rerank() -> bool:
     """`AZAI_PPO_V3_POS_RERANK=1`：走 `build(rerank=True)` 的"一步推演重排"（**对照臂，默认关**）。
@@ -408,6 +521,69 @@ def _pos_catalog(state: Any, player: int, cls: int) -> tuple[int, int, int] | No
             best = (float(bundle.score), op)
     return _op_to_pos(best[1]) if best is not None else _pos_legal_fallback(state, player, cls)
 
+# ─── **M26**：`random` 位置层（真零假设：合法候选里均匀采样） ──────────────
+def _random_candidate_ops(state: Any, player: int, cls: int) -> list[Any]:
+    """该类的**候选 op**（未逐条校验；顺序确定 ⇒ 采样可复现）。抽样器负责 `can_apply` 过滤。
+
+    | 类 | 候选 |
+    |---|---|
+    | 0 建塔 | `HIGHLAND_CELLS[player]`（= 能建的格，`_pos_legal_fallback` 同口径） |
+    | 1-15 升级 | 己方塔 × **直接子类型**（关意图解码，与 `_pos_legal_fallback` 同口径） |
+    | 16 降级 | 己方塔（按 `tower_id` 升序） |
+    | 17-20 超武 | `make_position_masks[cls]` 的合法格（与 `_pos_lightning`/`_pos_super_fallback` 同口径） |
+    """
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import HIGHLAND_CELLS, OperationType
+
+    player, cls = int(player), int(cls)
+    out: list[Any] = []
+    if cls == BUILD_CLS:
+        for (x, y) in HIGHLAND_CELLS[player]:
+            out.append(Operation(OperationType.BUILD_TOWER, int(x), int(y)))
+        return out
+    if cls in TUPGRADE_CLASSES:
+        for t in sorted(state.towers_of(player), key=lambda t: int(t.tower_id)):
+            child = direct_child_class(t.tower_type, cls)
+            if child is not None:
+                out.append(Operation(OperationType.UPGRADE_TOWER, int(t.tower_id), int(child)))
+        return out
+    if cls == DOWNGRADE_CLS:
+        for t in sorted(state.towers_of(player), key=lambda t: int(t.tower_id)):
+            out.append(Operation(OperationType.DOWNGRADE_TOWER, int(t.tower_id)))
+        return out
+    if cls in _SUPER_SCORE:
+        op_type = getattr(OperationType, _SUPER_SCORE[cls][1])
+        legal = np.asarray(_position_mask(state, player)[cls], dtype=bool)
+        xs, ys = np.nonzero(legal)                 # row-major ⇒ 顺序确定
+        for x, y in zip(xs, ys):
+            out.append(Operation(op_type, int(x), int(y)))
+    return out
+
+def _pos_random(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
+    """**合法候选里均匀采样**（M26 的零假设臂）。
+
+    均匀性：先对**候选集合取均匀随机排列**，再取"第一个 `can_apply` 通过的"。
+    这等价于在**合法子集**上均匀采样（每个合法候选成为首个合法元素的概率相同），
+    而典型成本只有 1 次 `can_apply`（贵的是 s1hp，不是这个）。
+
+    ⚠️ **合法性口径**与 `available_classes` 严格一致：返回的 op 必过 `can_apply`
+    ⇒ `decode_action` 不会因位置层给出 None（B3 守卫）。候选全不合法 ⇒ `None`，
+    由 `rule_position` 回退 `_pos_legal_fallback`。
+    """
+    cands = _random_candidate_ops(state, player, cls)
+    if not cands:
+        return None
+    rng = _random_rng(state, player, cls)
+    order = rng.permutation(len(cands))
+    for i in order:
+        op = cands[int(i)]
+        try:
+            if state.can_apply_operation(int(player), op):
+                return _op_to_pos(op)
+        except Exception:                                                  # noqa: BLE001
+            continue
+    return None
+
 #: 可注入的位置层（默认空 = 按 `pos_source()`/`POS_RERANK` 分派）。测试按类塞 stub 用。
 POS_FN: dict[int, Callable[..., Any]] = {}
 
@@ -433,12 +609,17 @@ def rule_position(state: Any, player: int, cls: int,
     fn = pos_fn if pos_fn is not None else POS_FN.get(cls)
     if fn is not None:
         return fn(state, player, cls)
+    # **M26**：闪电（17）有独立开关；未设 ⇒ `pos_source_light()` 返回 `pos_source()`
+    # （⇒ `POS_SOURCE=s1hp` 且 LIGHT 不设时，两条分支与改动前**逐位相同**）。
+    src = pos_source_light() if cls == 17 else pos_source()
     # s1hp 臂也可能返回 None（预筛把格筛空 / 无可打分格）⇒ 同样要兜底，否则
     # "available_classes 说可选、decode 说 None" 的 B3 违例会出现在 s1hp 训练里。
-    if pos_source() == "s1hp" and cls == BUILD_CLS:
+    if src == "s1hp" and cls == BUILD_CLS:
         return _pos_build(state, player, cls) or _pos_legal_fallback(state, player, cls)
-    if pos_source() == "s1hp" and cls == 17:
+    if src == "s1hp" and cls == 17:
         return _pos_lightning(state, player, cls) or _pos_legal_fallback(state, player, cls)
+    if src == "random":
+        return _pos_random(state, player, cls) or _pos_legal_fallback(state, player, cls)
     return _pos_catalog(state, player, cls)
 
 def _pos_to_operation(pos: tuple[int, int, int] | None) -> Any:

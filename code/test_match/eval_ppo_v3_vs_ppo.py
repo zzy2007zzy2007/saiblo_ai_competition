@@ -73,7 +73,7 @@ from my_ai.az_intent.ppo_v3_collect import (                                # no
     default_feat, make_facade, policy_stats_dim)
 from my_ai.az_intent.ppo_v3_pos import (                                    # noqa: E402
     HOLD_CLS, POS_SOURCE_ENV, assert_cpp_engine, available_classes, class_semantics,
-    engine_tag, step_decision)
+    engine_tag, set_pos_source_override, set_random_game_seed, step_decision)
 
 SIDES = ("a", "b")
 #: 每进程的全局（worker 里由 `_worker_init` 填）——spawn 语义下**每个 worker 一份**
@@ -87,6 +87,10 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
 
     **与训练同一条前向**：`available_classes` → `encode_observation` → 策略 → `masked_log_softmax`
     → 采样 → `step_decision`（规则位置 + B3 守卫）。**没有** MCTS / 没有候选重排。
+
+    **M26**：A、B 可以在同一进程里用**不同**的位置层（`--pos-a` / `--pos-b`）⇒ 每次决策前
+    把本侧的位置来源装进 `ppo_v3_pos` 的**进程内覆盖**（`set_pos_source_override`）。
+    两臂默认都等于 `--pos-source` ⇒ 与 M26 之前逐位相同。
     """
     pol = _W["pol"][side]
     macro = _W["macro"][side]
@@ -124,6 +128,7 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
     else:                                                  # argmax（会塌成恒 HOLD，只留作对照）
         m_id = int(torch.argmax(logp).item())
     cls = int(macro[m_id])
+    set_pos_source_override(_W["pos"][side], _W["pos_light"][side])   # M26：按臂装位置层
     op, _snap = step_decision(state, player, cls, av=av, macro=macro)
     _W["t"][side]["avail"] += t_enc - t_av
     _W["t"][side]["encode"] += time.perf_counter() - t_enc
@@ -137,6 +142,7 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
     seed, seat_a, max_rounds = int(job[0]), int(job[1]), int(job[2])
     gen = {s: torch.Generator().manual_seed(seed * 1000 + seat_a * 10 + i)
            for i, s in enumerate(SIDES)}          # 每一局每个 side 一条独立可复现的随机流
+    set_random_game_seed(seed)                     # M26：`random` 位置层按键 = (种子基, 本局 seed, …)
     _W["t"] = {s: {"avail": 0.0, "encode": 0.0, "n": 0} for s in SIDES}
     state = make_facade(seed, what=f"m10 seed={seed} seat_a={seat_a}")   # ① 建局即红线
     hist = {s: {} for s in SIDES}
@@ -185,7 +191,9 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
 
 # ─── 3. worker 初始化：**两侧各建各自的策略**（arch/head_mlp/macro 都可能不同） ──
 def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
-                 modes: tuple[str, str]) -> None:
+                 modes: tuple[str, str], poss: tuple[str, str],
+                 pos_lights: tuple[str, str]) -> None:
+    """`poss`/`pos_lights` = (A 侧, B 侧) 的位置来源（M26：两臂可不同）。"""
     torch.set_num_threads(1)
     from my_ai.az_intent.ppo_v3_collect import build_policy
 
@@ -198,6 +206,8 @@ def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
             p, tuple(int(c) for c in spec["macro"]), int(policy_stats_dim(p)),
             str(modes[0] if side == "a" else modes[1]))
     _W.update({"pol": pol, "macro": macro, "stats_dim": sd, "mode": mode,
+               "pos": {"a": str(poss[0]), "b": str(poss[1])},
+               "pos_light": {"a": str(pos_lights[0]), "b": str(pos_lights[1])},
                "feat": default_feat(), "t": {s: {"avail": 0.0, "encode": 0.0, "n": 0}
                                              for s in SIDES}})
 
@@ -257,9 +267,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--seed0", type=int, default=7000000)
     ap.add_argument("--workers", type=int, default=4, help="并行局数（每局 1 进程；机器满载时 ≤4）")
     ap.add_argument("--max-rounds", type=int, default=512)
-    ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp"),
+    ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp", "random"),
                     help="位置来源：catalog = 官方启发式（快，与训练同口径）；"
-                         "s1hp = 决策时现算 Δhp（建塔 ~107 ms / 闪电 ~67 ms，**正式配对建议用它**）")
+                         "s1hp = 决策时现算 Δhp（建塔 ~107 ms / 闪电 ~67 ms，**正式配对建议用它**）；"
+                         "random = 合法候选里均匀采样（M26 真零假设臂）")
+    ap.add_argument("--pos-a", default="", choices=("", "catalog", "s1hp", "random"),
+                    help="**A 臂**的位置来源（空 = 跟随 `--pos-source` ⇒ 与 M26 之前逐位相同）")
+    ap.add_argument("--pos-b", default="", choices=("", "catalog", "s1hp", "random"),
+                    help="**B 臂**的位置来源（空 = 跟随 `--pos-source`）")
+    ap.add_argument("--pos-light-a", default="",
+                    choices=("", "follow", "catalog", "s1hp", "random"),
+                    help="**A 臂**的闪电（类 17）位置来源；空/follow = 跟随 `--pos-a`")
+    ap.add_argument("--pos-light-b", default="",
+                    choices=("", "follow", "catalog", "s1hp", "random"),
+                    help="**B 臂**的闪电（类 17）位置来源；空/follow = 跟随 `--pos-b`")
     ap.add_argument("--policy-mode-a", default="sample",
                     choices=("sample", "argmax-no-hold", "argmax"), help="A 侧的出招规则")
     ap.add_argument("--policy-mode-b", default="sample",
@@ -273,10 +294,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Exception:                                # noqa: BLE001
             pass
     os.environ[POS_SOURCE_ENV] = str(args.pos_source)
+    # 每臂的位置来源（M26）：空 = 跟随 `--pos-source` ⇒ 两臂同源，行为与 M26 之前逐位相同
+    pos_a = str(args.pos_a or args.pos_source)
+    pos_b = str(args.pos_b or args.pos_source)
+    light_a = str(args.pos_light_a or pos_a)
+    light_b = str(args.pos_light_b or pos_b)
+    if light_a == "follow":
+        light_a = pos_a
+    if light_b == "follow":
+        light_b = pos_b
     torch.set_num_threads(1)
     tag = f"[m10 {args.tag}]" if args.tag else "[m10]"
-    if args.pos_source != "catalog":
-        print(f"{tag} POS_SOURCE={args.pos_source}（非训练同口径；位置层明显变慢）", flush=True)
+    if pos_a != "catalog" or pos_b != "catalog":
+        print(f"{tag} POS_SOURCE A={pos_a}(light {light_a}) / B={pos_b}(light {light_b})"
+              f"（非训练同口径；位置层可能明显变慢）", flush=True)
     if int(args.workers) > 8:
         print(f"{tag} ⚠️ workers={args.workers} > 8（仓库铁律：总进程 ≤16）", file=sys.stderr,
               flush=True)
@@ -309,7 +340,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     jobs = [(int(args.seed0) + i, seat, int(args.max_rounds))
             for i in range(int(args.games)) for seat in (0, 1)]     # paired：A 各坐一次两边
     print(f"{tag} 零和配对：{args.games} seed × 2 座位 = **{games} 局**；"
-          f"workers={args.workers}；POS_SOURCE={args.pos_source}", flush=True)
+          f"workers={args.workers}；POS_SOURCE A={pos_a}(light {light_a}) / "
+          f"B={pos_b}(light {light_b})", flush=True)
     t0 = time.perf_counter()
     import multiprocessing as mp
     modes = (str(args.policy_mode_a), str(args.policy_mode_b))
@@ -317,11 +349,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         ctx = mp.get_context("spawn")
         with ctx.Pool(int(args.workers), initializer=_worker_init,
                       initargs=(loaded["a"]["spec"], loaded["a"]["state"],
-                                loaded["b"]["spec"], loaded["b"]["state"], modes)) as pool:
+                                loaded["b"]["spec"], loaded["b"]["state"], modes,
+                                (pos_a, pos_b), (light_a, light_b))) as pool:
             res = pool.map(play_one, jobs)
     else:
         _worker_init(loaded["a"]["spec"], loaded["a"]["state"],
-                     loaded["b"]["spec"], loaded["b"]["state"], modes)
+                     loaded["b"]["spec"], loaded["b"]["state"], modes,
+                     (pos_a, pos_b), (light_a, light_b))
         res = [play_one(j) for j in jobs]
     wall = time.perf_counter() - t0
 
@@ -389,6 +423,8 @@ def main(argv: Sequence[str] | None = None) -> int:
            "p50_ms": p50, "p95_ms": p95, "illegal": illegal,
            "policy_mode_a": str(args.policy_mode_a), "policy_mode_b": str(args.policy_mode_b),
            "pos_source": str(args.pos_source), "max_rounds": int(args.max_rounds),
+           "pos_a": pos_a, "pos_b": pos_b, "pos_light_a": light_a, "pos_light_b": light_b,
+           "pos_random_seed": os.environ.get("AZAI_PPO_V3_POS_RANDOM_SEED", "20261120"),
            "arch_a": loaded["a"]["spec"]["arch"], "arch_b": loaded["b"]["spec"]["arch"],
            "head_mlp_a": int(loaded["a"]["spec"].get("head_mlp") or 0),
            "head_mlp_b": int(loaded["b"]["spec"].get("head_mlp") or 0),
