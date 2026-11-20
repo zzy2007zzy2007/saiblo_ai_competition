@@ -129,10 +129,109 @@ def play_one(job: tuple[int, int, int, str]) -> dict[str, Any]:
             "engine": engine_tag(state), "ppo_hist": {str(k): v for k, v in hist.items()}}
 
 
+def _catalog_pos_fn(state, player: int, cls: int):
+    from my_ai.az_intent.stage2_score import _catalog_pos
+
+    return _catalog_pos(state, int(player), int(cls))
+
+
+def _pos_random(state, player: int, cls: int):
+    """**随机合法位置**（真零假设臂）：在该类的**官方候选**里均匀抽一个（可复现）。
+
+    候选来自 `ppo_v3_pos._bundles_for_class`（建塔 = 合法格、升级/降级 = 合法塔、超武 = 合法格）
+    ⇒ 与 catalog 臂**同一候选集**，只是不按分数挑。
+    随机源 = `sha`-式定值 `f"{seed}:{round}:{player}:{cls}"` ⇒ **同 seed 的对局逐位可复现**，
+    且两个臂在同一状态上看到的是同一批候选（便于配对比较）。
+    """
+    import random as _random
+
+    from my_ai.az_intent import ppo_v3_pos as P
+
+    try:
+        bundles = P._bundles_for_class(state, int(player), int(cls))
+    except Exception:                                    # noqa: BLE001
+        return P._pos_legal_fallback(state, int(player), int(cls))
+    ops = []
+    seen = set()
+    for b in bundles:
+        if not b.operations:
+            continue
+        op = b.operations[0]
+        if P._op_class(op) != int(cls):
+            continue
+        key = (int(op.op_type), int(op.arg0), int(op.arg1))
+        if key in seen:
+            continue
+        seen.add(key)
+        ops.append(op)
+    if not ops:
+        return P._pos_legal_fallback(state, int(player), int(cls))
+    seed = os.environ.get("AZAI_PPO_V3_POS_RANDOM_SEED", "20261120")
+    rng = _random.Random(f"{seed}|{int(getattr(state, 'round_index', 0))}|{int(player)}|{int(cls)}")
+    return P._op_to_pos(rng.choice(ops))
+
+
+POS_ALL_ENV = "AZAI_PPO_V3_POS_SOURCE"
+POS_BUILD_ENV = "AZAI_PPO_V3_POS_SOURCE_BUILD"
+POS_LIGHT_ENV = "AZAI_PPO_V3_POS_SOURCE_LIGHT"
+
+
+def _install_pos_fns() -> dict:
+    """把 `AZAI_PPO_V3_POS_SOURCE` / `AZAI_PPO_V3_POS_SOURCE_LIGHT` 落成按类的位置层。
+
+    | env | 值 | 作用 |
+    |---|---|---|
+    | `AZAI_PPO_V3_POS_SOURCE` | `catalog`/`s1hp`（默认路径） | **不装任何 `POS_FN`** ⇒ 与改动前逐位相同 |
+    | `AZAI_PPO_V3_POS_SOURCE` | **`random`** | 类 0..20 全部改随机合法位置（真零假设臂） |
+    | `AZAI_PPO_V3_POS_SOURCE_LIGHT` | `follow`（默认）/`catalog`/`s1hp`/`random` | **只**覆盖闪电（类 17） |
+
+    ⚠️ 必须在**每个 worker 里**调用（`spawn` 的子进程重新 import ⇒ 父进程装的不算）。
+    返回实际生效的配置（供日志/JSON）。
+    """
+    from my_ai.az_intent import ppo_v3_pos as P
+
+    all_src = str(os.environ.get(POS_ALL_ENV, "s1hp")).strip().lower()
+    build_src = str(os.environ.get(POS_BUILD_ENV, "follow")).strip().lower()
+    light_src = str(os.environ.get(POS_LIGHT_ENV, "follow")).strip().lower()
+    fns = {"catalog": _catalog_pos_fn, "random": _pos_random}
+    act = {"all": all_src, "build": build_src, "light": light_src, "installed": []}
+
+    def _one(src: str, cls: int):
+        if src == "s1hp":
+            return P._pos_build if int(cls) == 0 else P._pos_lightning
+        return fns[src]
+
+    if all_src == "random":
+        # 注意：`pos_source()` 只认 s1hp/catalog ⇒ 这里把 env 改回 catalog（POS_FN 优先，
+        #   行为由 POS_FN 决定），避免它在 `rule_position` 里 raise。
+        os.environ[POS_SOURCE_ENV] = "catalog"
+        for cls in range(0, 21):
+            P.POS_FN[cls] = _pos_random
+            act["installed"].append(cls)
+    elif all_src not in ("s1hp", "catalog"):
+        raise SystemExit(f"[eval] !! {POS_ALL_ENV}={all_src!r}（catalog|s1hp|random）")
+    if build_src != "follow":
+        if build_src not in ("catalog", "s1hp", "random"):
+            raise SystemExit(f"[eval] !! {POS_BUILD_ENV}={build_src!r}"
+                             f"（follow|catalog|s1hp|random）")
+        P.POS_FN[0] = _one(build_src, 0)
+        act["installed"].append(0)
+    if light_src != "follow":
+        if light_src not in ("catalog", "s1hp", "random"):
+            raise SystemExit(f"[eval] !! {POS_LIGHT_ENV}={light_src!r}"
+                             f"（follow|catalog|s1hp|random）")
+        P.POS_FN[17] = _one(light_src, 17)
+        act["installed"].append(17)
+    return act
+
+
 def _worker_init(spec: dict, state_dict: dict) -> None:
     torch.set_num_threads(1)
     from my_ai.az_intent.ppo_v3_collect import build_policy
 
+    act = _install_pos_fns()
+    if act["installed"]:
+        _W["pos_act"] = act
     pol = build_policy(spec, state_dict, seed=0)
     pol.eval()
     pol.device = torch.device("cpu")
@@ -167,6 +266,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="位置来源：catalog = 官方启发式（与训练同口径，默认）；"
                          "s1hp = 决策时现算 Δhp（单次静默 rollout，慢但位置更好）")
     ap.add_argument("--json", default="", help="结果写 JSON")
+    ap.add_argument("--pos-all", default="", choices=("", "catalog", "s1hp", "random"),
+                    help="**覆盖** `--pos-source`：`random` = 所有类都用随机合法位置（真零假设臂）")
+    ap.add_argument("--pos-light", default="", choices=("", "follow", "catalog", "s1hp", "random"),
+                    help="**只**控制闪电（类 17）的位置层；空 = 跟随 `--pos-all/--pos-source`")
     args = ap.parse_args(argv)
     for s in (sys.stdout, sys.stderr):
         try:
@@ -175,9 +278,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             pass
     # `--pos-source catalog`（默认，与训练同口径）| `s1hp`（决策时现算 Δhp，单次静默 rollout）
     #   2026-11-18：原来硬编码 "catalog"，做"位置来源"消融时必须能切 ⇒ 改成读参数。
-    os.environ[POS_SOURCE_ENV] = str(args.pos_source)
-    if args.pos_source != "catalog":
-        print(f"[eval] ⚠️ POS_SOURCE={args.pos_source}（非训练同口径；位置层会显著变慢）", flush=True)
+    #   2026-11-20（M25）：`--pos-all` 可再覆盖成 `random`（真零假设臂）；`--pos-light` 单独控制
+    #   闪电（类 17）。两者都写进同名 env，由 `_worker_init → _install_pos_fns` 落成按类 POS_FN。
+    os.environ[POS_SOURCE_ENV] = str(args.pos_all or args.pos_source)
+    if args.pos_light:
+        os.environ[POS_LIGHT_ENV] = str(args.pos_light)
+    if args.pos_all:
+        print(f"[eval] 位置层 = {args.pos_all}（覆盖 --pos-source）；闪电 = "
+              f"{args.pos_light or 'follow'}；随机种子 "
+              f"{os.environ.get('AZAI_PPO_V3_POS_RANDOM_SEED') or '20261120(默认)'}", flush=True)
+    if args.pos_source != "catalog" or args.pos_all:
+        print(f"[eval] ⚠️ POS_SOURCE={args.pos_all or args.pos_source}"
+              f"（非训练同口径；位置层会显著变慢）", flush=True)
     torch.set_num_threads(1)                         # 本进程只做 IO/汇总；worker 里也单线程
 
     # ① 被测策略

@@ -16597,3 +16597,24 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/ppo_v3_m25/pos_referee_vnet.json`（16 min / 150 点）
 - **result**: **价值网 V(s′) vs s1hp Δhp**：分歧 **96.7%**（145/150）。**裁判2 vs rv4：Δ(value − s1hp) = −1.17 ± 0.87 HP，value 更好 41.4%**；自对弈裁判同向 −0.77 ± 0.76（44.1%）⇒ 按预注册判据「Δ 跨 0 或为负」**价值网不如 Δhp，关掉这条线**（与 findings:145 的 "+0.046 无信号" 一致）。机制读数：**V 确实消除平局**（平局率 66.7% → **0.0%**，`score>0` 的格 8 → 33）且**便宜 4.5×**（124 → 27.8 ms/点，≈0.84 ms/格）⇒ "换评分函数"的直觉对了一半：分数不退化，但**位置质量没变好**。|Δ|≥3 HP 的点 114/145 说明裁判有分辨率，平均效应落在 −1 HP。详见 `docs/ppo_v3_pos_scorer_referee_20261120.md`
+
+## 2026-11-20 11:47:00 — m25_pos_scorer_referee_posctrl3（**新 seed 上的阳性对照：失败**）
+
+- **commit**: `ed5dce3`
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_pos_scorer_referee.py --mode posctrl --max-points 30 --games 5 --every 2 --seed0 8200000 --json training_history/ppo_v3_m25/pos_referee_posctrl3.json
+  ```
+- **output**: `training_history/ppo_v3_m25/pos_referee_posctrl3.json`（5.1 min / 30 点）
+- **result**: 阳性对照在**独立 seed（8200000+）上失败**：Δ(s1hp − catalog) vs rv4 **−0.48 ± 2.18**（更好 41.4%），自对弈 −0.86 ± 2.13。同一探针在 seed 8000000+ 上是 +5.46 ± 2.07（t=2.64，73% 更好）⇒ **单步反事实裁判只在 2.5 se 上擦过**，换批次就翻负。机制：真实世界里 s1hp vs catalog 的巨大差异（100% vs 12.5% 胜率）是**几百个决策累积**的，单个建塔决策只承载很小一部分 ⇒ 单步裁判的 MDE（30-40 点、se≈2.1 ⇒ ≈6 HP）本来就在效应量附近。**结论：位置轴上的规则选择不要靠单步裁判定案，直接上整局 A/B。** 详见 `docs/ppo_v3_pos_scorer_20261120.md` §2
+
+## 2026-11-20 12:42:03 — m25_tiebreak_mid_ab
+
+- **commit**: `5fbf24f` (dirty: 4 files)
+- **exit**: 0，用时 333s
+- **cmd**:
+  ```bash
+  env JOBS=4 OPP=mirror SEEDS=7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r TAG=M25_TB_MID AZAI_BRIDGE=code/test_match/_m25_tie_arm.py AZAI_OPP_BRIDGE=code/test_match/ppo_bridge_ai.py AZAI_M25_RULE=mid bash code/test_match/_m20_ppo_vs_external.sh
+  ```
+- **output**: `training_history/runs/20261120_124202_m25_tiebreak_mid_ab/output.log`
+- **result**: 镜像 A/B 32 局（A = `AZAI_PPO_POS_TIEBREAK=mid` 挑战臂 / B = `minx` 现役，两臂都 `--pos-source s1hp`）：**17W-15L-0D = 53.1%**（Wilson [36.4, 69.1]），**Δhp(A−B) = +1.81 ± 1.67**（`Δhp − se = +0.14`，**擦过**"Δhp−se>0"这条但不是 ≥58%）；分座位 **P0 6/16 = 37.5%、P1 11/16 = 68.8%**（P1 受益明显更大，符合机制：P1 的默认位置在最左列 = 离自己基地最远，`mid` 把它挪到中间带）。硬断言全过（verdict=engine 32/32、illegal=0、mismatch=0）。**判定：方向为正但未达预注册门槛 ⇒ 暂不采纳**，等"位置是否重要"（random vs catalog，另一 agent）定案后再决定是否重跑。详见 `docs/ppo_v3_pos_scorer_20261120.md` §5

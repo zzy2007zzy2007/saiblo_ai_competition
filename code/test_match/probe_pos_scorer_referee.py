@@ -107,7 +107,42 @@ def arm_s1hp(state, me: int, horizon: int = 32) -> dict:
     xy = _minx_argmax(sc)
     return {"xy": xy, "ms": ms, "n_pos": sum(1 for v in sc.values() if v > 0),
             "n_tie": _tie_count(sc), "n_cand": len(sc),
-            "max_score": (max(sc.values()) if sc else None)}
+            "max_score": (max(sc.values()) if sc else None), "scores": dict(sc)}
+
+
+def arms_s1hp_family(state, me: int, rules: Sequence[str], horizon: int = 32) -> dict:
+    """**一次** s1hp 打分，产出多个平局规则臂（`minx` / `mid` / `maxcov` / `nearant`）。
+
+    平局逻辑与部署层**同一个函数**（`ppo_bridge_ai._pos_tie_stats`，纯函数、单测钉住
+    "chosen == 现役 argmax 键"）⇒ 这里的臂就是 `AZAI_PPO_POS_TIEBREAK=...` 会选的格。
+    """
+    from my_ai.az_intent.light_s1hp import make_build_op, score_cells_s1hp
+
+    from ppo_bridge_ai import _pos_tie_stats
+
+    cells = _cells_for_build(state, me)
+    t0 = time.perf_counter()
+    sc = score_cells_s1hp(state, int(me), cells, horizon=int(horizon),
+                          make_op=make_build_op, prescreen=False)
+    ms = (time.perf_counter() - t0) * 1000.0
+    if not sc:
+        return {r: {"xy": None, "ms": ms, "n_tie": 0, "n_pos": 0, "n_cand": 0,
+                    "max_score": None} for r in rules}
+    try:
+        enemy = [(int(a.x), int(a.y)) for a in state.ants_of(1 - int(me))]
+    except Exception:                                    # noqa: BLE001
+        enemy = []
+    st = _pos_tie_stats(sc, enemy, int(me))
+    base = {"ms": ms, "n_pos": int(st["n_pos"]), "n_tie": int(st["n_tie"]),
+            "n_cand": int(st["n_cand"]), "max_score": st["max_score"],
+            "tied_xs": st["tied_xs"], "scores": dict(sc)}
+    out: dict[str, dict] = {}
+    for r in rules:
+        key = {"minx": "chosen", "mid": "mid_tied", "maxcov": "maxcov",
+               "nearant": "nearant", "band": "band_best"}.get(r, "chosen")
+        xy = st.get(key) or st["chosen"]
+        out[r] = dict(base, xy=tuple(int(v) for v in xy), rule=r)
+    return out
 
 
 def arm_catalog(state, me: int) -> dict:
@@ -156,7 +191,133 @@ def arm_value(state, me: int, policy, feat) -> dict:
             "max_score": (max(vals.values()) if vals else None)}
 
 
-# ─── 裁判 ─────────────────────────────────────────────────────────────────
+# ─── 评分方式矩阵：a=Δhp / b=V(adv 0) / c=V(adv N) / d=Δhp+V ───────────────────
+def make_v_eval(kind: str, *, policy=None, feat=None, net_fn=None):
+    """返回 `eval_v(state, me) -> float`（两种值网同一个接口）。
+
+    * `ppo_critic` ：M14 F 臂的 value head（`policy.forward_value`，31.5k 参数，~0.2 ms/格）；
+    * `search_value`：**搜索用的** `value_state`（`checkpoints/posnet_A_k5_m32.pt`，4.5M；
+      `make_net_fn_from_ckpt(...)[1](state, player)["value"]`，实测 **6.2 ms/格**）。
+    """
+    if kind == "ppo_critic":
+        def _ev(state, me):
+            obs = feat.encode_observation(state, int(me), np.zeros(96))
+            with torch.no_grad():
+                return float(policy.forward_value({
+                    "board": torch.as_tensor(np.asarray(obs["board"], dtype=np.float32)).unsqueeze(0),
+                    "stats": torch.as_tensor(np.asarray(obs["stats"], dtype=np.float32)).unsqueeze(0),
+                }))
+        return _ev
+    if kind == "search_value":
+        def _ev(state, me):
+            return float(net_fn(state, int(me))["value"])
+        return _ev
+    raise SystemExit(f"[m25r] !! 未知 --value-net={kind!r}（ppo_critic|search_value）")
+
+
+def arms_value_family(state, me: int, *, eval_v, advances, dh, combo_adv: int | None = None):
+    """**一次**遍历 33 格，产出 `v{N}` 系列（+ `combo`）的臂。
+
+    `c` 档（静默推进 N 回合再评估）的实现：clone 一次 → 落塔 → **依次**推进到 `advances` 里
+    每个 N 并在那一刻评估（`advance_round` 无 op，双方都不动 ⇒ 与 s1hp 同机制）。
+    `dh` = 同一决策点的 `Δhp32` 字典（给 `combo` 用）。
+
+    ⚠️ 推进途中 `terminal`（基地被打爆）⇒ 该格在该 N 的分数用**终局 Δhp**（最强信号），
+    比例写进 `n_terminal`。
+    """
+    from my_ai.az_intent.light_s1hp import make_build_op
+
+    cells = _cells_for_build(state, me)
+    xs, ys = np.where(np.asarray(cells, dtype=bool))
+    advs = sorted({int(a) for a in advances})
+    t0 = time.perf_counter()
+    vals: dict[int, dict[tuple[int, int], float]] = {a: {} for a in advs}
+    n_skip = 0
+    n_term = 0
+    for x, y in zip(xs.tolist(), ys.tolist()):
+        op = make_build_op(int(x), int(y))
+        if not state.can_apply_operation(int(me), op, []):
+            n_skip += 1
+            continue
+        s2 = state.clone()
+        s2.apply_operation_list(int(me), [op])
+        cur = 0
+        for a in advs:
+            while cur < a and not s2.terminal:
+                s2.advance_round()
+                cur += 1
+            if s2.terminal:
+                v = float(int(s2.bases[int(me)].hp) - int(s2.bases[1 - int(me)].hp))
+                n_term += 1
+            else:
+                v = float(eval_v(s2, me))
+            vals[a][(int(x), int(y))] = v
+    ms = (time.perf_counter() - t0) * 1000.0
+    out: dict[str, dict] = {}
+    for a in advs:
+        d = vals[a]
+        out[f"v{a}"] = {"xy": _minx_argmax(d), "ms": ms / max(len(advs), 1),
+                        "n_pos": len(d), "n_tie": _tie_count(d), "n_cand": len(d),
+                        "n_skip": n_skip, "n_terminal": n_term,
+                        "max_score": (max(d.values()) if d else None)}
+    if combo_adv is not None and dh:
+        # `combo` = **z(Δhp32) + z(V@N)**（两个量纲差 2-3 个数量级，直接相加等于只剩 Δhp）
+        cells2 = [k for k in dh if k in vals.get(int(combo_adv), {})]
+        if cells2:
+            a1 = np.asarray([dh[k] for k in cells2], dtype=float)
+            a2 = np.asarray([vals[int(combo_adv)][k] for k in cells2], dtype=float)
+
+            def _z(v):
+                sd = float(v.std())
+                return (v - v.mean()) / sd if sd > 1e-12 else np.zeros_like(v)
+
+            z = _z(a1) + _z(a2)
+            comb = {k: float(v) for k, v in zip(cells2, z)}
+            out["combo"] = {"xy": _minx_argmax(comb), "ms": 0.0, "n_pos": len(comb),
+                            "n_tie": _tie_count(comb), "n_cand": len(comb),
+                            "n_skip": 0, "n_terminal": 0,
+                            "max_score": (max(comb.values()) if comb else None)}
+    return out
+
+
+# ─── 增益分解：建塔位置 vs 闪电落点（A/B/C/D 四臂）────────────────────────────
+LIGHT_CLS = 17
+
+
+def _catalog_fn(state, player, cls):
+    from my_ai.az_intent.stage2_score import _catalog_pos
+
+    return _catalog_pos(state, int(player), int(cls))
+
+
+def _s1hp_build_fn(state, player, cls):
+    from my_ai.az_intent import ppo_v3_pos as P
+
+    return P._pos_build(state, int(player), int(cls))
+
+
+def _s1hp_light_fn(state, player, cls):
+    from my_ai.az_intent import ppo_v3_pos as P
+
+    return P._pos_lightning(state, int(player), int(cls))
+
+
+def pos_spec(build_src: str, light_src: str) -> dict:
+    """`{0: 建塔位置层, 17: 闪电位置层}`（其它类的落点与位置无关，永远走 catalog）。"""
+    return {0: (_s1hp_build_fn if build_src == "s1hp" else _catalog_fn),
+            LIGHT_CLS: (_s1hp_light_fn if light_src == "s1hp" else _catalog_fn)}
+
+
+def arm_light(state, me: int, spec: dict) -> dict:
+    """这一档的**闪电**落点（`(op_type, x, y)` ⇒ xy）。"""
+    t0 = time.perf_counter()
+    pos = spec[LIGHT_CLS](state, int(me), LIGHT_CLS)
+    ms = (time.perf_counter() - t0) * 1000.0
+    xy = None
+    if pos is not None and 0 <= int(pos[1]) < 19 and 0 <= int(pos[2]) < 19:
+        xy = (int(pos[1]), int(pos[2]))
+    return {"xy": xy, "ms": ms, "n_pos": None, "n_tie": None, "n_cand": None,
+            "max_score": None}
 def _policy_turn(state, pl: int, *, policy, feat, macro, gen, pos_fn, block_cls=None):
     from my_ai.az_intent.ppo_v3 import masked_log_softmax
     from my_ai.az_intent.ppo_v3_pos import available_classes, decode_action
@@ -185,6 +346,9 @@ def referee_selfplay(state, me: int, op, *, policy, feat, macro, seed: int,
     ⚠️ **`op` 占掉我方在"当前回合"的那个动作槽**（见 `_referee_loop` 的说明）——
     直接 clone+落 op 再重跑整回合会让策略**当场把刚建的塔拆掉**（实测：DOWNGRADE arg0=0，
     塔数 1→0），于是三个臂的终局完全相同、裁判彻底失灵。这是本探针第一个必须对的细节。
+
+    `pos_fn(state, player, cls)`：**续下时**双方用的位置层。`decomp` 档传一个**按类分派**的
+    调度器（建塔类→建塔位置层、闪电类→闪电位置层，其它类→catalog），单臂对局就传 catalog。
     """
     from my_ai.az_intent.stage2_score import _catalog_pos
 
@@ -271,22 +435,28 @@ def _referee_loop(state, me: int, op, *, policy, feat, macro, seed: int,
 
 def run_referees(state, me: int, ops: dict, *, policy, feat, macro, ref_seed: int,
                  max_rounds: int, which: Sequence[str], rv4_seed: int,
-                 protect: bool = True):
+                 protect: bool = True, pos_fns: dict | None = None):
     """对一个点的**全部臂**跑裁判（每臂 CRN 同一 `ref_seed`）。
+
+    `pos_fns`: `{arm: pos_fn}`（续下时该臂双方用的位置层；缺省 = catalog）——
+    `decomp` 档用它把"建塔位置层 / 闪电位置层"分别锁死。
 
     ⇒ `({arm: {ref: Δhp}}, {arm: {ref: 被探测塔存活回合}}, {ref: 秒})`
     """
+    from my_ai.az_intent.stage2_score import _catalog_pos
+
     out: dict[str, dict[str, int]] = {}
     life: dict[str, dict[str, int]] = {}
     t_cost: dict[str, float] = {}
     for name, op in ops.items():
         d: dict[str, int] = {}
         lf: dict[str, int] = {}
+        pfn = (pos_fns or {}).get(name) or _catalog_pos
         if "selfplay" in which:
             _t = time.perf_counter()
             d["selfplay"], lf["selfplay"] = referee_selfplay(
                 state, int(me), op, policy=policy, feat=feat, macro=macro,
-                seed=int(ref_seed), max_rounds=int(max_rounds), protect=protect)
+                seed=int(ref_seed), max_rounds=int(max_rounds), protect=protect, pos_fn=pfn)
             t_cost["selfplay"] = t_cost.get("selfplay", 0.0) + (time.perf_counter() - _t)
         if "rv4" in which:
             from rv4_pkg.ai import AI as Rv4AI
@@ -297,7 +467,8 @@ def run_referees(state, me: int, ops: dict, *, policy, feat, macro, ref_seed: in
             _t = time.perf_counter()
             d["rv4"], lf["rv4"] = referee_rv4(
                 state, int(me), op, policy=policy, feat=feat, macro=macro,
-                seed=int(ref_seed), max_rounds=int(max_rounds), rv4=rv, protect=protect)
+                seed=int(ref_seed), max_rounds=int(max_rounds), rv4=rv, protect=protect,
+                pos_fn=pfn)
             t_cost["rv4"] = t_cost.get("rv4", 0.0) + (time.perf_counter() - _t)
         out[name] = d
         life[name] = lf
@@ -369,7 +540,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                     default=str(_REPO_ROOT / "training_history" / "ppo_v3_m14_g098_vsep"
                                 / "iter0080.pt"),
                     help="价值网 ckpt（必须带 critic）")
-    ap.add_argument("--mode", default="posctrl", choices=("posctrl", "vnet", "both"))
+    ap.add_argument("--mode", default="posctrl",
+                    choices=("posctrl", "vnet", "both", "tiebreak", "matrix"))
+    ap.add_argument("--value-net", default="ppo_critic", choices=("ppo_critic", "search_value"),
+                    help="ppo_critic = M14 F 臂 value head（31.5k）；"
+                         "search_value = 搜索用的 value_state（4.5M，posnet_A_k5_m32）")
+    ap.add_argument("--search-value-ckpt", default=str(_REPO_ROOT / "checkpoints"
+                                                       / "posnet_A_k5_m32.pt"))
+    ap.add_argument("--advance-sweep", default="0,8,16,32",
+                    help="mode=matrix 的静默推进回合集合（落塔后 advance N 再评估 V）")
+    ap.add_argument("--combo-advance", type=int, default=16,
+                    help="mode=matrix 的 combo 臂用哪个 advance 的 V（-1 = 不算 combo）")
+    ap.add_argument("--tiebreak-rules", default="minx,mid,maxcov,nearant",
+                    help="mode=tiebreak 时要比的平局规则（与 AZAI_PPO_POS_TIEBREAK 同名）")
     ap.add_argument("--games", type=int, default=6, help="生成决策点的局数（每局两座位）")
     ap.add_argument("--seed0", type=int, default=8000000)
     ap.add_argument("--every", type=int, default=2, help="每 N 个**建塔**决策取一个")
@@ -398,23 +581,52 @@ def main(argv: Sequence[str] | None = None) -> int:
     policy.eval()
     macro = tuple(policy.macro_classes)
     feat = default_feat()
-    need_value = args.mode in ("vnet", "both")
+    need_value = args.mode in ("vnet", "both", "matrix")
     vpol = None
+    net_fn = None
     if need_value:
-        vpol, vmeta = load_ckpt(args.value_ckpt, device="cpu")
-        vpol.eval()
-        if getattr(vpol, "value_head", None) is None:
-            print(f"[m25r] ❌ {args.value_ckpt} 没有 value head（critic={getattr(vpol,'critic',None)}）",
-                  file=sys.stderr, flush=True)
-            return 2
-        if tuple(vpol.macro_classes) != macro:
-            print("[m25r] ❌ 价值网 ckpt 的 macro_classes 与策略不一致", file=sys.stderr, flush=True)
-            return 2
-        print(f"[m25r] 价值网 = {args.value_ckpt}（critic={vpol.critic}、iter={vmeta.get('iter')}）",
+        if args.value_net == "ppo_critic":
+            vpol, vmeta = load_ckpt(args.value_ckpt, device="cpu")
+            vpol.eval()
+            if getattr(vpol, "value_head", None) is None:
+                print(f"[m25r] ❌ {args.value_ckpt} 没有 value head"
+                      f"（critic={getattr(vpol,'critic',None)}）", file=sys.stderr, flush=True)
+                return 2
+            if tuple(vpol.macro_classes) != macro:
+                print("[m25r] ❌ 价值网 ckpt 的 macro_classes 与策略不一致", file=sys.stderr,
+                      flush=True)
+                return 2
+        else:                                        # search_value：搜索用的 4.5M 值网
+            from my_ai.fireable_features import FeatureExtractor
+            from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt
+
+            _sfeat = FeatureExtractor(max_actions=96)
+            _, net_fn = make_net_fn_from_ckpt(args.search_value_ckpt, _sfeat)
+            vmeta = {"arch": "split(policy+value_state)", "iter": None}
+        print(f"[m25r] 价值网 = {args.value_net}（{args.value_ckpt if args.value_net == 'ppo_critic' else args.search_value_ckpt}；"
+              f"critic={getattr(vpol, 'critic', None) if vpol is not None else 'value_state'}）",
               flush=True)
+    eval_v = None
+    if need_value and args.mode != "both":
+        eval_v = make_v_eval(args.value_net, policy=vpol, feat=feat, net_fn=net_fn)
     refs = [r.strip() for r in str(args.refs).split(",") if r.strip()]
-    pairs = [("s1hp", "catalog"), ("value", "s1hp")] if args.mode == "both" else (
-        [("s1hp", "catalog")] if args.mode == "posctrl" else [("value", "s1hp")])
+    tb_rules = [r.strip() for r in str(args.tiebreak_rules).split(",") if r.strip()] \
+        if args.mode == "tiebreak" else []
+    if args.mode == "tiebreak":
+        # ⚠️ 臂名 = `minx` 那一档在内部叫 `s1hp`（现状）⇒ pairs 必须用**臂名**，不是规则名，
+        #    否则 `k in ops` 永远失败 ⇒ 点永远不落库 ⇒ 会在每个建塔决策上白跑裁判（踩过）。
+        pairs = [(("s1hp" if r == "minx" else r), "s1hp")
+                 for r in tb_rules if r != "minx"]
+    elif args.mode == "both":
+        pairs = [("s1hp", "catalog"), ("value", "s1hp")]
+    elif args.mode == "matrix":
+        pairs = [(f"v{int(a)}", "s1hp") for a in str(args.advance_sweep).split(",") if a.strip()]
+        if int(args.combo_advance) >= 0:
+            pairs.append(("combo", "s1hp"))
+    elif args.mode == "posctrl":
+        pairs = [("s1hp", "catalog")]
+    else:
+        pairs = [("value", "s1hp")]
     print(f"[m25r] mode={args.mode} pairs={pairs} refs={refs} points<={args.max_points} "
           f"ref_rounds={args.max_ref_rounds} ckpt={args.ckpt}", flush=True)
 
@@ -433,7 +645,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             rv4.on_match_start(1 - int(seat), int(seed))
             me, opp = int(seat), 1 - int(seat)
             gen = torch.Generator().manual_seed(int(seed) * 1000 + int(seat))
-            n_build, n_pt = 0, 0
+            n_build, n_pt, n_take = 0, 0, 0
             t0 = time.perf_counter()
             for _r in range(int(args.max_ref_rounds)):
                 if state.terminal:
@@ -451,16 +663,32 @@ def main(argv: Sequence[str] | None = None) -> int:
                             n_build += 1
                         if take:
                             t_p = time.perf_counter()
-                            arms: dict[str, dict] = {"s1hp": arm_s1hp(state, me, args.horizon)}
-                            if args.mode != "vnet":
-                                arms["catalog"] = arm_catalog(state, me)
-                            if need_value:
-                                arms["value"] = arm_value(state, me, vpol, feat)
-                            # 只保留本 mode 需要的臂
                             want = {"s1hp"}
                             for a, b in pairs:
                                 want.add(a)
                                 want.add(b)
+                            arms: dict[str, dict] = {}
+                            rules = [r for r in tb_rules if r != "value"] or ["minx"]
+                            fam = arms_s1hp_family(state, me, rules, args.horizon)
+                            for r, v in fam.items():
+                                name = "s1hp" if r == "minx" else r
+                                if name in want:
+                                    arms[name] = v
+                            if "catalog" in want:
+                                arms["catalog"] = arm_catalog(state, me)
+                            if need_value and "value" in want:
+                                arms["value"] = arm_value(state, me, vpol, feat)
+                            if args.mode == "matrix":
+                                dh = arms.get("s1hp", {}).get("scores") or {}
+                                fam = arms_value_family(
+                                    state, me, eval_v=eval_v,
+                                    advances=[int(a) for a in str(args.advance_sweep).split(",")
+                                              if a.strip()],
+                                    dh=dh, combo_adv=(int(args.combo_advance)
+                                                      if int(args.combo_advance) >= 0 else None))
+                                for k, v in fam.items():
+                                    arms[k] = v
+                            # 只保留本 mode 需要的臂
                             arms = {k: v for k, v in arms.items() if k in want}
                             ops = {}
                             for k, v in arms.items():
@@ -483,12 +711,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                             ok = ok and all(
                                 all(r in (ref.get(k) or {}) for r in refs) for k in ops)
                             if ok:
+                                arms_ser = {k: {kk: vv for kk, vv in v.items() if kk != "scores"}
+                                            for k, v in arms.items()}
                                 pts.append({"seed": int(seed), "seat": int(me),
                                             "round": int(state.round_index),
-                                            "arms": arms, "ref": ref, "life": life,
+                                            "arms": arms_ser, "ref": ref, "life": life,
                                             "t_ref": t_ref,
                                             "t_pre_s": time.perf_counter() - t_p})
                                 n_pt += 1
+                            n_take += 1
+                            if n_take > 4 * int(args.max_points) and not pts:
+                                print(f"[m25r] ❌ 试了 {n_take} 个点一个都没落库（臂名/裁判名对不上？）",
+                                      file=sys.stderr, flush=True)
+                                return 3
                         # 本侧正常决策（对局用 s1hp + 现役平局键）
                         obs = feat.encode_observation(state, me, np.zeros(96))
                         b = torch.as_tensor(np.asarray(obs["board"], dtype=np.float32)).unsqueeze(0)

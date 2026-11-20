@@ -47,7 +47,9 @@ case "$OPP" in
     runnerup) OPP_EXE="$RU" ;;
     rule_v4)  OPP_EXE="$ROOT_W/code/test_match/rv4_pkg/main.py" ;;
     ppo)      OPP_EXE="$ROOT_W/$BRIDGE" ;;     # A=B 自检：同一个桥当对手
-    *) echo "[m20] !! OPP=$OPP 不认识（runnerup|champion|rule_v4|ppo）" >&2; exit 2 ;;
+    mirror)   # 镜像 A/B：A=ai0=`${AZAI_BRIDGE}`（挑战臂）、B=ai1=`${AZAI_OPP_BRIDGE}`（现役/对照臂）
+              OPP_EXE="$ROOT_W/${AZAI_OPP_BRIDGE:?OPP=mirror 需要 AZAI_OPP_BRIDGE=<对手桥的仓库相对路径>}" ;;
+    *) echo "[m20] !! OPP=$OPP 不认识（runnerup|champion|rule_v4|ppo|mirror）" >&2; exit 2 ;;
 esac
 
 # ── PPO 臂的环境契约（`ppo_bridge_ai.py` 只认 env）───────────────────────────
@@ -68,8 +70,11 @@ DEC_DIR="$OUTROOT/$TAG/dec"
 PPO_ENV="$PPO_ENV;AZAI_PPO_DEC_LOG=$DEC_DIR"
 
 # ── overlay 白名单（2026-11-19 补）：之前漏了这三项 ⇒ overlay 变量传不到桥 ⇒ 静默跑成基线
+#    `AZAI_M25_RULE`（2026-11-20 补）是镜像 A/B 的**臂开关**（`_m25_tie_arm.py` 读它）——
+#    同一类坑：不在白名单里就会被下面的 `unset AZAI_*` 清掉、静默退回默认臂。
 for _v in AZAI_PPO_OVERLAY AZAI_PPO_OVERLAY_MAX_DIST AZAI_PPO_OVERLAY_QUICK_MIN_COINS \
-          AZAI_PPO_OVERLAY_SNIPER_MIN_COINS AZAI_PPO_OVERLAY_LIGHT_MAX_COINS AZAI_PPO_OVERLAY_LOG; do
+          AZAI_PPO_OVERLAY_SNIPER_MIN_COINS AZAI_PPO_OVERLAY_LIGHT_MAX_COINS AZAI_PPO_OVERLAY_LOG \
+          AZAI_PPO_POS_TIEBREAK AZAI_M25_RULE; do
     eval "_val=\${$_v:-}"
     [ -n "$_val" ] && PPO_ENV="$PPO_ENV;$_v=$_val"
 done
