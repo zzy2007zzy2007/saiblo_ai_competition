@@ -90,6 +90,8 @@ S1HP_REFUND_LAMBDA_ENV = "AZAI_PPO_V3_S1HP_REFUND_LAMBDA"
 #: **M28**：`_pos_catalog` 的**平局键**：`first`（默认 = 现状逐位不变，取枚举顺序第一个）| `random`（同分里均匀随机）。
 CATALOG_TIEBREAK_ENV = "AZAI_PPO_V3_CATALOG_TIEBREAK"
 CATALOG_TIEBREAKS = ("first", "random")
+#: **M29**：抑制"刚建就拆"——`R > 0` 时，**建塔后 R 回合内**的塔不进拆塔候选（默认 **0 = off**）。
+BAN_DOWNGRADE_BUILDING_ENV = "AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING"
 #: **M26**：`random` 位置层的种子（固定默认值 + 本局 seed 组合 ⇒ 同 seed 对局可复现）。
 POS_RANDOM_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_SEED"
 POS_RANDOM_GAME_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_GAME_SEED"
@@ -228,7 +230,8 @@ def _validate_source(raw: Any, where: str) -> str:
 #: **M26**：进程内按"臂"覆盖位置来源（`eval_ppo_v3_vs_ppo.py` 的两臂在**同一个进程**里
 #: 互相对打 ⇒ 光靠 env 无法让 A、B 用不同位置层）。`None` = 回到 env（训练/单臂路径逐位不变）。
 _OVERRIDE: dict[str, str | None] = {"pos": None, "light": None, "build": None,
-                                    "downgrade": None, "upgrade": None, "cat_tie": None}
+                                    "downgrade": None, "upgrade": None, "cat_tie": None,
+                                    "ban_down_build": None}
 
 def _validate_tiebreak(raw: Any, where: str) -> str:
     s = str(raw).strip().lower()
@@ -238,9 +241,10 @@ def _validate_tiebreak(raw: Any, where: str) -> str:
 
 def set_pos_source_override(pos: Any = None, light: Any = None, build: Any = None,
                             downgrade: Any = None, upgrade: Any = None,
-                            catalog_tiebreak: Any = None, *,
+                            catalog_tiebreak: Any = None,
+                            ban_downgrade_build: Any = None, *,
                             reset: bool = False) -> None:
-    """按臂覆盖 6 路位置来源（整体 / 建塔 / 闪电 / 拆塔 / 升级 / catalog 平局键）；`None` = 回 env。
+    """按臂覆盖 7 路位置设置（整体/建塔/闪电/拆塔/升级/catalog 平局键/拆塔保护期）；`None` = 回 env。
 
     ⚠️ 用途只有一个：镜像 A/B 里 A、B 要在**同一个 worker 进程**里用**不同**的位置层
     （零和配对要求同一进程内交替决策）。训练/单臂评测**不设** ⇒ 读 env，
@@ -258,6 +262,95 @@ def set_pos_source_override(pos: Any = None, light: Any = None, build: Any = Non
     _OVERRIDE["upgrade"] = None if upgrade is None else _validate_source(upgrade, "upgrade 覆盖")
     _OVERRIDE["cat_tie"] = (None if catalog_tiebreak is None
                             else _validate_tiebreak(catalog_tiebreak, "catalog 平局键覆盖"))
+    _OVERRIDE["ban_down_build"] = (None if ban_downgrade_build is None
+                                   else str(_validate_ban_rounds(ban_downgrade_build)))
+
+def _validate_ban_rounds(raw: Any) -> int:
+    try:
+        r = int(str(raw).strip() or 0)
+    except ValueError as exc:
+        raise ValueError(f"{BAN_DOWNGRADE_BUILDING_ENV}: 无法解析整数 {raw!r}") from exc
+    if r < 0:
+        raise ValueError(f"{BAN_DOWNGRADE_BUILDING_ENV}: 必须 ≥ 0，收到 {r}")
+    return r
+
+def ban_downgrade_building() -> int:
+    """**M29**：`AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING=R`（默认 **0 = off**）。
+
+    `R > 0` ⇒ **建塔后 R 回合内**的塔**不进拆塔候选** ⇒ 把"塔租赁"周期从 ~4 回合拉长到 ≥R。
+    为什么需要：实测平均每侧每回合只有 **0.25 座塔**（75% 时间场上没塔）、寿命 ~4 回合、
+    92.7% 满血拆 ⇒ 我们的策略在"租路障"。**临时路障的位置当然不重要**，这可能是
+    "建塔格指标 ≈ 0"（M26 的 A1b）的真正原因。这个开关是最便宜的单变量干预：
+    只改"什么时候允许拆"，其余一律不动。
+    """
+    raw = _OVERRIDE["ban_down_build"]
+    if raw is None:
+        raw = os.environ.get(BAN_DOWNGRADE_BUILDING_ENV, "").strip()
+    if not raw:
+        return 0
+    return _validate_ban_rounds(raw)
+
+#: `(player, tower_id) → 第一次被观测到的回合`（= 出生回合的近似；**每局必须 `reset_tower_ages()`**）。
+_TOWER_BORN: dict[tuple[int, int], int] = {}
+#: M29 体检读数：被保护期拦掉的候选数 / "全被拦 ⇒ 回退原候选"的次数 / 调用次数。
+DOWNGRADE_BLOCK_STATS: dict[str, int] = {"calls": 0, "blocked": 0, "fallback_all": 0}
+
+def reset_tower_ages() -> None:
+    """**每局开始**清空"塔出生回合"表（`ban_downgrade_building() == 0` 时无副作用）。"""
+    _TOWER_BORN.clear()
+    for k in DOWNGRADE_BLOCK_STATS:
+        DOWNGRADE_BLOCK_STATS[k] = 0
+
+def tower_age(state: Any, player: int, tower_id: int) -> int:
+    """塔龄（回合）：`round_index − 出生回合`（出生回合 = 第一次被**观测**到的回合）。
+
+    ⚠️ 必须靠 `observe_towers()` 在**每个决策点**登记，否则"第一次问它的年龄"那一刻
+    才登记 ⇒ 永远是 0（这个坑在 M29 冒烟里暴露过）。
+    """
+    key = (int(player), int(tower_id))
+    r = int(getattr(state, "round_index", 0))
+    born = _TOWER_BORN.setdefault(key, r)
+    return r - born
+
+def observe_towers(state: Any, player: int) -> None:
+    """**M29**：登记本回合本方所有塔的出生回合（`R == 0` 时零开销、零副作用）。"""
+    if ban_downgrade_building() <= 0:
+        return
+    r = int(getattr(state, "round_index", 0))
+    for t in state.towers_of(int(player)):
+        _TOWER_BORN.setdefault((int(player), int(t.tower_id)), r)
+
+def _filter_downgrade_ops(state: Any, player: int, ops: list[Any]) -> list[Any]:
+    """**M29**：拆塔候选里滤掉 `age < R` 的塔；**全被滤掉 ⇒ 回退原候选**（保证 B3 不破）。
+
+    ⚠️ 光靠本函数**不够**：实测"全被滤掉"占 96%（见 `docs/ppo_v3_tower_rental_20261120.md` §1），
+    因为我们的策略是"建一座、下一两回合就拆"，场上的塔几乎总是刚建的 ⇒ 回退把干预架空。
+    所以 `available_classes` 里**同时**把类 16 的可用性按同一个 `age >= R` 判据过滤
+    （"没有够老的塔 ⇒ 这一类此刻不可用"）⇒ 回退路径平时不会触发。
+    """
+    r = ban_downgrade_building()
+    if r <= 0 or not ops:
+        return ops
+    DOWNGRADE_BLOCK_STATS["calls"] += 1
+    keep = [op for op in ops if tower_age(state, player, int(op.arg0)) >= r]
+    if not keep:
+        # 全被拦住 ⇒ 仍给原候选：否则"available_classes 说可选、decode 说 None"会炸 B3。
+        DOWNGRADE_BLOCK_STATS["fallback_all"] += 1
+        return ops
+    DOWNGRADE_BLOCK_STATS["blocked"] += len(ops) - len(keep)
+    return keep
+
+def _filter_downgrade_bundles(state: Any, player: int, bundles: list[Any]) -> list[Any]:
+    """同 `_filter_downgrade_ops`，但作用在 catalog 的 bundle 上（按 `bundle.operations[0].arg0`）。"""
+    r = ban_downgrade_building()
+    if r <= 0 or not bundles:
+        return bundles
+    ops = [b.operations[0] for b in bundles if b.operations]
+    kept = _filter_downgrade_ops(state, player, ops)
+    if kept is ops:                      # 没滤 / 全被滤 ⇒ 原样返回（顺序、对象都不动）
+        return bundles
+    ids = {int(op.arg0) for op in kept}
+    return [b for b in bundles if b.operations and int(b.operations[0].arg0) in ids]
 
 def catalog_tiebreak() -> str:
     """**M28**：`_pos_catalog` 的平局键（`AZAI_PPO_V3_CATALOG_TIEBREAK`，默认 **`first`**）。
@@ -589,11 +682,12 @@ def _pos_legal_fallback(state: Any, player: int, cls: int) -> tuple[int, int, in
                 return _op_to_pos(op)
         return None
     if cls == DOWNGRADE_CLS:
-        for t in state.towers_of(player):
-            op = Operation(OperationType.DOWNGRADE_TOWER, int(t.tower_id))
-            if state.can_apply_operation(player, op):
-                return _op_to_pos(op)
-        return None
+        legal = [op for t in state.towers_of(player)
+                 for op in (Operation(OperationType.DOWNGRADE_TOWER, int(t.tower_id)),)
+                 if state.can_apply_operation(player, op)]
+        # **M29**：抑制"刚建就拆"（默认 R=0 ⇒ `_filter_downgrade_ops` 原样返回）
+        kept = _filter_downgrade_ops(state, player, legal)
+        return _op_to_pos(kept[0]) if kept else None
     if cls in SUPER_WEAPON_CLASSES:
         return _pos_super_fallback(state, player, cls)
     return None
@@ -608,6 +702,8 @@ def _pos_catalog(state: Any, player: int, cls: int) -> tuple[int, int, int] | No
         bundles = _catalog().build(state, int(player), rerank=True)
     else:
         bundles = _bundles_for_class(state, player, cls)
+    if int(cls) == DOWNGRADE_CLS:            # **M29**：抑制"刚建就拆"（默认 R=0 ⇒ 原样返回）
+        bundles = _filter_downgrade_bundles(state, player, list(bundles))
     best: tuple[float, Any] | None = None
     ties: list[Any] = []                     # 与 best 同分的 op（顺序 = 枚举顺序）
     for bundle in bundles:
@@ -657,7 +753,7 @@ def _random_candidate_ops(state: Any, player: int, cls: int) -> list[Any]:
     if cls == DOWNGRADE_CLS:
         for t in sorted(state.towers_of(player), key=lambda t: int(t.tower_id)):
             out.append(Operation(OperationType.DOWNGRADE_TOWER, int(t.tower_id)))
-        return out
+        return _filter_downgrade_ops(state, player, out)      # **M29**（默认 R=0 ⇒ 原样）
     if cls in _SUPER_SCORE:
         op_type = getattr(OperationType, _SUPER_SCORE[cls][1])
         legal = np.asarray(_position_mask(state, player)[cls], dtype=bool)
@@ -714,6 +810,8 @@ def _s1hp_tower_candidates(state: Any, player: int, cls: int) -> list[Any]:
         for op in ops:
             if state.can_apply_operation(int(player), op):
                 out.append(op)
+    if int(cls) == DOWNGRADE_CLS:                 # **M29**（默认 R=0 ⇒ 原样返回）
+        out = _filter_downgrade_ops(state, player, out)
     return out
 
 def _pos_s1hp_tower(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
@@ -768,6 +866,7 @@ def rule_position(state: Any, player: int, cls: int,
     ⚠️ **贵**（s1hp 建塔/闪电 H=32：C++ 107/67 ms、Python 3812/2278 ms）⇒ **只给"被采到的类"调一次**。
     """
     cls, player = int(cls), int(player)
+    observe_towers(state, player)          # **M29**：登记塔龄（R=0 时零开销）
     if cls == HOLD_CLS:
         return None
     if cls in BASE_UPGRADE_CLASSES:
@@ -845,6 +944,7 @@ def available_classes(state: Any, player: int, *, macro: Sequence[int] | None = 
     from SDK.backend.model import Operation
 
     player = int(player)
+    observe_towers(state, player)           # **M29**：塔龄表要在可用性判定前是新鲜的（R=0 零开销）
     cls_list = tuple(macro or macro_classes())
     allow = allowed_classes() if allowed is None else frozenset(int(c) for c in allowed)
     ban = banned_classes()          # **M17**：`--ban-classes`（默认空 ⇒ 一个分支都不进）
@@ -876,9 +976,14 @@ def available_classes(state: Any, player: int, *, macro: Sequence[int] | None = 
                 out.append((int(macro_id), cls))
             continue
         if cls == DOWNGRADE_CLS:
-            if any(state.can_apply_operation(
-                    player, Operation(OperationType.DOWNGRADE_TOWER, int(t.tower_id)))
-                   for t in towers):
+            # **M29**：`R > 0` 时"建塔后 R 回合内的塔"不算合法拆塔目标 ⇒ 没有够老的塔时
+            # 这一类**直接不可用**（与 `_pos_catalog` 的过滤同一判据 ⇒ B3 不破）。`R=0` 逐位不变。
+            r_ban = ban_downgrade_building()
+            op16 = [Operation(OperationType.DOWNGRADE_TOWER, int(t.tower_id)) for t in towers]
+            ok16 = [op for op in op16 if state.can_apply_operation(player, op)]
+            if r_ban > 0:
+                ok16 = [op for op in ok16 if tower_age(state, player, int(op.arg0)) >= r_ban]
+            if ok16:
                 out.append((int(macro_id), cls))
             continue
         if cls in SUPER_WEAPON_CLASSES:              # 冷却 + **当场买得起** + 得有候选落点

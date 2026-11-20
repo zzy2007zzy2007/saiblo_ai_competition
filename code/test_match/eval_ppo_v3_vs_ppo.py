@@ -73,7 +73,8 @@ from my_ai.az_intent.ppo_v3_collect import (                                # no
     default_feat, make_facade, policy_stats_dim)
 from my_ai.az_intent.ppo_v3_pos import (                                    # noqa: E402
     HOLD_CLS, POS_SOURCE_ENV, assert_cpp_engine, available_classes, class_semantics,
-    engine_tag, set_pos_source_override, set_random_game_seed, step_decision)
+    engine_tag, reset_tower_ages, set_pos_source_override, set_random_game_seed,
+    step_decision)
 
 SIDES = ("a", "b")
 #: 每进程的全局（worker 里由 `_worker_init` 填）——spawn 语义下**每个 worker 一份**
@@ -131,7 +132,8 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
     # M26/M27：按臂装位置层（五路：整体 / 建塔 / 闪电 / 拆塔 / 升级）
     cfg = _W["pos_cfg"][side]
     set_pos_source_override(cfg["pos"], cfg["light"], cfg["build"],
-                            cfg["downgrade"], cfg["upgrade"], cfg["cat_tie"])
+                            cfg["downgrade"], cfg["upgrade"], cfg["cat_tie"],
+                            cfg["ban_down_build"])
     op, _snap = step_decision(state, player, cls, av=av, macro=macro)
     _W["t"][side]["avail"] += t_enc - t_av
     _W["t"][side]["encode"] += time.perf_counter() - t_enc
@@ -146,6 +148,7 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
     gen = {s: torch.Generator().manual_seed(seed * 1000 + seat_a * 10 + i)
            for i, s in enumerate(SIDES)}          # 每一局每个 side 一条独立可复现的随机流
     set_random_game_seed(seed)                     # M26：`random` 位置层按键 = (种子基, 本局 seed, …)
+    reset_tower_ages()                             # M29：塔龄表按局清零（R=0 时无副作用）
     _W["t"] = {s: {"avail": 0.0, "encode": 0.0, "n": 0} for s in SIDES}
     state = make_facade(seed, what=f"m10 seed={seed} seat_a={seat_a}")   # ① 建局即红线
     hist = {s: {} for s in SIDES}
@@ -198,7 +201,8 @@ def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
                  pos_lights: tuple[str, str], pos_builds: tuple[str, str],
                  pos_downs: tuple[str, str] = ("catalog", "catalog"),
                  pos_ups: tuple[str, str] = ("catalog", "catalog"),
-                 pos_ties: tuple[str, str] = ("first", "first")) -> None:
+                 pos_ties: tuple[str, str] = ("first", "first"),
+                 pos_bans: tuple[int, int] = (0, 0)) -> None:
     """`poss`/`pos_lights`/`pos_builds`/`pos_downs`/`pos_ups` = (A 侧, B 侧) 的五路位置来源。"""
     torch.set_num_threads(1)
     from my_ai.az_intent.ppo_v3_collect import build_policy
@@ -218,7 +222,8 @@ def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
                    s: {"pos": str(poss[i]), "light": str(pos_lights[i]),
                        "build": str(pos_builds[i]), "downgrade": str(pos_downs[i]),
                        "upgrade": str(pos_ups[i]),
-                       "cat_tie": str(pos_ties[i] if pos_ties else "first")}
+                       "cat_tie": str(pos_ties[i] if pos_ties else "first"),
+                       "ban_down_build": str(pos_bans[i] if pos_bans else 0)}
                    for i, s in enumerate(SIDES)},
                "feat": default_feat(), "t": {s: {"avail": 0.0, "encode": 0.0, "n": 0}
                                              for s in SIDES}})
@@ -319,6 +324,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--catalog-tiebreak-b", default="",
                     choices=("", "first", "random"),
                     help="**B 臂** `_pos_catalog` 的平局键；空 = first（现状）")
+    ap.add_argument("--ban-downgrade-building-a", type=int, default=0,
+                    help="**A 臂**：建塔后 N 回合内不许拆（0 = off，默认）；M29 的塔租赁干预")
+    ap.add_argument("--ban-downgrade-building-b", type=int, default=0,
+                    help="**B 臂**：同上；0 = off（默认 = 现状）")
     ap.add_argument("--policy-mode-a", default="sample",
                     choices=("sample", "argmax-no-hold", "argmax"), help="A 侧的出招规则")
     ap.add_argument("--policy-mode-b", default="sample",
@@ -362,6 +371,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         up_b = pos_b
     tie_a = str(args.catalog_tiebreak_a or "first")     # M28：默认 first = 现状逐位不变
     tie_b = str(args.catalog_tiebreak_b or "first")
+    ban_a = int(args.ban_downgrade_building_a or 0)      # M29：0 = off（现状逐位不变）
+    ban_b = int(args.ban_downgrade_building_b or 0)
     torch.set_num_threads(1)
     tag = f"[m10 {args.tag}]" if args.tag else "[m10]"
     if pos_a != "catalog" or pos_b != "catalog":
@@ -415,13 +426,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 loaded["b"]["spec"], loaded["b"]["state"], modes,
                                 (pos_a, pos_b), (light_a, light_b),
                                 (build_a, build_b), (down_a, down_b),
-                                (up_a, up_b), (tie_a, tie_b))) as pool:
+                                (up_a, up_b), (tie_a, tie_b), (ban_a, ban_b))) as pool:
             res = pool.map(play_one, jobs)
     else:
         _worker_init(loaded["a"]["spec"], loaded["a"]["state"],
                      loaded["b"]["spec"], loaded["b"]["state"], modes,
                      (pos_a, pos_b), (light_a, light_b), (build_a, build_b),
-                     (down_a, down_b), (up_a, up_b), (tie_a, tie_b))
+                     (down_a, down_b), (up_a, up_b), (tie_a, tie_b), (ban_a, ban_b))
         res = [play_one(j) for j in jobs]
     wall = time.perf_counter() - t0
 
@@ -494,6 +505,7 @@ def main(argv: Sequence[str] | None = None) -> int:
            "pos_downgrade_a": down_a, "pos_downgrade_b": down_b,
            "pos_upgrade_a": up_a, "pos_upgrade_b": up_b,
            "catalog_tiebreak_a": tie_a, "catalog_tiebreak_b": tie_b,
+           "ban_downgrade_building_a": ban_a, "ban_downgrade_building_b": ban_b,
            "s1hp_refund_lambda": os.environ.get("AZAI_PPO_V3_S1HP_REFUND_LAMBDA", "0"),
            "pos_random_seed": os.environ.get("AZAI_PPO_V3_POS_RANDOM_SEED", "20261120"),
            "arch_a": loaded["a"]["spec"]["arch"], "arch_b": loaded["b"]["spec"]["arch"],
