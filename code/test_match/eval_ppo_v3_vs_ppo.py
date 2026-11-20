@@ -133,7 +133,7 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
     cfg = _W["pos_cfg"][side]
     set_pos_source_override(cfg["pos"], cfg["light"], cfg["build"],
                             cfg["downgrade"], cfg["upgrade"], cfg["cat_tie"],
-                            cfg["ban_down_build"])
+                            cfg["ban_down_build"], cfg["posnet_ckpt"] or None)
     op, _snap = step_decision(state, player, cls, av=av, macro=macro)
     _W["t"][side]["avail"] += t_enc - t_av
     _W["t"][side]["encode"] += time.perf_counter() - t_enc
@@ -212,7 +212,8 @@ def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
                  pos_downs: tuple[str, str] = ("catalog", "catalog"),
                  pos_ups: tuple[str, str] = ("catalog", "catalog"),
                  pos_ties: tuple[str, str] = ("first", "first"),
-                 pos_bans: tuple[int, int] = (0, 0)) -> None:
+                 pos_bans: tuple[int, int] = (0, 0),
+                 pos_nets: tuple[str, str] = ("", "")) -> None:
     """`poss`/`pos_lights`/`pos_builds`/`pos_downs`/`pos_ups` = (A 侧, B 侧) 的五路位置来源。"""
     torch.set_num_threads(1)
     from my_ai.az_intent.ppo_v3_collect import build_policy
@@ -231,6 +232,7 @@ def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
                "pos_light": {"a": str(pos_lights[0]), "b": str(pos_lights[1])},
                "pos_cfg": {
                    s: {"pos": str(poss[i]), "light": str(pos_lights[i]),
+                       "posnet_ckpt": (str(pos_nets[i]) if pos_nets else ""),
                        "build": str(pos_builds[i]), "downgrade": str(pos_downs[i]),
                        "upgrade": str(pos_ups[i]),
                        "cat_tie": str(pos_ties[i] if pos_ties else "first"),
@@ -295,39 +297,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--seed0", type=int, default=7000000)
     ap.add_argument("--workers", type=int, default=4, help="并行局数（每局 1 进程；机器满载时 ≤4）")
     ap.add_argument("--max-rounds", type=int, default=512)
-    ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp", "random", "rollout"),
+    ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp", "random", "rollout", "posnet"),
                     help="位置来源：catalog = 官方启发式（快，与训练同口径）；"
                          "s1hp = 决策时现算 Δhp（建塔 ~107 ms / 闪电 ~67 ms，**正式配对建议用它**）；"
                          "random = 合法候选里均匀采样（M26 真零假设臂）")
-    ap.add_argument("--pos-a", default="", choices=("", "catalog", "s1hp", "random", "rollout"),
+    ap.add_argument("--pos-a", default="", choices=("", "catalog", "s1hp", "random", "rollout", "posnet"),
                     help="**A 臂**的位置来源（空 = 跟随 `--pos-source` ⇒ 与 M26 之前逐位相同）")
-    ap.add_argument("--pos-b", default="", choices=("", "catalog", "s1hp", "random", "rollout"),
+    ap.add_argument("--pos-b", default="", choices=("", "catalog", "s1hp", "random", "rollout", "posnet"),
                     help="**B 臂**的位置来源（空 = 跟随 `--pos-source`）")
     ap.add_argument("--pos-light-a", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet"),
                     help="**A 臂**的闪电（类 17）位置来源；空/follow = 跟随 `--pos-a`")
     ap.add_argument("--pos-light-b", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet"),
                     help="**B 臂**的闪电（类 17）位置来源；空/follow = 跟随 `--pos-b`")
     ap.add_argument("--pos-build-a", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet"),
                     help="**A 臂**的建塔（类 0）位置来源；空/follow = 跟随 `--pos-a`"
                          "（归因用：整臂 random 会把'建塔格'与'拆/升哪座塔'混在一起）")
     ap.add_argument("--pos-build-b", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet"),
                     help="**B 臂**的建塔（类 0）位置来源；空/follow = 跟随 `--pos-b`")
     ap.add_argument("--pos-downgrade-a", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet"),
                     help="**A 臂**拆塔（类 16）的候选塔来源；**空 = catalog**（M27 默认，"
                          "= 现役/训练口径；`follow` 才跟随 `--pos-a`）")
     ap.add_argument("--pos-downgrade-b", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet"),
                     help="**B 臂**拆塔（类 16）的候选塔来源；空 = catalog")
     ap.add_argument("--pos-upgrade-a", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet"),
                     help="**A 臂**升级（类 1-15）的候选塔来源；空 = catalog")
     ap.add_argument("--pos-upgrade-b", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet"),
                     help="**B 臂**升级（类 1-15）的候选塔来源；空 = catalog")
     ap.add_argument("--catalog-tiebreak-a", default="",
                     choices=("", "first", "random"),
@@ -335,6 +337,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--catalog-tiebreak-b", default="",
                     choices=("", "first", "random"),
                     help="**B 臂** `_pos_catalog` 的平局键；空 = first（现状）")
+    ap.add_argument("--posnet-a", default="",
+                    help="**A 臂** posnet 位置网的 ckpt（空 = env/默认 0.23MB 小网）")
+    ap.add_argument("--posnet-b", default="",
+                    help="**B 臂** posnet 位置网的 ckpt")
     ap.add_argument("--ban-downgrade-building-a", type=int, default=0,
                     help="**A 臂**：建塔后 N 回合内不许拆（0 = off，默认）；M29 的塔租赁干预")
     ap.add_argument("--ban-downgrade-building-b", type=int, default=0,
@@ -389,6 +395,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     tie_b = str(args.catalog_tiebreak_b or "first")
     ban_a = int(args.ban_downgrade_building_a or 0)      # M29：0 = off（现状逐位不变）
     ban_b = int(args.ban_downgrade_building_b or 0)
+    pn_a = str(args.posnet_a or "")
+    pn_b = str(args.posnet_b or "")
     os.environ["AZAI_RNG_MODE"] = str(args.rng_mode)   # spawn 的 worker 继承；默认 seat = 现状
     torch.set_num_threads(1)
     tag = f"[m10 {args.tag}]" if args.tag else "[m10]"
@@ -445,13 +453,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 loaded["b"]["spec"], loaded["b"]["state"], modes,
                                 (pos_a, pos_b), (light_a, light_b),
                                 (build_a, build_b), (down_a, down_b),
-                                (up_a, up_b), (tie_a, tie_b), (ban_a, ban_b))) as pool:
+                                (up_a, up_b), (tie_a, tie_b), (ban_a, ban_b),
+                                (pn_a, pn_b))) as pool:
             res = pool.map(play_one, jobs)
     else:
         _worker_init(loaded["a"]["spec"], loaded["a"]["state"],
                      loaded["b"]["spec"], loaded["b"]["state"], modes,
                      (pos_a, pos_b), (light_a, light_b), (build_a, build_b),
-                     (down_a, down_b), (up_a, up_b), (tie_a, tie_b), (ban_a, ban_b))
+                     (down_a, down_b), (up_a, up_b), (tie_a, tie_b), (ban_a, ban_b),
+                     (pn_a, pn_b))
         res = [play_one(j) for j in jobs]
     wall = time.perf_counter() - t0
 
@@ -483,7 +493,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     same_cfg = (str(args.ckpt_a) == str(args.ckpt_b)
                 and pos_a == pos_b and light_a == light_b and build_a == build_b
                 and down_a == down_b and up_a == up_b and tie_a == tie_b
-                and int(ban_a) == int(ban_b)
+                and int(ban_a) == int(ban_b) and str(pn_a) == str(pn_b)
                 and str(args.policy_mode_a) == str(args.policy_mode_b))
     mirror_ok = True
     if same_cfg and str(args.rng_mode) == "actor" and (pr["a_sweeps"] or pr["b_sweeps"]):
@@ -538,6 +548,7 @@ def main(argv: Sequence[str] | None = None) -> int:
            "pos_upgrade_a": up_a, "pos_upgrade_b": up_b,
            "catalog_tiebreak_a": tie_a, "catalog_tiebreak_b": tie_b,
            "ban_downgrade_building_a": ban_a, "ban_downgrade_building_b": ban_b,
+           "posnet_a": pn_a, "posnet_b": pn_b,
            "rng_mode": str(args.rng_mode),
            "s1hp_refund_lambda": os.environ.get("AZAI_PPO_V3_S1HP_REFUND_LAMBDA", "0"),
            "pos_random_seed": os.environ.get("AZAI_PPO_V3_POS_RANDOM_SEED", "20261120"),
