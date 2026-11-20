@@ -16577,3 +16577,23 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261120_101804_m25_pos_tiebreak_probe/output.log`
 - **result**: 0W-4L / Δhp −26.75 ± 5.30（8/8 硬断言过；**与 M24 同 seed 同座位局逐字段相同** ⇒ 探针不改决策）。143 次建塔决策的位置层平局结构：**平局率 78.3%**（P0 73.7% / P1 83.6%），**所有候选全 0 的决策 34.3%**（P1 43.3%），选中 x == 全体候选最小 x 51.7%；`max_score` p50 **1.0**、`score>0` 的格 p50 **4 个**（P1 只有 1 个）⇒ **位置大半由平局键 `−x` 决定**，不是由 Δhp 决定。建塔 x 分布 P0: x=4 占 39.5%、P1: x=9 占 65.7%（两个座位都压最左列，但战术含义相反）。换平局规则的"改选率"上界：`mid` 53.9%/73.1%、`band` 46.1%/80.6%、`maxcov` 32.9%/37.3%、`nearant` 53.9%/59.7% ⇒ 平局规则是真杠杆但只是"在无信息的平局里挑"。已实现 `AZAI_PPO_POS_TIEBREAK={minx,mid,maxcov,nearant}`（默认 minx = 逐位不变，58 项单测全过），**32 局 A/B 未跑**（优先级让给"换评分函数 = 价值网"）。详见 `docs/ppo_v3_pos_tiebreak_20261120.md`
+
+## 2026-11-20 12:05:00 — m25_pos_scorer_referee_posctrl
+
+- **commit**: `ed5dce3`（探针脚本本身在下一个提交里）
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_pos_scorer_referee.py --mode posctrl --max-points 40 --games 6 --every 2 --json training_history/ppo_v3_m25/pos_referee_posctrl.json
+  ```
+- **output**: `training_history/ppo_v3_m25/pos_referee_posctrl.json`（6.4 min / 40 点）
+- **result**: **阳性对照**（s1hp 位置 vs catalog 位置）：分歧 92.5%（37/40）。**裁判2 = vs rv4：Δ = +5.46 ± 2.07 HP，73.0% 的点 s1hp 更好** ⇒ 裁判有效（复现了已知的 s1hp≫catalog）；**裁判1 = 自对弈：Δ = +1.68 ± 1.77（跨 0，54.1%）⇒ 功率不足**。踩到的坑：第一版裁判照 M22 写法"落 op 后重跑整回合" ⇒ 策略**当场把刚建的塔拆掉**（DOWNGRADE arg0=新塔id，塔数 1→0）⇒ 所有臂 Δhp 一字不差、裁判完全失灵；修法 = op **顶替我方的本回合动作** + **冻结被探测塔**（禁 DOWNGRADE，存活回合 1→p50 28/33）
+
+## 2026-11-20 12:12:00 — m25_pos_scorer_referee_vnet
+
+- **commit**: `ed5dce3`（+ 探针脚本随下一个提交）
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_pos_scorer_referee.py --mode vnet --max-points 150 --games 8 --every 2 --json training_history/ppo_v3_m25/pos_referee_vnet.json
+  ```
+- **output**: `training_history/ppo_v3_m25/pos_referee_vnet.json`（16 min / 150 点）
+- **result**: **价值网 V(s′) vs s1hp Δhp**：分歧 **96.7%**（145/150）。**裁判2 vs rv4：Δ(value − s1hp) = −1.17 ± 0.87 HP，value 更好 41.4%**；自对弈裁判同向 −0.77 ± 0.76（44.1%）⇒ 按预注册判据「Δ 跨 0 或为负」**价值网不如 Δhp，关掉这条线**（与 findings:145 的 "+0.046 无信号" 一致）。机制读数：**V 确实消除平局**（平局率 66.7% → **0.0%**，`score>0` 的格 8 → 33）且**便宜 4.5×**（124 → 27.8 ms/点，≈0.84 ms/格）⇒ "换评分函数"的直觉对了一半：分数不退化，但**位置质量没变好**。|Δ|≥3 HP 的点 114/145 说明裁判有分辨率，平均效应落在 −1 HP。详见 `docs/ppo_v3_pos_scorer_referee_20261120.md`
