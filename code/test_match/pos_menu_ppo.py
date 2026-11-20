@@ -58,14 +58,30 @@ def _resolve(path: str) -> str:
 
 
 def _fingerprint(state: Any, player: int) -> tuple:
-    """局面指纹（便宜、且足够区分树里不同深度的节点）。"""
+    """局面指纹（便宜、且**足够区分树里不同深度的节点**）。
+
+    ⚠️ **2026-11-20 血案**：最初只放 (player/round/coins/塔数/蚂蚁数/hp)，结果同一决策下的
+    "在建 A 格" 与 "在建 B 格" 两个兄弟节点**指纹相同** ⇒ 第二个节点拿到第一个节点的缓存菜单
+    ⇒ 菜单里的建塔格在那个局面已**被占** ⇒ 引擎判非法（两局 `verdict=illegal_strict`，实验作废）。
+    ⇒ 现在把**双方所有塔的 (x, y, 类型)** 也放进指纹（塔只有 0-3 座，成本可忽略）。
+    """
     p = int(player)
     try:
         hp = (int(state.bases[0].hp), int(state.bases[1].hp))
     except Exception:                                     # noqa: BLE001
         hp = (-1, -1)
-    return (p, int(getattr(state, "round_index", -1)), int(np.asarray(state.coins)[p]),
-            len(state.towers_of(p)), len(state.ants_of(p)), len(state.ants_of(1 - p)), hp)
+    towers = []
+    for pl in (0, 1):
+        try:
+            towers.append(tuple(sorted((int(t.x), int(t.y), int(t.tower_type))
+                                       for t in state.towers_of(pl))))
+        except Exception:                                 # noqa: BLE001
+            towers.append(())
+    coins = np.asarray(state.coins)
+    return (p, int(getattr(state, "round_index", -1)),
+            int(coins[0]), int(coins[1]),
+            len(state.ants_of(p)), len(state.ants_of(1 - p)), hp,
+            towers[0], towers[1])
 
 
 class PpoMenu:
@@ -82,6 +98,7 @@ class PpoMenu:
         self._cache: dict[tuple, list] = {}
         self.n_calls = self.n_hit = 0
         self.n_empty = 0            # 菜单生成失败/为空的次数（**护栏**：应为 0）
+        self.n_filtered = 0         # 被 can_apply 第二道防线滤掉的候选数（**护栏**：应很小）
         self.t_ms: list[float] = []
 
     # ── 懒加载（避免 import 期就吃 torch/ckpt）───────────────────────────────
@@ -192,6 +209,8 @@ class PpoMenu:
     def __call__(self, state: Any, player: int, k: int = 1) -> list:
         import time as _time
 
+        from my_ai.az_intent import ppo_v3_pos as P
+
         t0 = _time.perf_counter()
         self.n_calls += 1
         key = _fingerprint(state, player)
@@ -206,6 +225,19 @@ class PpoMenu:
             for cls, _p in top:
                 for pos in self.positions(state, player, int(cls))[: self.k_pos]:
                     bundles.append((pos,))
+            # **第二道防线**：菜单里的每个 op 必须对**这个** `state` 合法
+            #   （缓存碰撞 / 兄弟节点串味 都会在这里被滤掉，绝不让非法 op 进阶段 2）
+            legal: list = []
+            for b in bundles:
+                try:
+                    op = P._pos_to_operation(b[0])
+                    if op is not None and state.can_apply_operation(int(player), op):
+                        legal.append(b)
+                except Exception:                          # noqa: BLE001
+                    continue
+            if len(legal) != len(bundles):
+                self.n_filtered += len(bundles) - len(legal)
+            bundles = legal
             if not any(len(b) == 0 for b in bundles):
                 bundles.append(())                          # HOLD 恒在菜单里
         except Exception as exc:                            # noqa: BLE001 —— fail-closed
