@@ -4,7 +4,10 @@
 > 本文件把"**哪个 env 真的被读、默认值是多少、什么组合有意义、哪些组合别再试**"钉死。
 >
 > - 适用对象：`code/test_match/az_bridge_ai.py`（以及它的依赖 `code/my_ai/az_intent/*`）
-> - 快照：2026-11-20，`commit ff82915`。**所有 `文件:行号` 都是在这个 commit 上用 AST + grep 逐条核过的**
+> - 快照：2026-11-20，`commit ff82915` + **工作区未提交改动**。**所有 `文件:行号` 都是在这个状态上用 AST + grep 逐条核过的**
+> - ⚠️ **重要**：`AZAI_POSPIN=ppo`（M30）那一支**还没入库**——`az_bridge_ai.py` 相对 HEAD 有 23 行未提交插入，
+>   `code/test_match/pos_menu_ppo.py` 是**未跟踪文件**（`git status` = `??`）。所以 `:1274-1291` 那几行**在 HEAD 上不存在**，
+>   别人 clone 下来按本文配 `POSPIN=ppo` 会 `ImportError`。其余所有行号在 HEAD 上均成立。
 > - 性质：只读整理（未跑对局、未训练、未改任何代码）
 > - 核查脚本：`_tmp/envscan3.py` + `_tmp/envagg.py`（可用同法复现，见 §8）
 
@@ -19,11 +22,44 @@ env 名字不通用。当有人说"现役 BASE"时，先问是**哪个入口**�
 
 ---
 
+## TL;DR：一句话读懂当前推荐
+
+**现在推荐用哪套？**
+
+| 场景 | 用哪套 | 一句话 |
+|---|---|---|
+| **打外部对手**（亚军 exe / `rv4_pkg` / 冠军） | **§4.1 现役 BASE**：`_us_vs_external.sh` 的 `BASE` 串（pin + flat，k48/N64/h16/49152/seed53） | 唯一有 A 层外部读数的配置；换任何一个变量都不是同一制度 |
+| **做镜像 A/B**（"我的改动有没有用"） | **§4.1 原样**，只改一个变量，`ab_search_modes.py --paired-sides --flat-env <挑战> --mcts-env <现役>` | 必须**同 seed 同座位**（`AZAI_FLAT_SEED` 能挪 10-30pp），判据用 **DiD**（§5.7），别读裸胜率 |
+| 复现"对 rule_v4 很强" | §4.2 **A4** | 但必须同时报"内部对打只有 53.1%"这条打折 |
+| 想再往上试搜索 | §4.5 **v2-impl3**（`FLAT_SPARSE_UCB=1;SPARSE_UCB_PERDECISION=1`） | 唯一有显著镜像读数（68.8%）却**零绝对口径**的一代；打 pin/亚军，别再只做镜像 |
+
+**别再用（一句话理由）**
+
+- `AZAI_SEARCH=mcts`：0.656/0.672，同批 flat 高 **+23.5pp**（§7）
+- `AZAI_SEARCH=unified`（搜索器）：**没有任何对局读数**，死支
+- `AZAI_CANDS=topk`：**−10.2pp**
+- 稀疏 UCB **v1** 打外部：**50%**，同批 flat **75%**
+- `AZAI_FORCE_SALVAGE_LIGHT=2` + 稀疏 UCB：三档同向 −12.5pp
+- 任何"配了但不生效"的组合（`TCLASS`@pos-only、`SKIP1`@flat、`MC_TOPK/TOP2/M4`@`MC_CELLS>0`、`AZAI_DEVICE`、`AZAI_SPARSE_UCB_HORIZON`）——见 §2.9
+- `AZAI_FLAT_SPARSE_UCB` 之外的 17 个树级旋钮：**只有 `PRIOR_MODE` 被真正设过**，其余"从没测过"，别把"没测"当"有效"
+
+**想改管线，入口在哪？**
+
+| 想改什么 | 改哪里 |
+|---|---|
+| 换成别的候选生成器（阶段 1） | `az_bridge_ai.py:1368-1371` 的 `candidate_fn` 钩子（`AZAI_POSPIN=ppo` / `AZAI_MENU3=1` 都走这条），或 `bundle_mcts.py:691-1027` 的 pos-only 路径 |
+| 换成别的评估器（阶段 2） | `az_bridge_ai.py:1438`（flat 分支，插在这里最省事）/ `:1495`（unified 分支）/ `:1527`（BundleMCTS 兜底分支） |
+| 只想换叶子打分 | `flat_rollout_greedy.py:_leaf_values()` + `AZAI_LEAF_*` 系数；或 `AZAI_VALUE_CKPT` 换整张值网 |
+| 加一个 env 开关 | 一律在 `build_engine()`（`az_bridge_ai.py:1195-1545`）里读，**并在 `:1540-1544` 的 `engine built` 日志串里打出来**（否则现场无法判断配没配上） |
+
+---
+
 ## 目录
 
+- [TL;DR 当前推荐](#tldr一句话读懂当前推荐)
 - [§1 管线总览](#1-管线总览)
 - [§2 参数全表](#2-参数全表) ← **最重要**
-- [§3 模式组合矩阵](#3-模式组合矩阵)
+- [§3 模式组合矩阵](#3-模式组合矩阵)（含 §3.5 迭代史）
 - [§4 历史上验证过的好配置](#4-历史上验证过的好配置)
 - [§5 已知陷阱清单](#5-已知陷阱清单)
 - [§6 常用命令速查](#6-常用命令速查)
@@ -450,6 +486,40 @@ env 名字不通用。当有人说"现役 BASE"时，先问是**哪个入口**�
 | `ORACLE_INJECT` + `ONLY_EXTRA_RANDOM` | 后者不看分 ⇒ 注入的动作虽有评估但选择随机 | `bridge:2349` |
 | `ORACLE_INJECT` 路径给成 git-bash `/d/...` 形态 | `Path.is_absolute()` 判 False ⇒ 拼成 `<repo>/d/...` ⇒ Popen `FileNotFoundError` ⇒ **注入整局静默不启用** | `_us_vs_external.sh:55-58` |
 | `MVS_STDERR_SUFFIX` 未设 + 同 seed 两座位并发 | stderr **同名互相覆盖**（读数被误读） | `match_via_sdk.py:691-697` |
+
+---
+
+### 3.5 迭代史：每个模式**当初是为什么被加进来的**
+
+> 目的：看到一堆开关时不只知道"它能配什么"，还知道"**它当年想解决什么问题、后来怎么被判**"。
+> 时间取自 `git log` 的首次提交日 / 文档日期；**"动机未记录"= 我在仓库里没找到作者写明的原因，不编**。
+
+| 时间 | 当时的动机（尽量引原文） | 具体做法（新增了什么） | 结果（对谁 / 多少局） | 判定 | 现状 |
+|---|---|---|---|---|---|
+| **2026-10-06** | **类决策受制于叶评价**：价值网**看不到动作**（类级 adv ~80% 并列）；换视野改行为但"128 局验收 **−7.0pp** ⇒ 学出来的叶评价这条路走不通"（`prereg_20261006_mc_class.md:5-8`） | 新增 `mc_class.py` / `pos_pin=mc_light`：对每个候选类**克隆局面 → 打这一手 → 双方贪心打到底**，用**终局 HP 差**选类（`prereg_20261006_mc_class.md:10-11`） | 验收基线 A1 `0.5312`；M6 用 8 局（`prereg:17,22`） | 有效（方向） | 保留；被下一步的 `mc_quiet` 取代（贪心太慢且会崩） |
+| **2026-10-06/07** | M6 的"贪心打到底"**在确定性局面下原生崩溃**（128 局里 **32% INVALID**）⇒ 换成"只打候选那一手、之后谁都不出招地推进到终局"，成本降到 **~0.3-0.5 s/候选** ⇒ **每个回合都能比**（`bundle_mcts.py:709-713` 原文注释） | 新增 `mc_quiet.py`、`pos_pin=mc_quiet`、`AZAI_MC_HORIZON/AZAI_MC_EVERY/AZAI_MC_ROOTONLY` | 类维价值 **+64.9pp**（`MC_EVERY=100000` ⇒ p̂ `0.0312` vs `0.6797`）、位置维 +13.3pp（`actionnet_retrain_summary.md:341-344`） | 有效（价值层面） | **现役阶段 1 主力**（`AZAI_POSPIN=mc_quiet`） |
+| **2026-10-07** | "现有菜单的经济候选**实际上永远是类 0 或类 16**（跨类 map 最大值不可比），导致我们只会'铺一级塔 + 反复降级'、**从不升级**（对手 9.4 次升级/局）"（`bundle_mcts.py:764-766`） | `AZAI_MC_TOPK` / `MC_TOP2` / `MC_M4` / `MC_UPG` 菜单加宽 | 均被后续的 `MC_CELLS` elif 链**吞掉** | 无效（被结构取代） | **保留但不用**（配了也不生效，§5.1-2） |
+| **2026-10-21** | 树搜索**每决策 257 次 net_fn、1.95 s 网络时间（占搜索 81.8%）**；想知道"换个更便宜的评估器会不会更好"（`findings_flat_rollout_vs_tree.md:3,16-25`） | 新增 `flat_rollout_greedy.py` + `AZAI_SEARCH=flat`；**候选来源/类判定/值网完全不动，只换"怎么打分"**（同文 `:14-25`） | **100 局同种子镜像 86W-14L = 86.0%（t≈7.2）击败 M6c-ROOT**，且每决策更便宜（`:9-10`）；vs rule_v4 A4 63-1-0（已打折） | **有效（决定性的）** | **现役阶段 2**。原文档自己留了警告："绝对强度尚未校验，必须先确认 A1 复现 0.7344"（`:12`） |
+| **2026-10-22** | 一批**静默 bug** 让"升级从不出现"被误读成"值网不行"：`int('op')` 抛 ValueError 被宽 except 吞 ⇒ `mc_last_explicit` 永远 None ⇒ **升级从落地以来一次都没执行过**（30 个真实中局里升级候选 27 次进菜单、中位排名 2.0、被选中 0 次） | 修 `bundle_mcts.py` 的候选解析顺序 + `_ccls` 赋值；`[x][y]` 轴转置修复 | 修复后才轮到"候选生成"背锅（见下条） | 有效（修 bug） | 已修，但**留下了"pin 很强"的错误印象**（见 2026-11-19 那条） |
+| **2026-10-28** | "现役把 **48 束钉在一个类**上，78% 回合钉成 HOLD、`n_cand==1` 占 **82.3%**"⇒ 搜索**没有选择余地**（`why_effective_candidates_collapse_20261028.md`） | `AZAI_PIN_K=K`（把 720 次采样轮流分给 K 个类，**pinned 本身不动**）；`AZAI_UPG_BUNDLES`（升级候选进束、与网络候选同台被 flat 打分） | PIN_K=2 把 `n_cand==1` 从 **82.3%→0.7%**、中位 **1→14**；但 **A/B 因机器待机误判"卡死"而中止 ⇒ 无结论性读数**（`pin_k2_ab_20261028.md`） | **未验证**（不是"无效"） | 保留但不用（默认 0） |
+| **2026-10-28** | 要分离"**候选生成不行**"还是"**评估器不行**"：给评估器两个**外部强 AI 的动作**当候选，它能不能挑对？（`_us_vs_external.sh:2-9`、`us_vs_champion_20261028.md`） | `AZAI_ORACLE_INJECT(_B)`（跨进程问冠军/亚军动作）+ `AZAI_ONLY_EXTRA(_RANDOM)`（候选集只保留额外候选 / 随机挑） | E4/E4R 批次；`nonhold_inject_ab_20261029.md`：补 HOLD + 注入亚军非HOLD = 45.8%，配对 **+29.2pp**（p=0.039） | 有效（作为诊断手段） | **保留**（这是"评估器够用、候选生成不行"的判决性证据来源） |
+| **2026-10-29/30** | 由上一行直接推出：既然"评估器够用"，那**正解是换候选生成**——"把候选生成从『先钉一个类（`pinned=[_ccls]*3`）』改成『从 `action_map` 全图**跨类×位置**取 top-k』，评估器完全不动"（`unified_cand_design_20261029.md:9,11-17`） | 新增 `unified_cand.py`（类 UCB bandit + 位置游标）、`AZAI_CAND_MODE=unified`、`make_unified_searcher_class()` | **打不过 pin**：`shape_pin` vs pin **1W-15L（6.25%）**、`unified_noupg` vs pin **0%**、各先验臂 **0-4 全负**（`shape_pin_mode_20261102.md:104`、`noupg_mode_20261102.md:55`） | **被推翻**（结构上更好、战绩更差） | **保留但不用**（默认 `pin`）；后续只作为调试/对照臂 |
+| **2026-11-01/07** | 闪电**"5.7% 进了 top-k 却被 s2 压下去"**，怀疑"闪电候选被采样得太少" ⇒ 先做了"只许闪电/HOLD"的硬编码（`CAND_LIGHT_HOLD_ONLY`），再改成给网络喂特征（`lightning_candidate_sampling_20261102.md:3`、`fireable_features_20261107.md:5-7`） | `AZAI_CAND_LIGHT_HOLD_ONLY=1`（硬规则）→ 后来被 `AZAI_FEAT_FIREABLE`（24 个动作类各一个"能不能执行"输入位，让值网自己学）替代（`fireable_features_20261107.md:5-11`） | 猜想先被否："闪电类采样并不少… s2 低分的主因是值网在 16 回合叶子上偏好『持久资产』胜过『一次性伤害』"（同文 `:5`）；fireable 值网在稀疏 UCB 上 **31.2%（−6.00±1.83 显著负）** | 硬规则=**无效**；fireable=**在稀疏 UCB 上更差** | `CAND_LIGHT_HOLD_ONLY` 保留但不用；`FEAT_FIREABLE` 保留（PPO 侧仍用 66 维） |
+| **2026-11-05/06** | 之前 `AZAI_FORCE_SALVAGE_LIGHT=1` 有**实验设计缺陷**：它不只强制拆塔，还**强制在第一个高地格放闪电**（`HIGHLAND_CELLS[0]`，**跳过搜索**）⇒ `0-16 / Δhp −21.2` 这个结论可能被"闪电放在任意位置"污染（`plan_force_salvage_only_20261105.md:3-8`） | `=2`（新）：**只强制拆塔**（出 90 金币）、**不放闪电**、返回降级 op ⇒ 下一回合金币≥90、cd 从 0 起，**闪电位置交给搜索决定** | 稀疏 UCB 上三档同向：`FORCE_SALVAGE_LIGHT=2` 让稀疏 UCB 相对 flat 掉 **≈12.5pp**（`sparse_ucb_version_rank:113-114`） | **无效/有害**（对稀疏 UCB） | 保留但不用（默认 0） |
+| **2026-11-07** | 阶段 2 flat rollout 是"候选 → 16 回合**对手随机 churn** → V 网叶子"，而随机 churn **有偏且低信息**（"对手随机"不真实、"我方 idle"看不到后续决策、**16 回合会把一次性效果稀释**——闪电清场被"敌蚁 1:1 补回"）。想用**子树累积的动作价值 W/N** 替代"随机 churn 的叶子值"（`plan_sparse_ucb_rollout_20261107.md:3-16`） | 新增 `sparse_ucb.py` `SparseUcbTree` + `AZAI_FLAT_SPARSE_UCB=1`（**v1 per-candidate：每个候选各一棵树**，N=`FLAT_ROLLOUTS`）+ 16 个 `AZAI_SPARSE_UCB_*` 旋钮 | 打 pin **8-8 = 50.0%**（Δhp −2.31±3.02，t95 含 0），同批 **flat 75.0%** ⇒ **差 25pp**；v1 阶梯内部 50%→31.2%（`sparse_ucb_version_rank:58-60,107-111`） | **被推翻**（对外不如 flat） | 保留但不用（默认 0） |
+| **2026-11-08** | v1 的"每个候选各一棵树"**浪费预算**（47/48 候选零样本），改成**一棵树跨候选**（根的动作池 = 全部候选，总迭代 = n_cand×64） | `AZAI_SPARSE_UCB_PERDECISION=1`（v2）；后续 v2-impl3/v3 = +P0-1 回合顺序修复 + 未访问写 NaN + 非法 bundle 真校验 + `MINVISIT=1` | 镜像 **11W-5L = 68.8%，Δhp +7.25±2.11（显著）**——**唯一干净的树形态读数**；但**从未在绝对口径下测过**（`sparse_ucb_version_rank:35,43,103,168-180`） | **未验证**（镜像显著、绝对未测） | 保留；**最值得重测的一条**（§4.5） |
+| **2026-11-12** | 反事实差分探针测出**闪电的因果贡献 +4.10 HP**（t=19、胜率 +20pp，四重口径稳定），降级 −0.78、其余动作类 0.04~0.5 HP ⇒ 想把"动作价值表"**直接做成叶子系数**（不用 Q 网、不在线算）（`plan_leaf_lightning_k_20261112.md:3-11`） | `AZAI_LEAF_LIGHTNING_K / LEAF_KILL_K / LEAF_COIN_ALPHA / LEAF_TOWER_K / LEAF_ANT_K / LEAF_BUILD_K`（叶子 `v += λ·Σ 路径上该类动作次数`） | `K_KILL=0.01/0.03` 镜像 **62.5%**、三档合并 48 局 **60.4%**（勉强显著）；`LIGHTNING_K=0.20` 59.4%；但 `TOWER_K=−0.05` **12.5%**、`ANT_K=0.144` **0.0%（0-16）**、`QMLP_K=0.5` 31.2%（−10.9±4.4）（`sparse_ucb_version_rank:123-141`） | **部分有效（小系数）/ 大系数有害** | 保留；`KILL_K 0.01~0.03` 是唯一值得留的方向 |
+| **2026-11-15** | 现成的 Q 网 `QActionNet` 的 encoder 是 **board CNN**，搜索里"**每动作打一次**"太慢 ⇒ 做一个只吃 `stats42 + action24` 的小 MLP（66→128→128→1，~25k 参数、无 conv），**标签 = 搜索 Q（`leaf_mean`）**（`plan_qmlp_leaf_20261115.md:9-16`） | `qmlp_leaf.py` + `AZAI_QMLP_LEAF_K=λ`、`AZAI_QMLP_CKPT` | λ=0.1 → 59.4%（+1.8）、λ=0.2 → 53.1%、λ=0.3 → 46.9%、λ=0.5 → **31.2%（−10.9 [−15.3,−6.5] 显著负）**（`sparse_ucb_version_rank:128-139`） | **无效**（U 形，右腿显著负） | 保留但不用（λ 默认 0） |
+| **2026-11-17** | 位置层**两个落点都不行**：规则建塔/闪电落点 vs 位置网——**规则 67.2% vs 位置网 32.8%（n=256）**（`lightning_s1hp_vs_rule_20261117.md:8` 引 `lightning_landing_net_vs_rule_20261117.md`）⇒ 想要一个**决策时现算、纯 CRN 配对**的打分器：单次 `clone` + 静默推进 H 回合读 `Δhp_us` | 新增 `light_s1hp.py`（`score_cells_s1hp`，H=`AZAI_S1HP_H`=32、top-K=`AZAI_S1HP_TOPK`=24） | **闪电落点**：`s1hp32` **75.0% [69.4,79.9]** 赢规则（n=256，Δhp +7.00±0.78），`s1hp8` 只有 **29.3%** ⇒ **H 太小就废**；**建塔落点** `bs1hp*` 同构结论（`build_s1hp_vs_rule_20261117.md`） | **有效（对规则基线）** | **在用**：PPO 位置层默认 `s1hp`（`ppo_bridge_ai.py:192-193`）；AZ 侧的 `AZAI_POSPIN_PPO_BUILD_SCORE=s1hp` 也用它 |
+| **2026-11-17** | `s1hp` 被扩到**拆塔(16)/升级(1-15)**（M27/M28）：既然闪电/建塔能用"现算 Δhp"打，这两个也该能 | `AZAI_PPO_V3_POS_SOURCE_DOWNGRADE/UPGRADE=s1hp` + catalog 平局键开关（`CATALOG_TIEBREAK`） | **拆塔 s1hp 显著更差**（配对 **DiD −3.00 ± 1.14** hp，胜率 40.6% vs 60.9%）；**升级零效应**（DiD −0.45±0.40，升级率 0.56→1.01/100 决策但等级分布不变）（`ppo_v3_pos_downgrade_upgrade_20261120.md:9-11,220-221`） | **两维都否** | 保留但不用 |
+| **2026-11-19** | 用户问"pin 那个搜索为什么这么好使" ⇒ 做**因果链考古** | 结论：**`pin` 的"效果好"里有一大块是 bug 叠加**，不是搜索本身强（`pin_stage1_bug_chain_20261119.md:1,328-437`）：主链 = ①MC 把 78% 决策钉成 HOLD（空束 ⇒ `n_cand=1`）②HOLD 束解出空 op ⇒ 表现得"会攒钱、忍得住" ③`SKIP1` 在 flat 下不生效 ⇒ 那 1 条候选照样烧满 1024 回合 | 无新代码（纯考古）；产出一张"别再读错"的证伪表（同文 `:459-499`） | "搜索的增益 100% 在位置轴"**是在类头坍缩制度下测的结论**，不能当通用结论（同文 `:404-437`） | **推翻旧结论** | 文档已固化；**读旧文档必须避开 F1-F10**（同文 §4） |
+| **2026-11-19/20** | PPO 已经是"网络侧最强口径"（`ppo_v3_m5_long/iter0200.pt` 对 rule_v4 **84.4% / Δhp +8.78**，24 局 paired），而"纯网络历史最好 43-47%、pin+flat 100%" ⇒ 想把**PPO 策略当搜索的先验**（`plan_hybrid_policy_search_20261119.md:3-5`） | `AZAI_POSPIN=ppo` + `pos_menu_ppo.py`（`make_ppo_menu_fn` 接管 `candidate_fn`，**阶段 2 一行不动**）；`AZAI_POSPIN_PPO_{CKPT,TOPK,KPOS,BUILD_SCORE}` | **尚未有对局读数**；⚠️ 这套代码**当前还没入库**（`pos_menu_ppo.py` 未跟踪、`az_bridge_ai.py` 有 23 行未提交） | **未验证** | 新路径（**工作区专属**）；试的时候记得 §3.1 的坑：`POSPIN=ppo` 会把 `pos_pin` 改回 `argmax` ⇒ 所有 `MC_*` 失效 |
+
+**读这张表的三个提醒**
+
+1. **"有效"几乎都是对某个特定基线说的**：`flat` 是对 M6c-ROOT、`s1hp` 是对**规则/位置网**、`mc_quiet` 是"价值层面"而不是胜率。别把 A 的相对结论直接套到 B 上。
+2. **两次"结构上更对、战绩更差"**：`unified` 候选生成（跨类×位置 top-k 明显更对，但 6.25%）、`sparse UCB`（用树累积价值明显更对，但 50% vs 75%）。→ 在这套引擎里，**"结构更对"不等于"更强"**，必须打出来。
+3. **动机文档常常自带打折声明**（例如 `findings_flat_rollout_vs_tree.md:12` 自己写"绝对强度尚未校验"）。抄结论时**连打折一起抄**。
 
 ---
 
