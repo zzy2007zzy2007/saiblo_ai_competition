@@ -145,8 +145,13 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
 def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
     """`(seed, seat_a, max_rounds)` ⇒ 一局结果（在 worker 里跑）。"""
     seed, seat_a, max_rounds = int(job[0]), int(job[1]), int(job[2])
-    gen = {s: torch.Generator().manual_seed(seed * 1000 + seat_a * 10 + i)
-           for i, s in enumerate(SIDES)}          # 每一局每个 side 一条独立可复现的随机流
+    if str(_W.get("rng_mode", "seat")) == "actor":
+        # **精确镜像**：种子只依赖 (seed, 角色) ⇒ A/B 交换座位后各自的随机流**完全不变**
+        gen = {s: torch.Generator().manual_seed(seed * 1000 + i)
+               for i, s in enumerate(SIDES)}
+    else:                                      # 默认 = 现状（逐位不变）：种子含 seat_a
+        gen = {s: torch.Generator().manual_seed(seed * 1000 + seat_a * 10 + i)
+               for i, s in enumerate(SIDES)}   # 每一局每个 side 一条独立可复现的随机流
     set_random_game_seed(seed)                     # M26：`random` 位置层按键 = (种子基, 本局 seed, …)
     reset_tower_ages()                             # M29：塔龄表按局清零（R=0 时无副作用）
     _W["t"] = {s: {"avail": 0.0, "encode": 0.0, "n": 0} for s in SIDES}
@@ -215,7 +220,8 @@ def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
         pol[side], macro[side], sd[side], mode[side] = (
             p, tuple(int(c) for c in spec["macro"]), int(policy_stats_dim(p)),
             str(modes[0] if side == "a" else modes[1]))
-    _W.update({"pol": pol, "macro": macro, "stats_dim": sd, "mode": mode,
+    _W.update({"rng_mode": str(os.environ.get("AZAI_RNG_MODE", "seat")),
+               "pol": pol, "macro": macro, "stats_dim": sd, "mode": mode,
                "pos": {"a": str(poss[0]), "b": str(poss[1])},
                "pos_light": {"a": str(pos_lights[0]), "b": str(pos_lights[1])},
                "pos_cfg": {
@@ -328,6 +334,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="**A 臂**：建塔后 N 回合内不许拆（0 = off，默认）；M29 的塔租赁干预")
     ap.add_argument("--ban-downgrade-building-b", type=int, default=0,
                     help="**B 臂**：同上；0 = off（默认 = 现状）")
+    ap.add_argument("--rng-mode", default="seat", choices=("seat", "actor"),
+                    help="随机流播种：**seat**（默认 = 现状，种子含 seat_a ⇒ 两局是**两次独立抽样**）"
+                         "| **actor**（种子只含 seed+角色下标 ⇒ 换座位后每方的随机流不变 ⇒ **精确镜像**，"
+                         "A=B 时应当恰好 16-16 / 0 sweeps）")
     ap.add_argument("--policy-mode-a", default="sample",
                     choices=("sample", "argmax-no-hold", "argmax"), help="A 侧的出招规则")
     ap.add_argument("--policy-mode-b", default="sample",
@@ -373,6 +383,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     tie_b = str(args.catalog_tiebreak_b or "first")
     ban_a = int(args.ban_downgrade_building_a or 0)      # M29：0 = off（现状逐位不变）
     ban_b = int(args.ban_downgrade_building_b or 0)
+    os.environ["AZAI_RNG_MODE"] = str(args.rng_mode)   # spawn 的 worker 继承；默认 seat = 现状
     torch.set_num_threads(1)
     tag = f"[m10 {args.tag}]" if args.tag else "[m10]"
     if pos_a != "catalog" or pos_b != "catalog":
@@ -506,6 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
            "pos_upgrade_a": up_a, "pos_upgrade_b": up_b,
            "catalog_tiebreak_a": tie_a, "catalog_tiebreak_b": tie_b,
            "ban_downgrade_building_a": ban_a, "ban_downgrade_building_b": ban_b,
+           "rng_mode": str(args.rng_mode),
            "s1hp_refund_lambda": os.environ.get("AZAI_PPO_V3_S1HP_REFUND_LAMBDA", "0"),
            "pos_random_seed": os.environ.get("AZAI_PPO_V3_POS_RANDOM_SEED", "20261120"),
            "arch_a": loaded["a"]["spec"]["arch"], "arch_b": loaded["b"]["spec"]["arch"],
