@@ -253,7 +253,8 @@ def _validate_tiebreak(raw: Any, where: str) -> str:
 def set_pos_source_override(pos: Any = None, light: Any = None, build: Any = None,
                             downgrade: Any = None, upgrade: Any = None,
                             catalog_tiebreak: Any = None,
-                            ban_downgrade_build: Any = None, *,
+                            ban_downgrade_build: Any = None,
+                            posnet_ckpt: Any = None, *,
                             reset: bool = False) -> None:
     """按臂覆盖 7 路位置设置（整体/建塔/闪电/拆塔/升级/catalog 平局键/拆塔保护期）；`None` = 回 env。
 
@@ -264,6 +265,7 @@ def set_pos_source_override(pos: Any = None, light: Any = None, build: Any = Non
     if reset:
         for k in _OVERRIDE:
             _OVERRIDE[k] = None
+        _POSNET_CKPT_OVR["ckpt"] = None
         return
     _OVERRIDE["pos"] = None if pos is None else _validate_source(pos, "pos 覆盖")
     _OVERRIDE["light"] = None if light is None else _validate_source(light, "light 覆盖")
@@ -273,6 +275,7 @@ def set_pos_source_override(pos: Any = None, light: Any = None, build: Any = Non
     _OVERRIDE["upgrade"] = None if upgrade is None else _validate_source(upgrade, "upgrade 覆盖")
     _OVERRIDE["cat_tie"] = (None if catalog_tiebreak is None
                             else _validate_tiebreak(catalog_tiebreak, "catalog 平局键覆盖"))
+    _POSNET_CKPT_OVR["ckpt"] = None if posnet_ckpt is None else str(posnet_ckpt)
     _OVERRIDE["ban_down_build"] = (None if ban_downgrade_build is None
                                    else str(_validate_ban_rounds(ban_downgrade_build)))
 
@@ -864,8 +867,45 @@ def _pos_s1hp_tower(state: Any, player: int, cls: int) -> tuple[int, int, int] |
     return _op_to_pos(best_op)
 
 # ─── **M34 插队**：`posnet` 位置层（已训好的小位置网，单次前向 ~ms）─────────────
-_POSNET: dict = {"ps": None, "feat": None, "stats": {"calls": 0, "ms": []},
+_POSNET: dict = {"cache": {}, "feat": None, "stats": {"calls": 0, "ms": []},
                  "ckpt": "checkpoints/posnet_rng_smallgeo_20261117.pt"}
+#: 按臂覆盖的 posnet ckpt（`eval_ppo_v3_vs_ppo.py --posnet-a/b`；None = 用 env/默认）
+_POSNET_CKPT_OVR: dict = {"ckpt": None}
+
+
+class _PosNetOld:
+    """**老 posnet**（`posnet_A_k5_m32.pt`，三网 ckpt 的 `pos_model` 支路）的推理 wrapper。
+
+    接口与新网一致：`action_map_state(state, player, feat) -> (24,19,19)`。
+    走 `load_three_models` 拿 `pos_model`，前向是 `pos_model(board, stats)["action_map"]`
+    （`train_pos_rng.py:200` 同一个调用）。
+    """
+
+    def __init__(self, path: str, device: str = "cpu"):
+        import torch
+
+        from my_ai.az_intent.az_selfplay import load_three_models
+
+        self.torch = torch
+        self.path = str(path)
+        self.device = device
+        _cls, _val, pos = load_three_models(str(path))
+        pos.eval()
+        pos.to(device)
+        for q in pos.parameters():
+            q.requires_grad_(False)
+        self.pos = pos
+
+    def action_map_state(self, state, player, feat, zeros96=None):
+        import numpy as np
+
+        obs = feat.encode_observation(state, int(player), np.zeros(96, dtype=np.float32))
+        b = np.asarray(obs["board"], dtype=np.float32)
+        st = np.asarray(obs["stats"], dtype=np.float32)
+        with self.torch.no_grad():
+            am = self.pos(self.torch.from_numpy(b).unsqueeze(0),
+                          self.torch.from_numpy(st).unsqueeze(0))["action_map"]
+        return am[0].cpu().numpy()
 
 
 def posnet_classes() -> frozenset[int]:
@@ -877,20 +917,32 @@ def posnet_classes() -> frozenset[int]:
 
 
 def _posnet_ctx():
-    """懒加载小位置网 + 特征编码器（口径见 `pos_small.py` 的三条硬约束）。"""
-    if _POSNET["ps"] is not None:
-        return _POSNET["ps"], _POSNET["feat"]
-    from my_ai.az_intent.pos_small import PosSmall, ckpt_from_env, load_pos_small
+    """懒加载位置网（**按 ckpt 路径缓存**，支持两臂用不同 ckpt）+ 特征编码器。
+
+    两种 ckpt 都支持：
+    * **新网**（`small_net`/`arch`/`geo_spec` 键）= 0.23 MB 小 CNN ⇒ `pos_small.load_pos_small`；
+    * **老网**（三网 ckpt，`posnet_A_k5_m32.pt`）⇒ `_PosNetOld`（`pos_model(board, stats)["action_map"]`）。
+    """
     from my_ai.az_intent.ppo_v3_collect import default_feat
 
-    ck = (os.environ.get(POSNET_CKPT_ENV, "") or "").strip() or _POSNET["ckpt"]
+    ck = (_POSNET_CKPT_OVR["ckpt"] or (os.environ.get(POSNET_CKPT_ENV, "") or "").strip()
+          or _POSNET["ckpt"])
     pth = Path(ck)
     if not pth.is_absolute():
         pth = _REPO_ROOT / pth
-    _POSNET["ps"] = load_pos_small(str(pth))
-    _POSNET["feat"] = default_feat()
-    _POSNET["ckpt"] = str(pth)
-    return _POSNET["ps"], _POSNET["feat"]
+    key = str(pth)
+    if key not in _POSNET["cache"]:
+        import torch
+
+        blob = torch.load(key, map_location="cpu")
+        if isinstance(blob, dict) and "small_net" in blob:
+            from my_ai.az_intent.pos_small import load_pos_small
+            _POSNET["cache"][key] = load_pos_small(key)
+        else:
+            _POSNET["cache"][key] = _PosNetOld(key)     # 老网（三网 ckpt 的 pos_model 支路）
+    if _POSNET["feat"] is None:
+        _POSNET["feat"] = default_feat()
+    return _POSNET["cache"][key], _POSNET["feat"]
 
 
 def _pos_posnet(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
