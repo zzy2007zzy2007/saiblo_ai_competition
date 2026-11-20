@@ -162,7 +162,8 @@ def main(argv=None) -> int:
 
     print(f"\n最近 {min(args.n, len(rows))} 个 iter：")
     cols = [("iter", 5), ("rollout", 8), ("update", 7), ("决策", 8), ("决策/局", 8),
-            ("ent", 6), ("HOLD%", 6), ("建%", 5), ("拆%", 5), ("闪/局", 6), ("闸门", 4)]
+            ("ent", 6), ("HOLD%", 6), ("建%", 5), ("拆%", 5), ("升级%", 6), ("闪%", 5),
+            ("闸门", 4)]
     hdr = " ".join(_pad(name, w) for name, w in cols)
     print(hdr)
     print("-" * _w(hdr))
@@ -179,7 +180,10 @@ def main(argv=None) -> int:
                  f"{float(r.get('entropy', 0) or 0):.3f}",
                  f"{float(r.get('hold_pct', 0) or 0):.1f}",
                  f"{100*ch[0]/d:.1f}", f"{100*ch[16]/d:.1f}",
-                 f"{float(r.get('lightning_per_game', 0) or 0):.1f}",
+                 # 升级% = 类 1-15（2 级 + 3 级塔的全部升级类）占决策的比例
+                 f"{100*sum(ch[1:16])/d:.2f}",
+                 # 闪% = 闪电类（17）占决策的比例（原来报"闪/局"，受局长影响、不同 run 不可比）
+                 f"{100*ch[17]/d:.2f}",
                  str(gp) if gp is not None else "—"]
         print(" ".join(_pad(c, w) for c, (_, w) in zip(cells, cols)))
     # 局长度趋势：早期 vs 最近（强度/激进度的一个粗代理）
