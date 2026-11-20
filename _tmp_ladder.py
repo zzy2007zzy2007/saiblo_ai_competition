@@ -604,70 +604,10 @@ def run_one(token: str, log_path: Path, fwd: list[str], sem: threading.Semaphore
                       f"{'' if valid else '  ⇒ 无效，等重试'}"
                       f"  墙钟累计 {_WALL_MIN[token]:.1f} min", flush=True)
             # 2026-10-23（用户要求）：整批进度文件 training_history/progress/<tag>/status.txt
+            # 2026-11-20：计数逻辑抽成模块级 `update_status`（可被审计脚本单独调用，
+            #   见 `_tmp_audit_stats.py --golden`），并**修掉三个口径错误**（见该函数 docstring）。
             try:
-                _tag = str(_TAG)
-                _tok_list = _TOKENS[0] if _TOKENS else []
-                _total = len(_tok_list)
-                _d = REPO / "match_results/ladder_logs" / _tag
-                _w = _l = _inv = 0
-                _recs = []   # (完成时间 mtime, 文本)
-                for _tok in _tok_list:
-                    _lg = _d / f"{_tok}.log"
-                    if not _lg.exists():
-                        continue
-                    _g = read_game(_lg, _tok)
-                    _ws = _g.get("winner_side")
-                    if _ws is None:
-                        _inv += 1
-                        continue
-                    # read_game 的 winner_side 是 'p0'/'p1'（新格式）或按 HP 兜底推的
-                    _ws = str(_ws).lower()
-                    if _ws not in ("p0", "p1"):
-                        _inv += 1
-                        continue
-                    # ⚠️ **2026-11-20 修复**：原来用"label 含 `az_bridge_ai`"猜"哪边是我们"。
-                    #   自对弈批次（两臂都是 `az_bridge_ai_*`）⇒ 该启发式**恒为 True**
-                    #   ⇒ `_won` 实际是"P0 是否赢" ⇒ status 的 W/L 在自对弈批次里**完全不可信**
-                    #   （实例：M31 的 `9` winner=p0 记"胜"、`9r` winner=p1 记"负"，但 9r 里 AI0 坐 P1
-                    #     ⇒ AI0 其实也赢 ⇒ 真实 2:0 被报成 1:1）。
-                    #   现在改成用 **token 的 `r` 后缀**（= 座位交换）判定 AI0 的标签，
-                    #   与最终配对表（本文件 `:989-990` 的同一逻辑）**同口径**。
-                    _a0_label = str(_g.get("p1_label") if str(_tok).endswith("r")
-                                    else _g.get("p0_label") or "")
-                    _p0l = str(_g.get("p0_label") or "")
-                    _p1l = str(_g.get("p1_label") or "")
-                    if ("az_bridge_ai" in _p0l) and ("az_bridge_ai" in _p1l) and not _a0_label:
-                        # 两边都"像我们"且推不出 AI0 标签 ⇒ **不猜**，只打警告、不计 W/L
-                        print(f"[ladder][WARN] {_tok}: 双方标签都是我们的 AI "
-                              f"({_p0l} / {_p1l}) ⇒ status 的 W/L 不可信，请读最终配对表",
-                              flush=True)
-                        _recs.append((_lg.stat().st_mtime, f"{_tok} ? hp={_g.get('hp')}"))
-                        continue
-                    _ws_label = _p0l if _ws == "p0" else _p1l
-                    _won = bool(_a0_label) and (_ws_label == _a0_label)
-                    if _won:
-                        _w += 1
-                    else:
-                        _l += 1
-                    # 2026-10-31（Bug ② 修复）：按【完成时间】（日志 mtime）降序取前 6，
-                    #   而不是按 token 顺序取前 6（原来把"最先完成"当成了"最近完成"）。
-                    _recs.append((_lg.stat().st_mtime,
-                                  f"{_tok} {'胜' if _won else '负'} "
-                                  f"hp={_g.get('hp')} ({_g.get('rounds')} 回合)"))
-                _recent = [t for _, t in sorted(_recs, reverse=True)[:6]]
-                _done = _w + _l
-                _inflight = []
-                for _d in _pg.progress_scan_dirs(_tag):
-                    for _f in _d.glob("az_progress_seed*.txt"):
-                        try:
-                            _last = _f.read_text(encoding="utf-8").strip().splitlines()[-1]
-                            if _last.startswith("round="):
-                                _inflight.append(int(_last.split("=")[1].split()[0]))
-                        except Exception:
-                            pass
-                _pg.write_status(_tag, total=_total, done=_done, wins=_w, losses=_l,
-                                 invalid=_inv, started=_T0, inflight_rounds=_inflight,
-                                 recent=_recent)
+                update_status(str(_TAG), _TOKENS[0] if _TOKENS else [], started=_T0)
             except Exception:
                 pass
 
@@ -708,6 +648,105 @@ def read_game(log_path: Path, token: str) -> dict:
             for t in re.findall(r"<OperationType\.(\w+):", ops):
                 g["hist"][who][t] += 1
     return g
+
+
+def _ai0_won(g: dict, token: str) -> tuple[bool | None, str]:
+    """**AI0 是否赢**（严格口径）→ `(是否赢, 判据) `；`None` = 判不了。
+
+    口径（2026-11-20 审计，`docs/progress_stats_audit_20261120.md` §4）：
+    * **AI0 的座位**只由 token 的 `r` 后缀定：`7` ⇒ AI0 坐 P0，`7r` ⇒ AI0 坐 P1；
+    * **胜负**只由 RESULT 的 `winner_side`（p0/p1）定 ⇒ 与 label 完全无关。
+
+    ⚠️ 两个曾经用过的错误口径，别再回去：
+    1. `"az_bridge_ai" in p0_label` 猜"哪边是我们" ⇒ 自对弈批次**恒真** ⇒ W/L 变成"P0 是否赢"
+       （a1c5e4e 修）；
+    2. 比 **winner 标签 == AI0 标签** ⇒ 两臂**同标签**（`--ai0=X --ai1=X` 的自镜像批次）时
+       **恒真** ⇒ W 恒 = done、L 恒 = 0（2026-11-20 审计发现，本函数改成按座位判）。
+    两者在"一臂是我们、一臂是外部 AI"的老批次上与本函数**逐局一致**。
+    """
+    ws = str(g.get("winner_side") or "").lower()
+    side = "p1" if str(token).endswith("r") else "p0"
+    if ws in ("p0", "p1"):
+        return (ws == side), "side"
+    if ws == "draw":
+        return None, "draw"
+    return None, "no_side"
+
+
+def _inflight_round(tag: str, token: str) -> int | None:
+    """该 token 的进度文件当前回合数（只认**这个 token 自己**的文件，且最后一行是 `round=`）。"""
+    for p in _progress_candidates(tag, token):
+        try:
+            last = _last_nonempty_line(p)
+        except Exception:            # noqa: BLE001
+            continue
+        if last.startswith("round="):
+            try:
+                return int(last.split("=", 1)[1].split()[0])
+            except (IndexError, ValueError):
+                pass
+    return None
+
+
+def update_status(tag: str, tokens: list[str], started: float | None = None) -> None:
+    """重写 `progress/<tag>_<stamp>/status.txt`（**整批**读数，每完成一局调用一次）。
+
+    字段口径（每一条都能从 RESULT 行独立重算；见审计文档 §1）：
+
+    | 字段 | 定义 |
+    |---|---|
+    | `total` | 本批 token 数（= 命令行给的 token 个数） |
+    | `W` / `L` | **AI0 视角**：AI0 赢 / AI0 输（`_ai0_won`，与 label 无关） |
+    | `无效` | **已结束但判词不可用**：`verdict != engine`，或 `winner=INVALID`，或侧别判不出。**不含在跑的局** |
+    | `在跑` | 日志已在写、还没有 RESULT 行的 token（只在有时才打印） |
+    | `未开始` | 连日志都没有的 token（只在有时才打印） |
+    | `done` | 已结束局数 = `W + L + 无效`；恒有 `done + 在跑 + 未开始 = total` |
+    | `inflight` | 在跑局**当前回合数**（最多列 10 个，降序） |
+    | `elapsed` / `eta` | `elapsed` = 本进程启动至今；`eta = elapsed / done * (total - done)` |
+
+    ⚠️ 2026-11-20 修的三处（审计文档 §2）：
+    A. `无效` 原来 = "日志存在但没有可用 winner_side" ⇒ **把还在飞的局也算成无效**
+       （M31 现场：`done=9 无效=7` 而那 7 局全在正常跑，7 是 `inflight` 而不是坏局）。
+    B. `inflight` 原来扫**所有** `az_progress_seed*.txt`（新目录+旧目录、不区分 token，
+       含已终局/已废弃的文件）⇒ 会长期虚高；现在按 token 精确匹配、只要在跑的。
+    C. `W/L` 原来按标签判 ⇒ 同标签批次恒 W=done（见 `_ai0_won`）。
+    """
+    d = LOG_ROOT / tag
+    w = l = inv = running = pending = 0
+    recs: list[tuple[float, str]] = []
+    inflight: list[int] = []
+    for tok in tokens:
+        lg = d / f"{tok}.log"
+        if not lg.exists():
+            pending += 1
+            continue
+        g = _parse_log(lg, tok) or {}
+        if not g.get("winner"):                      # 日志在写、RESULT 还没打出来
+            running += 1
+            r = _inflight_round(tag, tok)
+            if r is not None:
+                inflight.append(r)
+            continue
+        won, why = _ai0_won(g, tok)
+        verdict = g.get("verdict")
+        if won is None or verdict != VALID_VERDICT or g.get("winner") == "INVALID":
+            inv += 1
+            recs.append((lg.stat().st_mtime,
+                         f"{tok} 无效({verdict or 'no_result'}/{why}) hp={g.get('hp')}"))
+            continue
+        if won:
+            w += 1
+        else:
+            l += 1
+        # 按【完成时间】（日志 mtime）降序取前 6（2026-10-31 修复：原来按 token 顺序）
+        # ⚠️ `hp` 是 **`(P0 血, P1 血)`**，不是 `(我方, 敌方)` —— 判胜负只看上面的 `_ai0_won`。
+        recs.append((lg.stat().st_mtime,
+                     f"{tok} {'胜' if won else '负'} hp={g.get('hp')} ({g.get('rounds')} 回合)"))
+    recent = [t for _, t in sorted(recs, reverse=True)[:6]]
+    _pg.write_status(tag, total=len(tokens), done=w + l + inv, wins=w, losses=l, invalid=inv,
+                     running=running, pending=pending,
+                     started=_T0 if started is None else started,
+                     inflight_rounds=inflight, recent=recent)
 
 
 def _archive_attempt(token: str, out_dir: Path) -> None:
@@ -952,6 +991,24 @@ def main() -> int:
     wins = collections.Counter(g["winner"] for g in games
                                if g["winner"] and g["winner"] != "INVALID")
     print(f"\n=== 胜负汇总: {dict(wins)} ===", flush=True)
+    # 2026-11-20（审计 §2-D）：两个 AI **同标签**时（自镜像批次）上面那个 Counter 把胜和负
+    #   装进同一个桶 ⇒ 读数毫无意义（"X: 16" 可能是 16 胜，也可能是 8 胜 8 负）。
+    #   只在同标签批次追加这一行 ⇒ "一臂是外部 AI" 的老批次 stdout 逐字不变。
+    if any(g["same_label"] for g in games):
+        _w0 = _l0 = _u0 = 0
+        for g in games:
+            if not g["winner"] or g["winner"] == "INVALID":
+                continue
+            _won, _why = _ai0_won(g, g["token"])
+            if _won is None:
+                _u0 += 1
+            elif _won:
+                _w0 += 1
+            else:
+                _l0 += 1
+        print(f"  ⚠️ 本批两个 AI **同标签**（{games[0]['p0_label']}）⇒ 上面的 label 计数不是"
+              f"胜负分布。按**座位**判（token 的 r 后缀 + winner_side）："
+              f"**AI0 {_w0} 胜 {_l0} 负**（判不出 {_u0}）", flush=True)
     if invalid:
         print(f"  !! 无效局（异常终止/截断，不计分）: {invalid}", flush=True)
     verdicts = collections.Counter(g["verdict"] for g in games if g["verdict"])
@@ -987,16 +1044,46 @@ def main() -> int:
             seeds_seen[int(s.group(1))].append(g)
     pairs = {s: v for s, v in seeds_seen.items() if len(v) == 2}
     if pairs and any(g["same_label"] for g in games):
-        print(f"\n=== 镜像配对: {len(pairs)} 对 —— 两个 AI 相同（同标签），配对分**不可用**；"
-              f"改用上面的「先手侧胜负」。这里只做**确定性检查** ===", flush=True)
+        # 2026-11-20（审计 §2-D）：同标签**不代表配对分不可用**。
+        #   AI0 得分只依赖两件与 label 无关的事：AI0 的座位（token 的 `r` 后缀）+ 赢的是哪一侧
+        #   （RESULT 的 `winner_side`）⇒ 同标签批次照样能算 AI0 得分，且这正是
+        #   "A=B 精确镜像应给出 16-16" 的判据。这里原来只做"读数逐字段相同"的检查，
+        #   对 `--rng-mode actor` 的真镜像批次会误报 `读数不同!`（镜像本来就该血量互换）。
+        print(f"\n=== 镜像配对: {len(pairs)} 对 —— 两个 AI 相同（同标签），"
+              f"**label 分不出胜负**，改按座位判（AI0 得分 / 2）===", flush=True)
+        vals: list[float] = []
         for s in sorted(pairs):
-            tok = [g["token"] for g in pairs[s]]
-            readouts = {(g["rounds"], str(g["hp"]), str(g["coins"]), g["winner"]) for g in pairs[s]}
-            same = "读数逐字段相同 ✓" if len(readouts) == 1 else f"读数不同! {readouts}"
-            print(f"  seed {s}: {tok} -> {same}", flush=True)
+            gs = pairs[s]
+            sc = 0.0
+            ok = True
+            for g in gs:
+                won, _why = _ai0_won(g, g["token"])
+                if won is None:
+                    ok = False
+                    break
+                sc += 1.0 if won else 0.0
+            # 确定性 / 镜像检查：同 RNG 轴 ⇒ 逐字段相同；精确镜像 ⇒ 血量金币互换
+            a, b = gs
+            if (a["rounds"], a["hp"], a["coins"]) == (b["rounds"], b["hp"], b["coins"]):
+                chk = "读数逐字段相同（RNG 按座位播种 ⇒ 同一盘棋的两盘重放 ✓）"
+            elif (a["rounds"], a["hp"], a["coins"]) == (b["rounds"], b["hp"][::-1],
+                                                        b["coins"][::-1]):
+                chk = "精确镜像（hp/coins 恰好互换 ✓）"
+            else:
+                chk = f"读数不同! rounds {a['rounds']}/{b['rounds']} hp {a['hp']}/{b['hp']}"
+            print(f"  seed {s}: AI0 得分 = {sc if ok else '?'}   "
+                  f"({[g['token'] for g in gs]})  {chk}", flush=True)
+            if ok:
+                vals.append(sc)
+        if vals:
+            mean = sum(vals) / len(vals)
+            var = sum((x - mean) ** 2 for x in vals) / len(vals)
+            print(f"  AI0 总得分 {sum(vals):.0f}/{2 * len(vals)}  均值 = {mean:.3f}  "
+                  f"方差 = {var:.4f}   （A=B 同配置 + 精确镜像的预期 = 1.000 / 0.0000）",
+                  flush=True)
     elif pairs:
         print(f"\n=== 镜像配对（AI0 得分 / 2）: {len(pairs)} 对 ===", flush=True)
-        vals: list[float] = []
+        vals = []
         for s in sorted(pairs):
             sc = 0.0
             ok = True
@@ -1004,8 +1091,11 @@ def main() -> int:
                 if not g["winner"] or g["winner"] == "INVALID":
                     ok = False
                     break
-                ai0_label = g["p1_label"] if g["token"].endswith("r") else g["p0_label"]
-                sc += 0.5 if g["winner"] == "draw" else (1.0 if g["winner"] == ai0_label else 0.0)
+                won, _why = _ai0_won(g, g["token"])     # 座位口径（标签不同时与比标签等价）
+                if won is None:
+                    ok = False
+                    break
+                sc += 1.0 if won else 0.0
             print(f"  seed {s}: AI0 得分 = {sc if ok else '?'}   ({[g['token'] for g in pairs[s]]})",
                   flush=True)
             if ok:
