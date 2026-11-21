@@ -1650,12 +1650,12 @@ def _ban_db_observe(facade, stats: dict, env) -> None:
             continue
 
 
-def _ban_db_filter(ops: list) -> list:
+def _ban_db_filter(ops: list, stats: dict, env) -> list:
     """后置否决：`DOWNGRADE_TOWER` 且目标塔建龄 < R ⇒ 本回合空束（并计数）。"""
-    r = _ban_db_ready()
+    r = _ban_db_ready(env)
     if r <= 0 or not ops:
         return ops
-    rnd = int(STATS.get("rounds", 0))
+    rnd = int(stats.get("rounds", 0))
     kept = []
     for o in ops:
         if int(getattr(o, "op_type", -1)) == 13:               # DOWNGRADE_TOWER
