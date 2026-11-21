@@ -99,12 +99,21 @@ python code/check_progress.py --web                 # 自动开浏览器 http://
 python code/check_progress_web.py --port 8800 --no-open
 python code/check_progress_web.py training_history/ppo_v3_e3_long
 
+# Windows 上双击也行（会开个黑窗口，关掉窗口 = 停止面板）
+code\progress_panel.bat
+code\progress_panel.bat --port 8800 training_history\ppo_v3_e3_long
+
 # 2) 命令行，原地刷新（不用反复敲命令 / 外层套 while true）
 python code/check_progress.py --watch 5             # 每 5s 清屏重绘，Ctrl+C 退出
 
 # 3) 老用法不变，一次性输出
 python code/check_progress.py -n 12
 ```
+
+> 注意：不要用"agent 的后台 job"长期挂面板 —— 实测两次都在会话空闲后被回收
+> （`exit code 1`、日志里连 traceback 都没有，说明是被外部终止而不是程序崩了）。
+> 要长期看就在自己的终端里跑，或者用 `code\progress_panel.bat` 双击；
+> 它纯只读，重启/关掉都不影响训练，丢了随时再开。
 
 ![面板（深色）](img/progress_panel_20261121.png)
 
