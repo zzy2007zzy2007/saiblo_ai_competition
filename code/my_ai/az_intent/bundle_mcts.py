@@ -931,6 +931,23 @@ class BundleMCTS:
                         #   （其余全不动：同一套 mc_quiet 打分、MC_CELLS、阶段 2、预算公式）。
                         #   ⚠️ 已知不一致（写进文档）：mc_quiet 的候选是 (类×格)（一个类可出多个 op），
                         #   而 PPO 训练时只有**单动作** ⇒ 这里换的只是"类范围/排序"，不是同一动作空间。
+                        # **M36 AZAI_MC_ALL_CLASSES=1**：cand_classes = **所有合法类**（含 HOLD/闪电）
+                        #   ⇒ 让 mc_quiet 用它自己的 quiet-rollout 给**全部合法类**排序
+                        #   （这才是它被设计出来的用途；现状只看到 _econ_rank[0] + 闪电 + HOLD）。
+                        #   代价：每决策 ~17 类 × 一次静默 rollout(0.3-0.5 s) ≈ 6-7 s ⇒ 只用于离线实验。
+                        if _os.environ.get("AZAI_MC_ALL_CLASSES", "0").strip() in ("1", "true", "True"):
+                            _allc = []
+                            for _mc in range(len(base_cls_mask)):
+                                if bool(base_cls_mask[_mc]):
+                                    _allc.append(int(_mc))
+                            if 23 not in _allc:
+                                _allc.append(23)          # HOLD 恒在（与 ALWAYS_HOLD 同语义）
+                            if 17 not in _allc and 0 <= 17 < len(base_cls_mask):
+                                pass                      # 闪电只在合法时进（由 mask 决定）
+                            if _allc:
+                                _cands = _allc
+                                self.mc_all_classes_taken = int(getattr(self, "mc_all_classes_taken", 0)) + 1
+                                self.mc_all_classes_n = len(_allc)
                         if self.pos_pin == "mc_quiet_ppo":
                             try:
                                 from my_ai.az_intent.ppo_cls_prior import (

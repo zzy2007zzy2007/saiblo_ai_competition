@@ -344,6 +344,10 @@ _MECH_MATRIX = {
                                and bool(e.get("AZAI_ALWAYS_HOLD"))),
     # **M36**：an_downgrade = 建龄 < R 的塔不许被拆（后置否决；`AZAI_BAN_DOWNGRADE_BUILDING`）
     "ban_downgrade": lambda e: int(e.get("AZAI_BAN_DOWNGRADE_BUILDING", "0") or 0) > 0,
+    # **M36**：ll_classes = mc_quiet 对**全部合法类**排序（`AZAI_MC_ALL_CLASSES`）
+    "all_classes": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                               and e.get("AZAI_POSPIN") == "mc_quiet"
+                               and e.get("AZAI_MC_ALL_CLASSES") == "1"),
     # **M35**：clsrange = 候选类的**范围/内容**被换掉（mc_quiet_ppo / PIN_K>1）
     # **M35 P3b**：`clsrange_excl_hold` = PPO 的 top-k 里排除了 HOLD（类 23）
     "clsrange_excl_hold": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
@@ -3286,6 +3290,12 @@ def main() -> int:
         _cnt = {k: int(STATS.get("mech_" + k, 0)) for k in _MECH["expect"]}
         # **BAN_DB8 的真实生效断言**：`ban_downgrade` 只数"被咨询"，
         # 若 `ban_checked == 0` ⇒ 过滤器一次都没被调用 ⇒ 机制没接上（rc=2）
+        if int(os.environ.get("AZAI_MC_ALL_CLASSES", "0") or 0) == 1:
+            _t = int(getattr(mcts, "mc_all_classes_taken", 0))
+            _n = int(getattr(mcts, "mc_all_classes_n", 0))
+            _log(f"[mcall] taken={_t} 每决策评估类数≈{_n}")
+            if _t == 0:
+                _MECH["fatal"] = "all_classes 武装了但 mc_all_classes_taken==0（全类分支从未走到）"
         if int(os.environ.get("AZAI_BAN_DOWNGRADE_BUILDING", "0") or 0) > 0:
             _bc = int(_BAN_DB.get("checked", 0))
             _bv = int(_BAN_DB.get("vetoed", 0))
