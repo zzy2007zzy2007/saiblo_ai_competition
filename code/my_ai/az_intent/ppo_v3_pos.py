@@ -97,7 +97,14 @@ POS_RANDOM_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_SEED"
 POS_RANDOM_GAME_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_GAME_SEED"
 #: 位置来源的全部合法取值（`random` = M26 的**真零假设**臂：合法候选里均匀采样；
 #: `rollout` = **追加 A（M34）**：每个候选做 M 次"N 回合双方按策略下"的 rollout 取 mean Δhp）
-POS_SOURCES = ("s1hp", "catalog", "random", "rollout", "posnet")
+POS_SOURCES = ("s1hp", "catalog", "random", "rollout", "posnet", "vleaf")
+#: **M34 修正**：`vleaf` = **真搜索口径**的位置层：`clone → 落 op → 双方按策略推进 H=16 回合 →
+#: **叶值网 V(leaf)**（根视角、tanh）` 取 argmax。与 `rollout`（原始 HP + 短视界）**不是同一个东西**。
+VLEAF_POLICY_ENV = "AZAI_PPO_V3_POS_VLEAF_POLICY"     # 自对弈策略 ckpt（**应与被测臂一致**）
+VLEAF_VALUE_ENV = "AZAI_PPO_V3_POS_VLEAF_CKPT"        # 叶值网 ckpt（默认 posnet_A_k5_m32 的 value_state）
+VLEAF_H_ENV = "AZAI_PPO_V3_POS_VLEAF_H"               # rollout 回合数（默认 16，对齐 README BASE）
+VLEAF_K_ENV = "AZAI_PPO_V3_POS_VLEAF_K"               # 候选数（默认 8）
+VLEAF_CLASSES_ENV = "AZAI_PPO_V3_POS_VLEAF_CLASSES"   # 默认 "0,17"（与 s1hp 覆盖面一致）
 #: **M34 插队**：`posnet` = 用已训好的 0.23 MB 小位置网
 #: （`checkpoints/posnet_rng_smallgeo_20261117.pt`，58,584 参数）给合法格打分取 argmax。
 POSNET_CKPT_ENV = "AZAI_PPO_V3_POSNET_CKPT"
@@ -985,6 +992,168 @@ def _pos_posnet(state: Any, player: int, cls: int) -> tuple[int, int, int] | Non
     return None
 
 
+# ─── **M34 修正**：`vleaf` 位置层（**真搜索口径**：16 回合策略 rollout + **叶值网 V**）──
+_VLEAF: dict = {"pol": None, "feat": None, "macro": None, "vm": None, "leaf": None,
+                "torch": None, "on": False, "stats": {"calls": 0, "cands": 0, "ms": []}}
+
+
+def vleaf_classes() -> frozenset[int]:
+    raw = (os.environ.get(VLEAF_CLASSES_ENV, "") or "").strip()
+    if not raw:
+        return frozenset({BUILD_CLS, 17})
+    return frozenset(int(x) for x in raw.replace(";", ",").split(",") if x.strip())
+
+
+def _vleaf_ctx():
+    """懒加载：自对弈策略（`AZAI_PPO_V3_POS_VLEAF_POLICY`）+ 叶值网（`..._CKPT`）。"""
+    if _VLEAF["pol"] is not None:
+        return _VLEAF
+    import torch
+
+    from my_ai.az_intent.ppo_v3_collect import default_feat, policy_spec
+    from my_ai.az_intent.ppo_v3_train import load_ckpt
+
+    def _abs(p: str) -> str:
+        q = Path(p)
+        return str(q if q.is_absolute() else (_REPO_ROOT / q))
+
+    pol_ck = (os.environ.get(VLEAF_POLICY_ENV, "") or "").strip() \
+        or "training_history/ppo_v3_m5_long/iter0200.pt"
+    pol, _m = load_ckpt(_abs(pol_ck), device="cpu")
+    pol.eval()
+    _VLEAF["pol"] = pol
+    _VLEAF["feat"] = default_feat()
+    _VLEAF["macro"] = tuple(int(c) for c in policy_spec(pol, ckpt_path=None)["macro"])
+    # 叶值网：直接取三网 ckpt 的 `value_state`（**与部署搜索同一张叶子值网**）
+    val_ck = (os.environ.get(VLEAF_VALUE_ENV, "") or "").strip() \
+        or "checkpoints/posnet_A_k5_m32.pt"
+    blob = torch.load(_abs(val_ck), map_location="cpu")
+    if isinstance(blob, dict) and "value_state" in blob:
+        from my_ai.az_intent.az_selfplay import load_three_models
+        _cls, vm, _pos = load_three_models(_abs(val_ck))
+        vm.eval()
+        _VLEAF["vm"] = vm
+    else:
+        from my_ai.az_intent.value_net import ValueNetwork   # 独立 `ValueNetwork`（AZAI_VALUE_CKPT 口径）
+        vm = ValueNetwork()
+        vm.load_state_dict(blob.get("state_dict", blob))
+        vm.eval()
+        _VLEAF["vm"] = vm
+    # 叶子后处理**复用**现役实现（tanh / terminal ±1 / 金币项）：借一个空壳对象调它的方法
+    _VLEAF["torch"] = torch
+    from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy
+    leaf = FlatRolloutGreedy.__new__(FlatRolloutGreedy)
+    leaf.value_tanh = True
+    leaf.value_batch = 64
+    leaf.eval_mode = "net"
+    leaf.leaf_coin_alpha = 0.0
+    leaf.leaf_coin_mode = "hinge90"
+    leaf.leaf_ant_k = 0.0
+    leaf.leaf_hp_k = 0.0
+    _VLEAF["leaf"] = leaf
+    return _VLEAF
+
+
+def _vleaf_policy_op(state: Any, player: int, *, gen: Any) -> Any:
+    """自对弈策略给一方出一手（位置层走 catalog：靠 `_VLEAF['on']` 防递归）。"""
+    import numpy as np
+
+    from my_ai.az_intent.ppo_v3 import masked_log_softmax
+
+    ctx = _vleaf_ctx()
+    pol, feat, macro = ctx["pol"], ctx["feat"], ctx["macro"]
+    torch = ctx.get("torch") or __import__("torch")
+    ctx["torch"] = torch
+    av = available_classes(state, int(player), macro=macro)
+    obs = feat.encode_observation(state, int(player), np.zeros(96))
+    mask = np.zeros(len(macro), dtype=bool)
+    for m_id, _c in av:
+        mask[int(m_id)] = True
+    if not mask.any():
+        return None
+    with torch.no_grad():
+        logits = pol({"board": torch.from_numpy(np.asarray(obs["board"], dtype=np.float32)).unsqueeze(0),
+                      "stats": torch.from_numpy(np.asarray(obs["stats"], dtype=np.float32)).unsqueeze(0)})
+        logp = masked_log_softmax(logits.view(1, -1),
+                                  torch.from_numpy(mask).view(1, -1))[0]
+    probs = logp.exp()
+    probs = probs / probs.sum().clamp(min=1e-12)
+    m_id = int(torch.multinomial(probs, 1, generator=gen).item())
+    return decode_action(state, int(player), int(macro[m_id]))
+
+
+def _pos_vleaf(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
+    """**真搜索口径**：候选逐个 `clone → 落 op → 双方策略推进 H=16 → V(leaf)`（根视角、tanh）取 argmax。
+
+    与 `rollout` 的差别（**上次口径错在这里**）：叶子打分用**叶值网 V**，不是原始基地 HP；
+    视界 16（README 的 BASE 口径）；候选 K=8；每个候选 1 次。
+    成本预期 300-800 ms/次 ⇒ **只用于评测，不进训练循环**。
+    """
+    import time as _time
+
+    from my_ai.az_intent import ppo_v3_pos as _self   # 防递归标记在 `_VLEAF["on"]`
+
+    t0 = _time.perf_counter()
+    H = _rollout_env_int(VLEAF_H_ENV, 16)
+    K = max(1, _rollout_env_int(VLEAF_K_ENV, 8))
+    ctx = _vleaf_ctx()
+    torch = ctx["torch"]
+    gen = torch.Generator().manual_seed(
+        (int(getattr(state, "round_index", 0)) * 1000003 + int(player) * 97 + int(cls)) & 0x7FFFFFFF)
+
+    cands = []
+    for _op in _random_candidate_ops(state, int(player), int(cls)):
+        try:
+            if state.can_apply_operation(int(player), _op):
+                cands.append(_op)
+        except Exception:                                          # noqa: BLE001
+            continue
+        if len(cands) >= K:
+            break
+    if not cands:
+        return None
+
+    leaves = []
+    for op in cands:
+        s2 = state.clone()
+        try:
+            s2.apply_operation_list(int(player), [op])
+        except Exception:                                          # noqa: BLE001
+            leaves.append(None)
+            continue
+        for _r in range(H):
+            if s2.terminal:
+                break
+            for pl in (0, 1):
+                o = _vleaf_policy_op(s2, pl, gen=gen)
+                if o is not None:
+                    try:
+                        s2.apply_operation_list(pl, [o])
+                    except Exception:                              # noqa: BLE001
+                        pass
+            if not s2.terminal:
+                s2.advance_round()
+        leaves.append(s2)
+
+    idx = [i for i, st in enumerate(leaves) if st is not None]
+    if not idx:
+        return None
+    vals = ctx["leaf"]._leaf_values_with(ctx["vm"], ctx["feat"],
+                                         [leaves[i] for i in idx], int(player))
+    best_i, best_v = None, -1e9
+    for rank, i in enumerate(idx):
+        v = float(vals[rank])
+        op = cands[i]
+        key = (-v, int(op.arg0), int(op.arg1))
+        if best_i is None or key < best_i[0]:
+            best_i = (key, op)
+            best_v = v
+    _VLEAF["stats"]["calls"] += 1
+    _VLEAF["stats"]["cands"] += len(cands)
+    _VLEAF["stats"]["ms"].append((_time.perf_counter() - t0) * 1000.0)
+    return None if best_i is None else _op_to_pos(best_i[1])
+
+
 # ─── **追加 A（M34）**：`rollout` 位置层 —— 候选逐个做"**双方按策略下**"的 M×N rollout ──
 _ROLLOUT: dict = {"on": False, "pol": None, "feat": None, "macro": None, "sd": None,
                   "stats": {"calls": 0, "cands": 0, "ms": []}}
@@ -1189,6 +1358,16 @@ def rule_position(state: Any, player: int, cls: int,
         return _pos_lightning(state, player, cls) or _pos_legal_fallback(state, player, cls)
     if src == "s1hp" and (cls == DOWNGRADE_CLS or cls in TUPGRADE_CLASSES):
         return _pos_s1hp_tower(state, player, cls) or _pos_legal_fallback(state, player, cls)
+    if src == "vleaf" and _VLEAF["on"]:
+        src = "catalog"          # 内层（rollout 里）一律走 catalog，防递归
+    if src == "vleaf" and not _VLEAF["on"]:
+        if int(cls) in vleaf_classes():
+            _VLEAF["on"] = True
+            try:
+                return _pos_vleaf(state, player, cls) or _pos_legal_fallback(state, player, cls)
+            finally:
+                _VLEAF["on"] = False
+        return _pos_catalog(state, player, cls)
     if src == "posnet":
         if int(cls) in posnet_classes():
             return _pos_posnet(state, player, cls) or _pos_legal_fallback(state, player, cls)

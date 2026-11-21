@@ -6,6 +6,20 @@
 - 口径：镜像零和、`--rng-mode actor`（精确镜像）、32 局 = 8 seeds × 2 座位、`--workers 4`、
   ckpt = `m5_long/iter0200`（两臂同一个策略，**只换位置层**）。
 
+## 0. ⚠️ **先更正一条口径（2026-11-21）：`POS_SOURCE=rollout` 的读数不能引用**
+
+`AZAI_PPO_V3_POS_SOURCE=rollout` 的实现是 **8 回合 × 双方按策略 rollout × 原始基地 HP**。
+它**不是**"真搜索":`docs/SEARCH_PIPELINE_README.md` 的权威口径是
+**16 回合 rollout + 叶子用值网 V**（`:131` "每候选 N 次 h 回合真实引擎 rollout → **叶值网均值** → nanargmax"；
+`:341` `AZAI_FLAT_EVAL` 默认 `net`；`:646` BASE 用 `MC_SCORE=net`），
+而"终局 HP 差"是另一套（A4）口径。
+
+⇒ 所以 **"原始 HP + 8 回合" 当位置层**得出的任何读数（含任何"0/16"一类）
+**只能读成"这个口径不能用"**，**不能**读成"真搜索不如 s1hp"。
+真搜索口径的位置层见 `POS_SOURCE=vleaf`（`AZAI_PPO_V3_POS_VLEAF_*`）：
+`clone → 落 op → 双方策略推进 H=16 → **叶值网 V(leaf)**（根视角、tanh）→ argmax`，
+实测 **p50 521 ms / p90 674 ms**（⇒ 只用于评测，训练用不起）。
+
 ## 1. 实现
 
 `AZAI_PPO_V3_POS_SOURCE=posnet`（默认不用 ⇒ 逐位不变）：
