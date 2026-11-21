@@ -1294,6 +1294,7 @@ _ROLLOUT: dict = {"on": False, "pol": None, "feat": None, "macro": None, "sd": N
 FORCE_UPG_R_ENV = "AZAI_PPO_FORCE_UPGRADE_R"          # 默认 0 = off
 FORCE_UPG_COINS_ENV = "AZAI_PPO_FORCE_UPGRADE_COINS"  # 默认 60
 FORCE_UPG_TARGETS_ENV = "AZAI_PPO_FORCE_UPGRADE_TARGETS"  # 默认 "1,23"（HEAVY, SNIPER）
+FORCE_UPG_EVERY_ENV = "AZAI_PPO_FORCE_UPGRADE_EVERY"      # 冷却：每 N 回合最多强制一次（默认 1）
 FORCE_UPG_STATS: dict = {"taken": 0, "checked": 0, "by_target": {}}
 
 
@@ -1318,7 +1319,14 @@ def force_upgrade_op(state: Any, player: int) -> Any:
     if r <= 0:
         return None
     FORCE_UPG_STATS["checked"] += 1
-    if int(getattr(state, "round_index", 0)) < r:
+    _rnd = int(getattr(state, "round_index", 0))
+    if _rnd < r:
+        return None
+    # **冷却**（2026-11-22 修）：第一版没有冷却 ⇒ 一旦 round≥R 且 coins≥60 就**每回合都强制升级**
+    #   ⇒ 建塔/拆塔/闪电全停 ⇒ 实测 vs rv4 **0/16、Δhp −24**（不是假设错，是实现太粗暴）。
+    _raw_e = (os.environ.get(FORCE_UPG_EVERY_ENV, "") or "").strip()
+    _every = int(_raw_e) if _raw_e else 1
+    if _every > 1 and (_rnd - int(FORCE_UPG_STATS.get("last_round", -10**9))) < _every:
         return None
     # ⚠️ 不能写 (... or "60").strip() or 60：`"0"` 是 falsy ⇒ 会被吞成 60（刚踩过）
     _raw_c = (os.environ.get(FORCE_UPG_COINS_ENV, "") or "").strip()
@@ -1348,6 +1356,7 @@ def force_upgrade_op(state: Any, player: int) -> Any:
             except Exception:                                  # noqa: BLE001
                 continue
             FORCE_UPG_STATS["taken"] += 1
+            FORCE_UPG_STATS["last_round"] = _rnd
             FORCE_UPG_STATS["by_target"][int(tg)] = FORCE_UPG_STATS["by_target"].get(int(tg), 0) + 1
             return op
     return None
