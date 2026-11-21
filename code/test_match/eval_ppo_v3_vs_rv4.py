@@ -63,6 +63,16 @@ def _ppo_ops(policy, state, player: int, feat, macro, *, gen=None,
     采样分布），或至少用 `argmax-no-hold`（HOLD 只在它是唯一合法类时才选）。
     """
     av = available_classes(state, player, macro=macro)
+    # **M39 早升级**（默认 off ⇒ 逐位不变）：满足条件就**直接返回升级 op**（短路，不经过策略采样）
+    try:
+        from my_ai.az_intent.ppo_v3_pos import force_upgrade_op as _fuo
+        _fop = _fuo(state, int(player))
+    except Exception:                                          # noqa: BLE001
+        _fop = None
+    if _fop is not None:
+        if hist is not None:
+            hist[-1] = hist.get(-1, 0) + 1                     # -1 = 强制升级（便于统计）
+        return [_fop]
     obs = feat.encode_observation(state, player, np.zeros(96))
     board = torch.as_tensor(np.asarray(obs["board"], dtype=np.float32)).unsqueeze(0)
     stats = torch.as_tensor(np.asarray(obs["stats"], dtype=np.float32)).unsqueeze(0)

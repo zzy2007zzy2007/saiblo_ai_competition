@@ -833,7 +833,8 @@ def run_match(seed: int, keep_dir: Path, max_rounds: int = MAX_ROUND,
             if TRACE_OPS and state.active_effects:
                 print(f"  [round {rounds}] active_effects={[(int(e.weapon_type), e.player, e.x, e.y, e.remaining_turns) for e in state.active_effects]}", flush=True)
             if TRACE_OPS:
-                print(f"  [round {rounds}] towers={[(t.tower_id, t.player, t.x, t.y, int(t.tower_type), t.hp) for t in state.towers]}", flush=True)
+                print(f"  [round {rounds}] towers={[(t.tower_id, t.player, t.x, t.y, int(t.tower_type), t.hp) for t in state.towers]}"
+                    f" coins={[int(c) for c in state.coins]}", flush=True)
             if TRACE_OPS and state.ants:
                 print(f"  [round {rounds}] ants={[(a.ant_id, a.player, a.x, a.y, a.hp, a.level, int(a.kind)) for a in state.ants][:40]}", flush=True)
             send_line(io0, round_text)

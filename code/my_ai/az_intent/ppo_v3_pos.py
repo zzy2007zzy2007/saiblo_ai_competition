@@ -1287,6 +1287,80 @@ _ROLLOUT: dict = {"on": False, "pol": None, "feat": None, "macro": None, "sd": N
                   "stats": {"calls": 0, "cands": 0, "ms": []}}
 
 
+# ─── **M39 早升级**（`AZAI_PPO_FORCE_UPGRADE_*`，默认全 off ⇒ 逐位不变）───────
+#   动机（`docs/runnerup_economy_20261122.md`）：亚军**第 32 回合**就升级、目标 HEAVY/SNIPER；
+#   我们**第 362 回合**才升、而且升 PRODUCER ⇒ 差 330 回合（全程 79%）+ 升错类型。
+#   ⇒ 本开关把"round ≥ R 且 coins ≥ C 且该升级类可执行"时**强制选那个类**（位置仍走位置层）。
+FORCE_UPG_R_ENV = "AZAI_PPO_FORCE_UPGRADE_R"          # 默认 0 = off
+FORCE_UPG_COINS_ENV = "AZAI_PPO_FORCE_UPGRADE_COINS"  # 默认 60
+FORCE_UPG_TARGETS_ENV = "AZAI_PPO_FORCE_UPGRADE_TARGETS"  # 默认 "1,23"（HEAVY, SNIPER）
+FORCE_UPG_STATS: dict = {"taken": 0, "checked": 0, "by_target": {}}
+
+
+def force_upgrade_op(state: Any, player: int) -> Any:
+    """**M39 早升级**：满足条件就直接构造 `UPGRADE_TOWER(tower_id, target_type)`，否则 None。
+
+    ⚠️ **必须绕过 `available_classes`**：实测它要求 `direct_child_class(t.tower_type, cls)` 非空，
+    而 **BASIC 塔（type 0）在类表里查不到子类型** ⇒ 升级类永远不进可用集
+    （与 M33「有塔时菜单 100% 无升级候选」同源）。
+    这里直接遍历 `TOWER_UPGRADE_TREE[t.tower_type]`（引擎口径），与 `bundle_mcts` 的 `MENU_EXTRA=upgrade` 修法一致。
+
+    环境变量：
+    * `AZAI_PPO_FORCE_UPGRADE_R`（默认 0 = **off**）——`round_index >= R` 才强制；
+    * `AZAI_PPO_FORCE_UPGRADE_COINS`（默认 60）；
+    * `AZAI_PPO_FORCE_UPGRADE_TARGETS`（默认 `"1,23"` = **HEAVY, SNIPER**，与亚军一致；按顺序取第一个可执行）。
+    """
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import TOWER_UPGRADE_TREE, OperationType
+
+    _raw_r = (os.environ.get(FORCE_UPG_R_ENV, "") or "").strip()
+    r = int(_raw_r) if _raw_r else 0
+    if r <= 0:
+        return None
+    FORCE_UPG_STATS["checked"] += 1
+    if int(getattr(state, "round_index", 0)) < r:
+        return None
+    # ⚠️ 不能写 (... or "60").strip() or 60：`"0"` 是 falsy ⇒ 会被吞成 60（刚踩过）
+    _raw_c = (os.environ.get(FORCE_UPG_COINS_ENV, "") or "").strip()
+    c_need = int(_raw_c) if _raw_c else 60
+    try:
+        if int(state.coins[int(player)]) < c_need:
+            return None
+    except Exception:                                          # noqa: BLE001
+        return None
+    raw = (os.environ.get(FORCE_UPG_TARGETS_ENV, "") or "1,23").strip()
+    targets = [int(x) for x in raw.replace(";", ",").split(",") if x.strip()]
+    try:
+        towers = sorted(state.towers_of(int(player)), key=lambda t: int(t.tower_id))
+    except Exception:                                          # noqa: BLE001
+        return None
+    for t in towers:
+        kids = [int(k) for k in TOWER_UPGRADE_TREE.get(int(t.tower_type), ())]
+        if not kids:
+            continue
+        for tg in targets:
+            if kids and tg not in kids:
+                continue
+            op = Operation(OperationType.UPGRADE_TOWER, int(t.tower_id), int(tg))
+            try:
+                if not state.can_apply_operation(int(player), op):
+                    continue
+            except Exception:                                  # noqa: BLE001
+                continue
+            FORCE_UPG_STATS["taken"] += 1
+            FORCE_UPG_STATS["by_target"][int(tg)] = FORCE_UPG_STATS["by_target"].get(int(tg), 0) + 1
+            return op
+    return None
+
+
+def force_upgrade_summary() -> str:
+    s = FORCE_UPG_STATS
+    if int(s.get("calls_summary_marker", 0)) == 0:
+        s["calls_summary_marker"] = 1
+    return (f"[force_upg] taken={s['taken']} checked={s['checked']} "
+            f"by_target={s['by_target']}")
+
+
 def pos_rollout_classes() -> frozenset[int]:
     """`AZAI_PPO_V3_POS_ROLLOUT_CLASSES`（默认 `0,17` = 建塔 + 闪电）—— R_cheap 口径。"""
     raw = (os.environ.get(POS_ROLLOUT_CLASSES_ENV, "") or "").strip()
