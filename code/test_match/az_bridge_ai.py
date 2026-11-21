@@ -3233,11 +3233,10 @@ def main() -> int:
                      + (("mech=" + ",".join(f"{k}:{int(STATS.get('mech_' + k, 0))}"
                                             for k in _MECH["expect"]) + " ")
                         if _MECH["on"] and _MECH["expect"] else "")
-                     # **BAN_DB8 的真实读数**：`ban_downgrade` 只数"被咨询"，
-                     # 这里补上 `ban_checked`（真的检查过几次降级）与 `ban_vetoed`（否决几次）
-                     + (f"ban_vetoed={int(_BAN_DB.get('vetoed', 0))} "
-                        f"ban_checked={int(_BAN_DB.get('checked', 0))} "
-                        if int(_os.environ.get("AZAI_BAN_DOWNGRADE_BUILDING", "0") or 0) > 0 else "")
+                     # ⚠️ BAN_DB8 的 ban_vetoed/ban_checked **不放在 trace 行**：
+                     #   2026-11-21 实测加了这段后该臂在对局里第 1-2 回合**静默 EOF**
+                     #   （进程仍活着、无 traceback），换成 no-op 的 observe/filter 也不消失
+                     #   ⇒ 高度怀疑这段 trace 表达式；只保留退出时的 `[bandb]` 汇总行。
                      + f"stage1_ppo={int(STATS.get('stage1_from_ppo', 0))} "
                      f"dec_n={int(STATS.get('dec_n', 0))}"
                      + (f" menu_calls={int(getattr(_M30['menu'], 'n_calls', -1))}"
@@ -3301,6 +3300,9 @@ def main() -> int:
             _log("[FATAL][mech] " + _MECH["fatal"])
         else:
             _log(f"[mech] ✓ 期望机制都被读到：{_cnt}（决定数={STATS.get('dec_n', 0)}）")
+    if int(_env("AZAI_MC_LEGACY", "0") or 0) == 1:
+        _log(f"[legacy] mc_legacy_taken={int(getattr(mcts, 'legacy_taken', 0))} "
+             f"（= MC 仲裁选中的次数；LEGACY 下这些走的是 2026-10-22 之前的解析路径）")
     _log(f"结束: rounds={STATS['rounds']} terminal={facade.terminal} winner={facade.winner} "
          f"hp={[b.hp for b in facade.bases]} mismatch={STATS['mismatch']} "
          f"illegal={STATS['illegal']} illegal_checked={STATS.get('illegal_checked', 0)} "

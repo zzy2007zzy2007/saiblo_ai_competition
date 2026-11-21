@@ -976,23 +976,44 @@ class BundleMCTS:
                             # 分差不足 ⇒ **不接管**：由类头 argmax 决定（= 该配置下的默认 pin），只埋点
                             raise _McSkip()
                         self.mc_taken += 1
-                        # ⚠️ 2026-10-22 修：**必须先判 'op' 候选再取 int(_c[0])**。
-                        #    原来 `_ccls = int(_c[0])` 写在前 ⇒ 当 _c = ('op', 12, tid, tgt) 时
-                        #    `int('op')` 抛 ValueError ⇒ 被下面的宽 except 吞掉 ⇒ 走 fallback ⇒
-                        #    **mc_last_explicit 永远为 None ⇒ 升级动作从落地以来一次都没被执行过**
-                        #    （实测：30 个真实中局里升级候选 27 次进菜单、中位排名 2.0、被选中 0 次）。
-                        if isinstance(_c, (tuple, list)) and len(_c) >= 2 and _c[0] == 'op':
-                            # 显式 op 候选（升级）：**class 通路表达不了它**（实测类 0-15 只会给建塔）
-                            # ⇒ 记下来，由 az_bridge_ai.decide() 直接把这个 op 当作本回合动作发出去。
-                            self.mc_last_explicit = (int(_c[1]), int(_c[2]), int(_c[3]))
-                            _ccls = 12
-                        else:
-                            self.mc_last_explicit = None
-                            # ⚠️ 2026-10-22 二次修：**这里必须给 _ccls 赋值**。
-                            #    上一版把它漏在 else 外面 ⇒ 非「升级」候选时 `pinned=[_ccls]*3`
-                            #    抛 NameError ⇒ 被宽 except 吞掉 ⇒ 仲裁整体失效，
-                            #    表现是"只会放闪电、建塔/降级全为 0"（实测 8 局 51 个 op 全是闪电）。
+                        # ── **M36 `AZAI_MC_LEGACY=1`：故意复现 2026-10-22 之前的解析路径** ─────
+                        #   原文抄自 `184d7b6^`（不是凭记忆重写）：
+                        #       _ccls = (int(_c[0]) if isinstance(_c, (tuple, list)) else int(_c))
+                        #       if isinstance(_c, (tuple, list)) and _c[0] == 'op':
+                        #           self.mc_last_explicit = (int(_c[1]), int(_c[2]), int(_c[3]))
+                        #           _ccls = 12
+                        #       else:
+                        #           self.mc_last_explicit = None
+                        #   ⇒ 当 `_c = ('op', 12, tid, tgt)` 时 `int('op')` 抛 ValueError ⇒
+                        #     被外层宽 except 吞掉 ⇒ `mc_last_explicit` **永远为 None** ⇒
+                        #     **升级动作从落地以来一次都没被执行过**（历史 30 局：进菜单 27 次、被选中 0 次）。
+                        #   ⚠️ 只用于**复现历史 / 对照**，不要用于新实验（见 docs/mc_quiet_legacy_20261121.md）。
+                        if _os.environ.get("AZAI_MC_LEGACY", "0").strip() in ("1", "true", "True"):
+                            self.legacy_taken = int(getattr(self, "legacy_taken", 0)) + 1
                             _ccls = (int(_c[0]) if isinstance(_c, (tuple, list)) else int(_c))
+                            if isinstance(_c, (tuple, list)) and _c[0] == 'op':
+                                self.mc_last_explicit = (int(_c[1]), int(_c[2]), int(_c[3]))
+                                _ccls = 12
+                            else:
+                                self.mc_last_explicit = None
+                        else:
+                            # ⚠️ 2026-10-22 修：**必须先判 'op' 候选再取 int(_c[0])**。
+                            #    原来 `_ccls = int(_c[0])` 写在前 ⇒ 当 _c = ('op', 12, tid, tgt) 时
+                            #    `int('op')` 抛 ValueError ⇒ 被下面的宽 except 吞掉 ⇒ 走 fallback ⇒
+                            #    **mc_last_explicit 永远为 None ⇒ 升级动作从落地以来一次都没被执行过**
+                            #    （实测：30 个真实中局里升级候选 27 次进菜单、中位排名 2.0、被选中 0 次）。
+                            if isinstance(_c, (tuple, list)) and len(_c) >= 2 and _c[0] == 'op':
+                                # 显式 op 候选（升级）：**class 通路表达不了它**（实测类 0-15 只会给建塔）
+                                # ⇒ 记下来，由 az_bridge_ai.decide() 直接把这个 op 当作本回合动作发出去。
+                                self.mc_last_explicit = (int(_c[1]), int(_c[2]), int(_c[3]))
+                                _ccls = 12
+                            else:
+                                self.mc_last_explicit = None
+                                # ⚠️ 2026-10-22 二次修：**这里必须给 _ccls 赋值**。
+                                #    上一版把它漏在 else 外面 ⇒ 非「升级」候选时 `pinned=[_ccls]*3`
+                                #    抛 NameError ⇒ 被宽 except 吞掉 ⇒ 仲裁整体失效，
+                                #    表现是"只会放闪电、建塔/降级全为 0"（实测 8 局 51 个 op 全是闪电）。
+                                _ccls = (int(_c[0]) if isinstance(_c, (tuple, list)) else int(_c))
                         pinned = [_ccls] * len(head_logits_list)
                         # 观测（可选，只读）：把这次 MC 的候选/分数/选择写成 JSONL
                         _dump = _os.environ.get("AZAI_MC_DUMP", "")
