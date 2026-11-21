@@ -775,7 +775,29 @@ AZAI_CKPT=checkpoints/posnet_A_k5_m32.pt;AZAI_ITERS=256;AZAI_DEPTH=4;AZAI_K=24;A
 
 ## §5 已知陷阱清单
 
-### 5.1 配了但没生效（静默，最贵的一类）
+### 5.0 操作纪律：**清场必须按 PID，永远不要按进程名批量杀**
+
+> 2026-11-21 踩过：为了清掉一批已经全失败的实验，执行了
+> `Get-Process python | ForEach-Object { $_.Kill() }` —— 结果**把当时正在跑的另一批（P3b）一起杀了**
+> （7 局 `verdict=aborted, rounds=0`）。按进程名杀还可能杀掉：
+> **看板服务**（`127.0.0.1:8770`）、**别的会话/agent 正在跑的实验**、**正在训练**的作业。
+
+**正确做法**：
+```powershell
+# 1) 起进程时记住 PID
+$p = Start-Process -FilePath python -ArgumentList "..." -PassThru
+# 2) 停的时候只停自己的那棵进程树
+Stop-Process -Id $p.Id -Force          # 或: taskkill /PID <pid> /T /F
+# 3) 要清残留，先"看清单再挑"，或用命令行匹配自己的 tag
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+  Select-Object ProcessId, CommandLine | Format-List
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+  Where-Object { $_.CommandLine -match 'M35_P3b' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+```
+**推论**：`OSError: [Errno 22] Invalid argument`（spawn 失败）通常是**上次没按 PID 清干净留下的残留**
+导致的，不是"进程数上限"本身 ⇒ 先按上面的方法清干净，再重起。
+
+## 5.1 配了但没生效（静默，最贵的一类）
 
 | # | 现象 | 机制 | 证据 |
 |---|---|---|---|
