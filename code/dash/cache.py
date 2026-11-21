@@ -118,7 +118,7 @@ def dir_entries(path: Path | str, ttl: float = _DIR_TTL) -> list[dict]:
                 try:
                     st = e.stat()
                     out.append({"name": e.name, "path": e.path, "mtime": st.st_mtime,
-                                "size": st.st_size, "is_dir": e.is_dir()})
+                                "ctime": st.st_ctime, "size": st.st_size, "is_dir": e.is_dir()})
                 except OSError:
                     continue
     except OSError:

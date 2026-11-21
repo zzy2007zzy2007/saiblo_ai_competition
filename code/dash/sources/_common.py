@@ -30,7 +30,9 @@ MRES = REPO / "match_results"
 DOCS = REPO / "docs"
 EXP_LOG = DOCS / "experiment_log.md"
 
-#: "正在跑"判定：文件最近一次写入在这么多秒内
+#: "正在跑"判定：文件最近一次写入在这么多秒内 ⇒ running
+RUNNING_FAST_S = 120
+#: 超过这个还没写入 ⇒ 不再算 running（只标"空闲"）；2~10 分钟之间标"可能卡住"
 RUNNING_WINDOW_S = 600
 
 VALID_VERDICTS = ("engine",)
@@ -38,6 +40,7 @@ INVALID_VERDICTS = ("hp_tiebreak", "draw", "timeout", "aborted", "illegal_strict
 
 _KV = re.compile(r"([^\s=]+)=(\S+)")
 _DUR = re.compile(r"([0-9]+(?:\.[0-9]+)?)([smh])")
+_RUNLOG_TOKENS = re.compile(r"tokens=\[([^\]]*)\]")
 #: progress 目录名常带 `_20261120_203813` 时间后缀，但 ladder_logs 里的 TAG 目录没有
 _DIR_TS = re.compile(r"_\d{8}_\d{6}$")
 
@@ -65,12 +68,19 @@ def mtime_of(path: Path | str) -> float | None:
         return None
 
 
-def state_from_age(age: float | None, done: bool = False) -> str:
+def activity_state(age: float | None) -> str:
+    """按"最后一次写入有多久"给状态：**running(≤2min) / warn(2~10min，可能卡住) / stale(>10min)**。"""
     if age is None:
         return "stale"
+    if age <= RUNNING_FAST_S:
+        return "running"
+    return "warn" if age <= RUNNING_WINDOW_S else "stale"
+
+
+def state_from_age(age: float | None, done: bool = False) -> str:
     if done:
         return "done"
-    return "running" if age <= RUNNING_WINDOW_S else "stale"
+    return activity_state(age)
 
 
 def fmt_dur(sec: float | None) -> str:
@@ -180,13 +190,21 @@ def parse_status(path: Path) -> dict | None:
 
 
 def status_state(st: dict) -> str:
-    """一批次的人话状态：运行中 / 已完成 / 空闲（有 total 但没跑完且不在写）/ 无进度行。"""
-    if st.get("running"):
-        return "运行中"
+    """一批次的人话状态（配合 2 分钟/10 分钟两个阈值）：
+
+    已完成 / 运行中（≤2min 有写入）/ 可能卡住（2~10min）/ 空闲（>10min）/ 无进度行
+    """
     total, done = st.get("total"), st.get("done")
-    if not total:
+    if total and done is not None and done >= total:
+        return "已完成"
+    age = st.get("last_write_age_s")
+    if age is None:
         return "无进度行"
-    return "已完成" if done == total else "空闲"
+    if age <= RUNNING_FAST_S:
+        return "运行中"
+    if age <= RUNNING_WINDOW_S:
+        return "可能卡住"
+    return "空闲"
 
 def _parse_dur(tok: str) -> float | None:
     m = _DUR.fullmatch(tok.strip())
@@ -239,7 +257,17 @@ def az_progress_tail(path: Path) -> dict | None:
     if not lines:
         return None
     last = lines[-1]
-    out: dict = {"round": None, "hp0": None, "hp1": None, "raw": short(last, 100)}
+    out: dict = {"round": None, "hp0": None, "hp1": None, "terminal": False,
+                 "winner": None, "rounds": None, "hp": None, "raw": short(last, 100)}
+    if last.startswith("terminal"):
+        out["terminal"] = True
+        m = re.search(r"winner=(\d+)", last)
+        out["winner"] = int(m.group(1)) if m else None
+        m = re.search(r"rounds=(\d+)", last)
+        out["rounds"] = int(m.group(1)) if m else None
+        m = re.search(r"hp=\[(\d+),\s*(\d+)\]", last)
+        out["hp"] = [int(m.group(1)), int(m.group(2))] if m else None
+        return out
     m = re.search(r"round=(\d+)", last)
     if m:
         out["round"] = int(m.group(1))
@@ -250,6 +278,94 @@ def az_progress_tail(path: Path) -> dict | None:
     if m:
         out["hp1"] = int(m.group(1))
     return out
+
+
+def _tokens_from_run_log(tag: str) -> tuple[list[str] | None, str]:
+    """`match_results/ladder_logs/<TAG>/_run.log` 里的 `tokens=[...]` ⇒ 这一批实际要跑哪些 token。"""
+    p = LADDER / tag / "_run.log"
+    if not p.is_file():
+        return None, ""
+    txt = cache.get_text_cached(p) or ""
+    m = _RUNLOG_TOKENS.search(txt)
+    if not m:
+        return None, ""
+    toks = [t.strip().strip("'\"") for t in m.group(1).split(",")]
+    toks = [t for t in toks if t]
+    return (toks, "_run.log") if toks else (None, "")
+
+
+def _max_rounds(tag: str) -> int | None:
+    """`[bridge] max_rounds=512`（在逐局日志的表头）⇒ 估算 ETA 用的"一局最多多少回合"。"""
+    d = LADDER / tag
+    if not d.is_dir():
+        return None
+    for e in cache.list_files(d, ".log", ttl=5.0)[:3]:
+        head = cache.cached("loghead", Path(e["path"]), lambda p: _read_head(p, 4096)) or ""
+        m = re.search(r"max_rounds=(\d+)", head)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def az_summary(progress_dir: Path | str, tag: str = "") -> dict:
+    """**没有 `status.txt` 的批次**：从 `az_progress_seed*.txt` 反推进度。
+
+    * `total`：优先 `ladder_logs/<TAG>/_run.log` 的 `tokens=[...]`；没有就退化成
+      "目录里出现过的 az_progress 文件数"（并给出 `tokens_source="files"`，UI 上要标注）；
+    * `done`  = 最后一行是 `terminal winner=...` 的局数；
+    * `inflight` = 有 `round=` 但没有 terminal 的局数；
+    * `eta`   ≈ 已完成局的平均墙钟（文件 mtime − 创建时间 ctime）× 剩余波次 / 并行数。
+    """
+    d = Path(progress_dir)
+    mine = [e for e in cache.list_files(d, ".txt", ttl=1.0)
+            if e["name"].startswith("az_progress_seed")]
+    games = []
+    for e in mine:
+        p = Path(e["path"])
+        g = cache.cached("azgame", p, az_progress_tail) or {}
+        tok = e["name"][len("az_progress_seed"):-len(".txt")]
+        games.append({
+            "token": tok, "path": str(p), "mtime": e["mtime"], "ctime": e.get("ctime"),
+            "terminal": bool(g.get("terminal")), "round": g.get("round"),
+            "rounds": g.get("rounds"), "winner": g.get("winner"), "hp": g.get("hp"),
+            "elapsed_s": (e["mtime"] - e["ctime"]) if e.get("ctime") else None,
+        })
+    done = [g for g in games if g["terminal"]]
+    inflight = [g for g in games if not g["terminal"]]
+    tokens, src = _tokens_from_run_log(tag) if tag else (None, "")
+    total = len(tokens) if tokens else len(games)
+    if tokens:
+        known = set(tokens)
+        unseen = [t for t in tokens if t not in {g["token"] for g in games}]
+    else:
+        known, unseen = set(), []
+    el = [g["elapsed_s"] for g in done if g["elapsed_s"] and g["elapsed_s"] > 0]
+    avg_s = (sum(el) / len(el)) if el else None
+    jobs = max(1, len(inflight) or len(games) or 1)
+    remain = max(0, total - len(done))
+    rounds_live = [g["round"] for g in inflight if g.get("round") is not None]
+    round_max = max(rounds_live) if rounds_live else None
+    round_target = _max_rounds(tag) if tag else None
+    eta_s = None
+    if avg_s and remain:
+        import math
+        eta_s = avg_s * math.ceil(remain / jobs)
+    elif round_max and round_target and round_target > round_max:
+        # 还没跑完任何一局：用"每回合墙钟 × 剩余回合"估（比按局数估靠谱）
+        per_round = [((g["elapsed_s"] or 0) / max(1, (g["round"] or 0) + 1))
+                     for g in inflight if g.get("elapsed_s") and g.get("round")]
+        if per_round:
+            eta_s = (sum(per_round) / len(per_round)) * (round_target - round_max)
+    return {
+        "n_files": len(games), "total": total, "done": len(done), "inflight": len(inflight),
+        "tokens": tokens, "tokens_source": src or ("files" if games else ""),
+        "not_started": len(unseen), "known": len(known),
+        "avg_game_s": avg_s, "jobs": jobs, "eta_s": eta_s,
+        "round_max": round_max, "round_target": round_target,
+        "round_live": rounds_live,
+        "last_mtime": max([g["mtime"] for g in games], default=None),
+        "games": games,
+    }
 
 
 def ladder_games(tag: str, limit: int | None = None) -> list[dict]:
@@ -327,13 +443,14 @@ def progress_tags() -> list[tuple[str, float]]:
     return cache.dir_listing(PROGRESS, ttl=10.0)
 
 
-def _dir_max_mtime(d: Path) -> tuple[float | None, int]:
+def _dir_max_mtime(d: Path, ttl: float = 3.0) -> tuple[float | None, int]:
     """目录里最新一个文件的 mtime + 文件数（判断"还在写"用）。
 
     `status.txt` 不一定存在/不一定及时更新（有些批次从头到尾只写 az_progress），
     目录 mtime 也只在**新建**文件时变（追加内容不改目录 mtime），所以要看文件的 mtime。
+    "最后写入"这种要跟眼前文件系统对齐的数字用 `ttl=1.0`。
     """
-    files = cache.list_files(d, ttl=3.0)
+    files = cache.list_files(d, ttl=ttl)
     if not files:
         return None, 0
     return max(f["mtime"] for f in files), len(files)
@@ -364,19 +481,72 @@ def status_index(limit: int = 40) -> list[dict]:
         # 还没写第一行时退回目录名，但要把 `_20261120_203813` 这种时间戳后缀去掉。
         if not st.get("tag"):
             st["tag"] = _DIR_TS.sub("", name)
-        fm, nf = _dir_max_mtime(d)
+        tag = st["tag"]
+        # ① "最后写入" 要看**三处**的最新 mtime：status.txt、progress 目录里的文件（az_progress）、
+        #    以及 match_results/ladder_logs/<TAG>/*.log。TTL 只给 1 s —— 这个数必须跟眼前的
+        #    文件系统对得上（以前只看 status.txt，遇到没有 status.txt 的批次会落后好几分钟）。
+        fm, nf = _dir_max_mtime(d, ttl=1.0)
+        ldir = LADDER / tag
+        lm, nlog = _dir_max_mtime(ldir, ttl=1.0) if ldir.is_dir() else (None, 0)
         st["files_mtime"] = fm
         st["n_files"] = nf
-        last = max([x for x in (st.get("status_mtime"), fm) if x], default=None)
+        st["logs_mtime"] = lm
+        st["n_logs"] = nlog
+        last = max([x for x in (st.get("status_mtime"), fm, lm) if x], default=None)
         st["last_write_mtime"] = last
         st["last_write_age_s"] = (now - last) if last else None
+
+        # ② 没有 status.txt（或它还没写 total/done）⇒ 从 az_progress_seed*.txt 反推
+        inferred = False
+        if st.get("total") is None or st.get("done") is None:
+            az = az_summary(d, tag)
+            if az["n_files"]:
+                inferred = True
+                st["az"] = {k: v for k, v in az.items() if k != "games"}
+                if st.get("total") is None:
+                    # status.txt 连 total 都没写 ⇒ done/in-flight 也一起用推断值，
+                    # 别出现"done 来自半行的 status、total 来自 az"的混搭（会算出 done>total 之类的鬼数）
+                    st["total"] = az["total"]
+                    st["done"] = az["done"]
+                elif st.get("done") is None:
+                    st["done"] = az["done"]
+                st["inflight"] = az["inflight"]
+                if st.get("eta_s") is None:
+                    st["eta_s"] = az["eta_s"]
+                st["tokens_source"] = az["tokens_source"]
+                st["not_started"] = az["not_started"]
+                st["round_max"] = az["round_max"]
+                st["round_target"] = az["round_target"]
+                if st.get("total"):
+                    st["pct"] = 100.0 * (st.get("done") or 0) / st["total"]
+        st["inferred"] = inferred
+
         total, done = st.get("total"), st.get("done")
-        st["inflight"] = max(0, total - (done or 0)) if total else None
-        fresh = st["last_write_age_s"] is not None and st["last_write_age_s"] <= RUNNING_WINDOW_S
+        if st.get("inflight") is None:
+            st["inflight"] = max(0, (total or 0) - (done or 0)) if total else None
         finished = bool(total and done is not None and done >= total)
-        st["running"] = bool(fresh and not finished)
+        st["finished"] = finished
+        # ③ running：>10 分钟没写入就不算跑；2~10 分钟之间是"可能卡住"（warn），
+        #    但仍然算在跑（页面上用黄色区分），10 分钟以上变灰。
+        st["state"] = state_from_age(st["last_write_age_s"], done=finished)
+        st["running"] = bool(st.get("state") == "running" and not finished)
+        st["active"] = bool(st.get("state") in ("running", "warn") and not finished)
+        if inferred and st["state"] == "stale" and not finished:
+            # 推断出来的 ETA 只在"还在写"时有意义；一个 20 小时没动的批次谈 ETA 是误导
+            st["eta_s"] = None
+            st["eta_note"] = "批次已停（>10 分钟无写入），推断的 ETA 不显示"
         out.append(st)
     return out
+
+
+def source_label(st: dict) -> str:
+    """这批进度是"真读数"还是"推断"——UI 上要标出来，别让人以为是 status.txt 写的。"""
+    if st.get("missing"):
+        return "az_progress（推断，无 status.txt）"
+    if st.get("inferred"):
+        src = (st.get("tokens_source") or "")
+        return "az_progress（推断，tokens 来自 %s）" % ("_run.log" if src == "_run.log" else "文件数")
+    return "status.txt"
 
 
 # --------------------------------------------------------------------------- H2H json

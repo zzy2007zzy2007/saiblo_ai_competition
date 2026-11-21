@@ -67,7 +67,8 @@ class PpoTrain(BaseSource):
         sel, runs = self._sel()
         running = [r for r in runs if r["state"] == "running"]
         out = [Card("PPO run 数", str(len(runs)),
-                    f"正在跑 {len(running)} 个（最近 {C.RUNNING_WINDOW_S // 60} 分钟内有写入）",
+                    f"正在跑 {len(running)} 个（train.jsonl 最近 2 分钟内有写入；"
+                    f"2~10 分钟 = 可能卡住）",
                     state="running" if running else "done")]
         for r in running:
             out.append(Card(
@@ -161,6 +162,29 @@ class PpoTrain(BaseSource):
             out.append(Series(name=name, x=x, y=ys, unit=unit, title=f"{desc}（{name}）"))
         return out
 
+    # ---------------------------------------------------------------- view（原版面板）
+    def view(self) -> str:
+        """**直接用原来的 PPO 面板**（`code/progress_web/` + `check_progress_web.py` 的
+        `/api/runs` `/api/progress`）嵌进来，而不是另写一套。
+
+        原因：原面板是 canvas 画的 13 张图 + 133 个指标可选的逐 iter 明细 + 行数/时间窗/
+        悬停比对，重写一遍既费事又必然会跟原版漂移；而它本来就是**只读 + 零依赖**的静态页面，
+        换个路由（`/ppo`）直接 iframe 就能用。数据仍走同一个 `check_progress.stats()`，
+        所以和 `--list` / `python code/check_progress.py` 的数字一定一致。
+        """
+        sel, _ = self._sel()
+        name = (sel or {}).get("name", "")
+        from urllib.parse import quote
+        src = "/ppo" + (f"?run={quote(name)}" if name else "")
+        bar = (
+            '<div class="pv-bar">'
+            '<span class="pv-t">PPO 面板 <span class="muted">· 原版 check_progress_web（canvas 13 图 / '
+            '逐 iter 明细 / 行数·时间窗）</span></span>'
+            f'<a class="pv-link" href="{src}" target="_blank" rel="noopener">新窗口打开 ↗</a>'
+            "</div>"
+        )
+        return bar + f'<iframe class="dashframe" src="{src}" title="PPO 训练面板"></iframe>'
+
     # ---------------------------------------------------------------- paths
     def raw_paths(self) -> list[str]:
         sel, runs = self._sel()
@@ -182,12 +206,13 @@ class PpoTrain(BaseSource):
             "总 iter 数：`summary.json` 只在跑完才写 ⇒ 过程中从 `training_history/runs/*/cmd.txt` 的 `--iters N` 里认领"
             "（先按目录名后缀匹配，再按 `--out-dir` 末段匹配）。",
             "ETA = 最近 10 个 iter 的平均耗时 × 剩余 iter（比全程平均更能反映当前负载）。",
-            "『正在跑』= train.jsonl 最近 10 分钟内有写入。超过这个窗口只会标黄（stale），不会当成跑完。",
+            "『正在跑』= train.jsonl 最近 **2 分钟**内有写入；2~10 分钟标黄『可能卡住』；"
+            "超过 10 分钟只算空闲，不会当成跑完。",
             "升级% = class_hist 的 1..15 之和 / 决策数；拆% = 类 16；闪% = 类 17。与 `check_progress.py` 完全一致。",
         ]
 
 
-_ZH = {"running": "运行中", "done": "已完成", "stale": "已停/空闲"}
+_ZH = {"running": "运行中", "done": "已完成", "warn": "可能卡住", "stale": "已停/空闲"}
 
 
 def _num(v, default=0.0) -> float:

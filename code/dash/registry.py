@@ -96,8 +96,12 @@ def _safe(fn, default):
         return default
 
 
-def payload(name: str, params: dict | None = None) -> dict:
-    """把一个来源渲染成 JSON payload（server 和 --list 共用同一份结构）。"""
+def payload(name: str, params: dict | None = None, light: bool = False) -> dict:
+    """把一个来源渲染成 JSON payload（server 和 --list 共用同一份结构）。
+
+    `light=True`（网页前端在来源有 `view()` 时用）：只算 view/params/notes，跳过
+    cards/tables/series —— 有自定义视图时前端根本不显示它们，省得每 5 s 白算一遍。
+    """
     src = get(name)
     if src is None:
         return {"ok": False, "error": f"没有这个来源：{name}"}
@@ -106,9 +110,11 @@ def payload(name: str, params: dict | None = None) -> dict:
     if callable(cfg):
         _safe(lambda: cfg(params), None)
 
-    cards = _safe(src.cards, []) or []
-    tables = _safe(src.tables, []) or []
+    view = str(_safe(src.view, "") or "")
     paras = _safe(src.params, []) or []
+    skip = bool(light and view)
+    cards = [] if skip else (_safe(src.cards, []) or [])
+    tables = [] if skip else (_safe(src.tables, []) or [])
     # 参数默认值补上（前端 select 要显示当前选中项；--list 也一样）
     cur = dict(params)
     for p in paras:
@@ -121,9 +127,10 @@ def payload(name: str, params: dict | None = None) -> dict:
         "order": getattr(src, "order", 100),
         "cards": [c.to_dict() for c in cards],
         "tables": [t.to_dict() for t in tables],
-        "series": [s.to_dict() for s in _safe(src.series, []) or []],
-        "texts": [t.to_dict() for t in (_safe(src.texts, []) or [])],
-        "paths": [str(p) for p in (_safe(src.raw_paths, []) or [])],
+        "series": [] if skip else [s.to_dict() for s in _safe(src.series, []) or []],
+        "texts": [] if skip else [t.to_dict() for t in (_safe(src.texts, []) or [])],
+        "view": view,
+        "paths": [] if skip else [str(p) for p in (_safe(src.raw_paths, []) or [])],
         "notes": [str(n) for n in (_safe(src.notes, []) or [])],
         "params": [p.to_dict() for p in paras],
         "params_value": cur,

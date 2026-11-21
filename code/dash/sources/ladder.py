@@ -66,19 +66,26 @@ class Ladder(BaseSource):
     # ---------------------------------------------------------------- cards
     def cards(self) -> list[Card]:
         idx = _status_index(TOP_TAGS)
-        running = [st for st in idx if st.get("running")]
+        live = [st for st in idx if st.get("state") in ("running", "warn") and not st.get("finished")]
+        running = [st for st in live if st.get("state") == "running"]
         out = [Card("批次 TAG", str(len(C.progress_tags())),
-                    f"最近 {len(idx)} 个里正在跑 {len(running)} 个", state="running" if running else "done")]
-        for st in running[:6]:
+                    f"最近 {len(idx)} 个里：运行中 {len(running)} 个"
+                    + (f" · 可能卡住 {len(live) - len(running)} 个" if len(live) > len(running) else "")
+                    + f"（判定：2 分钟内有写入 = 运行中；2~10 分钟 = 可能卡住）",
+                    state="running" if running else ("warn" if live else "done"))]
+        for st in live[:6]:
             total = st.get("total") or 0
             done = st.get("done") or 0
+            tail = (f"回合 {st.get('round_max')}/{st.get('round_target')} · "
+                    if st.get("round_max") and st.get("round_target") else "")
             out.append(Card(
-                f"批次中 · {st.get('tag')}",
-                (f"{done}/{total}（{100 * done / total:.0f}%）" if total else "进度未知（status.txt 还没写）"),
+                f"批次中 · {st.get('tag')}" + ("（可能卡住）" if st.get("state") == "warn" else ""),
+                (f"{done}/{total}（{100 * done / total:.0f}%）" if total else "进度未知"),
                 (f"in-flight {st.get('inflight')} · " if st.get("inflight") is not None else "")
-                + f"ETA {C.fmt_eta(st.get('eta_s'))} · 已跑 {C.fmt_dur(st.get('elapsed_s'))} · "
-                f"最后写入 {C.fmt_age(st.get('last_write_age_s'))} · 进度文件 {st.get('n_files')} 个",
-                state="running", href=f"#?s=ladder&p_tag={st.get('tag')}"))
+                + f"ETA {C.fmt_eta(st.get('eta_s'))} · {tail}"
+                f"最后写入 {C.fmt_age(st.get('last_write_age_s'))}"
+                + (f" · ⚠ {C.source_label(st)}" if st.get("inferred") or st.get("missing") else ""),
+                state=st.get("state") or "running", href=f"#?s=ladder&p_tag={st.get('tag')}"))
         tag = self._sel_tag()
         if tag:
             games = C.ladder_games(tag, limit=TOP_LOGS * 4)
@@ -90,7 +97,8 @@ class Ladder(BaseSource):
                    + f" · 无效 {agg['invalid']}" + (f" {agg['invalid_breakdown']}" if agg["invalid_breakdown"] else "")
                    + (f" · 无RESULT {agg['nores']}（日志还在写）" if agg["nores"] else ""))
             out.append(Card(f"选中批次 · {tag}",
-                            (f"{st.get('done')}/{st.get('total')}" if st else f"{agg['games']} 局"),
+                            (f"{st.get('done')}/{st.get('total')}" if st and st.get("total")
+                             else f"{agg['games']} 局"),
                             sub + (f" · Δhp(AI0−对手) {agg['dhp_mean']:+.2f}" if agg["dhp_mean"] is not None else ""),
                             state="running" if (st and st.get("running")) else "done"))
             if agg["invalid"]:
@@ -102,15 +110,15 @@ class Ladder(BaseSource):
     # ---------------------------------------------------------------- tables
     def tables(self) -> list[Table]:
         idx = _status_index(TOP_TAGS)
-        cols = ["TAG", "目录", "done", "total", "in-flight", "状态", "elapsed", "ETA",
-                "status_W/L（不可信）", "无效", "目录最后写入", "逐局日志数"]
+        cols = ["TAG", "目录", "done", "total", "in-flight", "状态", "数据源", "elapsed", "ETA",
+                "status_W/L（不可信）", "无效", "最后写入", "逐局日志数"]
         rows = []
         for st in idx:
             tag = st.get("tag") or st["dir"]
             nlog = cache.count_files(C.LADDER / tag, ".log", ttl=5.0)
             rows.append([
                 tag, st["dir"], st.get("done"), st.get("total"), st.get("inflight"),
-                C.status_state(st),
+                C.status_state(st), C.source_label(st),
                 C.fmt_dur(st.get("elapsed_s")), C.fmt_dur(st.get("eta_s")) if st.get("eta_s") else "",
                 (f"{st.get('status_w')}/{st.get('status_l')}"
                  if st.get("status_w") is not None and st.get("status_l") is not None else ""),
@@ -118,8 +126,11 @@ class Ladder(BaseSource):
             ])
         tables = [Table(cols, rows,
                         title=f"批次 TAG（最近 {len(idx)} 个 / 共 {len(C.progress_tags())} 个目录）",
-                        note="其余历史目录折叠不显示（430 个目录全读会拖慢页面）。"
-                             "『逐局日志数』来自 match_results/ladder_logs/<TAG>/。",
+                        note="其余历史目录折叠不显示（431 个目录全读会拖慢页面）。"
+                             "『逐局日志数』来自 match_results/ladder_logs/<TAG>/。"
+                             "『数据源』= status.txt 是真读数；az_progress（推断）表示该批次没有 status.txt，"
+                             "done/in-flight/ETA/回合 都是从 `az_progress_seed*.txt` 反推的"
+                             "（total 优先取 `_run.log` 的 tokens，没有就按已启动的局数）。",
                         raw=[str(C.PROGRESS / st["dir"] / "status.txt") for st in idx])]
 
         tag = self._sel_tag()

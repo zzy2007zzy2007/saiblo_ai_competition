@@ -19,6 +19,9 @@
     params()  -> list[Param]   来源自己的下拉选择器（例如"选哪个 TAG"），前端渲染成 <select>
     notes()   -> list[str]     页面底部的小字口径提示（悬浮/脚注）
     texts()   -> list[Text]    纯文本块（markdown 原文渲染用）
+    view()    -> str           自定义整块视图（HTML）。返回非空时**页面上只渲染这块**，
+                               由来源自己负责布局（例：PPO 直接把原版 `check_progress_web`
+                               的 canvas 面板用 iframe 嵌进来）。`--list` 仍用 cards/tables/series。
     configure(params: dict)    主程序把 `?p_xxx=yyy` 传进来（覆盖后自己从 self.p 里读）
 
 约定：所有方法都是**只读**、不要去改仓库里的数据；返回的数值/字符串由 `to_dict()` 统一做
@@ -37,6 +40,8 @@ REPO = Path(__file__).resolve().parents[3]
 STATE_RUNNING = "running"
 STATE_DONE = "done"
 STATE_STALE = "stale"
+#: 比 stale 轻一档：最近 2~10 分钟没写入 ⇒ "可能卡住"（黄色）。见 `_common.activity_state()`
+STATE_WARN = "warn"
 
 
 def _clean(v: Any) -> Any:
@@ -68,7 +73,8 @@ class Card:
 
     def to_dict(self) -> dict:
         return {"title": str(self.title), "value": _clean(self.value), "sub": str(self.sub or ""),
-                "state": self.state if self.state in (STATE_RUNNING, STATE_DONE, STATE_STALE) else STATE_DONE,
+                "state": (self.state if self.state in (STATE_RUNNING, STATE_DONE, STATE_STALE, STATE_WARN)
+                          else STATE_DONE),
                 "href": str(self.href or "")}
 
 
@@ -189,6 +195,10 @@ class BaseSource:
 
     def texts(self) -> list[Text]:
         return []
+
+    def view(self) -> str:
+        """自定义整块视图（HTML 字符串）。返回非空则页面上**只**渲染它（`--list` 不受影响）。"""
+        return ""
 
     def configure(self, params: dict) -> None:
         """主程序在每个请求前调用（params 是 `?p_xxx` 剥掉前缀后的 dict）。"""

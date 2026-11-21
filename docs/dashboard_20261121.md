@@ -70,19 +70,40 @@ HTTP API（全只读）：
 
 | 来源 | 卡片 | 表 | 曲线 | 说明 |
 |---|---|---|---|---|
-| **总览** `overview` | "正在跑 N 训练 + M 批次" + 每个在跑的 run/批次一张卡 | ①正在训练的 run ②正在跑的对局批次 ③最近 10 条完成的实验 | — | 一屏看完"现在在跑什么 + 刚跑完什么" |
-| **PPO 训练** `ppo_train` | run 数 / 选中 run 的 iter+hold+ent+loss / 进度% | ①run 列表（35 个，18 列） ②选中 run 最近 100 个 iter | 12 条：`loss_pi / entropy / hold_pct / 建% / 拆% / 升级% / 闪% / clip_frac / approx_kl / decisions_per_s / wall_iter_s / r_sum_per_game` | 统计口径**直接复用** `check_progress.py` 的 `resolve_total()/stats()` |
-| **对局批次** `ladder` | TAG 数 / 每个在跑的批次 / 选中批次的 AI0 胜负与 Δhp / 无效局 | ①最近 40 个 TAG（共 431 个目录） ②选中 TAG 的逐局结果（token/座位/胜负/verdict/回合/hp） | 每局 Δhp 柱状 + 每局回合数柱状 | 胜负从逐局 `RESULT` 重算，**不用 status.txt 的 W/L** |
+| **总览** `overview` | "正在跑 N 训练 + M 批次" + 每个在跑的 run/批次一张卡 | ①正在训练的 run ②正在跑的对局批次（含『数据源』列） ③最近 10 条完成的实验 | — | 一屏看完"现在在跑什么 + 刚跑完什么" |
+| **PPO 训练** `ppo_train` | **整块嵌入原版面板**（见下） | 同上（`--list` 里仍然是 run 列表 + 最近 iter） | 同上 | **直接用原来的 PPO 面板**，数据走同一个 `check_progress.stats()` |
+| **对局批次** `ladder` | TAG 数 / 每个在跑的批次 / 选中批次的 AI0 胜负与 Δhp / 无效局 | ①最近 40 个 TAG（共 431 个目录，含『数据源』列） ②选中 TAG 的逐局结果（token/座位/胜负/verdict/回合/hp） | 每局 Δhp 柱状 + 每局回合数柱状 | 胜负从逐局 `RESULT` 重算，**不用 status.txt 的 W/L** |
 | **H2H 评估** `h2h_eval` | 结果文件数 / 显著赢 / 显著输 / 最近一次 | ①`match_results/*.json` 一行一个（84 条） ②选中文件的 per-seed | 同一对照组下的 A 胜率演变（15 次） | 同时收 `h2h`（镜像 A/B）和 `vs_rule`（打外部 AI）两类 json |
 | **实验日志/文档** `docs_log` | 文档数 / experiment_log 条目数 / 待填 result 数 / 最新实验 / 最新文档 | ①experiment_log 条目（993 条，可搜索） ②`docs/*.md`（463 篇，按 mtime） | — | 选中文档在"文本块"里原样渲染 markdown（不解析排版） |
 
+### 3.1 PPO 页 = 原版面板（不重写）
+
+第一版我把 PPO 做成了"12 张单指标小图 + 表"，和原来的
+`check_progress_web`（`http://127.0.0.1:8765/?run=...`，canvas 13 图 / 逐 iter 133 指标明细 /
+行数·时间窗 / 悬停比对 / 趋势斜率）差得远。现在改成**直接复用原版前端**：
+
+* 服务端多三条路由：`/ppo`（`code/progress_web/index.html`）、`/app.js`、`/style.css`，
+  外加原面板自己的 `/api/runs`、`/api/progress`（直接转给 `check_progress_web.payload_*`）；
+* `ppo_train` 来源实现了新的可选钩子 `view()`，返回一段 HTML：
+  `<iframe class="dashframe" src="/ppo?run=<选中的 run>">`；
+  前端发现 `payload.view` 非空就**只渲染这块**（不画通用卡片/表格/曲线），
+  `--list` 仍然用 cards/tables/series 输出文本；
+* iframe 的 `src` 只在"选了别的 run"时才变，所以看板 5 s 轮询**不会**重载面板；
+  面板自己按原版节奏（默认 3 s）刷新；
+* 因为两边都走 `check_progress.stats()`，**数字不可能对不上**。
+
+`view()` 是通用钩子：任何来源想要一块自定义视图（canvas / iframe / 特殊布局）都可以用，
+不用改主程序。
+
 真实数据举例（2026-11-21 14:31 时）：
 
-* **总览**：`正在跑 0 训练 + 1 批次`；卡片 `批次 · M35_K2_PINK3 / 进度未知 / ETA — · 最后写入 25s 前 · 进度文件 8 个`；
-  表里"正在跑的对局批次（1 个）"只有这一行。
-* **PPO 训练**：选中 `ppo_v3_e3_long` → 150/150 iter，hold 46.4%，ent 0.455，loss_pi 0.0013，ckpt 15 个；
-  曲线 12 张（策略熵从 0.79 单调降到 0.41 一眼可见）。
-* **对局批次**：`M32_PPO_VS_TRUABASE` 16/16，逐局 16 个日志、有效 16、AI0 4W/12L = 25.0%、Δhp −5.12。
+* **总览**：`正在跑 0 训练 + 1 批次`；卡片 `批次 · M35_K2_PINK3 / 0/8（0%）/
+  in-flight 8 · ETA 53m48s（约 15:46）· 最后写入 1s 前 · 回合 184/512 · ⚠ az_progress（推断，无 status.txt）`。
+* **PPO 训练**：iframe 里就是原面板 —— 选中 `ppo_v3_e3_long`，进度 150/150 100%，决策数 4,615,762，
+  ckpt 15 个，局长度 953 决策/局；右侧 13 张 canvas 图（耗时/吞吐/熵/PPO 诊断/行为构成…），
+  左下"iter 明细"能看该 iter 的全部 133 个指标。
+* **对局批次**：`M32_PPO_VS_TRUABASE` 16/16，逐局 16 个日志、有效 16、AI0 4W/12L = 25.0%、Δhp −5.12；
+  `M35_K2_PINK3` 0/8、in-flight 8、回合 187/512、数据源 `az_progress（推断，无 status.txt）`。
 * **H2H 评估**：`m34_e3_iter150.json` A 胜率 75.0%（24W/8L），Wilson [57.9, 86.7]%，Δhp +8.09±2.00，
   配对 10/4/2/0，`pos_a=s1hp`；卡片"显著赢 24 份 / 显著输 16 份"。
 * **实验日志**：`m34_E3_long_150iter`（commit `465ae84` dirty 4 files，exit 0，用时 33382s，result 待填）。
@@ -123,6 +144,7 @@ class MyThing(BaseSource):
 | `params()` | 返回 `list[Param]`，前端渲染成下拉框；用户选了之后主程序会 `?p_tag=xxx` 传回来，覆盖 `configure()` 后从 `self.p["tag"]` 读 |
 | `notes()` | 页面底部的口径小字（**读数据的正确姿势写在这**） |
 | `texts()` | 返回 `list[Text]`，原样渲染成 `<pre>`（markdown 原文用） |
+| `view()` | 返回一段 HTML ⇒ 页面上**只**渲染这块（自定义面板：iframe / canvas / 特殊布局都行）。PPO 就是这么把原版面板塞进来的 |
 
 数据结构定义在 `code/dash/sources/base.py`（`Card / Table / Series / Text / Param / Source 协议 / register`），
 里面写清了每个字段的含义。文件名的开头如果是 `_`（例如 `_common.py`），**不会被当成来源**——那是给公共代码用的。
@@ -147,12 +169,36 @@ class MyThing(BaseSource):
    三列，并按座位换算，免得看反。
 4. **A / B 方向**：镜像 A/B 里 **A = 被测试/挑战臂，B = 现役/对照臂** ⇒ `a_winrate > 50%` 或
    `dhp_mean(A−B) > 0` 表示挑战臂更好。`dhp_se` 是标准误（不是 95% 区间），要区间看 `wilson`。
-5. **"正在跑"的判据**：该任务的关键文件最近 **10 分钟内有写入**（训练看 `train.jsonl`，
-   批次看 `progress/<TAG>/` 目录里**最新一个文件**的 mtime——`status.txt` 不一定存在，
-   有些批次从头到尾只写 `az_progress_seed*.txt`；目录 mtime 只在新建文件时变，追加内容不改它）。
-   超过 10 分钟只标黄（stale），不当成跑完。
-6. **PPO 的 iter/ETA 与 `check_progress.py` 是同一套算法**（直接 import 它的 `stats()`），
-   所以网页和命令行不会出现两个数。总 iter 数在跑完前来自 `training_history/runs/*/cmd.txt` 的 `--iters`。
+5. **"正在跑"的三档判定**（`_common.RUNNING_FAST_S / RUNNING_WINDOW_S`）：
+
+   | 距最后一次写入 | 状态 | 卡片颜色 |
+   |---|---|---|
+   | ≤ 2 分钟 | **运行中** | 绿 |
+   | 2 ~ 10 分钟 | **可能卡住**（仍算在跑，但提醒你去看一眼） | 黄 |
+   | > 10 分钟 | 空闲（`stale`，但照样显示"最后写入 xx 前"） | 灰 |
+
+   **"最后写入"取三处的最新 mtime**：`progress/<TAG>/status.txt`、同目录里的
+   `az_progress_seed*.txt`、以及 `match_results/ladder_logs/<TAG>/*.log`，并且这条走 **TTL=1 s**
+   的目录缓存（别的聚合可以慢几秒，这个数必须跟眼前文件系统对得上）。
+   训练侧看 `train.jsonl` 的 mtime。
+6. **没有 `status.txt` 的批次**（例：`M35_K2_PINK3`，那批从头到尾只写 `az_progress_seed*.txt`）
+   走**推断**路径（`_common.az_summary`）：
+
+   | 字段 | 怎么来 |
+   |---|---|
+   | `total` | 优先 `match_results/ladder_logs/<TAG>/_run.log` 里的 `tokens=[...]`；没有就退化成"目录里出现过的 az_progress 文件数"（UI 标 `tokens 来自 文件数`） |
+   | `done` | 最后一行是 `terminal winner=N hp=[..] rounds=..` 的局数 |
+   | `in-flight` | 有 `round=` 但没有 terminal 的局数 |
+   | 当前回合 | 每个进行中文件末行的 `round=(\d+)`；`round_target` 从日志表头的 `[bridge] max_rounds=512` 读 |
+   | `ETA` | 有已完成局 ⇒ 已完成局平均墙钟（mtime − 创建时间 ctime）× 剩余波次 / 并行数；一局都没完成 ⇒ **每回合墙钟 × (max_rounds − 当前最大 round)** |
+   | 批次已停（>10 分钟无写入）时 | 推断出来的 ETA 不显示（一个 20 小时没动的批次谈 ETA 是误导） |
+
+   这类批次的表格里有 **『数据源』列**：`status.txt` = 真读数；
+   `az_progress（推断，无 status.txt）` = 推断值，卡片上还会带 `⚠` 前缀。
+   **别把推断值当成 status.txt 的读数。**
+7. **PPO 的 iter/ETA 与 `check_progress.py` 是同一套算法**（直接 import 它的 `stats()`），
+   所以网页（原版面板）、`--list`、命令行三处数字一致。总 iter 数在跑完前来自
+   `training_history/runs/*/cmd.txt` 的 `--iters`。
 
 ---
 
@@ -162,19 +208,22 @@ class MyThing(BaseSource):
   文件没变就直接用上次的解析结果。
 * **目录列表按 TTL 缓存**（`dir_entries/list_files`，默认 3~10 s），用 `os.scandir` 一次拿到
   类型/mtime/size —— 不用对每个条目再 `stat`（`match_results/` 顶层有几千个条目，
-  逐个 `Path.is_file()` 能吃掉 100 ms）。
+  逐个 `Path.is_file()` 能吃掉 100 ms）。**唯独"最后写入"走 TTL=1 s**（要跟眼前文件系统对齐）。
 * **`training_history/progress/` 的 431 个目录只 stat 最近改动的 40 个**（按目录 mtime 排序，
   `_common.status_index(limit)`），其余折叠不读；表格里还写了一句"其余历史目录折叠"。
-* **逐局日志只读尾巴**（`tail_bytes(..., 64KB)` 里找 `RESULT` 行），`az_progress` 只读最后 4 KB。
+* **逐局日志只读尾巴**（`tail_bytes(..., 64KB)` 里找 `RESULT` 行），`az_progress` 只读最后 4 KB
+  （为了拿 `terminal` 行放宽到 8 KB），日志表头只读 4 KB 找 `max_rounds`。
 * **聚合结果 memo**（3~5 s TTL）：`h2h_records / ppo_runs / doc_pages / experiment_entries`，
   因为一个 payload 里 cards/tables/series 会各要一次。
 * **后台线程每 5 s 预热**"正在跑"的部分（总览 + 卡片），让 HTTP 走缓存。
+* **PPO 页是 iframe**：看板轮询时 `?light=1` 只要 view（**4 KB**，不再是 50 KB），
+  且 `view` 不变就不重建 DOM ⇒ iframe 不会每 5 s 重载。
 
-实测（`curl -w %{time_total}`，缓存热了以后，2026-11-21 14:30）：
+实测（`curl -w "%{time_total} %{size_download}"`，缓存热了以后，2026-11-21 14:52）：
 
 ```
-overview   0.016 s   7.7 KB      ppo_train  0.007 s   50 KB
-ladder     0.021 s  16.7 KB      h2h_eval   0.004 s   35 KB
+overview   0.016 s   8.3 KB      ppo_train(light)  0.003 s   4.2 KB
+ladder     0.021 s  17.4 KB      h2h_eval          0.004 s  34.7 KB
 docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 1456 行表格）
 ```
 
@@ -192,23 +241,29 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
   且最多返回前 120 行 / 256 KB。
 * **history 折叠**：progress 只展示最近 40 个 TAG；要看更早的目录请直接 `python code/dash.py --list`
   不行就去看文件（`training_history/progress/<TAG>/status.txt`）。`--rows` 只影响 `--list`。
-* **`status.txt` 缺失的批次**（例如只写 `az_progress` 的 `M35_K2_PINK3`）：`done/total` 显示"进度未知"，
-  但"正在跑"和"逐局回合/HP"仍能显示（后者来自 `az_progress` 尾巴）。
+* **没有 `status.txt` 的批次走推断**（`M35_K2_PINK3`）：`done/total/in-flight/ETA/回合` 都是
+  从 `az_progress_seed*.txt` 反推的，**不是启动脚本写的数**；表格『数据源』列和卡片上的 `⚠`
+  就是为了提醒这点。`total` 没有 `_run.log` 的 `tokens=[...]` 时只能按"已启动的局数"算，
+  后面才启动的局会让分母变大（进度会"倒退"一下）。
+* **推断的 ETA 是投影**：用"每回合墙钟 × 剩余回合"或"已完成局平均墙钟 × 剩余波次 / 并行数"，
+  受局长分布影响，只能当量级参考；批次停了（>10 分钟无写入）就不显示。
 * **逐局表只看最近 64 个日志**（`TOP_LOGS*4`），更早的局请用原始路径去 grep。
 * **加/删来源文件后要重启服务**（import 只做一次）。前端 HTML 是 server.py 里的字符串，
   改完也要重启（不是 HMR）。
-* **`check_progress_web.py`（上一个 agent 的 PPO 专用面板）保持原样不动**：`check_progress.py --web`
-  行为不变（已回归测试 `-n` 与 `--web` 都正常）。两个页面并存，但**日常入口统一用 `code/dash.py`**。
+* **PPO 页是 iframe 嵌原版面板**：面板内部的"run 选择 / 刷新间隔"归面板自己管，
+  不会同步回看板的 `#?s=ppo_train&p_run=...`（你从看板下拉换 run 会重建 iframe；反过来不会）。
+  另外 iframe 里是原版 UI，和看板其余页面配色/字体略有差异 —— 这是为了"跟原来一模一样"的取舍。
+* **`check_progress_web.py` 本身没动**：`check_progress.py --web` 行为不变（已回归 `-n` 与 `--web`）。
+  看板只是把它的静态前端换个路由（`/ppo`）挂上去，并转发 `/api/runs`、`/api/progress`。
 * 页面没有鉴权，默认只绑 `127.0.0.1`；要给别的机器看就 `--host 0.0.0.0`（自己注意）。
-* 时间一律**本地时间**；mtime 是文件系统给的，批次的"最后写入"取目录内最新文件。
+* 时间一律**本地时间**；mtime 是文件系统给的。
 
-### 为什么没有改造 `check_progress_web.py`
+### 为什么没有把 PPO 重写成看板原生图
 
-它是"PPO 专用"结构：`/api/runs` + `/api/progress?run=`，`app.js` 37 KB 里全是 PPO 专属的列选择，
-表格靠把 `train.jsonl` 每行展平成列（`calc.*` 派生列）。硬塞第二个来源（对局批次）会把
-`app.js` 变成 if-else 森林。所以：**保留它**（`check_progress.py --web` 继续用），
-新看板用"来源注册表 + 统一渲染"重写；PPO 那块的**统计口径**直接 import `check_progress` 的函数，
-避免两套算法漂移。
+原版面板有 13 张 canvas 图（log 轴、趋势斜率、悬停对读）、133 个指标的逐 iter 明细、
+"点表格行改右侧明细"、行数/时间窗/主题/偏好持久化……重写一遍除了费事，还必然和原版漂移
+（而这正是用户抱怨"看起来不一样"的原因）。所以直接用 `view()` 钩子 iframe 复用，
+**一份实现、两处入口**，不会出现"两个面板两个数"。
 
 ---
 
@@ -227,8 +282,8 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
    ────────────────────────────────────────────────────────────────────────────
      ● 跑 正在跑                             0 训练 + 1 批次
          PPO run 共 35 个 · 批次 TAG 共 431 个 · 评估结果 84 份
-     ● 跑 批次 · M35_K2_PINK3                进度未知
-         ETA — · 最后写入 25s 前 · 进度文件 8 个
+     ● 跑 批次 · M35_K2_PINK3                0/8（0%）
+         in-flight 8 · ETA 53m49s（约 15:46）· 最后写入 5s 前 · 回合 184/512 · ⚠ az_progress（推断，无 status.txt）
    ```
 
 2. ✅ `curl http://127.0.0.1:8770/api/sources` 返回五个来源：
@@ -254,6 +309,21 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 7. ✅ 自动刷新：页面 `?refresh=5` 下 15 s 内 `stamp` 从 `14:27:20` 走到 `14:27:35`，
    且点击过的排序（`实验名 ▼`）在刷新后保留（只重拉数据、不重载页面）。
 8. ✅ API 缓存命中时 4~21 ms（见 §6），满足 < 200 ms。
+9. ✅ **（v1.1 修）"最后写入"跟文件系统对齐**：`M35_K2_PINK3` 之前显示"3 分钟前"（只看了
+   `status.txt`，而这个批次根本没有 status.txt），现在取 status.txt + `az_progress_seed*.txt` +
+   `ladder_logs/<TAG>/*.log` 三处最新 mtime 且走 TTL=1 s，实测 **1~5 秒前**，与 `Get-ChildItem` 一致。
+10. ✅ **（v1.1 新增）没有 status.txt 的批次能算进度**：`M35_K2_PINK3` 现在显示
+    `0/8（0%）· in-flight 8 · ETA 53m49s（约 15:46）· 回合 184/512`，
+    『数据源』列标 `az_progress（推断，无 status.txt）`；`total` 取该目录出现过的 8 个
+    az_progress 文件（该批没有 `_run.log`，UI 上 `tokens_source=files`），
+    `done` 数 `terminal winner=` 行，`in-flight` 数 `round=` 行，ETA 用"每回合墙钟 × 剩余回合"。
+11. ✅ **（v1.1 新增）三档状态**：`≤2min=running(绿) / 2~10min=warn『可能卡住』(黄) / >10min=stale(灰)`。
+    自检（临时目录造 status.txt，cwd 外不碰仓库数据，`_tmp_state_test.py`）：mtime 30 s 前 ⇒ 运行中、
+    300 s ⇒ 可能卡住、1200 s ⇒ 空闲；`az_summary` 造 4 个文件（2 个 terminal、2 个 round=300）
+    ⇒ `done=2, inflight=2, total=4, round_max=300`，与预期一致。
+12. ✅ **（v1.1）PPO 页 = 原版面板**：`/ppo` 返回 `code/progress_web/index.html`，
+    `/api/runs` `/api/progress` 转发给 `check_progress_web`，看板里用 `view()` + iframe 嵌入；
+    浏览器实测卡片/数字表/iter 明细/13 张 canvas 图与原面板一致，run 下拉切 iframe 也正常。
 
 ---
 
@@ -264,14 +334,25 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash.py` | 187 | **唯一入口**：`--list` / `--watch` / `--check` / 起服务 |
 | `code/dash/__init__.py` | 9 | 包说明 + `REPO` |
 | `code/dash/cache.py` | 176 | `(path,mtime,size)` 缓存 / 目录列表 / 尾部读取 / memo |
-| `code/dash/registry.py` | 106 | 来源自动发现 + 实例管理 + `payload()` |
-| `code/dash/server.py` | 673 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG） |
-| `code/dash/sources/base.py` | 153 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
+| `code/dash/registry.py` | 110 | 来源自动发现 + 实例管理 + `payload(light=)` |
+| `code/dash/server.py` | 739 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 |
+| `code/dash/sources/base.py` | 160 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
 | `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
-| `code/dash/sources/_common.py` | 500 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md） |
-| `code/dash/sources/overview.py` | 138 | 总览来源 |
-| `code/dash/sources/ppo_train.py` | 185 | PPO 训练来源 |
-| `code/dash/sources/ladder.py` | 206 | 对局批次来源 |
+| `code/dash/sources/_common.py` | 649 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 |
+| `code/dash/sources/overview.py` | 167 | 总览来源 |
+| `code/dash/sources/ppo_train.py` | 205 | PPO 训练来源（`view()` = 原版面板 iframe） |
+| `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 |
+
+## 10. 变更记录
+
+* **v1.1（2026-11-21 下午，按用户/父会话反馈修 3 个缺口）**
+  1. PPO 页改成**原版面板**（`view()` + iframe + `/ppo` 路由），不再是我自己写的 12 张单指标小图；
+  2. "最后写入"取 status.txt / az_progress / ladder_logs 三处最新 mtime，TTL 1 s（之前只看 status.txt，
+     没有它的批次会落后好几分钟）；
+  3. 没有 `status.txt` 的批次从 `az_progress_seed*.txt` **推断** done/in-flight/进度/ETA/回合，
+     UI 标『数据源 = az_progress（推断，无 status.txt）』（之前显示"进度未知"）；
+  4. "正在跑"改成三档：≤2 min 运行中 / 2~10 min 可能卡住（黄）/ >10 min 空闲（灰）。
+* **v1.0（2026-11-21 中午）** 首次落地：五个来源 + 注册表 + `--list` + 网页。

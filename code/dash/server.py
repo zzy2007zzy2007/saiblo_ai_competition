@@ -69,7 +69,8 @@ button{cursor:pointer}button:hover{border-color:var(--acc)}
 padding:9px 11px;text-decoration:none;color:inherit;display:block}
 a.card:hover{border-color:var(--acc)}
 .card.running{border-left-color:var(--run)}
-.card.stale{border-left-color:var(--stale)}
+.card.warn{border-left-color:var(--stale)}
+.card.stale{border-left-color:var(--done)}
 .card .t{color:var(--dim);font-size:11px;margin-bottom:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .card .v{font-size:17px;font-weight:600;word-break:break-all}
 .card .s{color:#7f8f9f;font-size:11px;margin-top:3px;line-height:1.35}
@@ -113,6 +114,15 @@ font-size:11.5px;color:#a8bccd;white-space:pre-wrap;word-break:break-word}
 .err{background:#3a1d1d;border:1px solid #6b2f2f;color:#ffb4b4;border-radius:6px;padding:8px 12px;
 margin-bottom:12px;font-size:12px;white-space:pre-wrap}
 .muted{color:#5b6b7c}
+/* ---- 自定义视图（来源的 view() 返回的 HTML）：PPO 用原版面板 iframe ---- */
+.pv-bar{display:flex;align-items:center;gap:10px;margin:2px 0 8px;color:var(--dim);font-size:12px;flex-wrap:wrap}
+.pv-bar .pv-t{font-weight:600;color:var(--fg);font-size:13px}
+.pv-link{margin-left:auto;color:var(--acc);text-decoration:none}
+.pv-link:hover{text-decoration:underline}
+iframe.dashframe{width:100%;height:calc(100vh - 172px);min-height:560px;border:1px solid var(--line);
+border-radius:6px;background:#12161c;display:block}
+body.viewmode #refreshlbl, body.viewmode #refreshsel, body.viewmode #reloadbtn{display:none}
+body.viewmode #viewhint{display:inline !important}
 </style></head><body>
 <div id="app">
   <aside id="side">
@@ -124,14 +134,16 @@ margin-bottom:12px;font-size:12px;white-space:pre-wrap}
     <div id="topbar">
       <div id="title">加载中…</div>
       <div class="tools">
-        <span>自动刷新</span>
+        <span id="refreshlbl">自动刷新</span>
         <select id="refreshsel"></select>
         <button id="reloadbtn">立即刷新</button>
+        <span id="viewhint" class="muted" style="display:none">（本页由面板自己刷新）</span>
         <span id="stamp"></span>
       </div>
     </div>
     <div id="params"></div>
     <div id="err"></div>
+    <div id="custom"></div>
     <div id="cards" class="cards"></div>
     <div id="charts" class="charts"></div>
     <div id="texts"></div>
@@ -143,8 +155,8 @@ margin-bottom:12px;font-size:12px;white-space:pre-wrap}
 <script>
 "use strict";
 var DEF_REFRESH = __REFRESH__;
-var S = {sources: [], cur: null, params: {}, data: null, refresh: DEF_REFRESH,
-         timer: 0, tstate: {}, last: 0};
+  var S = {sources: [], cur: null, params: {}, data: null, refresh: DEF_REFRESH,
+           timer: 0, tstate: {}, last: 0, viewHTML: null, hasView: false};
 
 function $(sel, el){ return (el||document).querySelector(sel); }
 function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g, function(c){
@@ -208,9 +220,10 @@ function loadSources(){
 function loadData(){
   var q = ["name="+encodeURIComponent(S.cur)];
   Object.keys(S.params).forEach(function(k){ if(S.params[k]) q.push("p_"+encodeURIComponent(k)+"="+encodeURIComponent(S.params[k])); });
+  if(S.hasView) q.push("light=1");          // 上一步发现这个来源有自定义视图 ⇒ 只拉 view
   var t0 = Date.now();
   return fetch("api/source?"+q.join("&"),{cache:"no-store"}).then(function(r){return r.json();}).then(function(d){
-    S.data = d; S.last = Date.now();
+    S.data = d; S.hasView = !!d.view; S.last = Date.now();
     render(d, Date.now()-t0);
   }).catch(function(e){
     $("#err").innerHTML = '<div class="err">拉数据失败：'+esc(e)+'（'+(S.refresh>0?S.refresh+"s 后重试":"点『立即刷新』重试")+'）</div>';
@@ -244,17 +257,38 @@ function render(d, ms){
     $("#err").innerHTML = '<div class="err">'+(d.errors.map(esc).join("\n"))+'</div>';
   if(!d.ok){
     $("#err").innerHTML += '<div class="err">'+esc(d.error||"未知错误")+'</div>';
-    ["#cards","#charts","#tables","#texts","#paths","#notes"].forEach(function(x){ $(x).innerHTML=""; });
+    ["#custom","#cards","#charts","#tables","#texts","#paths","#notes"].forEach(function(x){ $(x).innerHTML=""; });
     schedule(); return;
   }
   renderParams(d);
+  document.body.classList.toggle("viewmode", !!d.view);
+  if(d.view){ renderCustom(d); } else { renderGeneric(d); }
+  renderNotes(d.notes||[]);
+  schedule();
+}
+/* 来源自定义视图：HTML 只在内容变化时重建（iframe 不会每 5s 重载）；
+   里面 <script type="text/x-dash-view"> 会被 eval，可以定义 window.__dashView(d, host) 做动态更新。 */
+function renderCustom(d){
+  ["#cards","#charts","#tables","#texts","#paths"].forEach(function(x){ $(x).innerHTML=""; });
+  var host = $("#custom");
+  if(S.viewHTML !== d.view){
+    host.innerHTML = d.view;
+    S.viewHTML = d.view;
+    Array.prototype.forEach.call(host.querySelectorAll('script[type="text/x-dash-view"]'), function(sc){
+      try{ (0, eval)(sc.textContent); }catch(e){ console.error("dash view script:", e); }
+    });
+  }
+  if(typeof window.__dashView === "function"){
+    try{ window.__dashView(d, host); }catch(e){ console.error("dash view:", e); }
+  }
+}
+function renderGeneric(d){
+  $("#custom").innerHTML = ""; S.viewHTML = null;
   renderCards(d.cards||[]);
   renderCharts(d.series||[]);
   renderTexts(d.texts||[]);
   renderTables(d.tables||[]);
   renderPaths(d.paths||[]);
-  renderNotes(d.notes||[]);
-  schedule();
 }
 function renderParams(d){
   var ps = d.params||[], cur = d.params_value||{};
@@ -592,10 +626,26 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/source":
                 name = (qs.get("name") or [""])[0].strip()
                 params = {k[2:]: v[0] for k, v in qs.items() if k.startswith("p_") and v}
-                self._json(registry.payload(name, params))
+                light = (qs.get("light") or ["0"])[0] not in ("0", "", "false")
+                self._json(registry.payload(name, params, light=light))
             elif u.path == "/api/raw":
                 self._json(_read_raw((qs.get("path") or [""])[0],
                                      int((qs.get("n") or ["120"])[0] or 120)))
+            # ---- 原版 PPO 面板（check_progress_web 的静态前端 + 它的两个 API）----
+            elif u.path in ("/ppo", "/ppo/"):
+                self._send(200, _asset("index.html"), "text/html; charset=utf-8")
+            elif u.path in ("/app.js", "/style.css"):
+                ctype = ("text/javascript; charset=utf-8" if u.path.endswith(".js")
+                         else "text/css; charset=utf-8")
+                self._send(200, _asset(u.path.lstrip("/")), ctype)
+            elif u.path == "/api/runs":
+                self._json(_cpp().payload_runs())
+            elif u.path == "/api/progress":
+                run = _cpp()._find_run((qs.get("run") or [""])[0].strip())
+                if run is None:
+                    self._json({"ok": False, "error": "找不到这个 run（没有 train.jsonl）"}, 404)
+                else:
+                    self._json(_cpp().payload_progress(run))
             elif u.path == "/api/ping":
                 self._json({"ok": True, "version": _VERSION[0], "cache": cache.stats(),
                             "ts": time.time()})
@@ -612,6 +662,29 @@ class Handler(BaseHTTPRequestHandler):
 
 def _num_repr(v: float) -> str:
     return (f"{v:g}" if isinstance(v, float) else str(v))
+
+
+#: 原版 PPO 面板的静态文件（`code/progress_web/`）—— 直接复用，不复制一份
+PPO_STATIC = REPO / "code" / "progress_web"
+_CPP_MOD = None
+
+
+def _cpp():
+    """懒加载 `check_progress_web`（它自己会 import `check_progress`，统计口径与 CLI 一致）。"""
+    global _CPP_MOD
+    if _CPP_MOD is None:
+        if str(REPO / "code") not in sys.path:
+            sys.path.insert(0, str(REPO / "code"))
+        import check_progress_web as m          # noqa: PLC0415
+        _CPP_MOD = m
+    return _CPP_MOD
+
+
+def _asset(name: str) -> bytes:
+    """读 `code/progress_web/<name>`（按 mtime/size 缓存，37KB 的 app.js 不用每次读盘）。"""
+    p = PPO_STATIC / name
+    data = cache.cached("asset", p, lambda q: Path(q).read_bytes())
+    return data if isinstance(data, bytes) else b""
 
 
 def _read_raw(path: str, n: int = 120) -> dict:
