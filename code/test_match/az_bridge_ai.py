@@ -342,6 +342,8 @@ _MECH_MATRIX = {
     # **M36**：lways_hold = 把空束 () 恒加进候选（z_bridge_ai.py:716，默认 0 = 关）
     "always_hold": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
                                and bool(e.get("AZAI_ALWAYS_HOLD"))),
+    # **M36**：an_downgrade = 建龄 < R 的塔不许被拆（后置否决；`AZAI_BAN_DOWNGRADE_BUILDING`）
+    "ban_downgrade": lambda e: int(e.get("AZAI_BAN_DOWNGRADE_BUILDING", "0") or 0) > 0,
     # **M35**：clsrange = 候选类的**范围/内容**被换掉（mc_quiet_ppo / PIN_K>1）
     # **M35 P3b**：`clsrange_excl_hold` = PPO 的 top-k 里排除了 HOLD（类 23）
     "clsrange_excl_hold": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
@@ -1612,6 +1614,63 @@ def build_engine(seed: int, player: int):
          f"t_pos={_env('AZAI_TPOS','1.0')} temp={_env('AZAI_TEMP','1e-6')} "
          f"stats_dim={_stats_dim} fireable={_env('AZAI_FEAT_FIREABLE','0')}")
     return mcts, model, feat
+
+
+_BAN_DB: dict = {"R": 0, "born": {}, "seed": None, "vetoed": 0, "checked": 0}
+
+
+def _ban_db_ready(env) -> int:
+    """`AZAI_BAN_DOWNGRADE_BUILDING=R`（**默认 0 = 完全不动**）⇒ 返回 R。
+
+    语义（与 M29 的 PPO 侧 ``AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING`` 对齐）：
+    **建龄 < R 回合的塔不许被拆**。这里实现成**后置否决**（搜索仍会提议，我们不发）：
+    搜索选中 ``DOWNGRADE_TOWER`` 且目标塔的建龄 < R ⇒ 本回合改成**空束**，并计数。
+    ⚠️ 与"候选过滤"的差别要写进文档：后置否决会浪费一次决策（本来可能有别的候选赢）。
+    """
+    r = int(env("AZAI_BAN_DOWNGRADE_BUILDING", "0") or 0)
+    if r <= 0:
+        return 0
+    if _BAN_DB["R"] != r:
+        _BAN_DB.update({"R": r, "born": {}, "seed": None, "vetoed": 0, "checked": 0})
+    return r
+
+
+def _ban_db_observe(facade, stats: dict, env) -> None:
+    """每回合记一遍"塔 id → 首次出现的回合"（塔被拆/升级后 id 不变 ⇒ 建龄按**首次出现**算）。"""
+    r = _ban_db_ready(env)
+    if r <= 0:
+        return
+    rnd = int(stats.get("rounds", 0))
+    for pl in (0, 1):
+        try:
+            for t in facade.towers_of(int(pl)):
+                tid = (int(pl), int(t.tower_id))
+                _BAN_DB["born"].setdefault(tid, rnd)
+        except Exception:                                      # noqa: BLE001
+            continue
+
+
+def _ban_db_filter(ops: list) -> list:
+    """后置否决：`DOWNGRADE_TOWER` 且目标塔建龄 < R ⇒ 本回合空束（并计数）。"""
+    r = _ban_db_ready()
+    if r <= 0 or not ops:
+        return ops
+    rnd = int(STATS.get("rounds", 0))
+    kept = []
+    for o in ops:
+        if int(getattr(o, "op_type", -1)) == 13:               # DOWNGRADE_TOWER
+            _BAN_DB["checked"] += 1
+            born = None
+            for pl in (0, 1):
+                born = _BAN_DB["born"].get((pl, int(o.arg0)))
+                if born is not None:
+                    break
+            if born is not None and (rnd - born) < r:
+                _BAN_DB["vetoed"] += 1
+                stats["mech_ban_downgrade"] = int(stats.get("mech_ban_downgrade", 0)) + 1
+                continue
+        kept.append(o)
+    return kept
 
 
 def main() -> int:
@@ -2962,6 +3021,9 @@ def main() -> int:
                      f"非法={[(b.get('idx'), b.get('op'), b.get('reason')) for b in _bad]} "
                      f"（累计丢弃 {STATS['filter_gate_dropped']}/{STATS['filter_gate_checks']} 次）")
                 ops = []
+        # **M36 BAN_DOWNGRADE_BUILDING**（默认 0 ⇒ 完全不动）：建龄 < R 的塔不许被拆
+        _ban_db_observe(facade, STATS, _env)
+        ops = _ban_db_filter(ops, STATS, _env)
         return ops
 
     def _legal_check(pl: int, ops: list, tag: str) -> list:

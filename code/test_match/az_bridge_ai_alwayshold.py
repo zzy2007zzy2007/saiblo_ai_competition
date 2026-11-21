@@ -51,6 +51,7 @@ print(f"[arm] ALWAYS_HOLD MODE={os.environ.get('AZAI_MODE')} POSPIN={os.environ.
       f"ALWAYS_HOLD={os.environ.get('AZAI_ALWAYS_HOLD')} "
       f"EXPECT_MECH={os.environ.get('AZAI_EXPECT_MECH')!r}", file=sys.stderr, flush=True)
 assert os.environ["AZAI_MODE"] == "pos-only"
+assert os.environ["AZAI_POSPIN"] == "mc_quiet", "ALWAYS_HOLD 臂必须 POSPIN=mc_quiet（防继承链静默变化）"
 assert os.environ["AZAI_ALWAYS_HOLD"] == "1"
 
 import az_bridge_ai  # noqa: E402
