@@ -97,7 +97,12 @@ POS_RANDOM_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_SEED"
 POS_RANDOM_GAME_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_GAME_SEED"
 #: 位置来源的全部合法取值（`random` = M26 的**真零假设**臂：合法候选里均匀采样；
 #: `rollout` = **追加 A（M34）**：每个候选做 M 次"N 回合双方按策略下"的 rollout 取 mean Δhp）
-POS_SOURCES = ("s1hp", "catalog", "random", "rollout", "posnet", "vleaf")
+POS_SOURCES = ("s1hp", "catalog", "random", "rollout", "posnet", "vleaf", "flatroll")
+#: **M34 终版**：`flatroll` = **搜索阶段 2 的 flat rollout 口径**当选位置器：
+#: N=`AZAI_FLAT_ROLLOUTS`(64) 次 rollout × H=`AZAI_FLAT_HORIZON`(16) 回合，
+#: 对手按 `AZAI_FLAT_ROLLOUT_MODE=random` + `FLAT_RANDOM_SIDE=opponent` 随机 churn，
+#: 叶子 = 叶值网 V（tanh，复用 `_leaf_values_with`）⇒ **候选 = 该类的全部合法位置**（不许截断）。
+FLATROLLOUT_CLASSES_ENV = "AZAI_PPO_V3_FLATROLL_CLASSES"   # 默认 "0,17"
 #: **M34 修正**：`vleaf` = **真搜索口径**的位置层：`clone → 落 op → 双方按策略推进 H=16 回合 →
 #: **叶值网 V(leaf)**（根视角、tanh）` 取 argmax。与 `rollout`（原始 HP + 短视界）**不是同一个东西**。
 VLEAF_POLICY_ENV = "AZAI_PPO_V3_POS_VLEAF_POLICY"     # 自对弈策略 ckpt（**应与被测臂一致**）
@@ -992,6 +997,129 @@ def _pos_posnet(state: Any, player: int, cls: int) -> tuple[int, int, int] | Non
     return None
 
 
+# ─── **M34 终版**：`flatroll` 位置层（复现搜索阶段 2 的 flat rollout 口径）─────────
+def flatroll_classes() -> frozenset[int]:
+    raw = (os.environ.get(FLATROLLOUT_CLASSES_ENV, "") or "").strip()
+    if not raw:
+        return frozenset({BUILD_CLS, 17})
+    return frozenset(int(x) for x in raw.replace(";", ",").split(",") if x.strip())
+
+
+def _flatroll_prob(round_idx: int) -> float:
+    """与 `FlatRolloutGreedy._prob_for_round` **同一条公式**（BASE 用 `decay(1.0,3.0)`）。"""
+    if _flatroll_env("AZAI_FLAT_PROB_MODE", "decay") == "const":
+        return float(_flatroll_env("AZAI_FLAT_ACT_PROB", "0.6"))
+    c = float(_flatroll_env("AZAI_FLAT_DECAY_C", "1.0"))
+    k = float(_flatroll_env("AZAI_FLAT_DECAY_K", "3.0"))
+    return float(c * np.exp(-round_idx / max(k, 1e-9)))
+
+
+def _flatroll_env(name: str, default: str) -> str:
+    return (os.environ.get(name, "") or "").strip() or default
+
+
+def _flatroll_opp_action(sim: Any, opp: int, rng: Any, p: float, cells: list) -> Any:
+    """对手随机动作（`_decide_actions` 的 `random` + `random_side=opponent` 分支，逐条照搬）。"""
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import OperationType
+
+    if float(rng.random()) >= p:
+        return None
+    build_ratio = float(_flatroll_env("AZAI_FLAT_BUILD_RATIO", "0.7"))
+    if float(rng.random()) < build_ratio:
+        try:
+            cost = int(sim.build_tower_cost(sim.tower_count(opp)))
+            coins = int(sim.coins[opp])
+        except Exception:                                          # noqa: BLE001
+            cost, coins = -1, -1
+        if cost >= 0 and coins >= cost:
+            occ = {(t.x, t.y) for t in sim.towers_of(opp)}
+            cand = [c for c in cells[opp] if c not in occ]
+            if cand:
+                x, y = cand[int(rng.integers(len(cand)))]
+                return Operation(OperationType.BUILD_TOWER, int(x), int(y))
+    tws = list(sim.towers_of(opp))
+    if tws:
+        tw = tws[int(rng.integers(len(tws)))]
+        return Operation(OperationType.DOWNGRADE_TOWER, int(tw.tower_id), -1)
+    return None
+
+
+_FLATROLL: dict = {"stats": {"calls": 0, "cands": 0, "ms": []}, "on": False}
+
+
+def _pos_flatroll(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
+    """**搜索阶段 2 口径**的选位置：候选=全部合法位置；每个候选 N 次 rollout（对手随机、我方 idle）。
+
+    叶子打分用**叶值网 V**（tanh，复用 `_leaf_values_with`）⇒ 取 `mean(V)` 最大的位置。
+    成本 ≈ `#候选 × N × H` 次 `advance_round`（建塔 33×64×16 ≈ 3.4 万次）⇒ **只用于评测**。
+    """
+    import time as _time
+
+    from SDK.utils.constants import HIGHLAND_CELLS
+
+    t0 = _time.perf_counter()
+    ctx = _vleaf_ctx()                       # 叶值网 + `_leaf_values_with` 空壳（复用）
+    torch = ctx["torch"]
+    vm, feat, leaf = ctx["vm"], ctx["feat"], ctx["leaf"]
+    N = max(1, int(_flatroll_env("AZAI_FLAT_ROLLOUTS", "64")))
+    H = max(1, int(_flatroll_env("AZAI_FLAT_HORIZON", "16")))
+    pl = int(player)
+    rng = np.random.default_rng(
+        (int(getattr(state, "round_index", 0)) * 1000003 + pl * 97 + int(cls)) & 0x7FFFFFFF)
+    cells = {0: list(HIGHLAND_CELLS[0]), 1: list(HIGHLAND_CELLS[1])}
+
+    # 候选 = **该类的全部合法位置**（不截断）
+    cands = []
+    for op in _random_candidate_ops(state, pl, int(cls)):
+        try:
+            if state.can_apply_operation(pl, op):
+                cands.append(op)
+        except Exception:                                          # noqa: BLE001
+            continue
+    if not cands:
+        return None
+
+    opp = 1 - pl
+    scores = np.zeros(len(cands), dtype=np.float64)
+    for ci, op in enumerate(cands):
+        base = state.clone()
+        try:
+            base.apply_operation_list(pl, [op])
+        except Exception:                                          # noqa: BLE001
+            scores[ci] = -1e9
+            continue
+        leaves = []
+        for _n in range(N):
+            sim = base.clone()
+            for r in range(H):
+                if sim.terminal:
+                    break
+                a = _flatroll_opp_action(sim, opp, rng, _flatroll_prob(r), cells)
+                if a is not None:
+                    try:
+                        sim.apply_operation_list(opp, [a])
+                    except Exception:                              # noqa: BLE001
+                        pass
+                sim.advance_round()
+            leaves.append(sim)
+        vals = leaf._leaf_values_with(vm, feat, leaves, pl)
+        scores[ci] = float(np.mean(vals))
+
+    best = int(np.lexsort((np.array([int(o.arg1) for o in cands]),
+                           np.array([int(o.arg0) for o in cands]),
+                           -scores))[0])
+    _FLATROLL["stats"]["calls"] += 1
+    _FLATROLL["stats"]["cands"] += len(cands)
+    _FLATROLL["stats"]["ms"].append((_time.perf_counter() - t0) * 1000.0)
+    if os.environ.get("AZAI_PPO_V3_FLATROLL_TRACE", "") == "1":
+        print(f"[flatroll] p{pl} round={int(getattr(state, 'round_index', -1))} cls={int(cls)} "
+              f"n_cand={len(cands)} 选中={(int(cands[best].arg0), int(cands[best].arg1))} "
+              f"score={scores[best]:+.4f} 次优={np.sort(scores)[-2]:+.4f} "
+              f"n_cand_eff={len(cands)}", file=sys.stderr, flush=True)
+    return _op_to_pos(cands[best])
+
+
 # ─── **M34 修正**：`vleaf` 位置层（**真搜索口径**：16 回合策略 rollout + **叶值网 V**）──
 _VLEAF: dict = {"pol": None, "feat": None, "macro": None, "vm": None, "leaf": None,
                 "torch": None, "on": False, "stats": {"calls": 0, "cands": 0, "ms": []}}
@@ -1358,6 +1486,16 @@ def rule_position(state: Any, player: int, cls: int,
         return _pos_lightning(state, player, cls) or _pos_legal_fallback(state, player, cls)
     if src == "s1hp" and (cls == DOWNGRADE_CLS or cls in TUPGRADE_CLASSES):
         return _pos_s1hp_tower(state, player, cls) or _pos_legal_fallback(state, player, cls)
+    if src == "flatroll" and not _FLATROLL["on"]:
+        if int(cls) in flatroll_classes():
+            _FLATROLL["on"] = True
+            try:
+                return _pos_flatroll(state, player, cls) or _pos_legal_fallback(state, player, cls)
+            finally:
+                _FLATROLL["on"] = False
+        return _pos_catalog(state, player, cls)
+    if src == "flatroll":
+        src = "catalog"          # 内层防递归
     if src == "vleaf" and _VLEAF["on"]:
         src = "catalog"          # 内层（rollout 里）一律走 catalog，防递归
     if src == "vleaf" and not _VLEAF["on"]:
