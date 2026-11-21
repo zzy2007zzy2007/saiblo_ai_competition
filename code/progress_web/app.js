@@ -182,7 +182,10 @@ const PANELS = [
     ],
   },
   {
-    id: "behav", title: "行为构成 (%)",
+    id: "behav", title: "行为构成 (%) · 对数轴",
+    // 各类占比差好几个量级（HOLD ~46% vs 升级 ~1% vs 闪 ~2.5%），线性轴上小类基本是贴地的一条线；
+    // 固定 0.01%–100% 的对数轴，跨 run 也能直接比。0 画在 0.01 这条底线上（tooltip 里仍是真实的 0）。
+    ylog: true, yMin: 0.01, yMax: 100, floor: 0.01,
     series: [
       { k: "calc.hold_pct", l: "HOLD" },
       { k: "calc.build_pct", l: "建" },
@@ -399,7 +402,13 @@ function drawPanel(p) {
       if (v === null) continue;
       v *= s.s || 1;
       if (def.ylog) {
-        if (v <= 0) continue;
+        const floor = def.floor || 0;
+        if (!(v > 0)) {                       // 对数轴画不了 0 / 负数
+          if (floor > 0) v = floor;           // 有底线就压到底线（tooltip 里仍是真值）
+          else continue;                      // 没有就断开
+        } else if (floor > 0 && v < floor) {
+          v = floor;
+        }
         v = Math.log10(v);
       }
       arr[i - i0] = v;
@@ -418,9 +427,12 @@ function drawPanel(p) {
   }
 
   if (def.ylog) {
-    lo = Math.floor(lo);
-    hi = Math.ceil(hi);
-    if (hi - lo < 1) hi = lo + 1;
+    // 面板写死上下限（如 0.01%–100%）时用它，跨 run/跨时间段轴都稳定；否则按数据取整到 10 的幂
+    let loL = def.yMin ? Math.log10(def.yMin) : Math.floor(lo);
+    let hiL = def.yMax ? Math.log10(def.yMax) : Math.ceil(hi);
+    if (!(hiL > loL)) hiL = loL + 1;
+    lo = loL;
+    hi = hiL;
   } else {
     if (hi - lo < 1e-12) {
       const m = Math.abs(hi) || 1;
@@ -500,6 +512,24 @@ function drawPanel(p) {
       ctx.fill();
     }
   });
+
+  // iter 编号回退 = 这个 run 的 jsonl 里有多段（典型：先 ban 20 iter，再 resume 跑 20 iter，
+  // 两段都 `--iters 20` 因而编号又从 0 开始）。画条竖虚线，免得 x 轴"倒回"让人以为数据坏了。
+  for (let i = Math.max(i0, 0) + 1; i <= i1; i++) {
+    const a = val(i - 1, "iter");
+    const b = val(i, "iter");
+    if (a !== null && b !== null && b < a) {
+      const x = X(i) - 0.5;
+      ctx.save();
+      ctx.strokeStyle = "rgba(224,175,104,.5)";
+      ctx.setLineDash([2, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x, padT);
+      ctx.lineTo(x, padT + ph);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
 
   // 焦点行十字线 + 点位（鼠标悬停优先，其次是表格里点选的那行）
   const hv = state.hoverIdx >= 0 || state.selIdx >= 0 ? focusIdx() : -1;
@@ -778,7 +808,22 @@ function renderTrends() {
   if (tot) {
     lines.push(`进度    ${it === null ? rows.length : Math.round(it) + 1} / ${tot} iter`);
   }
+  const restarts = countRestarts();
+  if (restarts) {
+    lines.push(`⚠ iter 编号回退 ${restarts} 次（这个 run 的 train.jsonl 有多段，图表里的橙色虚线是分段处）`);
+  }
   host.textContent = lines.join("\n");
+}
+
+/* jsonl 里 iter 编号回退的次数（多段训练写了同一个 out-dir 时会这样） */
+function countRestarts() {
+  let c = 0;
+  for (let i = 1; i < state.rows.length; i++) {
+    const a = val(i - 1, "iter");
+    const b = val(i, "iter");
+    if (a !== null && b !== null && b < a) c++;
+  }
+  return c;
 }
 
 /* ============ 状态条 ============ */

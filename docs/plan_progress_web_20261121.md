@@ -117,7 +117,9 @@ python code/check_progress.py -n 12
    于是永远显示"总数未知 / 没有 ETA"。现在多认一路：读 `cmd.txt` 里 `--out-dir` 的末段，
    对上就用。改完后当前 run 立刻显示 `125/150 (83.3%)` + ETA。
 3. 新文件：`check_progress_web.py`（HTTP + JSON）、`progress_web/{index.html,style.css,app.js}`
-   （前端，手写 canvas，零 CDN/零第三方依赖）。
+   （前端，手写 canvas，零 CDN/零第三方依赖）。图表里"行为构成 (%)"用**对数轴**
+   （固定 0.01%–100%）：HOLD ~46% 和 升级 ~1% 差两个量级，线性轴上小类全贴在底线上；
+   0 值（例如禁闪电阶段）画在 0.01% 这条底线上，tooltip 里仍是真实的 0。
 4. 页面：顶栏（run 选择 / 行数 / 时间窗 / 刷新间隔 / 主题 / 状态）+ 6 张概览卡
    （进度条、决策数、ETA、状态、ckpt、局长度）
    + **左侧只有数字表**（12 列，默认跟随最新行；点行 → 右侧明细切到那一 iter）
@@ -148,4 +150,22 @@ python code/check_progress.py -n 12
   如果以后 run 有几千 iter，需要改成只传新增行（现在是全量，简单优先）。
 - 数字表默认跟随最新行（自动滚到底），点选某行后固定看那一行。
 - 图表时间窗是"最近 N 个 iter"，不是按时间。
+- 行为构成的对数轴底固定在 0.01%，低于它的值会被画在底线（tooltip/图例仍是真值）。
+
+## 顺带发现的一个数据坑（2026-11-21）
+
+`training_history/ppo_v4_e4_ban_release/train.jsonl` 里有 **40 行、iter 编号是 `0..19` 然后又是 `0..19`**：
+
+```
+20261121_021026_m34_E4a_ban17_20iter : ... --ban-classes 17 --iters 20 --out-dir training_history/ppo_v4_e4_ban_release
+20261121_025802_m34_E4b_release_20iter: ... --resume training_history/ppo_v4_e4_ban_release/iter0020.pt --iters 20 --out-dir training_history/ppo_v4_e4_ban_release
+```
+
+两段训练写了**同一个 out-dir**，而 resume 后 iter 计数是从 0 重新开始的（没有 `--start-iter` 之类的接续），
+所以这个 run 的曲线其实是两段拼起来的，x 轴会"倒回"一次。CLI 表格里也是同样表现（不是面板引入的问题）。
+
+面板的处理：检测到 iter 编号回退就在图上画一条橙色竖虚线，并在左下角提示
+"iter 编号回退 N 次（这个 run 的 train.jsonl 有多段）"。如果以后想让这种续跑更干净，
+要么给 `--out-dir` 换目录、要么在训练脚本里支持从 ckpt 续 iter 编号。
+
 
