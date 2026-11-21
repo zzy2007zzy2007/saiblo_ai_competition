@@ -366,14 +366,16 @@ def _menu_extra_bundles(node, per_kind: int = 4) -> list:
                 out.append(((int(OperationType.BUILD_TOWER), int(x), int(y)),))
                 n += 1
     if "upgrade" in spec:
+        # ⚠️ **2026-11-21 修 bug**：原来走 `direct_child_class(tower_type, cls)` 反投影 24 类，
+        #   但 **Basic 塔**的子类型（HEAVY/QUICK/MORTAR/PRODUCER…）只有少数类是 1-15 的直接子类型
+        #   ⇒ 大概率全查不到 ⇒ "upgrade 没有生效"（自检：菜单无升级仍是 100%）。
+        #   正确做法：**直接遍历 `TOWER_UPGRADE_TREE[tower_type]` 的子类型**（引擎口径）。
+        from SDK.utils.constants import TOWER_UPGRADE_TREE
         n = 0
         for t in sorted(st.towers_of(pl), key=lambda t: int(t.tower_id)):
             if n >= per_kind:
                 break
-            for cls in TUPGRADE_CLASSES:
-                child = direct_child_class(t.tower_type, cls)
-                if child is None:
-                    continue
+            for child in TOWER_UPGRADE_TREE.get(t.tower_type, ()):
                 if _ok(OperationType.UPGRADE_TOWER, int(t.tower_id), int(child)):
                     out.append(((int(OperationType.UPGRADE_TOWER), int(t.tower_id),
                                  int(child)),))
@@ -510,7 +512,8 @@ class BundleMCTS:
     ) -> None:
         if search_mode not in ("joint", "class-only", "pos-only"):
             raise ValueError(f"unknown search_mode: {search_mode}")
-        if pos_pin not in ("argmax", "playable", "reserve", "reserve_up", "masked", "q", "mc_light", "mc_quiet"):
+        if pos_pin not in ("argmax", "playable", "reserve", "reserve_up", "masked", "q", "mc_light",
+                       "mc_quiet", "mc_quiet_ppo"):
             raise ValueError(f"unknown pos_pin: {pos_pin}")
         if cands_mode not in ("sample", "topk"):
             raise ValueError(f"unknown cands_mode: {cands_mode}")
@@ -786,7 +789,7 @@ class BundleMCTS:
                                                 base_pos_mask, node.state, node.player,
                                                 self.reserve_coins)
                           for hl in head_logits_list]
-            elif self.pos_pin == "mc_quiet":
+            elif self.pos_pin in ("mc_quiet", "mc_quiet_ppo"):
                 # 方法侧 M6b（见 code/my_ai/az_intent/mc_quiet.py）：**安静 rollout** 的蒙特卡洛类决策。
                 # M6（贪心 rollout）在确定性局面下原生崩溃（128 局里 32% INVALID）⇒ 换成"只打候选那一手、
                 # 之后谁都不出招地推进到终局"，成本 ~0.3–0.5 s/候选 ⇒ **每个回合都能比**。
@@ -924,6 +927,21 @@ class BundleMCTS:
                         _tail_fn = (None if _os.environ.get('AZAI_MC_TAIL', '') != 'value'
                                     else (lambda _s, _p: float(self.net_fn(_s, _p)['value'])))
                         _tail_mix = float(_os.environ.get('AZAI_MC_TAIL_MIX', '1.0'))
+                        # **M35 P3**：`pos_pin=mc_quiet_ppo` ⇒ 候选类 = **PPO 类分布的 top-k**
+                        #   （其余全不动：同一套 mc_quiet 打分、MC_CELLS、阶段 2、预算公式）。
+                        #   ⚠️ 已知不一致（写进文档）：mc_quiet 的候选是 (类×格)（一个类可出多个 op），
+                        #   而 PPO 训练时只有**单动作** ⇒ 这里换的只是"类范围/排序"，不是同一动作空间。
+                        if self.pos_pin == "mc_quiet_ppo":
+                            try:
+                                from my_ai.az_intent.ppo_cls_prior import topk_classes
+                                _k = int(_os.environ.get("AZAI_POSPIN_PPO_TOPK", "3") or 3)
+                                _ppo_c = topk_classes(node.state, int(node.player), _k)
+                                if _ppo_c:
+                                    _cands = [int(c) for c in _ppo_c]
+                                    self.mc_ppo_taken = int(getattr(self, "mc_ppo_taken", 0)) + 1
+                            except Exception as _exc:      # noqa: BLE001 —— fail-open：退回原候选
+                                print(f"[mc_quiet_ppo] PPO 类先验失败，退回原候选："
+                                      f"{type(_exc).__name__}: {_exc}", flush=True)
                         _c, _sc = mc_quiet_choose(node.state, node.player, _cands, _hl0, _AM,
                                                   base_cls_mask, base_pos_mask,
                                                   max_rounds=int(self.mc_horizon),

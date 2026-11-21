@@ -336,6 +336,11 @@ _MECH_MATRIX = {
                               and bool(e.get("AZAI_SPARSE_UCB_PERDECISION"))),
     "cand_fn": lambda e: e.get("AZAI_POSPIN") == "ppo",
     "tiebreak": lambda e: bool(e.get("AZAI_PPO_POS_TIEBREAK")),
+    "menu_compose": lambda e: bool((e.get("AZAI_MENU_EXTRA") or "").strip()),
+    # **M35**：clsrange = 候选类的**范围/内容**被换掉（mc_quiet_ppo / PIN_K>1）
+    "clsrange": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                           and (e.get("AZAI_POSPIN") == "mc_quiet_ppo"
+                                or int(e.get("AZAI_PIN_K", "0") or 0) > 1)),
 }
 _MECH: dict = {"on": False, "armed": {}, "expect": (), "fatal": ""}
 STATS = {"rounds": 0, "mismatch": 0, "illegal": 0, "dec_max_s": 0.0, "dec_slow": 0, "dec_n": 0,
@@ -1327,7 +1332,7 @@ def build_engine(seed: int, player: int):
     #   （`bundle_mcts.py:970` 附近的 else 分支）⇒ 拼错/没接上就**静默变成 argmax 臂**、实验作废。
     #   所以这里把合法集合列全（含新增的 `ppo`），不认识就**直接 raise**。
     _POSPIN_KNOWN = ("argmax", "playable", "reserve", "reserve_up", "masked", "q",
-                     "mc_light", "mc_quiet", "ppo")
+                     "mc_light", "mc_quiet", "mc_quiet_ppo", "ppo")
     if _pospin_raw not in _POSPIN_KNOWN:
         raise RuntimeError(
             f"AZAI_POSPIN={_pospin_raw!r} 不合法（合法：{'/'.join(_POSPIN_KNOWN)}）。"
