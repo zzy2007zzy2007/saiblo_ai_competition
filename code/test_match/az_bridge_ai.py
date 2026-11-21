@@ -339,6 +339,9 @@ _MECH_MATRIX = {
     "cand_fn": lambda e: e.get("AZAI_POSPIN") == "ppo",
     "tiebreak": lambda e: bool(e.get("AZAI_PPO_POS_TIEBREAK")),
     "menu_compose": lambda e: bool((e.get("AZAI_MENU_EXTRA") or "").strip()),
+    # **M36**：lways_hold = 把空束 () 恒加进候选（z_bridge_ai.py:716，默认 0 = 关）
+    "always_hold": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                               and bool(e.get("AZAI_ALWAYS_HOLD"))),
     # **M35**：clsrange = 候选类的**范围/内容**被换掉（mc_quiet_ppo / PIN_K>1）
     # **M35 P3b**：`clsrange_excl_hold` = PPO 的 top-k 里排除了 HOLD（类 23）
     "clsrange_excl_hold": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"

@@ -114,6 +114,15 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
     with torch.no_grad():
         logits = pol({"board": torch.from_numpy(board).unsqueeze(0),
                       "stats": torch.from_numpy(stats).unsqueeze(0)})
+        # **M36 hold-bias**：softmax 前给 HOLD(类 23) 的 logit 加常数 `--hold-bias-*`（默认 0.0）
+        #   ⇒ 逐位不变；>0 让网络更倾向"少动"（对应 BASE 78% HOLD 的行为形态）
+        _hbmap = _W.get("hold_bias") or {}
+        _hb = float((_hbmap.get(side, 0.0) if isinstance(_hbmap, dict) else 0.0) or 0.0)
+        if _hb != 0.0:
+            _hm = [i for i, cl in enumerate(macro) if int(cl) == int(HOLD_CLS)]
+            if _hm:
+                logits = logits.clone()
+                logits.view(-1)[_hm[0]] += _hb
         logp = masked_log_softmax(logits.view(1, -1),
                                   torch.from_numpy(mask).view(1, -1))[0]
     mode = _W["mode"][side]
@@ -213,7 +222,8 @@ def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
                  pos_ups: tuple[str, str] = ("catalog", "catalog"),
                  pos_ties: tuple[str, str] = ("first", "first"),
                  pos_bans: tuple[int, int] = (0, 0),
-                 pos_nets: tuple[str, str] = ("", "")) -> None:
+                 pos_nets: tuple[str, str] = ("", ""),
+                 hbs: tuple[float, float] = (0.0, 0.0)) -> None:
     """`poss`/`pos_lights`/`pos_builds`/`pos_downs`/`pos_ups` = (A 侧, B 侧) 的五路位置来源。"""
     torch.set_num_threads(1)
     from my_ai.az_intent.ppo_v3_collect import build_policy
@@ -227,11 +237,15 @@ def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
             p, tuple(int(c) for c in spec["macro"]), int(policy_stats_dim(p)),
             str(modes[0] if side == "a" else modes[1]))
     _W.update({"rng_mode": str(os.environ.get("AZAI_RNG_MODE", "seat")),
+               "hold_bias": {"a": float(hbs[0]) if hbs else 0.0,
+                             "b": float(hbs[1]) if hbs else 0.0},
                "pol": pol, "macro": macro, "stats_dim": sd, "mode": mode,
                "pos": {"a": str(poss[0]), "b": str(poss[1])},
                "pos_light": {"a": str(pos_lights[0]), "b": str(pos_lights[1])},
                "pos_cfg": {
                    s: {"pos": str(poss[i]), "light": str(pos_lights[i]),
+                       "hold_bias": float(hbs[i]),
+                       "hold_bias_all": (float(hbs[0]), float(hbs[1])),
                        "posnet_ckpt": (str(pos_nets[i]) if pos_nets else ""),
                        "build": str(pos_builds[i]), "downgrade": str(pos_downs[i]),
                        "upgrade": str(pos_ups[i]),
@@ -337,6 +351,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--catalog-tiebreak-b", default="",
                     choices=("", "first", "random"),
                     help="**B 臂** `_pos_catalog` 的平局键；空 = first（现状）")
+    ap.add_argument("--hold-bias-a", type=float, default=0.0,
+                    help="**A 臂** softmax 前给 HOLD(类 23) 的 logit 加这个常数（默认 0 = 逐位不变）")
+    ap.add_argument("--hold-bias-b", type=float, default=0.0,
+                    help="**B 臂** 同上")
     ap.add_argument("--posnet-a", default="",
                     help="**A 臂** posnet 位置网的 ckpt（空 = env/默认 0.23MB 小网）")
     ap.add_argument("--posnet-b", default="",
@@ -397,6 +415,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ban_b = int(args.ban_downgrade_building_b or 0)
     pn_a = str(args.posnet_a or "")
     pn_b = str(args.posnet_b or "")
+    hb_a = float(args.hold_bias_a or 0.0)
+    hb_b = float(args.hold_bias_b or 0.0)
     os.environ["AZAI_RNG_MODE"] = str(args.rng_mode)   # spawn 的 worker 继承；默认 seat = 现状
     torch.set_num_threads(1)
     tag = f"[m10 {args.tag}]" if args.tag else "[m10]"
@@ -454,14 +474,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 (pos_a, pos_b), (light_a, light_b),
                                 (build_a, build_b), (down_a, down_b),
                                 (up_a, up_b), (tie_a, tie_b), (ban_a, ban_b),
-                                (pn_a, pn_b))) as pool:
+                                (pn_a, pn_b), (hb_a, hb_b))) as pool:
             res = pool.map(play_one, jobs)
     else:
         _worker_init(loaded["a"]["spec"], loaded["a"]["state"],
                      loaded["b"]["spec"], loaded["b"]["state"], modes,
                      (pos_a, pos_b), (light_a, light_b), (build_a, build_b),
                      (down_a, down_b), (up_a, up_b), (tie_a, tie_b), (ban_a, ban_b),
-                     (pn_a, pn_b))
+                     (pn_a, pn_b), (hb_a, hb_b))
         res = [play_one(j) for j in jobs]
     wall = time.perf_counter() - t0
 
@@ -493,7 +513,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     same_cfg = (str(args.ckpt_a) == str(args.ckpt_b)
                 and pos_a == pos_b and light_a == light_b and build_a == build_b
                 and down_a == down_b and up_a == up_b and tie_a == tie_b
-                and int(ban_a) == int(ban_b) and str(pn_a) == str(pn_b)
+                and int(ban_a) == int(ban_b) and str(pn_a) == str(pn_b) and float(hb_a) == float(hb_b)
                 and str(args.policy_mode_a) == str(args.policy_mode_b))
     mirror_ok = True
     if same_cfg and str(args.rng_mode) == "actor" and (pr["a_sweeps"] or pr["b_sweeps"]):
@@ -549,6 +569,7 @@ def main(argv: Sequence[str] | None = None) -> int:
            "catalog_tiebreak_a": tie_a, "catalog_tiebreak_b": tie_b,
            "ban_downgrade_building_a": ban_a, "ban_downgrade_building_b": ban_b,
            "posnet_a": pn_a, "posnet_b": pn_b,
+           "hold_bias_a": hb_a, "hold_bias_b": hb_b,
            "rng_mode": str(args.rng_mode),
            "s1hp_refund_lambda": os.environ.get("AZAI_PPO_V3_S1HP_REFUND_LAMBDA", "0"),
            "pos_random_seed": os.environ.get("AZAI_PPO_V3_POS_RANDOM_SEED", "20261120"),
