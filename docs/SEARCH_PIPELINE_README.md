@@ -174,6 +174,7 @@ env 名字不通用。当有人说"现役 BASE"时，先问是**哪个入口**�
 |---|---|---|---|---|
 | `AZAI_POSPIN`（argmax/playable/reserve/mc_light/**mc_quiet**/…） | **不读**（死参数） | **读**（类由 pos_pin 定） | **不读** | 静默退化成"策略采样" |
 | `AZAI_MC_CELLS` / `AZAI_MC_TOPK` / `AZAI_MC_M4` / `AZAI_MC_UPG` | **不读** | 读（`pos_pin=mc_quiet` 时） | 不读 | 菜单仍是纯类、没有"类+格"候选 |
+| **`AZAI_MC_LEGACY`**（**故意复现 (c) bug**）| 读 | 读 | 读 | **只用于复现/对照**：`1` ⇒ `mc_last_explicit` 恒 None ⇒ **升级永不执行**（升级率应 **≈0**）；默认 `0` = 现役（升级可执行）。原文抄自 `184d7b6^`，见 §4.1b / `docs/mc_quiet_legacy_20261121.md` |
 | `AZAI_TCLASS`（类采样温度） | 读 | **不读**（`class_probs_arg=None`） | 读 | 温度调了没反应 |
 | `AZAI_TPOS`（位置温度） | 读 | 读 | **不读**（位置被钉成 argmax） | 位置分布不变 |
 | `candidate_fn`（`AZAI_MENU3=1` / **`AZAI_POSPIN=ppo`**） | **读**（优先级最高，`expand()` 里先短路） | 读 | 读 | — |
@@ -775,7 +776,34 @@ AZAI_CKPT=checkpoints/posnet_A_k5_m32.pt;AZAI_ITERS=256;AZAI_DEPTH=4;AZAI_K=24;A
 
 ## §5 已知陷阱清单
 
-### 5.0 操作纪律：**清场必须按 PID，永远不要按进程名批量杀**
+#### 4.1b ⚠️ **复现性警告：照抄 BASE 串不足以复现 2026-10-22 之前的读数**（2026-11-21 新增）
+
+`_us_vs_external.sh:68` 的 BASE 串**单独不足以复现旧读数**。
+原因：`184d7b6`（**2026-10-22**）修了 `int('op')` 吞异常（(c) bug）⇒ `mc_last_explicit` 不再恒 None
+⇒ **升级从那之后开始能被执行**。
+
+* **该 commit 之前**测出的所有读数，复现时必须**额外加 `AZAI_MC_LEGACY=1`**（= 故意复现 (c) bug）；
+* **该 commit 之后**的读数用默认（`AZAI_MC_LEGACY=0`）；
+* 判别方法：看读数日期 / 看该批的 commit hash 是否早于 `184d7b6`。
+
+#### 哪批读数需要 `MC_LEGACY=1`（**已逐行核过日期**）
+
+| 读数 | 出处 | 测于 | 相对 `184d7b6`（2026-10-22）| 复现需要 |
+|---|---|---|---|---|
+| flat 对照 **75.0%（12W-0D-4L）** | `docs/sparse_ucb_version_rank_20261119.md:60` | **2026-11-08** | **晚于** | 不需要（但该文自己注明 P1 的 50.0% 受 `5a41dff` 回合顺序 bug 污染）|
+| 稀疏 P1 **50.0%** | 同上 `:15` | 2026-11-08 | 晚于 | 不需要（受 `5a41dff`（同日 23:28）污染）|
+| BASE 打亚军 0-16 / 4-11 | `docs/find_pin_search_config_20261119.md` | **2026-11-19** | **晚于** | 不需要 |
+| `unified` 6.25% / 0% | `docs/unified_why_worse_analysis_20261101.md` 等 | **2026-11-01** | **晚于** | 不需要 |
+| `ALWAYS_HOLD` 25.0% vs 12.5% | `docs/always_hold_ab_20261029.md` | **2026-10-29** | **晚于** | 不需要 |
+| `pin_k2_ab` 两次（作废）| `experiment_log.md:13380/13396` | 2026-10-28 前后 | 晚于 | 不需要（但两批都因机器清场作废，无有效读数）|
+| K2 / P3 / P3b / E-A / BAN_DB8（今晚）| 本会话 | 2026-11-21 | 晚于 | 不需要 |
+| **2026-10-22 之前**的 BASE 读数（打亚军 / `_ab_2x2.sh` 那批 A4 93.8-100%）| `docs/project_history.md` 等 | **未核实**（文档未给逐批日期）| **早于**（按代码时间推）| **需加 `MC_LEGACY=1`** |
+
+> ⚠️ 最后一行**我没有逐批核实日期**（那些文档只给了汇总数、没给每批的 commit/日期）
+> ⇒ **要用那些数字做对照前，先用 `git log --format='%h %ad %s' --date=short -- code/my_ai/az_intent/bundle_mcts.py`
+> 把该批的 commit 与 `184d7b6` 并列核实**，不要猜。
+
+## 5.0 操作纪律：**清场必须按 PID，永远不要按进程名批量杀**
 
 > 2026-11-21 踩过：为了清掉一批已经全失败的实验，执行了
 > `Get-Process python | ForEach-Object { $_.Kill() }` —— 结果**把当时正在跑的另一批（P3b）一起杀了**
@@ -796,6 +824,21 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
 ```
 **推论**：`OSError: [Errno 22] Invalid argument`（spawn 失败）通常是**上次没按 PID 清干净留下的残留**
 导致的，不是"进程数上限"本身 ⇒ 先按上面的方法清干净，再重起。
+
+## 5.0b 陷阱：**照抄 BASE 串 ≠ 复现历史读数**
+
+`184d7b6`（2026-10-22）之后代码默认行为已变（**升级可以被执行了**）⇒
+要复现该 commit **之前**的读数必须加 `AZAI_MC_LEGACY=1`，否则你会得到一个"升级率 >0"的**另一个实验**。
+（2026-11-21 用户点名要求记录；详见 §4.1b 的对照表）
+
+## 5.0c 陷阱：**批次运行期间不要改源码**
+
+今晚（2026-11-21）`M36_BANDB8` / `BANDB8s` 两批 **16/16 全部 `rounds=1 aborted`**，
+真因不是实验臂、而是**我在批次运行时反复用 `write_text` 重写 `az_bridge_ai.py`**（非原子写）⇒
+新 spawn 的子进程读到**半截文件/不一致状态** ⇒ **静默 EOF**（`code None`，无 traceback、进程仍活着）。
+证据：同一命令、不改源码后，**单局跑满 512 回合、`verdict=engine`**。
+
+⇒ 纪律：**先按 PID 停批 → 改 → `_smoke_arm.sh` 验 → 再重起**。离线分析（读日志）不影响，但**不要写 `code/`**。
 
 ## 5.1 配了但没生效（静默，最贵的一类）
 
