@@ -1616,7 +1616,7 @@ def build_engine(seed: int, player: int):
     return mcts, model, feat
 
 
-_BAN_DB: dict = {"R": 0, "born": {}, "seed": None, "vetoed": 0, "checked": 0}
+_BAN_DB: dict = {"R": 0, "born": {}, "seed": None, "vetoed": 0, "checked": 0, "calls": 0}
 
 
 def _ban_db_ready(env) -> int:
@@ -1631,7 +1631,7 @@ def _ban_db_ready(env) -> int:
     if r <= 0:
         return 0
     if _BAN_DB["R"] != r:
-        _BAN_DB.update({"R": r, "born": {}, "seed": None, "vetoed": 0, "checked": 0})
+        _BAN_DB.update({"R": r, "born": {}, "seed": None, "vetoed": 0, "checked": 0, "calls": 0})
     return r
 
 
@@ -1653,7 +1653,10 @@ def _ban_db_observe(facade, stats: dict, env) -> None:
 def _ban_db_filter(ops: list, stats: dict, env) -> list:
     """后置否决：`DOWNGRADE_TOWER` 且目标塔建龄 < R ⇒ 本回合空束（并计数）。"""
     r = _ban_db_ready(env)
-    if r <= 0 or not ops:
+    if r <= 0:
+        return ops
+    _BAN_DB["calls"] = int(_BAN_DB.get("calls", 0)) + 1
+    if not ops:
         return ops
     rnd = int(stats.get("rounds", 0))
     kept = []
@@ -3230,6 +3233,11 @@ def main() -> int:
                      + (("mech=" + ",".join(f"{k}:{int(STATS.get('mech_' + k, 0))}"
                                             for k in _MECH["expect"]) + " ")
                         if _MECH["on"] and _MECH["expect"] else "")
+                     # **BAN_DB8 的真实读数**：`ban_downgrade` 只数"被咨询"，
+                     # 这里补上 `ban_checked`（真的检查过几次降级）与 `ban_vetoed`（否决几次）
+                     + (f"ban_vetoed={int(_BAN_DB.get('vetoed', 0))} "
+                        f"ban_checked={int(_BAN_DB.get('checked', 0))} "
+                        if int(_os.environ.get("AZAI_BAN_DOWNGRADE_BUILDING", "0") or 0) > 0 else "")
                      + f"stage1_ppo={int(STATS.get('stage1_from_ppo', 0))} "
                      f"dec_n={int(STATS.get('dec_n', 0))}"
                      + (f" menu_calls={int(getattr(_M30['menu'], 'n_calls', -1))}"
@@ -3277,6 +3285,17 @@ def main() -> int:
     if _MECH["on"] and _MECH["expect"]:
         _miss = [k for k in _MECH["expect"] if int(STATS.get("mech_" + k, 0)) <= 0]
         _cnt = {k: int(STATS.get("mech_" + k, 0)) for k in _MECH["expect"]}
+        # **BAN_DB8 的真实生效断言**：`ban_downgrade` 只数"被咨询"，
+        # 若 `ban_checked == 0` ⇒ 过滤器一次都没被调用 ⇒ 机制没接上（rc=2）
+        if int(os.environ.get("AZAI_BAN_DOWNGRADE_BUILDING", "0") or 0) > 0:
+            _bc = int(_BAN_DB.get("checked", 0))
+            _bv = int(_BAN_DB.get("vetoed", 0))
+            _bcall = int(_BAN_DB.get("calls", 0))
+            _log(f"[bandb] R={os.environ.get('AZAI_BAN_DOWNGRADE_BUILDING')} calls={_bcall} "
+                 f"checked={_bc} vetoed={_bv} "
+                 + (f"否决率={100.0 * _bv / _bc:.1f}%" if _bc else "（没有降级候选被检查）"))
+            if _bcall == 0:
+                _MECH["fatal"] = "ban_downgrade 武装了但 calls==0（过滤器从未被调用）"
         if _miss:
             _MECH["fatal"] = f"期望的机制从未被读到：{_miss}（counters={_cnt}）"
             _log("[FATAL][mech] " + _MECH["fatal"])
