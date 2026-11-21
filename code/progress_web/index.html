@@ -56,18 +56,19 @@
       <span id="table-note" class="dim"></span>
     </div>
     <div class="tablewrap"><table id="table"><thead></thead><tbody></tbody></table></div>
-    <div class="inspect">
+    <div id="trends" class="trends"></div>
+  </section>
+  <section class="right">
+    <div class="inspect" id="inspect">
       <div class="inspect-head">
         <h2>iter 明细</h2>
         <span id="inspect-iter" class="dim">—</span>
         <input id="inspect-filter" placeholder="筛选指标名…（如 kl / gate / coins）">
         <label class="ctl"><input id="inspect-nonull" type="checkbox" checked><span>隐藏空值</span></label>
+        <button id="inspect-toggle" title="折叠 / 展开明细">▾ 折叠</button>
       </div>
       <div id="inspect-kv" class="kv"></div>
     </div>
-    <div id="trends" class="trends"></div>
-  </section>
-  <section class="right">
     <div id="charts" class="charts"></div>
   </section>
 </main>

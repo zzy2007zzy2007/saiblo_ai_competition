@@ -226,8 +226,7 @@ main {
 
 /* ---------------- 数字表 ---------------- */
 .tablewrap {
-  flex: 0 0 auto;
-  max-height: 45%;
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   padding: 0 2px 4px;
@@ -274,14 +273,19 @@ tbody tr.sel td {
 }
 tbody tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
 
-/* ---------------- iter 明细 ---------------- */
+/* ---------------- iter 明细（右侧，图表上方） ---------------- */
 .inspect {
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   min-height: 0;
+  max-height: 30%;
   display: flex;
   flex-direction: column;
-  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
 }
+
+.inspect.collapsed { max-height: none; }
+.inspect.collapsed .kv { display: none; }
 
 .inspect-head {
   display: flex;
@@ -321,7 +325,7 @@ tbody tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
   min-height: 0;
   overflow: auto;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   gap: 0 12px;
   align-content: start;
   padding: 4px 10px 8px;

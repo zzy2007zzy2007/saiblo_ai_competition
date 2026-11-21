@@ -129,6 +129,7 @@ const state = {
   timer: null,
   loading: false,
   lastLen: 0,
+  sig: "",               // run|行数：数据没变就不重排 DOM
 };
 
 let panels = [];
@@ -703,10 +704,17 @@ function renderTable() {
   wrap.scrollTop = atBottom ? wrap.scrollHeight : keepTop;
 
   $("#table-note").textContent =
-    `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看明细；图表里有 ${state.cols.length} 个指标可选）`;
+    `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；图表里有 ${state.cols.length} 个指标可选）`;
 }
 
 /* ============ iter 明细 ============ */
+function setInspectCollapsed(collapsed) {
+  const el = $("#inspect");
+  el.classList.toggle("collapsed", !!collapsed);
+  $("#inspect-toggle").textContent = collapsed ? "▸ 展开" : "▾ 折叠";
+  for (const p of panels) drawPanel(p);      // 图表区域变大/变小了，重画
+}
+
 function renderInspect() {
   const host = $("#inspect-kv");
   const rows = state.rows;
@@ -833,6 +841,7 @@ function applyData(j) {
     return;
   }
 
+  const prevRun = state.run;
   const prevLen = state.rows.length;
   state.cols = j.cols || [];
   state.rows = j.rows || [];
@@ -848,22 +857,35 @@ function applyData(j) {
 
   if (state.IX[state.custom] === undefined) state.custom = pickCustomDefault();
 
+  const runChanged = prevRun !== state.run;
+  if (runChanged) {
+    state.selIdx = -1;
+    state.hoverIdx = -1;
+    state.hoverPanel = null;
+    updateTip();
+  }
   if (state.hoverIdx >= state.rows.length) state.hoverIdx = -1;
   if (state.hoverIdx < 0) state.hoverPanel = null;
 
-  renderCards();
-  renderTrends();
-  renderTable();
-  renderInspect();
-  rebuildCustomOptions();
-  for (const p of panels) updateLegendValues(p);
-  drawAll();
-
   const n = state.rows.length;
+  const sig = state.run + "|" + n;
+
+  // 只有数据真的变了才重排 DOM（否则每 3s 重建 tbody 会让点行/悬停被打断、图表也闪）
+  if (sig !== state.sig) {
+    state.sig = sig;
+    renderTrends();
+    renderTable();
+    renderInspect();
+    rebuildCustomOptions();
+    for (const p of panels) updateLegendValues(p);
+    drawAll();
+  }
+  renderCards();          // age / ETA / 状态这些随时间变，每次都刷
+
   const grew = n !== prevLen;
   setStatus(
-    grew ? "ok" : "dim",
-    `${nowClock()} ${grew ? "已更新" : "无新数据"} · ${n} iter · ${state.cols.length} 指标`
+    grew || runChanged ? "ok" : "dim",
+    `${nowClock()} ${grew || runChanged ? "已更新" : "无新数据"} · ${n} iter · ${state.cols.length} 指标`
   );
   state.lastLen = n;
 
@@ -915,17 +937,23 @@ function bindControls() {
 
   $("#refresh").addEventListener("click", () => refresh(true));
 
-  // 点表格行 → 左侧"iter 明细"看这一 iter 的全部指标
+  // 点表格行 → 右侧"iter 明细"看这一 iter 的全部指标
   $("#table tbody").addEventListener("click", (e) => {
     const tr = e.target.closest("tr");
     if (!tr || !tr.dataset.i) return;
     const i = parseInt(tr.dataset.i, 10);
     state.selIdx = i === state.rows.length - 1 ? -1 : i;
     state.hoverIdx = i;
+    if ($("#inspect").classList.contains("collapsed")) setInspectCollapsed(false);   // 点了行就把明细展开
     renderTable();
     renderInspect();
     for (const p of panels) updateLegendValues(p);
     drawAll();
+  });
+
+  $("#inspect-toggle").addEventListener("click", () => {
+    setInspectCollapsed(!$("#inspect").classList.contains("collapsed"));
+    savePrefs();
   });
 
   $("#inspect-filter").addEventListener("input", debounce(renderInspect, 120));
@@ -957,6 +985,7 @@ function savePrefs() {
       xWindow: state.xWindow,
       intervalMs: state.intervalMs,
       custom: state.custom,
+      inspectCollapsed: $("#inspect").classList.contains("collapsed"),
       theme: document.body.classList.contains("light") ? "light" : "dark",
     }));
   } catch (_) {}
@@ -978,6 +1007,7 @@ function loadPrefs() {
   $("#nrows").value = String(state.nRows);
   $("#xwin").value = String(state.xWindow);
   $("#interval").value = String(state.intervalMs);
+  setInspectCollapsed(p ? !!p.inspectCollapsed : false);
 }
 
 /* ============ 启动 ============ */
