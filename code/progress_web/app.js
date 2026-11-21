@@ -31,6 +31,20 @@ const f2 = (v) => (isNum(v) ? v.toFixed(2) : "—");
 const f3 = (v) => (isNum(v) ? v.toFixed(3) : "—");
 const f0 = (v) => (isNum(v) ? Math.round(v).toLocaleString("en-US") : "—");
 
+/* 回归斜率：按量级选有效位数 */
+function fmtSlope(b) {
+  if (!isNum(b)) return "—";
+  const a = Math.abs(b);
+  let s;
+  if (a >= 100) s = b.toFixed(0);
+  else if (a >= 1) s = b.toFixed(2);
+  else if (a >= 0.01) s = b.toFixed(3);
+  else if (a >= 1e-4) s = b.toFixed(4);
+  else if (a === 0) s = "0";
+  else s = b.toExponential(1);
+  return b > 0 ? "+" + s : s;
+}
+
 /* 坐标轴刻度：别太啰嗦（187.2 / 54.63 / -12.99 这种） */
 function tickFmt(v) {
   if (!isNum(v)) return "";
@@ -172,7 +186,7 @@ const PANELS = [
       { k: "update_decisions_per_s", l: "更新" },
     ],
   },
-  { id: "entropy", title: "策略熵", series: [{ k: "entropy", l: "ent" }] },
+  { id: "entropy", title: "策略熵", trend: true, series: [{ k: "entropy", l: "ent" }] },
   {
     id: "ppo", title: "PPO 诊断",
     series: [
@@ -194,7 +208,7 @@ const PANELS = [
       { k: "calc.lightning_pct", l: "闪" },
     ],
   },
-  { id: "len", title: "局长度 (决策/局)", series: [{ k: "calc.decisions_per_game", l: "决策/局" }] },
+  { id: "len", title: "局长度 (决策/局)", trend: true, series: [{ k: "calc.decisions_per_game", l: "决策/局" }] },
   {
     id: "reward", title: "奖励 / 强度代理",
     series: [
@@ -266,6 +280,14 @@ function buildPanels() {
     legend.className = "legend";
     head.appendChild(legend);
 
+    let trendEl = null;
+    if (def.trend) {                       // 回归斜率的小标注（只给开了 trend:true 的图）
+      trendEl = document.createElement("span");
+      trendEl.className = "trend";
+      trendEl.title = "虚线 = 对当前时间窗内的点做最小二乘线性拟合；这里显示斜率";
+      head.appendChild(trendEl);
+    }
+
     const wrap = document.createElement("div");
     wrap.className = "cvwrap";
     const cv = document.createElement("canvas");
@@ -274,7 +296,8 @@ function buildPanels() {
     sec.append(head, wrap);
     host.appendChild(sec);
 
-    const p = { def, sec, cv, ctx: cv.getContext("2d"), legend, valSpans: [], legendKeys: "", sel };
+    const p = { def, sec, cv, ctx: cv.getContext("2d"), legend, valSpans: [], legendKeys: "",
+                sel, trendEl, slopes: {} };
 
     cv.addEventListener("mousemove", (ev) => {
       const r = cv.getBoundingClientRect();
@@ -528,6 +551,47 @@ function drawPanel(p) {
       ctx.lineTo(x, padT + ph);
       ctx.stroke();
       ctx.restore();
+    }
+  }
+
+  // 线性回归趋势线（只有 def.trend 的图有：局长度、策略熵）
+  // 拟合范围 = 当前时间窗内可见的点，所以在"最近 30"下看到的就是最近 30 iter 的斜率
+  if (def.trend) {
+    p.slopes = {};
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL, padT, pw, ph);          // 拟合线越界也只在画布内可见
+    ctx.clip();
+    series.forEach((s, si) => {
+      const arr = vals[si];
+      let n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+      for (let k = 0; k < arr.length; k++) {
+        const v = arr[k];
+        if (!Number.isFinite(v)) continue;
+        const x = i0 + k;
+        n++; sx += x; sy += v; sxx += x * x; sxy += x * v;
+      }
+      const den = n * sxx - sx * sx;
+      if (n < 3 || !den) return;
+      const b = (n * sxy - sx * sy) / den;
+      const a = (sy - b * sx) / n;
+      p.slopes[s.k] = b;
+      ctx.strokeStyle = s.color || SERIES_COLORS[si % SERIES_COLORS.length];
+      ctx.globalAlpha = 0.75;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(X(i0), Y(a + b * i0));
+      ctx.lineTo(X(i1), Y(a + b * i1));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    });
+    ctx.restore();
+
+    if (p.trendEl) {
+      const b = p.slopes[series[0] ? series[0].k : ""];
+      p.trendEl.textContent = b == null ? "" : `斜率 ${fmtSlope(b)}/iter`;
     }
   }
 

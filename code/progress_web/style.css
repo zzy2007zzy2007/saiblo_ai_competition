@@ -413,6 +413,16 @@ tbody tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
 .lg em { font-style: normal; color: var(--dim); }
 .lg b { font-family: var(--mono); font-weight: 500; color: var(--text); }
 
+/* 回归斜率标注（局长度 / 策略熵） */
+.panel header .trend {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--dim);
+  border-left: 1px solid var(--line);
+  padding-left: 8px;
+  white-space: nowrap;
+}
+
 .cvwrap { position: relative; height: 148px; }
 .cvwrap canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
 
