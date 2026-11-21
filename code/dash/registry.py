@@ -1,0 +1,133 @@
+"""来源自动发现 + 实例管理。
+
+`pkgutil.iter_modules(__path__)` 把 `code/dash/sources/` 下所有**不以 `_` 开头**的模块 import 一遍
+（`base.py` 除外），模块里的 `@register` 会自动登记。⇒ **加一个文件就多一个来源，主程序不改**。
+"""
+from __future__ import annotations
+
+import importlib
+import pkgutil
+import sys
+import traceback
+
+from .sources import base as sbase
+from .sources.base import (BaseSource, Card, Param, Series, Source, Table, Text,  # noqa: F401
+                           register, registered, clear_registry)
+
+REPO = sbase.REPO
+
+__all__ = ["Card", "Table", "Series", "Text", "Param", "Source", "BaseSource", "register",
+           "all_sources", "get", "payload", "discover", "load_errors", "warnings"]
+
+_INSTANCES: dict[str, object] = {}
+_LOADED = False
+_ERRORS: list[str] = []
+
+
+def load_errors() -> list[str]:
+    """import 失败的来源模块（页面上会显示，别静默吞掉）。"""
+    return list(_ERRORS)
+
+
+def discover(force: bool = False) -> None:
+    """import 所有来源模块（幂等）。单个模块炸了不影响别的来源。"""
+    global _LOADED
+    if _LOADED and not force:
+        return
+    from . import sources as pkg  # noqa: PLC0415  （相对 import：包名是 `dash` 还是 `code.dash` 都成立）
+    for mod in pkgutil.iter_modules(pkg.__path__):
+        if mod.name.startswith("_") or mod.name == "base":
+            continue
+        full = f"{pkg.__name__}.{mod.name}"
+        try:
+            importlib.import_module(full)
+        except Exception:                                        # noqa: BLE001
+            _ERRORS.append(f"{full}:\n{traceback.format_exc(limit=3)}")
+    _LOADED = True
+
+
+def _check(cls: type) -> list[str]:
+    """协议体检：缺方法只警告（页面照样能开），name/title/order 缺了才真报错。"""
+    warn: list[str] = []
+    for meth in ("cards", "tables", "series", "raw_paths"):
+        if not callable(getattr(cls, meth, None)):
+            warn.append(f"{cls.__name__} 缺少 {meth}()")
+    for attr in ("name", "title", "order"):
+        if not hasattr(cls, attr):
+            warn.append(f"{cls.__name__} 缺少属性 {attr}")
+    return warn
+
+
+_warnings: list[str] = []
+
+
+def warnings() -> list[str]:
+    return list(_warnings)
+
+
+def all_sources() -> list[object]:
+    """所有来源实例，按 `order`（然后 title）排序。"""
+    discover()
+    for name, cls in registered().items():
+        if name not in _INSTANCES:
+            for w in _check(cls):
+                _warnings.append(w)
+            try:
+                _INSTANCES[name] = cls()
+            except Exception as exc:                             # noqa: BLE001
+                _ERRORS.append(f"{cls.__module__}.{cls.__name__} 实例化失败: {exc!r}")
+    insts = list(_INSTANCES.values())
+    insts.sort(key=lambda s: (getattr(s, "order", 100), getattr(s, "title", "")))
+    return insts
+
+
+def get(name: str):
+    for s in all_sources():
+        if getattr(s, "name", "") == name:
+            return s
+    return None
+
+
+def _safe(fn, default):
+    try:
+        return fn()
+    except Exception as exc:                                     # noqa: BLE001
+        _ERRORS.append(f"{fn.__qualname__}: {exc!r}")
+        return default
+
+
+def payload(name: str, params: dict | None = None) -> dict:
+    """把一个来源渲染成 JSON payload（server 和 --list 共用同一份结构）。"""
+    src = get(name)
+    if src is None:
+        return {"ok": False, "error": f"没有这个来源：{name}"}
+    params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
+    cfg = getattr(src, "configure", None)
+    if callable(cfg):
+        _safe(lambda: cfg(params), None)
+
+    cards = _safe(src.cards, []) or []
+    tables = _safe(src.tables, []) or []
+    paras = _safe(src.params, []) or []
+    # 参数默认值补上（前端 select 要显示当前选中项；--list 也一样）
+    cur = dict(params)
+    for p in paras:
+        if p.name not in cur and p.default:
+            cur[p.name] = str(p.default)
+    return {
+        "ok": True,
+        "name": getattr(src, "name", name),
+        "title": getattr(src, "title", name),
+        "order": getattr(src, "order", 100),
+        "cards": [c.to_dict() for c in cards],
+        "tables": [t.to_dict() for t in tables],
+        "series": [s.to_dict() for s in _safe(src.series, []) or []],
+        "texts": [t.to_dict() for t in (_safe(src.texts, []) or [])],
+        "paths": [str(p) for p in (_safe(src.raw_paths, []) or [])],
+        "notes": [str(n) for n in (_safe(src.notes, []) or [])],
+        "params": [p.to_dict() for p in paras],
+        "params_value": cur,
+        "errors": load_errors()[-5:],
+        "warnings": warnings()[-10:],
+        "server_ts": __import__("time").time(),
+    }

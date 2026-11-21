@@ -1,0 +1,210 @@
+"""PPO 训练来源：run 列表 + 9 条曲线 + 最近 iter 表。
+
+统计口径**直接复用** `code/check_progress.py`（`resolve_total / stats / _load`），
+所以网页上的 iter/ETA/速度 和 `python code/check_progress.py` 命令行里看到的**同一个数**。
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .. import cache
+from . import _common as C
+from .base import BaseSource, Card, Param, Series, Table, register
+
+#: 曲线列：名字 -> (取值函数, 单位, 说明)
+CURVES = {
+    "loss_pi": (lambda r: r.get("loss_pi"), "", "策略损失"),
+    "entropy": (lambda r: r.get("entropy"), "nats", "策略熵"),
+    "hold_pct": (lambda r: r.get("hold_pct"), "%", "HOLD 占决策比"),
+    "build_pct": (lambda r: _cls_pct(r, 0), "%", "建塔占决策比"),
+    "downgrade_pct": (lambda r: _cls_pct(r, 16), "%", "拆塔占决策比"),
+    "upgrade_pct": (lambda r: _cls_pct_many(r, 1, 16), "%", "升级占决策比"),
+    "lightning_pct": (lambda r: _cls_pct(r, 17), "%", "闪电占决策比"),
+    "clip_frac": (lambda r: r.get("clip_frac"), "", "PPO 裁切比例"),
+    "approx_kl": (lambda r: r.get("approx_kl"), "", "近似 KL（对旧策略）"),
+    "decisions_per_s": (lambda r: r.get("decisions_per_s"), "/s", "决策吞吐"),
+    "wall_iter_s": (lambda r: r.get("wall_iter_s"), "s", "每个 iter 耗时"),
+    "r_sum_per_game": (lambda r: r.get("r_sum_per_game"), "", "reward/局（seat0 视角）"),
+}
+
+
+def _cls_pct(r: dict, idx: int):
+    ch = r.get("class_hist") or []
+    d = max(1, int(r.get("decisions", 1) or 1))
+    return (100.0 * ch[idx] / d) if len(ch) > idx else None
+
+
+def _cls_pct_many(r: dict, lo: int, hi: int):
+    ch = r.get("class_hist") or []
+    d = max(1, int(r.get("decisions", 1) or 1))
+    return (100.0 * sum(ch[lo:hi]) / d) if len(ch) > hi else None
+
+
+@register
+class PpoTrain(BaseSource):
+    name = "ppo_train"
+    title = "PPO 训练"
+    order = 20
+
+    # ---------------------------------------------------------------- params
+    def params(self) -> list[Param]:
+        runs = C.ppo_runs()
+        opts = [(r["name"], f'{r["name"]} · {r["iters_done"]} iter · {C.fmt_age(r["age_s"])}')
+                for r in runs[:40]]
+        return [Param("run", "选 run", opts, default=runs[0]["name"] if runs else "")]
+
+    def _sel(self):
+        runs = C.ppo_runs()
+        want = (self.p or {}).get("run") or ""
+        for r in runs:
+            if r["name"] == want:
+                return r, runs
+        return (runs[0] if runs else None), runs
+
+    # ---------------------------------------------------------------- cards
+    def cards(self) -> list[Card]:
+        sel, runs = self._sel()
+        running = [r for r in runs if r["state"] == "running"]
+        out = [Card("PPO run 数", str(len(runs)),
+                    f"正在跑 {len(running)} 个（最近 {C.RUNNING_WINDOW_S // 60} 分钟内有写入）",
+                    state="running" if running else "done")]
+        for r in running:
+            out.append(Card(
+                f"训练中 · {r['name']}",
+                f"{r['iters_done']}/{r['total'] or '?'} iter"
+                + (f"（{100 * r['iters_done'] / r['total']:.0f}%）" if r["total"] else ""),
+                f"ETA {C.fmt_eta(r['eta_s'])} · {(r['speed_last'] or 0):,.0f} 决策/s · "
+                f"每 iter {(r['per_iter_avg_s'] or 0):.0f}s · hold {_f(r['hold_pct'])}",
+                state="running", href=f"#?s=ppo_train&p_run={r['name']}"))
+        if sel:
+            out.append(Card(
+                f"选中 run · {sel['name']}",
+                f"{sel['iters_done']}/{sel['total'] or '?'} iter",
+                f"hold {_f(sel['hold_pct'])}% · ent {_f(sel['entropy'], 3)} · "
+                f"loss_pi {_f(sel['loss_pi'], 4)} · ckpt {sel['n_ckpt']} 个 · "
+                f"最后写入 {C.fmt_age(sel['age_s'])}",
+                state=sel["state"]))
+            if sel["total"]:
+                frac = min(1.0, (sel["iters_done"] or 0) / sel["total"])
+                out.append(Card("进度", f"{100 * frac:.1f}%",
+                                f"{(sel['iters_done'] or 0) * (sel['per_iter_avg_s'] or 0) // 3600:.1f} h 已跑 · "
+                                f"剩余 {C.fmt_dur(sel['eta_s'])}", state=sel["state"]))
+        return out
+
+    # ---------------------------------------------------------------- tables
+    def tables(self) -> list[Table]:
+        sel, runs = self._sel()
+        cols = ["run", "iter", "总", "进度%", "状态", "最后写入", "速度(决策/s)", "每iter(s)",
+                "ETA", "hold%", "ent", "loss_pi", "建%", "拆%", "升级%", "闪%", "ckpt", "train.jsonl(MB)"]
+        rows = []
+        for r in runs:
+            rows.append([
+                r["name"], r["iters_done"], r["total"] or "",
+                round(100 * (r["iters_done"] or 0) / r["total"], 1) if r["total"] else "",
+                _ZH.get(r["state"], r["state"]), C.fmt_age(r["age_s"]),
+                round(r["speed_last"] or 0), round(r["per_iter_avg_s"] or 0, 1),
+                C.fmt_dur(r["eta_s"]) if r["eta_s"] else "",
+                _f(r["hold_pct"], 1), _f(r["entropy"], 3), _f(r["loss_pi"], 4),
+                _f(r["build_pct"], 2), _f(r["downgrade_pct"], 2), _f(r["upgrade_pct"], 2),
+                _f(r["lightning_pct"], 2), r["n_ckpt"], _f(r["size_mb"], 2),
+            ])
+        out = [Table(cols, rows, title=f"run 列表（{len(runs)} 个，按 train.jsonl mtime 倒序）",
+                     note="点表头排序。『速度』= 最近一个 iter 的 decisions_per_s；『每iter』= 最近 10 iter 均值。"  ,
+                     raw=[r["rel"] for r in runs])]
+        if sel:
+            out.append(self._iter_table(sel))
+        return out
+
+    def _iter_table(self, sel) -> Table:
+        f = Path(sel["dir"]) / "train.jsonl"
+        rows_all = cache.cached("jsonl", f, cache.load_jsonl) or []
+        tail = rows_all[-100:]
+        cols = ["iter", "games", "decisions", "决策/局", "ent", "hold%", "建%", "拆%", "升级%", "闪%",
+                "clip_frac", "approx_kl", "loss_pi", "iter耗时(s)", "决策/s", "闸门"]
+        rows = []
+        for r in tail:
+            ch = r.get("class_hist") or [0] * 24
+            d = max(1, int(r.get("decisions", 1) or 1))
+            g = int(r.get("games", 0) or 0)
+            rows.append([
+                int(r.get("iter", 0)), g, int(r.get("decisions", 0) or 0),
+                round(d / g if g else 0, 1), _f(r.get("entropy"), 4),
+                _f(r.get("hold_pct"), 1),
+                round(100 * ch[0] / d, 2), round(100 * ch[16] / d, 2),
+                round(100 * sum(ch[1:16]) / d, 2), round(100 * ch[17] / d, 2),
+                _f(r.get("clip_frac"), 5), _f(r.get("approx_kl"), 6), _f(r.get("loss_pi"), 6),
+                _f(r.get("wall_iter_s"), 1), round(_num(r.get("decisions_per_s"))),
+                r.get("gates_pass"),
+            ])
+        return Table(cols, rows,
+                     title=f"{sel['name']} · 最近 {len(tail)} 个 iter（共 {len(rows_all)} 行）",
+                     note="『建/拆/升级/闪%』都是**占决策数**的比例（升级% = 类 1..15 之和），"
+                          "和 `check_progress.py -n` 表里同一套公式。")
+
+    # ---------------------------------------------------------------- series
+    def series(self) -> list[Series]:
+        sel, _ = self._sel()
+        if not sel:
+            return []
+        f = Path(sel["dir"]) / "train.jsonl"
+        rows = cache.cached("jsonl", f, cache.load_jsonl) or []
+        if len(rows) < 2:
+            return []
+        rows = rows[-400:]
+        x = [int(r.get("iter", i)) for i, r in enumerate(rows)]
+        out = []
+        for name, (get, unit, desc) in CURVES.items():
+            ys = [get(r) for r in rows]
+            if all(v is None for v in ys):
+                continue
+            out.append(Series(name=name, x=x, y=ys, unit=unit, title=f"{desc}（{name}）"))
+        return out
+
+    # ---------------------------------------------------------------- paths
+    def raw_paths(self) -> list[str]:
+        sel, runs = self._sel()
+        out = [C.rel(C.HIST)]
+        if sel:
+            d = Path(sel["dir"])
+            out += [C.rel(d / "train.jsonl"), C.rel(d / "summary.json"), C.rel(d)]
+            for name in ("cmd.txt", "output.log"):
+                p = d / name
+                if p.exists():
+                    out.append(C.rel(p))
+            # run_logged 的 output.log 在 training_history/runs/<ts>_<名字>/
+            out.append("training_history/runs/*_%s/output.log" % sel["name"].replace("ppo_v3_", ""))
+        out.append(C.rel(C.RUNS_DIR) + "/*/cmd.txt  ← 跑的过程中 `--iters` 的总数就从这里来")
+        return out
+
+    def notes(self) -> list[str]:
+        return [
+            "总 iter 数：`summary.json` 只在跑完才写 ⇒ 过程中从 `training_history/runs/*/cmd.txt` 的 `--iters N` 里认领"
+            "（先按目录名后缀匹配，再按 `--out-dir` 末段匹配）。",
+            "ETA = 最近 10 个 iter 的平均耗时 × 剩余 iter（比全程平均更能反映当前负载）。",
+            "『正在跑』= train.jsonl 最近 10 分钟内有写入。超过这个窗口只会标黄（stale），不会当成跑完。",
+            "升级% = class_hist 的 1..15 之和 / 决策数；拆% = 类 16；闪% = 类 17。与 `check_progress.py` 完全一致。",
+        ]
+
+
+_ZH = {"running": "运行中", "done": "已完成", "stale": "已停/空闲"}
+
+
+def _num(v, default=0.0) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _f(v, nd: int = 1):
+    """数值格式化；None/NaN -> ''（表格里留空比显示 nan 好）。"""
+    if v is None:
+        return ""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return v
+    if f != f:
+        return ""
+    return round(f, nd)
