@@ -1,0 +1,340 @@
+#!/usr/bin/env python
+"""PPO 训练进度可视化面板（零第三方依赖）：**左边数字表 + 右边图表**，浏览器里一直挂着看。
+
+用法：
+    python code/check_progress_web.py                      # 自动选最近修改的 run，开 http://127.0.0.1:8765/
+    python code/check_progress_web.py training_history/ppo_v3_e3_long
+    python code/check_progress_web.py --port 8800 --no-open
+    python code/check_progress.py --web                    # 等价入口
+
+数据来源与 `check_progress.py` 完全一样（同一个 `_load/stats/resolve_total`），只读，不干扰训练。
+页面每 `--interval` 秒轮询（页面上也能改），所以不用反复敲命令、也不用在外层套 shell 循环。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+sys.path.insert(0, str(HERE))
+
+import check_progress as cp  # noqa: E402  （同目录，复用统计口径）
+
+STATIC = HERE / "progress_web"
+DEFAULT_PORT = 8765
+
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+}
+
+# 这些键太大/是快照，展平进表没意义；`class_hist` 单独换算成 calc.* 列
+SKIP_KEYS = {"probe", "profile", "class_hist", "class_hist_of_buffer"}
+
+_RUNS_CACHE: tuple[float, dict] | None = None
+
+
+def _num(v):
+    """JSON 友好的数值：bool→0/1，NaN/inf→None（Python 默认会写出 JS 解析不了的 NaN）。"""
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, (int, float)):
+        f = float(v)
+        if not math.isfinite(f):
+            return None
+        # 压一下长度：payload 小一点、前端也更好读
+        if abs(f) >= 1000:
+            return round(f, 3)
+        if abs(f) >= 1:
+            return round(f, 6)
+        return float(f"{f:.6g}") if f else 0.0
+    return None
+
+
+def _tail_row(path: Path, back: int = 65536) -> dict | None:
+    """只读文件尾部，拿最后一条完整 JSON（run 列表用；避免整份 train.jsonl 全读一遍）。"""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            fh.seek(max(0, size - back))
+            chunk = fh.read()
+    except OSError:
+        return None
+    for line in reversed(chunk.decode("utf-8", "replace").splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue                      # 正在写的最后一行可能不完整
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
+def _class_pcts(row: dict) -> dict:
+    """和 CLI 表格同一套公式（建%=类0、拆%=类16、升级%=类1..15、闪%=类17，除决策数）。"""
+    ch = row.get("class_hist") or [0] * 24
+    d = max(1, int(row.get("decisions", 1) or 1))
+    g = int(row.get("games", 0) or 0)
+    return {
+        "calc.hold_pct": _num(row.get("hold_pct")),
+        "calc.build_pct": _num(100 * ch[0] / d),
+        "calc.downgrade_pct": _num(100 * ch[16] / d),
+        "calc.upgrade_pct": _num(100 * sum(ch[1:16]) / d),
+        "calc.lightning_pct": _num(100 * ch[17] / d),
+        "calc.decisions_per_game": _num(d / g if g else None),
+    }
+
+
+def build_table(rows: list[dict]) -> tuple[list[str], list[list]]:
+    """把 train.jsonl 的每行展平成 (列名, 数值矩阵)，顺手加 calc.* 派生列。"""
+    order: list[str] = []
+    seen: set[str] = set()
+
+    def push(name: str) -> None:
+        if name not in seen:
+            seen.add(name)
+            order.append(name)
+
+    for r in rows:                        # 先定列序（按字段首次出现的顺序）
+        for k, v in r.items():
+            if k in SKIP_KEYS:
+                continue
+            if isinstance(v, dict):
+                for k2, v2 in v.items():
+                    if _num(v2) is not None:
+                        push(f"{k}.{k2}")
+            elif _num(v) is not None:
+                push(k)
+
+    for name in ("calc.hold_pct", "calc.build_pct", "calc.downgrade_pct",
+                 "calc.upgrade_pct", "calc.lightning_pct", "calc.decisions_per_game"):
+        push(name)
+
+    idx = {name: i for i, name in enumerate(order)}
+    mat: list[list] = []
+    for r in rows:
+        vals: list = [None] * len(order)
+        for k, v in r.items():
+            if k in SKIP_KEYS:
+                continue
+            if isinstance(v, dict):
+                for k2, v2 in v.items():
+                    n = _num(v2)
+                    if n is not None:
+                        vals[idx[f"{k}.{k2}"]] = n
+            else:
+                n = _num(v)
+                if n is not None:
+                    vals[idx[k]] = n
+        for k, n in _class_pcts(r).items():
+            vals[idx[k]] = n
+        mat.append(vals)
+    return order, mat
+
+
+def _rel(run: Path) -> str:
+    try:
+        return run.relative_to(REPO).as_posix()
+    except ValueError:
+        return str(run)
+
+
+def payload_progress(run: Path) -> dict:
+    rows = cp._load(run)
+    if not rows:
+        return {"ok": False, "error": f"{run.name}: train.jsonl 还没有内容",
+                "run": {"name": run.name, "rel": _rel(run)}}
+    total = cp.resolve_total(run)
+    st = cp.stats(run, rows, total)
+    cks = cp.ckpt_list(run)
+    now = time.time()
+    cols, mat = build_table(rows)
+    return {
+        "ok": True,
+        "run": {"name": run.name, "rel": _rel(run)},
+        "total": total,
+        "stats": st,
+        "ckpt_count": len(cks),
+        "ckpts": [{"name": c.name,
+                   "mb": round(c.stat().st_size / 1e6, 2),
+                   "age_s": now - c.stat().st_mtime,
+                   "mtime": c.stat().st_mtime} for c in cks[-6:]],
+        "cols": cols,
+        "rows": mat,
+        "server_ts": now,
+    }
+
+
+def payload_runs() -> dict:
+    # 每次请求都要 stat/读 35+ 个 run 的尾巴，没必要比自己刷新的间隔还勤
+    global _RUNS_CACHE
+    if _RUNS_CACHE is not None and time.time() - _RUNS_CACHE[0] < 2.0:
+        return _RUNS_CACHE[1]
+    now = time.time()
+    out = []
+    for p in cp._runs():
+        f = p / "train.jsonl"
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        last = _tail_row(f)
+        out.append({
+            "name": p.name,
+            "rel": _rel(p),
+            "age_s": now - st.st_mtime,
+            "iters": (int(last.get("iter", 0)) + 1) if last else None,
+            "size_mb": round(st.st_size / 1e6, 2),
+            "mtime": st.st_mtime,
+        })
+    res = {"runs": out, "server_ts": now}
+    _RUNS_CACHE = (now, res)
+    return res
+
+
+def _find_run(arg: str) -> Path | None:
+    if not arg:
+        runs = cp._runs()
+        return runs[0] if runs else None
+    p = Path(arg)
+    if not p.is_absolute():
+        cand = REPO / p
+        p = cand if cand.exists() else p
+    if p.is_dir() and (p / "train.jsonl").is_file():
+        return p
+    # 也允许只给 run 名（自动补到 training_history/ 下）
+    alt = cp.HIST / arg
+    return alt if (alt / "train.jsonl").is_file() else None
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "check-progress/1.0"
+    verbose = False
+
+    def log_message(self, fmt, *args):     # noqa: A003
+        if self.verbose:
+            sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    # ---------- 发送 ----------
+    def _send(self, code: int, body: bytes, ctype: str, cache: str = "no-store") -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _json(self, obj, code: int = 200) -> None:
+        body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        self._send(code, body, "application/json; charset=utf-8")
+
+    def _file(self, path: Path) -> None:
+        if not path.is_file():
+            self._send(404, b"not found", "text/plain; charset=utf-8")
+            return
+        ctype = MIME.get(path.suffix.lower(), "application/octet-stream")
+        self._send(200, path.read_bytes(), ctype)
+
+    # ---------- 路由 ----------
+    def do_GET(self):                      # noqa: N802
+        u = urlparse(self.path)
+        qs = parse_qs(u.query)
+        try:
+            if u.path in ("/", "/index.html"):
+                self._file(STATIC / "index.html")
+            elif u.path in ("/app.js", "/style.css"):
+                self._file(STATIC / u.path.lstrip("/"))
+            elif u.path == "/api/runs":
+                self._json(payload_runs())
+            elif u.path == "/api/progress":
+                run = _find_run((qs.get("run") or [""])[0].strip())
+                if run is None:
+                    self._json({"ok": False, "error": "找不到这个 run（没有 train.jsonl）"}, 404)
+                    return
+                self._json(payload_progress(run))
+            elif u.path == "/favicon.ico":
+                self._send(204, b"", "image/x-icon")
+            else:
+                self._send(404, b"not found", "text/plain; charset=utf-8")
+        except Exception as exc:                                  # noqa: BLE001
+            # 面板出问题也要能看到信息，而不是浏览器里一片空白
+            self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+
+
+def serve(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="PPO 训练进度可视化面板（左表 + 右图）")
+    ap.add_argument("run_dir", nargs="?", default="", help="training_history/ppo_v3_xxx（默认最近修改的）")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT)
+    ap.add_argument("--interval", type=float, default=3.0, help="页面自动刷新间隔秒（默认 3）")
+    ap.add_argument("--no-open", dest="open", action="store_false", help="不自动开浏览器")
+    ap.add_argument("--verbose", action="store_true", help="打印每个请求日志")
+    ap.add_argument("--tries", type=int, default=20, help="端口被占时向后找多少个端口")
+    a = ap.parse_args(argv)
+
+    if not STATIC.is_dir():
+        print(f"缺少前端目录：{STATIC}")
+        return 1
+
+    run = _find_run(a.run_dir)
+    if run is None and a.run_dir:
+        print(f"找不到 run：{a.run_dir}")
+        return 1
+
+    Handler.verbose = a.verbose
+    httpd = None
+    port = a.port
+    for _ in range(max(1, a.tries)):
+        try:
+            httpd = ThreadingHTTPServer((a.host, port), Handler)
+            break
+        except OSError as exc:
+            print(f"端口 {port} 不可用（{exc}），换下一个…")
+            port += 1
+    if httpd is None:
+        print("没找到可用端口")
+        return 1
+    httpd.daemon_threads = True
+
+    url = f"http://{a.host}:{port}/"
+    print(f"面板已启动：{url}")
+    print(f"   run   : {_rel(run) if run else '（还没找到 run，页面会空着）'}")
+    print(f"   间隔  : 页面默认 {a.interval:g}s 自动刷新（页面上可改）")
+    print("   Ctrl+C 退出")
+    sys.stdout.flush()
+    if a.open:
+        try:
+            webbrowser.open(url)
+        except Exception:                                         # noqa: BLE001
+            pass
+    try:
+        httpd.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        print("\n再见。")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(serve(sys.argv[1:]))

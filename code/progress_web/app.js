@@ -1,0 +1,1007 @@
+"use strict";
+/* 训练进度面板前端：左侧数字表 + 右侧 canvas 折线图，定时轮询 /api/progress。
+   零依赖（不用 CDN），所有图形手绘。 */
+
+/* ============ 小工具 ============ */
+const $ = (s, r = document) => r.querySelector(s);
+
+const SERIES_COLORS = ["#7aa2f7", "#9ece6a", "#e0af68", "#f7768e", "#bb9af7", "#7dcfff", "#ff9e64", "#73daca"];
+const C = { grid: "#2b303a", dim: "#8b93a1", text: "#dfe3ea", accent: "#7aa2f7" };
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+function compact(v) {
+  if (!isNum(v)) return "—";
+  const a = Math.abs(v);
+  if (a === 0) return "0";
+  if (a >= 1e6) return (v / 1e6).toFixed(2) + "M";
+  if (a >= 1e4) return (v / 1e3).toFixed(1) + "k";
+  if (a >= 1000) return v.toFixed(0);
+  if (a >= 100) return v.toFixed(1);
+  if (a >= 1) return v.toFixed(2);
+  if (a >= 0.01) return v.toFixed(3);
+  if (a >= 1e-4) return v.toExponential(1);
+  return v === 0 ? "0" : v.toExponential(1);
+}
+
+const f1 = (v) => (isNum(v) ? v.toFixed(1) : "—");
+const f2 = (v) => (isNum(v) ? v.toFixed(2) : "—");
+const f3 = (v) => (isNum(v) ? v.toFixed(3) : "—");
+const f0 = (v) => (isNum(v) ? Math.round(v).toLocaleString("en-US") : "—");
+
+/* 坐标轴刻度：别太啰嗦（187.2 / 54.63 / -12.99 这种） */
+function tickFmt(v) {
+  if (!isNum(v)) return "";
+  const a = Math.abs(v);
+  if (a === 0) return "0";
+  if (a >= 1e9) return (v / 1e9).toFixed(1) + "G";
+  if (a >= 1e6) return (v / 1e6).toFixed(1) + "M";
+  if (a >= 1e4) return (v / 1e3).toFixed(0) + "k";
+  if (a >= 1e3) return (v / 1e3).toFixed(1) + "k";
+  if (a >= 100) return v.toFixed(0);
+  if (a >= 10) return v.toFixed(1);
+  if (a >= 1) return v.toFixed(2);
+  if (a >= 1e-3) return v.toFixed(3);
+  return v.toExponential(0);
+}
+
+/* log 轴刻度是 10 的整数次幂 */
+function logTickFmt(pow) {
+  const p = Math.pow(10, pow);
+  if (p >= 1e9) return p / 1e9 + "G";
+  if (p >= 1e6) return p / 1e6 + "M";
+  if (p >= 1e3) return p / 1e3 + "k";
+  if (p >= 1) return String(Math.round(p));
+  return String(p);
+}
+
+/* iter 明细里的"全精度"显示 */
+function fullFmt(v) {
+  if (!isNum(v)) return "—";
+  if (Number.isInteger(v)) return v.toLocaleString("en-US");
+  const a = Math.abs(v);
+  if (a >= 1e6) return v.toExponential(3);
+  if (a >= 1000) return v.toFixed(1);
+  if (a >= 1) return v.toFixed(4);
+  if (a >= 1e-3) return v.toFixed(5);
+  return v.toExponential(2);
+}
+
+function dur(s) {
+  if (!isNum(s) || s < 0) return "—";
+  s = Math.round(s);
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m" + String(s % 60).padStart(2, "0") + "s";
+  if (s < 86400) return Math.floor(s / 3600) + "h" + String(Math.floor((s % 3600) / 60)).padStart(2, "0") + "m";
+  return Math.floor(s / 86400) + "d" + Math.floor((s % 86400) / 3600) + "h";
+}
+
+function ago(s) {
+  if (!isNum(s) || s < 0) return "—";
+  if (s < 20) return "刚刚";
+  if (s < 120) return Math.round(s) + " 秒前";
+  if (s < 7200) return (s / 60).toFixed(1) + " 分钟前";
+  if (s < 172800) return (s / 3600).toFixed(1) + " 小时前";
+  return (s / 86400).toFixed(1) + " 天前";
+}
+
+function clock(ts) {
+  if (!isNum(ts)) return "—";
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+
+function nowClock() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+
+function debounce(fn, ms) {
+  let t = null;
+  return function () {
+    clearTimeout(t);
+    t = setTimeout(fn, ms);
+  };
+}
+
+/* ============ 状态 ============ */
+const state = {
+  cols: [],
+  rows: [],
+  IX: {},
+  stats: null,
+  total: null,
+  ckpts: [],
+  ckptCount: 0,
+  run: "",
+  runs: [],
+  nRows: 6,
+  xWindow: 0,
+  hoverIdx: -1,
+  hoverPanel: null,
+  selIdx: -1,            // 表格选中的行（-1 = 跟随最新）
+  custom: "entropy",
+  intervalMs: 3000,
+  timer: null,
+  loading: false,
+  lastLen: 0,
+};
+
+let panels = [];
+let mouse = { x: 0, y: 0 };
+
+/* ============ 取数 ============ */
+function val(i, key) {
+  const j = state.IX[key];
+  if (j === undefined) return null;
+  const r = state.rows[i];
+  if (!r) return null;
+  const v = r[j];
+  if (v === null || v === undefined) return null;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function xRange() {
+  const n = state.rows.length;
+  if (!n) return [0, 0];
+  if (state.xWindow > 0 && n > state.xWindow) return [n - state.xWindow, n - 1];
+  return [0, n - 1];
+}
+
+/* ============ 图表定义 ============ */
+const PANELS = [
+  {
+    id: "time", title: "耗时 / iter (s)",
+    series: [
+      { k: "wall_iter_s", l: "总" },
+      { k: "wall_rollout_s", l: "rollout" },
+      { k: "wall_train_s", l: "train" },
+    ],
+  },
+  {
+    id: "speed", title: "吞吐 (决策/s，log 轴)", ylog: true,
+    series: [
+      { k: "decisions_per_s", l: "采样" },
+      { k: "update_decisions_per_s", l: "更新" },
+    ],
+  },
+  { id: "entropy", title: "策略熵", series: [{ k: "entropy", l: "ent" }] },
+  {
+    id: "ppo", title: "PPO 诊断",
+    series: [
+      { k: "clip_frac", l: "clip_frac%", s: 100 },
+      { k: "approx_kl", l: "approx_kl×1000", s: 1000 },
+      { k: "ratio_p99", l: "ratio_p99" },
+    ],
+  },
+  {
+    id: "behav", title: "行为构成 (%)",
+    series: [
+      { k: "calc.hold_pct", l: "HOLD" },
+      { k: "calc.build_pct", l: "建" },
+      { k: "calc.downgrade_pct", l: "拆" },
+      { k: "calc.upgrade_pct", l: "升级" },
+      { k: "calc.lightning_pct", l: "闪" },
+    ],
+  },
+  { id: "len", title: "局长度 (决策/局)", series: [{ k: "calc.decisions_per_game", l: "决策/局" }] },
+  {
+    id: "reward", title: "奖励 / 强度代理",
+    series: [
+      { k: "r_sum_per_game", l: "r_sum/局" },
+      { k: "G_abs_mean", l: "|G|均值" },
+      { k: "dmg_dealt_per_game", l: "伤害/局" },
+      { k: "coins_p50", l: "金币 p50" },
+    ],
+  },
+  {
+    id: "loss", title: "loss / grad",
+    series: [
+      { k: "loss_pi", l: "loss_pi×1000", s: 1000 },
+      { k: "grad_norm", l: "grad_norm" },
+      { k: "loss_v", l: "loss_v" },
+    ],
+  },
+  { id: "gate", title: "闸门 gates_pass (0-7)", series: [{ k: "gates_pass", l: "通过项数" }] },
+  {
+    id: "mem", title: "内存 (MB)",
+    series: [
+      { k: "rss_mb_total_peak", l: "RSS 峰值(总)" },
+      { k: "buffer_mb", l: "buffer" },
+      { k: "mem_avail_mb_min", l: "系统可用 min" },
+    ],
+  },
+  { id: "custom", title: "自定义指标", custom: true, series: [] },
+];
+
+function seriesOf(p) {
+  return p.def.custom ? currentCustomSeries() : p.def.series;
+}
+
+function currentCustomSeries() {
+  const k = state.custom;
+  return k ? [{ k, l: k }] : [];
+}
+
+/* ============ 建 DOM ============ */
+function buildPanels() {
+  const host = $("#charts");
+  host.innerHTML = "";
+  panels = PANELS.map((def) => {
+    const sec = document.createElement("section");
+    sec.className = "panel";
+    sec.dataset.id = def.id;
+
+    const head = document.createElement("header");
+    const h3 = document.createElement("h3");
+    h3.textContent = def.title;
+    head.appendChild(h3);
+
+    let sel = null;
+    if (def.custom) {
+      sel = document.createElement("select");
+      sel.title = "选一个数值列";
+      sel.addEventListener("change", () => {
+        state.custom = sel.value;
+        const cp = panels.find((q) => q.def.id === "custom");
+        buildLegend(cp);
+        updateLegendValues(cp);
+        savePrefs();
+        drawAll();
+      });
+      head.appendChild(sel);
+    }
+
+    const legend = document.createElement("div");
+    legend.className = "legend";
+    head.appendChild(legend);
+
+    const wrap = document.createElement("div");
+    wrap.className = "cvwrap";
+    const cv = document.createElement("canvas");
+    wrap.appendChild(cv);
+
+    sec.append(head, wrap);
+    host.appendChild(sec);
+
+    const p = { def, sec, cv, ctx: cv.getContext("2d"), legend, valSpans: [], legendKeys: "", sel };
+
+    cv.addEventListener("mousemove", (ev) => {
+      const r = cv.getBoundingClientRect();
+      const [i0, i1] = xRange();
+      const padL = 56, padR = 14;
+      const pw = Math.max(1, r.width - padL - padR);
+      const t = (ev.clientX - r.left - padL) / pw;
+      let i = Math.round(i0 + Math.min(1, Math.max(0, t)) * (i1 - i0));
+      i = Math.min(i1, Math.max(i0, i));
+      mouse = { x: ev.clientX, y: ev.clientY };
+      setHover(i, p);
+    });
+    cv.addEventListener("mouseleave", () => setHover(-1, null));
+
+    return p;
+  });
+}
+
+function rebuildCustomOptions() {
+  const p = panels.find((q) => q.def.id === "custom");
+  if (!p || !p.sel) return;
+  if (p.sel.dataset.built === String(state.cols.length) + state.custom) return;
+  const cur = state.custom;
+  p.sel.innerHTML = "";
+  for (const c of state.cols) {
+    const o = document.createElement("option");
+    o.value = c;
+    o.textContent = c;
+    if (c === cur) o.selected = true;
+    p.sel.appendChild(o);
+  }
+  p.sel.dataset.built = String(state.cols.length) + state.custom;
+}
+
+function buildLegend(p) {
+  if (!p) return;
+  const series = seriesOf(p);
+  p.legendKeys = series.map((s) => s.k).join("|");
+  p.legend.innerHTML = "";
+  p.valSpans = series.map((s, si) => {
+    const span = document.createElement("span");
+    span.className = "lg";
+    const dot = document.createElement("i");
+    dot.style.background = s.color || SERIES_COLORS[si % SERIES_COLORS.length];
+    const lab = document.createElement("em");
+    lab.textContent = s.l || s.k;
+    const b = document.createElement("b");
+    b.textContent = "—";
+    span.append(dot, lab, b);
+    p.legend.appendChild(span);
+    return b;
+  });
+}
+
+function updateLegendValues(p) {
+  const series = seriesOf(p);
+  if ((p.legendKeys || "") !== series.map((s) => s.k).join("|")) buildLegend(p);
+  const i = focusIdx();
+  series.forEach((s, si) => {
+    const span = p.valSpans[si];
+    if (!span) return;
+    const v = val(i, s.k);
+    span.textContent = v === null ? "—" : compact(v * (s.s || 1));
+  });
+}
+
+/* 当前"焦点"行：鼠标悬停优先，其次是在表格里点选的行，最后是最新一行 */
+function focusIdx() {
+  const n = state.rows.length;
+  if (!n) return -1;
+  if (state.hoverIdx >= 0 && state.hoverIdx < n) return state.hoverIdx;
+  if (state.selIdx >= 0 && state.selIdx < n) return state.selIdx;
+  return n - 1;
+}
+
+/* ============ 画图 ============ */
+function syncTheme() {
+  const cs = getComputedStyle(document.body);
+  C.grid = (cs.getPropertyValue("--grid") || "").trim() || C.grid;
+  C.dim = (cs.getPropertyValue("--dim") || "").trim() || C.dim;
+  C.text = (cs.getPropertyValue("--text") || "").trim() || C.text;
+  C.accent = (cs.getPropertyValue("--accent") || "").trim() || C.accent;
+}
+
+function drawAll() {
+  for (const p of panels) drawPanel(p);
+}
+
+function drawPanel(p) {
+  const cv = p.cv, ctx = p.ctx;
+  const w = Math.round(cv.clientWidth), h = Math.round(cv.clientHeight);
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const padL = 56, padR = 14, padT = 10, padB = 20;
+  const pw = w - padL - padR;
+  const ph = h - padT - padB;
+
+  ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+
+  if (!state.rows.length) {
+    ctx.fillStyle = C.dim;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText("没有数据", padL, padT + 6);
+    return;
+  }
+
+  const series = seriesOf(p).filter((s) => state.IX[s.k] !== undefined);
+  const [i0, i1] = xRange();
+  const def = p.def;
+
+  // 取数 + y 轴范围
+  let lo = Infinity, hi = -Infinity;
+  const vals = series.map((s) => {
+    const arr = new Float64Array(i1 - i0 + 1).fill(NaN);
+    for (let i = i0; i <= i1; i++) {
+      let v = val(i, s.k);
+      if (v === null) continue;
+      v *= s.s || 1;
+      if (def.ylog) {
+        if (v <= 0) continue;
+        v = Math.log10(v);
+      }
+      arr[i - i0] = v;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    return arr;
+  });
+
+  if (!isFinite(lo) || !isFinite(hi)) {
+    ctx.fillStyle = C.dim;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.fillText(series.length ? "这些列没有数据" : "没有可画的列", padL, padT + 6);
+    return;
+  }
+
+  if (def.ylog) {
+    lo = Math.floor(lo);
+    hi = Math.ceil(hi);
+    if (hi - lo < 1) hi = lo + 1;
+  } else {
+    if (hi - lo < 1e-12) {
+      const m = Math.abs(hi) || 1;
+      lo -= m * 0.1;
+      hi += m * 0.1;
+    }
+    const pad = (hi - lo) * 0.08;
+    lo -= pad;
+    hi += pad;
+  }
+
+  const X = (i) => padL + (i1 === i0 ? pw / 2 : ((i - i0) / (i1 - i0)) * pw);
+  const Y = (v) => padT + (1 - (v - lo) / (hi - lo)) * ph;
+
+  // 网格 + y 刻度
+  const ticks = [];
+  if (def.ylog) {
+    for (let e = Math.ceil(lo); e <= hi; e++) ticks.push(e);
+    if (ticks.length < 2) ticks.push(lo + 1);
+  } else {
+    for (let t = 0; t <= 4; t++) ticks.push(lo + ((hi - lo) * t) / 4);
+  }
+
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "right";
+  ctx.strokeStyle = C.grid;
+  ctx.fillStyle = C.dim;
+  ctx.lineWidth = 1;
+  for (const v of ticks) {
+    const y = Math.round(Y(v)) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(padL + pw, y);
+    ctx.stroke();
+    ctx.fillText(def.ylog ? logTickFmt(v) : tickFmt(v), padL - 8, y);
+  }
+
+  // x 刻度（iter 值）
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  ctx.fillStyle = C.dim;
+  const xs = i1 > i0 ? [i0, Math.round((i0 + i1) / 2), i1] : [i0];
+  const seenX = new Set();
+  for (const i of xs) {
+    if (seenX.has(i)) continue;
+    seenX.add(i);
+    const itv = val(i, "iter");
+    const lab = String(itv === null ? i : Math.round(itv));
+    const x = X(i);
+    ctx.fillText(lab, Math.min(Math.max(x, padL + 14), padL + pw - 14), padT + ph + 6);
+  }
+
+  // 折线
+  series.forEach((s, si) => {
+    const arr = vals[si];
+    const color = s.color || SERIES_COLORS[si % SERIES_COLORS.length];
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    let started = false;
+    for (let k = 0; k < arr.length; k++) {
+      const v = arr[k];
+      if (!Number.isFinite(v)) {
+        started = false;
+        continue;
+      }
+      const x = X(i0 + k), y = Y(v);
+      if (started) ctx.lineTo(x, y);
+      else { ctx.moveTo(x, y); started = true; }
+    }
+    ctx.stroke();
+    if (i1 - i0 < 1 && Number.isFinite(arr[0])) {       // 单点也要看得见
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(X(i0), Y(arr[0]), 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  });
+
+  // 焦点行十字线 + 点位（鼠标悬停优先，其次是表格里点选的那行）
+  const hv = state.hoverIdx >= 0 || state.selIdx >= 0 ? focusIdx() : -1;
+  if (hv >= i0 && hv <= i1) {
+    const x = X(hv);
+    ctx.save();
+    ctx.strokeStyle = "rgba(160,170,190,.45)";
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(x, padT);
+    ctx.lineTo(x, padT + ph);
+    ctx.stroke();
+    ctx.restore();
+    series.forEach((s, si) => {
+      const v = vals[si][hv - i0];
+      if (!Number.isFinite(v)) return;
+      ctx.fillStyle = s.color || SERIES_COLORS[si % SERIES_COLORS.length];
+      ctx.beginPath();
+      ctx.arc(x, Y(v), 3, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  // 边框
+  ctx.strokeStyle = C.grid;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(padL + 0.5, padT + 0.5, pw, ph);
+}
+
+/* ============ 悬停 ============ */
+function setHover(idx, panel) {
+  const pid = panel ? panel.def.id : null;
+  if (state.hoverIdx === idx && state.hoverPanel === pid) return;
+  state.hoverIdx = idx;
+  state.hoverPanel = pid;
+  updateTip();
+  for (const p of panels) {
+    updateLegendValues(p);
+    drawPanel(p);
+  }
+}
+
+function updateTip() {
+  const tip = $("#tip");
+  if (state.hoverIdx < 0 || !state.hoverPanel) {
+    tip.classList.add("hidden");
+    return;
+  }
+  const p = panels.find((q) => q.def.id === state.hoverPanel);
+  if (!p) {
+    tip.classList.add("hidden");
+    return;
+  }
+  const i = state.hoverIdx;
+  const series = seriesOf(p);
+  const itv = val(i, "iter");
+  let html = `<div class="tip-h">iter ${itv === null ? i : Math.round(itv)}</div>`;
+  for (const s of series) {
+    const v = val(i, s.k);
+    html += `<div class="tip-r"><span>${esc(s.l || s.k)}</span><b>${compact(v === null ? null : v * (s.s || 1))}</b></div>`;
+  }
+  html += `<div class="tip-r"><span>决策 / 局</span><b>${f0(val(i, "decisions"))} / ${f0(val(i, "games"))}</b></div>`;
+  tip.innerHTML = html;
+  tip.classList.remove("hidden");
+
+  const r = tip.getBoundingClientRect();
+  let x = mouse.x + 14, y = mouse.y + 14;
+  if (x + r.width > window.innerWidth - 8) x = Math.max(8, mouse.x - r.width - 14);
+  if (y + r.height > window.innerHeight - 8) y = Math.max(8, mouse.y - r.height - 14);
+  tip.style.left = x + "px";
+  tip.style.top = y + "px";
+}
+
+/* ============ 概览卡片 ============ */
+function renderCards() {
+  const host = $("#cards");
+  const st = state.stats;
+  if (!st) {
+    host.innerHTML = "";
+    return;
+  }
+  const it = st.iters_done || 0;
+  const total = state.total;
+  const pct = total ? Math.min(100, (100 * it) / total) : 0;
+  const age = st.age_s;
+
+  const cards = [];
+
+  cards.push(`
+    <div class="card">
+      <div class="k">进度</div>
+      <div class="v">${total ? `${it}/${total} <small>${pct.toFixed(1)}%</small>` : `${it} iter <small>总数未知</small>`}</div>
+      <div class="bar"><i style="width:${pct.toFixed(2)}%"></i></div>
+    </div>`);
+
+  cards.push(`
+    <div class="card">
+      <div class="k">决策数</div>
+      <div class="v">${f0(st.decisions_total)}</div>
+      <div class="k" style="margin-top:2px">最近 ${f0(st.speed_last)}/s · 均 ${f0(st.speed_avg)}/s</div>
+    </div>`);
+
+  cards.push(`
+    <div class="card">
+      <div class="k">ETA</div>
+      <div class="v">${st.eta_s ? `${dur(st.eta_s)} <small>约 ${clock(st.last_write_ts + st.eta_s)}</small>` : "—"}</div>
+      <div class="k" style="margin-top:2px">每 iter ≈ ${dur(st.per_iter_avg_s)}</div>
+    </div>`);
+
+  const done = total && it >= total;
+  const warns = done ? "good" : age > 600 ? (age > 3600 ? "bad" : "warn") : "";
+  const statusNote = done ? "（已跑完）" : warns ? "（>10 分钟无更新，可能卡住/休眠）" : "";
+  cards.push(`
+    <div class="card ${warns}">
+      <div class="k">状态${statusNote}</div>
+      <div class="v">${done ? "已完成全部 iter" : ago(age)}</div>
+      <div class="k" style="margin-top:2px">开始于 ${clock(st.started_ts)}</div>
+    </div>`);
+
+  const ck = state.ckpts[state.ckpts.length - 1];
+  cards.push(`
+    <div class="card">
+      <div class="k">ckpt</div>
+      <div class="v">${state.ckptCount} 个</div>
+      <div class="k" style="margin-top:2px">${ck ? `${esc(ck.name)} · ${ck.mb} MB · ${ago(ck.age_s)}` : "还没有"}</div>
+    </div>`);
+
+  const dpg = averageOf((r) => (r.games ? r.decisions / r.games : null), state.rows.length, 3);
+  cards.push(`
+    <div class="card">
+      <div class="k">局长度（最近 3 iter 均）</div>
+      <div class="v">${dpg === null ? "—" : Math.round(dpg) + " <small>决策/局</small>"}</div>
+      <div class="k" style="margin-top:2px">共 ${f0(val(state.rows.length - 1, "games"))} 局/iter</div>
+    </div>`);
+
+  host.innerHTML = cards.join("");
+}
+
+function averageOf(fn, n, k) {
+  if (!n) return null;
+  let s = 0, c = 0;
+  for (let i = Math.max(0, n - k); i < n; i++) {
+    const v = fn({
+      games: val(i, "games"),
+      decisions: val(i, "decisions"),
+    });
+    if (v !== null && Number.isFinite(v)) {
+      s += v;
+      c++;
+    }
+  }
+  return c ? s / c : null;
+}
+
+/* ============ 数字表 ============ */
+const TABLE_COLS = [
+  { k: "iter", h: "iter", f: (v) => (isNum(v) ? String(Math.round(v)) : "—") },
+  { k: "wall_rollout_s", h: "rollout", f: (v) => f1(v) + "s" },
+  { k: "wall_train_s", h: "update", f: (v) => f1(v) + "s" },
+  { k: "decisions", h: "决策", f: f0 },
+  { k: "calc.decisions_per_game", h: "决策/局", f: (v) => (isNum(v) ? v.toFixed(0) : "—") },
+  { k: "entropy", h: "ent", f: f3 },
+  { k: "calc.hold_pct", h: "HOLD%", f: f1 },
+  { k: "calc.build_pct", h: "建%", f: f1 },
+  { k: "calc.downgrade_pct", h: "拆%", f: f1 },
+  { k: "calc.upgrade_pct", h: "升级%", f: f2 },
+  { k: "calc.lightning_pct", h: "闪%", f: f2 },
+  { k: "gates_pass", h: "闸门", f: (v) => (isNum(v) ? String(Math.round(v)) : "—") },
+];
+
+function renderTable() {
+  const table = $("#table");
+  const thead = table.querySelector("thead");
+  const tbody = table.querySelector("tbody");
+  const wrap = table.parentElement;
+  const rows = state.rows;
+
+  const keepTop = wrap.scrollTop;
+  const atBottom = keepTop + wrap.clientHeight >= wrap.scrollHeight - 12;
+
+  thead.innerHTML = "<tr>" + TABLE_COLS.map((c) => `<th>${esc(c.h)}</th>`).join("") + "</tr>";
+
+  if (!rows.length) {
+    tbody.innerHTML = "";
+    $("#table-note").textContent = "";
+    return;
+  }
+
+  const count = state.nRows > 0 ? Math.min(state.nRows, rows.length) : rows.length;
+  const start = rows.length - count;
+  const sel = state.selIdx >= 0 ? Math.min(state.selIdx, rows.length - 1) : -1;
+  const html = [];
+  for (let i = start; i < rows.length; i++) {
+    const cls = [];
+    if (i === rows.length - 1) cls.push("last");
+    if (i === sel) cls.push("sel");
+    const cells = TABLE_COLS.map((c) => `<td>${c.f(val(i, c.k))}</td>`).join("");
+    html.push(`<tr data-i="${i}"${cls.length ? ` class="${cls.join(" ")}"` : ""}>${cells}</tr>`);
+  }
+  tbody.innerHTML = html.join("");
+  // 跟最新行时自动滚到底（新 iter 一进来就能看到），否则保持用户自己的滚动位置
+  wrap.scrollTop = atBottom ? wrap.scrollHeight : keepTop;
+
+  $("#table-note").textContent =
+    `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看明细；图表里有 ${state.cols.length} 个指标可选）`;
+}
+
+/* ============ iter 明细 ============ */
+function renderInspect() {
+  const host = $("#inspect-kv");
+  const rows = state.rows;
+  const label = $("#inspect-iter");
+  if (!rows.length) {
+    host.innerHTML = "";
+    label.textContent = "—";
+    return;
+  }
+  const i = state.selIdx >= 0 ? Math.min(state.selIdx, rows.length - 1) : rows.length - 1;
+  const itv = val(i, "iter");
+  label.textContent = `iter ${itv === null ? i : Math.round(itv)}` +
+    (state.selIdx >= 0 ? "（已选中，点表格行可换）" : "（最新；点表格行可换）");
+
+  const filter = ($("#inspect-filter").value || "").trim().toLowerCase();
+  const hideNull = $("#inspect-nonull").checked;
+  const out = [];
+  for (let c = 0; c < state.cols.length; c++) {
+    const name = state.cols[c];
+    if (filter && !name.toLowerCase().includes(filter)) continue;
+    const v = rows[i] ? rows[i][c] : null;
+    const isNull = v === null || v === undefined;
+    if (isNull && hideNull) continue;
+    out.push(`<div class="row${isNull ? " null" : ""}"><span title="${esc(name)}">${esc(name)}</span><b>${isNull ? "—" : fullFmt(Number(v))}</b></div>`);
+  }
+  const keepTop = host.scrollTop;         // 别让自动刷新把正在翻的明细顶回去
+  host.innerHTML = out.length ? out.join("") : '<div class="empty">没有匹配的指标</div>';
+  host.scrollTop = keepTop;
+}
+
+/* ============ 趋势文字 ============ */
+function renderTrends() {
+  const host = $("#trends");
+  const rows = state.rows;
+  if (rows.length < 4) {
+    host.textContent = "";
+    return;
+  }
+  const dpg = (i) => {
+    const g = val(i, "games"), d = val(i, "decisions");
+    return g ? d / g : null;
+  };
+  const avg = (from, to) => {
+    let s = 0, c = 0;
+    for (let i = from; i < to; i++) {
+      const v = dpg(i);
+      if (v !== null) { s += v; c++; }
+    }
+    return c ? s / c : null;
+  };
+  const head = avg(0, Math.min(3, rows.length));
+  const tail = avg(Math.max(0, rows.length - 3), rows.length);
+
+  const lines = [];
+  if (head !== null && tail !== null) {
+    const delta = tail - head;
+    lines.push(`局长度  最早 3 iter 均 ${head.toFixed(0)} → 最近 3 iter 均 ${tail.toFixed(0)}（${delta >= 0 ? "+" : ""}${delta.toFixed(0)}；升 = 局变长/更磨，降 = 更快见分晓）`);
+  }
+  const it = val(rows.length - 1, "iter");
+  const tot = state.total;
+  if (tot) {
+    lines.push(`进度    ${it === null ? rows.length : Math.round(it) + 1} / ${tot} iter`);
+  }
+  host.textContent = lines.join("\n");
+}
+
+/* ============ 状态条 ============ */
+function setStatus(kind, text) {
+  const el = $("#status");
+  el.className = "status " + (kind || "");
+  el.textContent = text;
+}
+
+/* ============ 刷新 ============ */
+async function refresh(manual) {
+  if (state.loading) return;
+  if (document.hidden && !manual) return;
+  state.loading = true;
+  setStatus("busy", nowClock() + " 刷新中…");
+  try {
+    const runQS = state.run ? "?run=" + encodeURIComponent(state.run) : "";
+    const [pr, rr] = await Promise.all([
+      fetch("/api/progress" + runQS, { cache: "no-store" }).then((r) => r.json()),
+      fetch("/api/runs", { cache: "no-store" }).then((r) => r.json()),
+    ]);
+    if (rr && rr.runs) applyRuns(rr.runs);
+    applyData(pr);
+  } catch (err) {
+    setStatus("err", nowClock() + " 请求失败：" + err.message);
+  } finally {
+    state.loading = false;
+  }
+}
+
+function applyRuns(runs) {
+  state.runs = runs;
+  const sel = $("#runsel");
+  const cur = state.run;
+  const sig = runs.map((r) => r.name + ":" + (r.iters || 0) + ":" + Math.round(r.age_s / 30)).join("|");
+  if (sel.dataset.sig === sig) return;
+  sel.innerHTML = "";
+  for (const r of runs) {
+    const o = document.createElement("option");
+    o.value = r.name;
+    o.textContent = `${r.name}  ·  ${r.iters === null ? "?" : r.iters} iter  ·  ${ago(r.age_s)}`;
+    if (r.name === cur) o.selected = true;
+    sel.appendChild(o);
+  }
+  sel.dataset.sig = sig;
+}
+
+function applyData(j) {
+  if (!j || !j.ok) {
+    const msg = (j && j.error) || "未知错误";
+    setStatus("err", nowClock() + " " + msg);
+    if (!state.rows.length) {
+      $("#runname").textContent = (j && j.run && j.run.rel) || "—";
+      $("#cards").innerHTML = "";
+      $("#trends").textContent = "";
+      renderTable();
+      renderInspect();
+      drawAll();
+    }
+    return;
+  }
+
+  const prevLen = state.rows.length;
+  state.cols = j.cols || [];
+  state.rows = j.rows || [];
+  state.IX = {};
+  state.cols.forEach((c, i) => { state.IX[c] = i; });
+  state.stats = j.stats || null;
+  state.total = j.total;
+  state.ckpts = j.ckpts || [];
+  state.ckptCount = j.ckpt_count || 0;
+  state.run = j.run.name;
+  $("#runname").textContent = j.run.rel;
+  $("#runname").title = j.run.rel;
+
+  if (state.IX[state.custom] === undefined) state.custom = pickCustomDefault();
+
+  if (state.hoverIdx >= state.rows.length) state.hoverIdx = -1;
+  if (state.hoverIdx < 0) state.hoverPanel = null;
+
+  renderCards();
+  renderTrends();
+  renderTable();
+  renderInspect();
+  rebuildCustomOptions();
+  for (const p of panels) updateLegendValues(p);
+  drawAll();
+
+  const n = state.rows.length;
+  const grew = n !== prevLen;
+  setStatus(
+    grew ? "ok" : "dim",
+    `${nowClock()} ${grew ? "已更新" : "无新数据"} · ${n} iter · ${state.cols.length} 指标`
+  );
+  state.lastLen = n;
+
+  // 标签页标题也带上进度，切到别的标签也能瞄一眼
+  const it = state.stats ? state.stats.iters_done : n;
+  const tot = state.total;
+  document.title = tot
+    ? `${((100 * it) / tot).toFixed(1)}% · ${it}/${tot} · 训练进度`
+    : `${it} iter · 训练进度`;
+}
+
+function pickCustomDefault() {
+  const pref = ["entropy", "clip_frac", "approx_kl", "grad_norm", "coins_p50", "hold_pct"];
+  for (const k of pref) if (state.IX[k] !== undefined) return k;
+  const first = state.cols.find((c) => !c.startsWith("calc."));
+  return first || state.cols[0] || "";
+}
+
+/* ============ 控件 ============ */
+function bindControls() {
+  $("#runsel").addEventListener("change", (e) => {
+    state.run = e.target.value;
+    state.hoverIdx = -1;
+    state.hoverPanel = null;
+    const u = new URL(location.href);
+    u.searchParams.set("run", state.run);
+    history.replaceState(null, "", u.toString());
+    refresh(true);
+  });
+
+  $("#nrows").addEventListener("change", (e) => {
+    state.nRows = parseInt(e.target.value, 10) || 0;
+    savePrefs();
+    renderTable();
+  });
+
+  $("#xwin").addEventListener("change", (e) => {
+    state.xWindow = parseInt(e.target.value, 10) || 0;
+    savePrefs();
+    drawAll();
+  });
+
+  $("#interval").addEventListener("change", (e) => {
+    state.intervalMs = parseInt(e.target.value, 10) || 0;
+    savePrefs();
+    scheduleRefresh();
+    setStatus("dim", state.intervalMs ? `每 ${state.intervalMs / 1000}s 自动刷新` : "自动刷新已关闭");
+  });
+
+  $("#refresh").addEventListener("click", () => refresh(true));
+
+  // 点表格行 → 左侧"iter 明细"看这一 iter 的全部指标
+  $("#table tbody").addEventListener("click", (e) => {
+    const tr = e.target.closest("tr");
+    if (!tr || !tr.dataset.i) return;
+    const i = parseInt(tr.dataset.i, 10);
+    state.selIdx = i === state.rows.length - 1 ? -1 : i;
+    state.hoverIdx = i;
+    renderTable();
+    renderInspect();
+    for (const p of panels) updateLegendValues(p);
+    drawAll();
+  });
+
+  $("#inspect-filter").addEventListener("input", debounce(renderInspect, 120));
+  $("#inspect-nonull").addEventListener("change", renderInspect);
+
+  $("#theme").addEventListener("click", () => {
+    document.body.classList.toggle("light");
+    try { localStorage.setItem("cp_theme", document.body.classList.contains("light") ? "light" : "dark"); } catch (_) {}
+    syncTheme();
+    drawAll();
+  });
+}
+
+function scheduleRefresh() {
+  if (state.timer) {
+    clearInterval(state.timer);
+    state.timer = null;
+  }
+  if (state.intervalMs > 0) {
+    state.timer = setInterval(() => refresh(false), state.intervalMs);
+  }
+}
+
+/* ============ 偏好 ============ */
+function savePrefs() {
+  try {
+    localStorage.setItem("cp_prefs", JSON.stringify({
+      nRows: state.nRows,
+      xWindow: state.xWindow,
+      intervalMs: state.intervalMs,
+      custom: state.custom,
+      theme: document.body.classList.contains("light") ? "light" : "dark",
+    }));
+  } catch (_) {}
+}
+
+function loadPrefs() {
+  let p = null;
+  try { p = JSON.parse(localStorage.getItem("cp_prefs") || "null"); } catch (_) { p = null; }
+  if (p) {
+    if (isNum(p.nRows)) state.nRows = p.nRows;
+    if (isNum(p.xWindow)) state.xWindow = p.xWindow;
+    if (isNum(p.intervalMs)) state.intervalMs = p.intervalMs;
+    if (p.custom) state.custom = p.custom;
+    if (p.theme === "light") document.body.classList.add("light");
+  }
+  try {
+    if (localStorage.getItem("cp_theme") === "light") document.body.classList.add("light");
+  } catch (_) {}
+  $("#nrows").value = String(state.nRows);
+  $("#xwin").value = String(state.xWindow);
+  $("#interval").value = String(state.intervalMs);
+}
+
+/* ============ 启动 ============ */
+function init() {
+  syncTheme();
+  loadPrefs();
+  buildPanels();
+  bindControls();
+
+  const u = new URL(location.href);
+  const qrun = u.searchParams.get("run");
+  if (qrun) state.run = qrun;
+
+  refresh(true);
+  scheduleRefresh();
+
+  window.addEventListener("resize", debounce(() => {
+    syncTheme();
+    drawAll();
+  }, 120));
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refresh(false);
+  });
+}
+
+document.addEventListener("DOMContentLoaded", init);
