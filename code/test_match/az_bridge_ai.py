@@ -328,8 +328,10 @@ _MECH_MATRIX = {
     # 机制 → 它在**当前配置下**是否可能被读到（做粗但正确的条件判断）
     "pospin": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
                          and e.get("AZAI_POSPIN", "argmax") not in ("", "argmax")),
+    # mc_cell = MC_CELLS 那组经济类解码出来的**格子候选**；mc_quiet_ppo 走**同一个分支**，
+    # 所以两者都算（M35：P3 就是 mc_quiet 分支 + PPO 类集，MC_CELLS 一样会读）。
     "mc_cell": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
-                          and e.get("AZAI_POSPIN", "argmax") == "mc_quiet"
+                          and e.get("AZAI_POSPIN", "argmax") in ("mc_quiet", "mc_quiet_ppo")
                           and int(e.get("AZAI_MC_CELLS", "0") or 0) > 0),
     "sparse_ucb": lambda e: bool(e.get("AZAI_FLAT_SPARSE_UCB")),
     "perdecision": lambda e: (bool(e.get("AZAI_FLAT_SPARSE_UCB"))
@@ -338,6 +340,10 @@ _MECH_MATRIX = {
     "tiebreak": lambda e: bool(e.get("AZAI_PPO_POS_TIEBREAK")),
     "menu_compose": lambda e: bool((e.get("AZAI_MENU_EXTRA") or "").strip()),
     # **M35**：clsrange = 候选类的**范围/内容**被换掉（mc_quiet_ppo / PIN_K>1）
+    # **M35 P3b**：`clsrange_excl_hold` = PPO 的 top-k 里排除了 HOLD（类 23）
+    "clsrange_excl_hold": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                                     and e.get("AZAI_POSPIN") == "mc_quiet_ppo"
+                                     and bool((e.get("AZAI_POSPIN_PPO_EXCLUDE") or "").strip())),
     "clsrange": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
                            and (e.get("AZAI_POSPIN") == "mc_quiet_ppo"
                                 or int(e.get("AZAI_PIN_K", "0") or 0) > 1)),

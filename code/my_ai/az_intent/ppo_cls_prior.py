@@ -75,7 +75,32 @@ def class_probs(state: Any, player: int) -> dict[int, float]:
     return {int(cl): float(pr[i]) for i, cl in enumerate(macro) if mask[i]}
 
 
-def topk_classes(state: Any, player: int, k: int = 3) -> list[int]:
-    """PPO 类分布的前 `k` 个类号（按概率降序）。"""
+def topk_classes(state: Any, player: int, k: int = 3,
+                 exclude: Any = None) -> list[int]:
+    """PPO 类分布的前 `k` 个类号（按概率降序）；`exclude` 里的类号被跳过。
+
+    `exclude` 的用途（M35 P3b）：HOLD（类 23）解出来是**空束** ⇒ 进候选等于占位
+    ⇒ `AZAI_POSPIN_PPO_EXCLUDE=23` 时只在**非 HOLD 类**里取 top-k，菜单才有真候选。
+    """
+    ex = set()
+    for x in (exclude or ()):
+        try:
+            ex.add(int(x))
+        except (TypeError, ValueError):
+            continue
     pr = class_probs(state, player)
-    return [cl for cl, _p in sorted(pr.items(), key=lambda kv: -kv[1])[: max(1, int(k))]]
+    out = []
+    for cl, _p in sorted(pr.items(), key=lambda kv: -kv[1]):
+        if cl in ex:
+            continue
+        out.append(cl)
+        if len(out) >= max(1, int(k)):
+            break
+    return out
+
+
+def excluded_would_rank(state: Any, player: int, k: int, exclude: Any) -> int:
+    """诊断：**不加排除时**落在 top-k 里、但被排除掉的类有几个（证明排除真的生效）。"""
+    ex = set(int(x) for x in (exclude or ()))
+    plain = topk_classes(state, player, k)
+    return sum(1 for cl in plain if cl in ex)

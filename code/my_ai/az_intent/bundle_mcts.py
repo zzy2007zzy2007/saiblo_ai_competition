@@ -933,12 +933,26 @@ class BundleMCTS:
                         #   而 PPO 训练时只有**单动作** ⇒ 这里换的只是"类范围/排序"，不是同一动作空间。
                         if self.pos_pin == "mc_quiet_ppo":
                             try:
-                                from my_ai.az_intent.ppo_cls_prior import topk_classes
+                                from my_ai.az_intent.ppo_cls_prior import (
+                                    excluded_would_rank, topk_classes)
                                 _k = int(_os.environ.get("AZAI_POSPIN_PPO_TOPK", "3") or 3)
-                                _ppo_c = topk_classes(node.state, int(node.player), _k)
+                                _ex = [x for x in (_os.environ.get(
+                                    "AZAI_POSPIN_PPO_EXCLUDE", "") or "").replace(";", ",").split(",")
+                                    if x.strip()]
+                                _ppo_c = topk_classes(node.state, int(node.player), _k, exclude=_ex)
                                 if _ppo_c:
                                     _cands = [int(c) for c in _ppo_c]
                                     self.mc_ppo_taken = int(getattr(self, "mc_ppo_taken", 0)) + 1
+                                    if _ex:
+                                        try:
+                                            _n_ex = excluded_would_rank(
+                                                node.state, int(node.player), _k, _ex)
+                                        except Exception:                  # noqa: BLE001
+                                            _n_ex = 0
+                                        self.mc_ppo_excl_hits = (
+                                            int(getattr(self, "mc_ppo_excl_hits", 0)) + int(_n_ex))
+                                        self.mc_ppo_excl_calls = (
+                                            int(getattr(self, "mc_ppo_excl_calls", 0)) + 1)
                             except Exception as _exc:      # noqa: BLE001 —— fail-open：退回原候选
                                 print(f"[mc_quiet_ppo] PPO 类先验失败，退回原候选："
                                       f"{type(_exc).__name__}: {_exc}", flush=True)
