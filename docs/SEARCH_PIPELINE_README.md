@@ -803,6 +803,22 @@ AZAI_CKPT=checkpoints/posnet_A_k5_m32.pt;AZAI_ITERS=256;AZAI_DEPTH=4;AZAI_K=24;A
 > ⇒ **要用那些数字做对照前，先用 `git log --format='%h %ad %s' --date=short -- code/my_ai/az_intent/bundle_mcts.py`
 > 把该批的 commit 与 `184d7b6` 并列核实**，不要猜。
 
+## 5.00 纪律总表（2026-11-21 一夜踩出来的 8 条，按严重度排序）
+
+| # | 纪律 | 触发它的具体事故 | 现在的做法 |
+|---|---|---|---|
+| **1** | **"镜像变强" ≠ 变强；必须先过外部验证才能叫改进** | `ban-downgrade-building` 镜像 **90.6%（+10.97）**、对称性检查完美镜像；对外部 `rv4_pkg` **85.9% → 32.8%（−53pp）** | 任何镜像结果先写"镜像口径，未做外部验证"；外部验证 = `rv4_pkg` 64 局（搜索侧 = `_tmp_ladder` vs 亚军 exe，~1.5 h/16 局）|
+| **2** | **批次运行期间不改源码** | `M36_BANDB8`/`BANDB8s` **16/16 `rounds=1 aborted`**：非原子 `write_text` ⇒ 子进程读到半截文件 ⇒ **静默 EOF**（`code None`、无 traceback、进程还活着）。同命令不改源码即跑满 512 回合、`verdict=engine` | 先按 PID 停批 → 改 → `_smoke_arm.sh` 验 → 再重起 |
+| **3** | **清场必须按 PID，禁止按进程名批量杀** | `Get-Process python \| Kill` 杀掉过：正在跑的 P3b（7 局 aborted）、可能还有看板/别人的实验 | `Start-Process -PassThru` 记 PID；停用 `Stop-Process -Id`/`taskkill /PID /T`；清残留先 `Get-CimInstance Win32_Process \| Select ProcessId,CommandLine` 看清单，或按 `CommandLine -match <tag>` 挑 |
+| **4** | **新臂上对局前必须过 smoke（启动断言 + 1 个真实决策 + 计数器）** | ① `mc_cell` 矩阵不认 `mc_quiet_ppo` ⇒ 启动即 raise ⇒ P3 首批 16 局全灭；② `_ban_db_filter` 签名没跟上传参 ⇒ **第一次真实决策**才 TypeError ⇒ BAN_DB8 首批全灭 | `bash code/test_match/_smoke_arm.sh <arm.py>` |
+| **5** | **守卫/计数开关必须真跑一次 on 路径** | `vetoed/checked` 只累加**从不打印** ⇒ 结果 ≈50% 时分不清"没用" vs "没触发"；`checked>0` 断言还会误杀短局（天然 0）| 三层计数 `calls/checked/vetoed`；断言只用 `calls>0` |
+| **6** | **照抄 BASE 串 ≠ 复现历史读数** | `184d7b6`（10-22）修了 `int('op')` 吞异常 ⇒ 升级从那之后才可执行 | 早于它的读数复现要加 `AZAI_MC_LEGACY=1`（见 §4.1b 对照表）|
+| **7** | **"X 是强度代理"必须先做反例检查（同值不同胜负的臂对）** | 今晚 7 条代理/解释被推翻：cd 死特征、vleaf 单候选、tanh 饱和、闪电率代理（Spearman +0.158）、金币<40 判死、K2=churn、L vs B 能答"旧版更强" | 任何代理主张先找一对"指标相同、胜负不同"的臂；找不到才敢用 |
+| **8** | **聚合指标解释不了强度** | M30 的 PPO 臂 93.8% 与 M32 的 PPO 臂 25%，**ops/回 0.12 vs 0.13、闪/回 0.0270 vs 0.0271、BUILD 45.1 vs 42.9**（几乎一样）| 只能靠 A/B + 外部验证；聚合行为只用来**解释机制** |
+
+**一句话**：今晚所有"看起来很有道理"的机制解释，**平均 30 分钟内被一批更细的读数推翻或收窄**；
+收敛路径都是同一条 —— **同批对照 + 按臂归属 + 分布而不只是均值 + 外部验证**。
+
 ## 5.0 操作纪律：**清场必须按 PID，永远不要按进程名批量杀**
 
 > 2026-11-21 踩过：为了清掉一批已经全失败的实验，执行了
