@@ -80,6 +80,31 @@ CKPT=E3/iter0150；FORCE_UPGRADE_R=30 / COINS=60 / TARGETS=1,23 / EVERY=20
 | **≥1 胜** | **今晚唯一改变"打不过亚军"的实验** ⇒ 值得继续调 R/EVERY/targets |
 | **0/16** | "能升就升"在真对手面前**也不够** ⇒ 但**升级率已达标** ⇒ 说明"升级不是充分条件" |
 
+## 5b. 亚军本体结果：**0/12**（升级率达标，但不足以跨越）
+
+`TAG=M39_E3_FUPG30_VS_RUNNERUP`（E3 + `FORCE_UPGRADE_R=30 / COINS=60 / TARGETS=1,23 / EVERY=20`，
+`OPP=runnerup`，16 局）：
+
+| tok | winner | 回合 | hp |
+|---|---|---|---|
+| 7 / 7r | runnerup / runnerup | 419 / 414 | (0,29) / (20,0) |
+| 8 / 8r | runnerup / runnerup | 366 / 512 | (0,39) / (19,3) |
+| 9 / 9r | runnerup / runnerup | 441 / 472 | (0,29) / (29,0) |
+| 10 / 10r | runnerup / runnerup | 512 / 512 | (2,24) / (19,5) |
+| 11 / 11r | runnerup / runnerup | 374 / 378 | (0,35) / (36,0) |
+| 12 / 12r | runnerup / runnerup | 508 / 471 | (0,25) / (34,0) |
+
+**0/12 有效局全输（两座位都输）**，与 m5 / E3（无 force）的 **0/16** 同档。
+
+⇒ **结论**：把升级率从 **0.15 → 2.60/100**（亚军 2.79）、首次升级 **362 → 50 回合**，
+**仍然跨不过亚军本体** ⇒ **"升级"不是充分条件**（但它是**零代价**的：rv4 那档 84.4% vs 基线 85.9%）。
+
+⚠️ **账目 bug（要记）**：`summary.json` 报 `n_valid=0, n_invalid=16`，但同一目录的 ladder 日志里
+能解析出 **12 局 `verdict=engine`**（含 512 回合完局、`terminal=True`）。
+⇒ `_m20_ppo_vs_external.sh` 的 summary 统计在 `MVS_STDERR_SUFFIX` / `DSH_PROGRESS_SUFFIX` 下
+**认不出 RESULT 文件**（日志里有 `⚠️ stderr 归档：seed N 没找到 ...` 的征兆）
+⇒ **summary 的 `n_valid` 不可信时要回读 ladder 日志**。
+
 ## 6. 工程坑（都已修）
 
 1. **`_m20_ppo_vs_external.sh` 有 env 白名单**：不在里面的 `AZAI_*` 会被 `unset` ⇒
