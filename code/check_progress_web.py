@@ -233,15 +233,17 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- 发送 ----------
     def _send(self, code: int, body: bytes, ctype: str, cache: str = "no-store") -> None:
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", cache)
-        self.end_headers()
+        """写响应。浏览器刷新/关标签/切 run 时会中途掐断连接（Windows 上是 WinError 10053
+        ConnectionAbortedError），这属于正常现象，不能让它变成 traceback 甚至 500 处理里的二次异常。"""
         try:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
-            pass
+        except OSError:                    # BrokenPipe/ConnectionReset/ConnectionAborted 都是它的子类
+            self.close_connection = True
 
     def _json(self, obj, code: int = 200) -> None:
         body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -276,8 +278,21 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(404, b"not found", "text/plain; charset=utf-8")
         except Exception as exc:                                  # noqa: BLE001
-            # 面板出问题也要能看到信息，而不是浏览器里一片空白
+            # 面板出问题也要能看到信息，而不是浏览器里一片空白；
+            # 但客户端已经断开时别再往同一个死 socket 上写（否则又是一层 traceback）
+            self.close_connection = True
             self._json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, 500)
+
+
+class Server(ThreadingHTTPServer):
+    """线程版 HTTP server：把"客户端正常断开"这类 OSError 的 traceback 吞掉，避免刷屏。"""
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, OSError):        # WinError 10053/10054、BrokenPipe… 都是客户端先走了
+            return
+        super().handle_error(request, client_address)
 
 
 def serve(argv=None) -> int:
@@ -305,7 +320,7 @@ def serve(argv=None) -> int:
     port = a.port
     for _ in range(max(1, a.tries)):
         try:
-            httpd = ThreadingHTTPServer((a.host, port), Handler)
+            httpd = Server((a.host, port), Handler)
             break
         except OSError as exc:
             print(f"端口 {port} 不可用（{exc}），换下一个…")
@@ -313,7 +328,6 @@ def serve(argv=None) -> int:
     if httpd is None:
         print("没找到可用端口")
         return 1
-    httpd.daemon_threads = True
 
     url = f"http://{a.host}:{port}/"
     print(f"面板已启动：{url}")
