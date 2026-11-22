@@ -1,7 +1,10 @@
 # 评测层统一（`arms.py` + `stats.py` + 一个 runner）—— 计划（2026-11-22）
 
-> 状态：**计划已批准（用户 2026-11-22 "就这样做吧"）**，实现分 4 期，**不改 AI 管线本身**。
+> 状态：**已按用户 2026-11-22 的第二意见收窄范围（见 §9 修订）**。
 > 触发原因：2026-11-21 一晚上 5 个 bug **全部**出自"评测层被重复实现了 4 遍"。
+>
+> ⚠️ **§9 是最终版本**：只做"两个外科手术" + 一个"搜索管线阶段 2 开关"；
+> §4 的 P2/P3/P4 分期迁移**取消**（被判定为过度设计）。
 
 ## 0. 一句话
 
@@ -149,3 +152,51 @@ class PositionSource(Protocol):  # 阶段 2：给定类，给出位置（或 Non
 2. 任何两组对局（搜索/PPO/外部）用**同一条命令**跑、**同一套统计**读；
 3. 每次实验自动落 `config.json`（含完整 env + ckpt sha1）⇒ **可复现性从"靠文档"变成"靠产物"**；
 4. 两阶段交叉组合（`ClassSource × PositionSource`）成为**一条命令**，而不是三次改代码。
+
+---
+
+## 9. 修订（2026-11-22，用户第二意见后的**最终范围**）
+
+### 9.0 为什么收窄
+
+用户指出："**给搜索管线加一个 catalog / s1hp 的二阶段模式就行，PPO 的一阶段之前已经做好了**"——核查后成立：
+
+```
+`az_bridge_ai.decide()` 里位置是**烘在** `HIGHLAND_CELLS` + 束构造里的
+⇒ 搜索管线**没有**可插拔的位置函数（阶段 1 有 `AZAI_POSPIN`，阶段 2 什么都没有）
+⇒ 真正缺的只有**一个开关**，不是一整套框架迁移
+```
+
+⇒ **§4 的 P2 / P3 / P4 全部取消**（判定为过度设计）。
+
+### 9.1 交付物（最终，只有 4 项）
+
+| # | 内容 | 改哪里 | 验收 |
+|---|---|---|---|
+| **A** | `AZAI_POS2 ∈ {bundle(默认), catalog, s1hp}` —— 搜索管线的**阶段 2 位置函数** | `az_bridge_ai.py`（+ 必要时 `bundle_mcts.py`）| `bundle` 时**逐位不变**（同 seeds 与现役 `RESULT` 一致）；`s1hp` 真的调到 `_pos_build/_pos_lightning`（计数器证明）|
+| **B** | env 白名单 ⇒ **直通** | `_m20_ppo_vs_external.sh` | 传 `AZAI_PPO_FORCE_UPGRADE_R=30` 时，桥的启动打印里能看到它 |
+| **C** | `n_valid` 只认 `RESULT` 行 | `_m20_summarize.py`（或改用新 `stats.py`）| 复算 M38 = `16 局 / 0 胜 / Δhp −27.375±1.805` |
+| **D** | 删硬编码打印 | `eval_ppo_v3_vs_rv4.py:317` | 打印值 = **实际生效**的 env |
+
+### 9.2 明确**不做**
+
+* `run_eval.py` 统一 CLI（P2）、4 个入口改薄壳（P3）、`ClassSource×PositionSource` 抽象（P4）；
+* `arms.py` / `stats.py` 保留，但**只当工具**（不强制把其它脚本迁到它们上面）。
+
+### 9.3 改完之后应能一条命令跑（目标）
+
+```bash
+# ① PPO 类 + s1hp 位置（用户点名要的组合）—— 缺的就是 AZAI_POS2=s1hp
+AZAI_POSPIN=mc_quiet_ppo AZAI_POS2=s1hp  az_bridge_ai_p3.py    vs  az_bridge_ai_truebase.py
+# ② 搜索类 + s1hp 位置
+AZAI_POSPIN=mc_quiet      AZAI_POS2=s1hp  az_bridge_ai_flat.py  vs  az_bridge_ai_truebase.py
+# ③ 现役（阶段 2 = 束构造，行为不变）
+AZAI_POSPIN=mc_quiet      AZAI_POS2=bundle
+```
+
+### 9.4 顺序（受纪律 §5.0c 约束）
+
+1. **M42 批次跑完**（期间不改 `code/`）；
+2. 先做 **B / C / D** 三个外科手术（不碰对局逻辑，风险最低）；
+3. 再做 **A**（`AZAI_POS2`）：必须先 `_smoke_arm.sh` + 一条"`bundle` 档逐位不变"的自检；
+4. 回归：`bundle` 档用同一 seeds 复跑 2 局，`RESULT` 与现役**逐位一致**。
