@@ -173,7 +173,7 @@ class PositionSource(Protocol):  # 阶段 2：给定类，给出位置（或 Non
 
 | # | 内容 | 改哪里 | 验收 |
 |---|---|---|---|
-| **A** | `AZAI_POS2 ∈ {bundle(默认), catalog, s1hp}` —— 搜索管线的**阶段 2 位置函数** | `az_bridge_ai.py`（+ 必要时 `bundle_mcts.py`）| `bundle` 时**逐位不变**（同 seeds 与现役 `RESULT` 一致）；`s1hp` 真的调到 `_pos_build/_pos_lightning`（计数器证明）|
+| **A** | **`AZAI_SEARCH` 扩两个取值：`catalog` / `s1hp`**（与 `flat` / 稀疏 UCB / `mcts` **同一轴**）| `az_bridge_ai.py:1392` 的分派 + 新 `my_ai/az_intent/stage2_eval.py` | 默认（不设 `AZAI_SEARCH`，或 `flat`）**逐位不变**；`catalog`/`s1hp` 真的被调用（计数器 `stage2_calls` 证明）|
 | **B** | env 白名单 ⇒ **直通** | `_m20_ppo_vs_external.sh` | 传 `AZAI_PPO_FORCE_UPGRADE_R=30` 时，桥的启动打印里能看到它 |
 | **C** | `n_valid` 只认 `RESULT` 行 | `_m20_summarize.py`（或改用新 `stats.py`）| 复算 M38 = `16 局 / 0 胜 / Δhp −27.375±1.805` |
 | **D** | 删硬编码打印 | `eval_ppo_v3_vs_rv4.py:317` | 打印值 = **实际生效**的 env |
@@ -200,3 +200,69 @@ AZAI_POSPIN=mc_quiet      AZAI_POS2=bundle
 2. 先做 **B / C / D** 三个外科手术（不碰对局逻辑，风险最低）；
 3. 再做 **A**（`AZAI_POS2`）：必须先 `_smoke_arm.sh` + 一条"`bundle` 档逐位不变"的自检；
 4. 回归：`bundle` 档用同一 seeds 复跑 2 局，`RESULT` 与现役**逐位一致**。
+
+### 9.5 阶段 2 求值器：catalog / s1hp 与 flat / UCB / mcts 并列（用户第三意见后的**正确设计**）
+
+#### 9.5.0 复盘：§9.1 的旧设计（`AZAI_POS2` 轴）为什么错
+
+```
+旧设计：另开一个轴 `AZAI_POS2 ∈ {bundle, catalog, s1hp}`
+错在：把"位置选择"当成与阶段 2 无关的新事
+实际：README §1.2/§1.3 —— 阶段 1 产出的是**完整候选束**（位置已在束里），
+      阶段 2 = "给这些束**打分选优**"，`flat` / 稀疏 UCB / `BundleMCTS` 就是三种打分实现
+⇒ catalog（用 action_map 分值）与 s1hp（用 ΔHP 打分）**也是在给同一批束打分**
+⇒ 属于同一个枚举，不该另开一轴。用户第三意见成立。
+```
+
+#### 9.5.1 最终设计：`AZAI_SEARCH` 取值表
+
+| `AZAI_SEARCH` | 阶段 2 怎么给候选束打分 | 代价/决策 | 现役 |
+|---|---|---|---|
+| **`flat`**（部署） | 每束 N 次真实引擎 rollout（H 回合）→ 叶值网均值 → argmax | ~3 s | ✅ 默认 |
+| `mcts`（缺省值，勿混） | BundleMCTS 的 PUCT 树（ITERS=256 / DEPTH=4） | ~3 s | — |
+| `unified` | UnifiedActionSearch（**死支**，见 README §7） | — | ❌ |
+| （flat 内）`AZAI_FLAT_SPARSE_UCB=1` | 稀疏树 UCB 替换 flat 的评估器 | ~3 s | B 层 |
+| **`catalog`**（新） | 每束取该 op 的 action_map 分值（建塔=格子值；拆/升级=通道值；闪电=固定值）→ argmax | **~1 ms** | ❌ 新 |
+| **`s1hp`**（新） | 每束打出去后**静默推到底**（双方 HOLD）→ 终局 ΔHP → argmax | **~70-110 ms** | ❌ 新 |
+
+收益：阶段 2 从"只有秒级实现"变成"毫秒 / 百毫秒 / 秒级三档"，于是能回答一个从没测过的问题：
+**"3 秒的 rollout 比 100 ms 的 s1hp 值 30 倍吗？"** 若不值 ⇒ 部署可提速 ~30×，且再次印证"评估精度不是瓶颈"。
+
+#### 9.5.2 最小实现（不重构）
+
+```
+新增 code/my_ai/az_intent/stage2_eval.py
+    class Stage2(Protocol):  def choose(self, bundles, state, player) -> int
+    class CatalogStage2   # 复用 action_map（与 `_pos_catalog` 同源）
+    class S1hpStage2      # 复用 light_s1hp.rollout_hp_us（**返回绝对 HP ⇒ 必须取差分**）
+    def make_stage2(kind) -> Stage2 | None     # kind ∈ {catalog, s1hp}
+
+改 az_bridge_ai.py:1392 的分派（**只加一个 if**）：
+    if _search_kind in ("catalog", "s1hp"): _stage2 = make_stage2(_search_kind)
+    elif flat / unified / else: 原样不动
+⇒ 不设 / `flat` / `mcts` 时**逐位不变**（新分支不进）
+```
+
+#### 9.5.3 必须同时做的护栏
+
+```
+① `AZAI_EXPECT_MECH` 增加机制名 `stage2_catalog` / `stage2_s1hp`
+② 每决策计数器 `stage2_calls`，收尾断言 >0，否则 `[FATAL][mech]` + rc=2
+③ 启动打印**实际生效**的 stage2 类型（禁止硬编码字符串）
+④ README §1.3「`AZAI_SEARCH` 只有 3 个有效值」必须改成 5 个
+⑤ README §2.4 / §3.1 矩阵、§1.4 有效性表同步更新
+```
+
+#### 9.5.4 验收
+
+```
+① 逐位不变：同一 seeds 复跑 2 局，`RESULT` 与现役完全一致
+② 三档对比（阶段 1 固定为 BASE 的 mc_quiet）：flat vs s1hp vs catalog
+   · 镜像是机制探针；按纪律 §5.0a，**要叫"更好"必须过 rv4 64 局 + 亚军本体 16 局**
+③ 先验：s1hp ≈ flat（今晚已多次证明"评估精度不是瓶颈"）⇒ 若成立，部署可提速 ~30×
+```
+
+### 9.6 与 §9.1 的关系
+
+* **B / C / D 不变，仍需做**（env 直通、`n_valid` 只认 `RESULT`、删硬编码打印）；
+* **A 被 §9.5 取代**（`AZAI_POS2` 轴作废，改为 `AZAI_SEARCH` 扩两个取值）。
