@@ -99,6 +99,16 @@ class PpoMenu:
         self.n_calls = self.n_hit = 0
         self.n_empty = 0            # 菜单生成失败/为空的次数（**护栏**：应为 0）
         self.n_filtered = 0         # 被 can_apply 第二道防线滤掉的候选数（**护栏**：应很小）
+        # **M47**（2026-11-22）：是否在菜单末尾补一个 HOLD 空束。
+        #   `AZAI_POSPIN_PPO_HOLD=0` ⇒ **不补**（阶段 2 只能执行 PPO 想的那一类，没有退路）。
+        #   动机：回放测（`docs/diag_ppo_argmax_vs_exec_20261122.md`）发现
+        #   阶段 2 否决了 **58.0%** 的 PPO 决定、其中 **93.9% 是"PPO 说卖塔、阶段 2 改成 HOLD"**
+        #   ⇒ 必须回答"M44 的 16/16 到底是 PPO 的功劳还是阶段 2 的功劳"。
+        #   ⚠️ 语义边界：不补 HOLD 后若其它候选**全被合法性过滤** ⇒ `bundles=[]` ⇒
+        #   上层**回退到原采样路径**（那条路照样能 HOLD）⇒ 必须看 `n_empty` 才知道测到了什么。
+        self.add_hold = (os.environ.get("AZAI_POSPIN_PPO_HOLD", "1").strip() != "0")
+        self.n_hold_added = 0       # 实际补了几次 HOLD（`add_hold=1` 时才是非零）
+        self.n_hold_top1 = 0        # **只**因为"PPO 自己 top-1 是 HOLD"而补的次数（仅 `add_hold=0` 时有意义）
         self.t_ms: list[float] = []
 
     # ── 懒加载（避免 import 期就吃 torch/ckpt）───────────────────────────────
@@ -218,11 +228,19 @@ class PpoMenu:
             self.n_hit += 1
             self.t_ms.append((_time.perf_counter() - t0) * 1000.0)
             return self._cache[key]
+        top1_is_hold = False
         try:
             probs = self.class_probs(state, player)
             top = sorted(probs.items(), key=lambda kv: -kv[1])[: max(1, self.topk_cls)]
             bundles: list = []
             for cls, _p in top:
+                # **2026-11-22**：若 PPO 的 top-1 就是 HOLD ⇒ 记下来，**在过滤之后**再追加空束
+                #   （不能在这里 append：下面的"第二道防线"会对 `b[0]` 取下标，空 tuple 会抛异常被滤掉）。
+                #   `AZAI_POSPIN_PPO_HOLD=0` 的语义是"**不额外追加** HOLD"，不是"连它自己想不动都不给"。
+                if int(cls) == P.HOLD_CLS:
+                    if int(cls) == int(top[0][0]):
+                        top1_is_hold = True
+                    continue
                 for pos in self.positions(state, player, int(cls))[: self.k_pos]:
                     bundles.append((pos,))
             # **第二道防线**：菜单里的每个 op 必须对**这个** `state` 合法
@@ -238,8 +256,13 @@ class PpoMenu:
             if len(legal) != len(bundles):
                 self.n_filtered += len(bundles) - len(legal)
             bundles = legal
-            if not any(len(b) == 0 for b in bundles):
-                bundles.append(())                          # HOLD 恒在菜单里
+            if (self.add_hold or top1_is_hold) and not any(len(b) == 0 for b in bundles):
+                # `add_hold=True`（默认）⇒ HOLD 恒在菜单里；
+                # `AZAI_POSPIN_PPO_HOLD=0` ⇒ **只在 PPO 自己 top-1 就是 HOLD 时**才给（否则不追加）
+                bundles.append(())
+                self.n_hold_added += 1
+                if top1_is_hold and not self.add_hold:
+                    self.n_hold_top1 += 1
         except Exception as exc:                            # noqa: BLE001 —— fail-closed
             print(f"[pospin=ppo] !! 菜单生成失败 ⇒ 交回原采样：{type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)

@@ -3251,6 +3251,8 @@ def main() -> int:
                      f"dec_n={int(STATS.get('dec_n', 0))}"
                      + (f" menu_calls={int(getattr(_M30['menu'], 'n_calls', -1))}"
                         f" menu_empty={int(getattr(_M30['menu'], 'n_empty', -1))}"
+                        f" menu_hold={int(getattr(_M30['menu'], 'n_hold_added', -1))}"
+                        f" hold_enabled={int(bool(getattr(_M30['menu'], 'add_hold', True)))}"
                         if _M30.get("menu") is not None else ""))
     except BrokenPipeError:
         _log("bridge 关掉了管道（正常收尾）")
