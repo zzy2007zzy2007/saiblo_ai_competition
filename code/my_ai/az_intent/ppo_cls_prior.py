@@ -9,7 +9,9 @@
 * `available_classes(state, player, macro=...)` 做掩码；
 * `masked_log_softmax(logits)` ⇒ 概率 ⇒ top-k 类号。
 
-默认 ckpt：`training_history/ppo_v3_m5_long/iter0200.pt`（可配 `AZAI_POSPIN_PPO_CKPT`）。
+默认 ckpt：**已废除默认值（2026-11-22）** —— 必须显式给 `AZAI_POSPIN_PPO_CKPT`，
+否则 `raise`。原因：曾有"忘了设 ⇒ 静默用 m5"的隐患（M32 用 m5、P3/P3b 用 E3，
+两个 ckpt 混在一个结论里）。显式指定能让每个臂的 ckpt 出现在启动打印里。
 """
 from __future__ import annotations
 
@@ -20,13 +22,19 @@ from typing import Any
 import numpy as np
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_DEFAULT_CKPT = "training_history/ppo_v3_m5_long/iter0200.pt"
 _CACHE: dict = {"pol": None, "feat": None, "macro": None, "stats_dim": None, "torch": None,
                 "ckpt": None}
 
 
 def _ckpt_path() -> str:
-    raw = (os.environ.get("AZAI_POSPIN_PPO_CKPT", "") or "").strip() or _DEFAULT_CKPT
+    raw = (os.environ.get("AZAI_POSPIN_PPO_CKPT", "") or "").strip()
+    if not raw:
+        raise RuntimeError(
+            "AZAI_POSPIN_PPO_CKPT 未设置 ⇒ 拒绝静默回退到某个默认 ckpt。\n"
+            "本臂用了 PPO 类先验（POSPIN=ppo / mc_quiet_ppo），必须在臂里显式写 ckpt，例如：\n"
+            "  checkpoints/ppo_e3_s1hp_mlp_iter0150.pt  （s1hp+MLP64，rv4 85.9%）\n"
+            "  checkpoints/ppo_m5_catalog_iter0200.pt   （catalog，rv4 84.4%）\n"
+            "（2026-11-22：默认值已废除，因为'忘了设'会静默跑成另一个 ckpt 的实验）")
     p = Path(raw)
     return str(p if p.is_absolute() else (_REPO_ROOT / p))
 

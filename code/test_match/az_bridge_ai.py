@@ -1356,8 +1356,14 @@ def build_engine(seed: int, player: int):
     _pospin_eff = _pospin_raw
     if _pospin_raw == "ppo":
         from pos_menu_ppo import make_ppo_menu_fn as _make_ppo_menu
-        _ppo_menu = _make_ppo_menu(
-            _env("AZAI_POSPIN_PPO_CKPT", "training_history/ppo_v3_m5_long/iter0200.pt"))
+        # 2026-11-22：**废除默认 ckpt**（原来默认 m5 ⇒ 忘了设就静默跑成另一个 ckpt 的实验）
+        _ck = _env("AZAI_POSPIN_PPO_CKPT", "").strip()
+        if not _ck:
+            raise SystemExit(
+                "[FATAL][ckpt] AZAI_POSPIN=ppo 必须显式给 AZAI_POSPIN_PPO_CKPT"
+                "（默认值已废除；例：checkpoints/ppo_e3_s1hp_mlp_iter0150.pt）")
+        _log(f"[pospin=ppo] PPO 类先验 ckpt={_ck}")
+        _ppo_menu = _make_ppo_menu(_ck)
         _pospin_eff = "argmax"
         _M30["menu"] = _ppo_menu
         _log("[pospin=ppo] 阶段 1 = PPO 类先验菜单（topk_cls="

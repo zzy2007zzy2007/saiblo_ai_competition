@@ -262,9 +262,17 @@ class PpoMenu:
                 f"build_score={self.build_score}")
 
 
-def make_ppo_menu_fn(ckpt: str = DEFAULT_CKPT, **kw) -> Callable[..., list]:
-    """工厂：返回 `candidate_fn(state, player, k)`（模块级单例，便于跨决策缓存）。"""
-    menu = PpoMenu(_resolve(_env("AZAI_POSPIN_PPO_CKPT", ckpt or DEFAULT_CKPT)),
+def make_ppo_menu_fn(ckpt: str = "", **kw) -> Callable[..., list]:
+    """工厂：返回 `candidate_fn(state, player, k)`（模块级单例，便于跨决策缓存）。
+
+    2026-11-22：**默认 ckpt 已废除** —— `ckpt` 与 `AZAI_POSPIN_PPO_CKPT` 都没有 ⇒ `raise`
+    （原来回退到 m5 ⇒ "忘了设"会静默跑成另一个 ckpt 的实验）。
+    """
+    _raw = (_env("AZAI_POSPIN_PPO_CKPT", "") or ckpt or "").strip()
+    if not _raw:
+        raise RuntimeError(
+            "pos_menu_ppo: 必须显式给 ckpt（或 AZAI_POSPIN_PPO_CKPT）；默认值已废除。")
+    menu = PpoMenu(_resolve(_raw),
                    topk_cls=int(_env("AZAI_POSPIN_PPO_TOPK", str(kw.pop("topk_cls", 1)))),
                    k_pos=int(_env("AZAI_POSPIN_PPO_KPOS", str(kw.pop("k_pos", 8)))),
                    build_score=_env("AZAI_POSPIN_PPO_BUILD_SCORE", "s1hp"),
