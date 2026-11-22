@@ -29,6 +29,10 @@
 | `posnet_A_k5_m32_fireable_m1.pt` | `training_history/fireable_v1/ckpt/S_m1.pt` | 6.8 MB | **66 维 stats（42+24 fireable）值网**：A 的零初始化扩宽 + 只训 stats 支路；值网自己长出了"cd==0 时 90 币台阶"（7.83×，cd==0 组 21.26×）。**必须配 `AZAI_FEAT_FIREABLE=1`**。见 §2.12 / `docs/fireable_retrain_20261107.md` |
 | `qmlp_leaf_stats42_search.pt` | `training_history/qmlp_leaf/model_qmlp_42+24_search.pt` | **105 KB** | **小 MLP Q 网（`stats42 + action24 → 128 → 128 → 1`，25,217 参数、无 board CNN）**，标签 = 搜索 Q（`leaf_mean`），留出 20 局 val R² = 0.9354 / 决策内 R²_内 = +0.2048。部署用法：`AZAI_QMLP_LEAF_K=λ`（+ `AZAI_QMLP_CKPT` 指它，默认就是本路径）⇒ 叶子 `+= λ × Σ 路径动作 Q`。见 `docs/qmlp_leaf_stats42_20261115.md` / `docs/plan_qmlp_leaf_20261115.md` |
 | `posnet_rng_smallgeo_20261117.pt` | `train_pos_rng.py --scopes scratch --small-ch 32 --small-conv 6 --geo-feats --geo-ver 2 --save-small`（全量 1375 dp 重训） | **235 KB** | **位置网 v3 的候选（E3 臂）**：**从零训的位置专用小 CNN（6 层 ×32 ch，58,584 参数）+ 12 张现算几何特征图**，标签 = `Δhp_us@32`（K=128）。留出（60 局按局 5 折 OOF）**捕获率中位 +0.364 / ρ +0.252 / top1 28.2%**，而 incumbent 是 **−0.119 / −0.060 / 9.1%**、head-only 臂是 +0.148 / +0.161 ⇒ **好 2.4×**。⚠️ 架构与 `pos_state` **不同** ⇒ 搜索侧要配 **geo wrapper** 才能用（见 §2.13 与 `docs/posnet_rng_train_20261115.md` §15） |
+| `ppo_m5_catalog_iter0200.pt` | `training_history/ppo_v3_m5_long/iter0200.pt` | 229 KB | **PPO v3 策略（catalog 位置训练，线性头）**：12,800 局；vs `rv4_pkg` **84.4%**、vs 亚军本体 **0/16** ⇒ 现役 PPO 谱系的最强基线（sha256 `5dc3da3c1dd5…`）|
+| `ppo_e3_s1hp_mlp_iter0150.pt` | `training_history/ppo_v3_e3_long/iter0150.pt` | 256 KB | **PPO v3 策略（s1hp 位置训练 + MLP 头 64）**：4,800 局（m5 的 37%）；vs `rv4_pkg` **85.9%**、vs 亚军 **0/16**；它的 **top-1 类菜单**打进 BASE **11/16 = 68.75%** ⇒ 目前唯一「镜像打赢 BASE」的候选（sha256 `189974efe038…`）|
+| `ppo_e1_s1hp_linear_iter0040.pt` | `training_history/ppo_v3_e1_s1hp_linear/iter0040.pt` | 230 KB | **e 谱系起点**（s1hp 训练，线性头，40 iter）；仅作谱系溯源（sha256 `47fc8e092550…`）|
+| `ppo_e2_s1hp_mlp_iter0040.pt` | `training_history/ppo_v3_e2_s1hp_mlp/iter0040.pt` | 256 KB | **E3 的父节点**（s1hp + MLP 头 64，40 iter）；E2 vs E1 = 62.5%（镜像，Δhp +0.62 不显著）（sha256 `94bc9a302a86…`）|
 
 > 上面"是什么"是按**文件名 + 预注册命名 + 用法**写的简要定位；细节看各自的 `docs/prereg_*.md`。
 >
