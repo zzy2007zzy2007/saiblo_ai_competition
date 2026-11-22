@@ -513,3 +513,50 @@ e87a540183b2a1926e195acf13bba0249020170d3596246cc3cae22ae4842704  posnet_rng_sma
   （teacher 非 HOLD 的决策上 **4.4%**）⇒ "先验没效"的定量解释是**它当年没被训成"复现策略"**，
   不是 stats-only 的表达力不够
 - 校验：`4c40e4607a2d8a5e36755df19f7d5d48332c32ea179cc17a6504bd70b0a1670a`
+
+---
+
+## PPO v3 策略 ckpt（2026-11-22 补：之前**一直没入库**，是个真实漏洞）
+
+> **为什么现在补**：所有臂都用 `training_history/ppo_v3_*/iterXXXX.pt` 这种**路径**引用，
+> 而 `training_history/` 在 `.gitignore` 里 ⇒ 一旦清理，2026-11-21/22 的全部 PPO 实验**不可复现**。
+> 好在 PPO ckpt 只有 **230-256 KB**（62k 参数），入库成本极低。
+
+### 谱系
+```
+m3a_main/iter0040 ──(catalog, 200 iter×64)──► m5_long/iter0200        ← 现役 PPO 最强（rv4 84.4%）
+e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
+        └──(s1hp+MLP64, 150 iter×32)──► e3_long/iter0150            ← rv4 85.9%（只用了 m5 37% 数据）
+```
+
+### `ppo_m5_catalog_iter0200.pt`（229 KB）
+
+- **来源**：`training_history/ppo_v3_m5_long/iter0200.pt`
+- **是什么**：PPO v3 策略（**catalog 位置训练**，线性头）。12,800 局（200 iter × 64）
+- **训练配置**：`--resume ppo_v3_m3a_main/iter0040.pt --iters 200 --games-per-iter 64 --gamma 0.98019867`（**未传 `--pos-source` ⇒ 默认 catalog**）
+- **实测**：vs rv4_pkg **84.4%**（历史 64 局）；vs 亚军本体 **0/16**（Δhp −26.38）
+- 校验：`5dc3da3c1dd59156cefa376a6240fa703b933b951fd52b35f3b5443d3be6bbfd`
+
+### `ppo_e3_s1hp_mlp_iter0150.pt`（256 KB）
+
+- **来源**：`training_history/ppo_v3_e3_long/iter0150.pt`
+- **是什么**：PPO v3 策略（**s1hp 位置训练 + MLP 头 64**）。4,800 局（150 iter × 32），**m5 的 37% 数据**
+- **训练配置**：`--arch small --pos-source s1hp --head-mlp 64 --resume ppo_v3_e2_s1hp_mlp/iter0040.pt --iters 150 --games-per-iter 32 --gamma 0.98`
+- **实测**：vs rv4_pkg **85.9%**（55/64，Δhp +11.39）；vs 亚军本体 **0/16**（Δhp −27.38）；禁拆 R=8 后 vs rv4 **32.8%**（自对弈陷阱）
+- 校验：`189974efe038edf2a15ebaf2a2f1e12cf392542793ab4ab21e685676b54d5707`
+
+### `ppo_e1_s1hp_linear_iter0040.pt`（230 KB）
+
+- **来源**：`training_history/ppo_v3_e1_s1hp_linear/iter0040.pt`
+- **是什么**：PPO v3 策略（s1hp 训练，线性头，40 iter）—— **e 谱系的起点**
+- **训练配置**：`--pos-source s1hp`（线性头），40 iter
+- **实测**：仅作谱系溯源；无独立外部读数
+- 校验：`47fc8e09255062cfd28bcf06c6fffff9178330ed0c34ce014952125515c02dbf`
+
+### `ppo_e2_s1hp_mlp_iter0040.pt`（256 KB）
+
+- **来源**：`training_history/ppo_v3_e2_s1hp_mlp/iter0040.pt`
+- **是什么**：PPO v3 策略（s1hp 训练，**MLP 头 64**，40 iter）—— E3 的父节点
+- **训练配置**：`--pos-source s1hp --head-mlp 64`，40 iter
+- **实测**：E2 vs E1 = 62.5%（镜像，Δhp +0.62 不显著）；其 churn 是 E1 的 2.2×（P(DOWN) 27.9% vs 12.4%）
+- 校验：`94bc9a302a864657afd2b0787e79d86b8b7e064061da3c78ead2c2bc1fd2d78e`
