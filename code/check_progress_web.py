@@ -70,6 +70,11 @@ UPGRADE1_CLASSES = (1, 5, 9)
 UPGRADE2_CLASSES = (2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15)
 AMBIG_CLASSES = (13,)
 
+#: **其他动作**：上面没单列的 5 个类 —— 18 EMP / 19 偏转 / 20 急避 / 21 基地产速 / 22 基地产蚁。
+#: 加上 建(0) / 拆(16) / 升(1..15) / 闪(17) / HOLD(23)，正好**不重不漏地铺满 24 类**
+#: ⇒ `HOLD% + 建% + 拆% + 升L1% + 升L2% + 类13% + 闪% + 其他% == 100%`（见 §5.8）。
+OTHER_CLASSES = (18, 19, 20, 21, 22)
+
 _RUNS_CACHE: tuple[float, dict] | None = None
 
 
@@ -121,7 +126,8 @@ def _class_pcts(row: dict) -> dict:
     `upgrade_l2_pct`（≥ 10：类 2/3/4/6/7/8/10/11/12/14/15）和 `upgrade_ambig_pct`
     （**类 13 = 歧义** —— 同一个类号可能落成 L1 的 `basic→Producer`，也可能是 L2 的
     `Producer→Producer+`，所以**单列、不计入 L1/L2**）。依据见 `UPGRADE1_CLASSES` 上面的注释。
-    三者之和 == `upgrade_pct`。
+    三者之和 == `upgrade_pct`。另外给 `other_pct`（类 18-22：EMP/偏转/急避/基地产速/基地产蚁）
+    ⇒ 加上 hold/build/downgrade/upgrade/lightning 正好铺满 24 类（各项之和 = 100%）。
     """
     ch = row.get("class_hist") or [0] * 24
     d = max(1, int(row.get("decisions", 1) or 1))
@@ -141,6 +147,8 @@ def _class_pcts(row: dict) -> dict:
         "calc.upgrade_l2_pct": _num(_sum_pct(UPGRADE2_CLASSES)),
         "calc.upgrade_ambig_pct": _num(_sum_pct(AMBIG_CLASSES)),
         "calc.lightning_pct": _num(100 * ch[17] / d),
+        # 其他动作（18 EMP / 19 偏转 / 20 急避 / 21 基地产速 / 22 基地产蚁）
+        "calc.other_pct": _num(_sum_pct(OTHER_CLASSES)),
         "calc.decisions_per_game": _num(d / g if g else None),
     }
 
@@ -168,7 +176,8 @@ def build_table(rows: list[dict]) -> tuple[list[str], list[list]]:
 
     for name in ("calc.hold_pct", "calc.build_pct", "calc.downgrade_pct",
                  "calc.upgrade_pct", "calc.upgrade_l1_pct", "calc.upgrade_l2_pct",
-                 "calc.upgrade_ambig_pct", "calc.lightning_pct", "calc.decisions_per_game"):
+                 "calc.upgrade_ambig_pct", "calc.lightning_pct", "calc.other_pct",
+                 "calc.decisions_per_game"):
         push(name)
 
     idx = {name: i for i, name in enumerate(order)}

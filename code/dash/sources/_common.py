@@ -66,10 +66,12 @@ try:                                                      # noqa: SIM105
     UPG1_CLASSES = tuple(_cpw.UPGRADE1_CLASSES)
     UPG2_CLASSES = tuple(_cpw.UPGRADE2_CLASSES)
     AMBIG_CLASSES = tuple(_cpw.AMBIG_CLASSES)
+    OTHER_CLASSES = tuple(_cpw.OTHER_CLASSES)
 except Exception:                                         # noqa: BLE001
     UPG1_CLASSES = (1, 5, 9)
     UPG2_CLASSES = (2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15)
     AMBIG_CLASSES = (13,)
+    OTHER_CLASSES = (18, 19, 20, 21, 22)
 
 
 # --------------------------------------------------------------------------- 小工具
@@ -694,6 +696,8 @@ def _build_ppo_runs() -> list[dict]:
             "upgrade_l2_pct": (100.0 * sum(ch[i] for i in UPG2_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
             "upgrade_ambig_pct": (100.0 * sum(ch[i] for i in AMBIG_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
             "lightning_pct": (100.0 * ch[17] / d) if len(ch) > 17 else None,
+            # 其他动作（18 EMP / 19 偏转 / 20 急避 / 21 基地产速 / 22 基地产蚁）
+            "other_pct": (100.0 * sum(ch[i] for i in OTHER_CLASSES if i < len(ch)) / d) if len(ch) > 22 else None,
             "games": last.get("games"), "decisions": last.get("decisions"),
             "gates_pass": last.get("gates_pass"),
             "n_ckpt": n_ckpt, "size_mb": (f.stat().st_size / 1e6) if f.exists() else None,

@@ -108,8 +108,9 @@ HTTP API（全只读）：
   in-flight 8 · ETA 53m48s（约 15:46）· 最后写入 1s 前 · 回合 184/512 · ⚠ az_progress（推断，无 status.txt）`。
 * **PPO 训练**：iframe 里就是原面板 —— 选中 `ppo_v3_e3_long`，进度 150/150 100%，决策数 4,615,762，
   ckpt 15 个，局长度 953 决策/局；右侧 13 张 canvas 图（耗时/吞吐/熵/PPO 诊断/行为构成…），
-  左下"iter 明细"能看该 iter 的全部 135 个指标；数字表 iter 149 那行：
-  `建 25.6 / 拆 24.9 / 升1级 0.31 / 升2级 0.27 / 闪 2.52`。
+  左下"iter 明细"能看该 iter 的全部 137 个指标；数字表 iter 149 那行：
+  `HOLD 46.4 / 建 25.6 / 拆 24.9 / 升L1 0.31 / 升L2 0.00 / 类13 0.27 / 闪 2.52 / 其他 0.03`
+  （八项加起来 = 100，见 §5.8）。
 * **对局批次**：`M32_PPO_VS_TRUABASE` 16/16，逐局 16 个日志、有效 16、AI0 4W/12L = 25.0%、Δhp −5.12；
   `M35_K2_PINK3` 0/8、in-flight 8、回合 187/512、数据源 `az_progress（推断，无 status.txt）`。
 * **H2H 评估**：`m34_e3_iter150.json` A 胜率 75.0%（24W/8L），Wilson [57.9, 86.7]%，Δhp +8.09±2.00，
@@ -216,8 +217,8 @@ class MyThing(BaseSource):
    | 2 / 3 / 4 / 6 / 7 / 8 / 10 / 11 / 12 / 14 / 15 | HEAVY+/ICE/BEWITCH · QUICK+/DOUBLE/SNIPER · MORTAR+/PULSE/MISSILE · SIEGE/MEDIC | 2（≥ 10） | **升L2%** |
    | **13** | PRODUCER_FAST(41) **或** PRODUCER(4)（同一个类！） | 2 **或** 1 | **类13%（歧义，不计入 L1/L2）** |
    | 16 | 降级 | — | — |
-   | 17 / 18 / 19 / 20 | 闪电 / EMP / 偏转 / 急避 | — | — |
-   | 21 / 22 | 基地产速 / 基地产蚁 | — | — |
+   | 17 | 闪电 | — | — |
+   | **18 / 19 / 20 / 21 / 22** | EMP / 偏转 / 急避 / 基地产速 / 基地产蚁 | — | **其他%** |
    | 23 | HOLD | — | — |
 
    等级依据是**引擎自己的定义**（不是我们猜的）：
@@ -240,6 +241,18 @@ class MyThing(BaseSource):
    `e6a` iter14：2.0855 + 0 + 1.1395 = 3.2250）。口径的**唯一实现**在
    `code/check_progress_web.py: UPGRADE1_CLASSES / UPGRADE2_CLASSES / AMBIG_CLASSES / _class_pcts()`，
    看板、`--list`、原面板都复用它。
+
+   **其他动作% = `ch[18..22]` / `d`**（EMP 18 / 偏转 19 / 急避 20 / 基地产速 21 / 基地产蚁 22）
+   —— 就是上面没单列的那 5 个类。于是这一排百分比**不重不漏地铺满 24 类**：
+
+   ```
+   HOLD% + 建%(0) + 拆%(16) + 升L1% + 升L2% + 类13%(13) + 闪%(17) + 其他%(18..22) == 100%
+   ```
+
+   实测 `e3_long` iter149：46.433 + 25.563 + 24.870 + 0.309 + 0.000 + 0.273 + 2.523 + 0.030
+   = **100.000**（其他 = `ch[18..22] = [0,4,5,0,0]` = 9/30442 = 0.030%，即 4 次偏转 + 5 次急避）；
+   `e6a` iter79：68.138 + 14.770 + 14.001 + 0.160 + 0 + 0.148 + 2.671 + 0.113 = **100.000**。
+   这条恒等式可以当"列没算错"的体检：以后任何人加列/改列，先看这八项加起来是不是 100%。
 
    ### 8.1 **两个数据源的口径不一样，别混**（这次的坑就在这）
 
@@ -392,20 +405,27 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/server.py` | 739 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 |
 | `code/dash/sources/base.py` | 160 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
 | `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
-| `code/dash/sources/_common.py` | 668 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级类口径 |
+| `code/dash/sources/_common.py` | 671 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
 | `code/dash/sources/overview.py` | 167 | 总览来源 |
-| `code/dash/sources/ppo_train.py` | 233 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用升L1/升L2/类13） |
+| `code/dash/sources/ppo_train.py` | 238 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 325 | （v1.2–1.4 改）原版面板的数据层：`UPGRADE1/2/AMBIG` + `calc.upgrade_{l1,l2,ambig}_pct` |
-| `code/progress_web/app.js` | 1028 | （v1.2–1.4 改）原版面板前端：表格 `升L1%/升L2%/类13%` + 行为构成图三条线 |
+| `code/check_progress_web.py` | 329 | （v1.2–1.5 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.upgrade_{l1,l2,ambig}_pct` + `calc.other_pct` |
+| `code/progress_web/app.js` | 1030 | （v1.2–1.5 改）原版面板前端：表格 `升L1%/升L2%/类13%/其他%` + 行为构成图 8 条线 |
 | `code/my_ai/az_intent/ppo_v3_collect.py` | 1190 | （v1.4 B）升级跳转直方图 `upg_trans_hist` + 三桶计数 + 自检 |
 | `code/my_ai/az_intent/ppo_v3_train.py` | 1377 | （v1.4 B）`--no-upg-hist` + 逐 iter 汇总 `upg_*` 写进 train.jsonl |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 / §11 附录 |
 
 ## 10. 变更记录
 
+* **v1.5（2026-11-21 晚，用户要"再加一列其他动作%"）**
+  行为构成那一排现在**铺满 24 类**：新增 `其他% = ch[18..22]/d`（EMP 18 / 偏转 19 / 急避 20 /
+  基地产速 21 / 基地产蚁 22 —— 原来没单列的那 5 个类），面板列变成
+  `… 建% 拆% 升L1% 升L2% 类13% 闪% 其他% 闸门`，"行为构成"图也加一条 `其他`；
+  `--list` 的 run 列表 / iter 表 / 曲线同步（字段 `other_pct` / `calc.other_pct`）。
+  并写进 §5.8 一条**恒等式**：`HOLD + 建 + 拆 + 升L1 + 升L2 + 类13 + 闪 + 其他 == 100%`
+  （实测 e3_long iter149 = 100.000、e6a iter79 = 100.000）—— 以后加列先看这个。
 * **v1.4（2026-11-21 晚，用户/父会话定稿口径）**
   1. **删掉"生产系"这个伪维度**：分类维度只能是**目标塔型等级**（L1/L2），生产只是其中一支。
      面板列改成 `… 拆% 升L1% 升L2% 类13% 闪% 闸门`（`升L1%`=目标塔型<10、`升L2%`=≥10、

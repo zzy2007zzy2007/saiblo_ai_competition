@@ -213,6 +213,8 @@ const PANELS = [
       { k: "calc.upgrade_l2_pct", l: "升L2" },
       { k: "calc.upgrade_ambig_pct", l: "类13" },
       { k: "calc.lightning_pct", l: "闪" },
+      // 其他 = EMP(18)/偏转(19)/急避(20)/基地产速(21)/基地产蚁(22)。加上上面 7 条正好铺满 24 类。
+      { k: "calc.other_pct", l: "其他" },
     ],
   },
   { id: "len", title: "局长度 (决策/局)", trend: true, series: [{ k: "calc.decisions_per_game", l: "决策/局" }] },
@@ -774,6 +776,9 @@ const TABLE_COLS = [
   { k: "calc.upgrade_l2_pct", h: "升L2%", f: f2, title: "目标塔型 ≥ 10 的升级（HEAVY+..MEDIC，类 2/3/4/6/7/8/10/11/12/14/15）占决策比" },
   { k: "calc.upgrade_ambig_pct", h: "类13%", f: f2, title: "歧义类 13（混合）：basic→Producer 是 L1（60 金）、Producer→Producer+ 是 L2（200 金），同一个类号分不开 ⇒ 不计入 L1/L2" },
   { k: "calc.lightning_pct", h: "闪%", f: f2 },
+  // 其他动作% = 18 EMP / 19 偏转 / 20 急避 / 21 基地产速 / 22 基地产蚁（剩下没单列的 5 个类）。
+  // 加上 HOLD/建/拆/升L1/升L2/类13/闪 ⇒ 正好铺满 24 类，各项之和 = 100%。
+  { k: "calc.other_pct", h: "其他%", f: f2, title: "其他动作（EMP 18 / 偏转 19 / 急避 20 / 基地产速 21 / 基地产蚁 22）占决策比；与 HOLD/建/拆/升L1/升L2/类13/闪 合起来铺满 24 类 = 100%" },
   { k: "gates_pass", h: "闸门", f: (v) => (isNum(v) ? String(Math.round(v)) : "—") },
 ];
 

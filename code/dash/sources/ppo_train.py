@@ -32,6 +32,8 @@ CURVES = {
     "upgrade_l2_pct": (lambda r: _cls_pct_set(r, _UPG2), "%", "升L2占决策比（目标塔型 ≥ 10，不含歧义类 13）"),
     "upgrade_ambig_pct": (lambda r: _cls_pct_set(r, _AMBIG), "%", "歧义类 13 占决策比（一/二级混合）"),
     "lightning_pct": (lambda r: _cls_pct(r, 17), "%", "闪电占决策比"),
+    "other_pct": (lambda r: _cls_pct_set(r, C.OTHER_CLASSES), "%",
+                  "其他动作占决策比（EMP/偏转/急避/基地产速/基地产蚁 = 类 18-22）"),
     "clip_frac": (lambda r: r.get("clip_frac"), "", "PPO 裁切比例"),
     "approx_kl": (lambda r: r.get("approx_kl"), "", "近似 KL（对旧策略）"),
     "decisions_per_s": (lambda r: r.get("decisions_per_s"), "/s", "决策吞吐"),
@@ -112,7 +114,7 @@ class PpoTrain(BaseSource):
         sel, runs = self._sel()
         cols = ["run", "iter", "总", "进度%", "状态", "最后写入", "速度(决策/s)", "每iter(s)",
                 "ETA", "hold%", "ent", "loss_pi", "建%", "拆%", "升L1%", "升L2%", "类13%",
-                "闪%", "ckpt", "train.jsonl(MB)"]
+                "闪%", "其他%", "ckpt", "train.jsonl(MB)"]
         rows = []
         for r in runs:
             rows.append([
@@ -124,7 +126,7 @@ class PpoTrain(BaseSource):
                 _f(r["hold_pct"], 1), _f(r["entropy"], 3), _f(r["loss_pi"], 4),
                 _f(r["build_pct"], 2), _f(r["downgrade_pct"], 2),
                 _f(r["upgrade_l1_pct"], 2), _f(r["upgrade_l2_pct"], 2), _f(r["upgrade_ambig_pct"], 2),
-                _f(r["lightning_pct"], 2), r["n_ckpt"], _f(r["size_mb"], 2),
+                _f(r["lightning_pct"], 2), _f(r["other_pct"], 2), r["n_ckpt"], _f(r["size_mb"], 2),
             ])
         out = [Table(cols, rows, title=f"run 列表（{len(runs)} 个，按 train.jsonl mtime 倒序）",
                      note="点表头排序。『速度』= 最近一个 iter 的 decisions_per_s；『每iter』= 最近 10 iter 均值。"  ,
@@ -138,7 +140,7 @@ class PpoTrain(BaseSource):
         rows_all = cache.cached("jsonl", f, cache.load_jsonl) or []
         tail = rows_all[-100:]
         cols = ["iter", "games", "decisions", "决策/局", "ent", "hold%", "建%", "拆%",
-                "升L1%", "升L2%", "类13%", "闪%",
+                "升L1%", "升L2%", "类13%", "闪%", "其他%",
                 "clip_frac", "approx_kl", "loss_pi", "iter耗时(s)", "决策/s", "闸门"]
         rows = []
         for r in tail:
@@ -153,18 +155,21 @@ class PpoTrain(BaseSource):
                 round(_cls_pct_set(r, _UPG1), 2), round(_cls_pct_set(r, _UPG2), 2),
                 round(_cls_pct_set(r, _AMBIG), 2),
                 round(100 * ch[17] / d, 2),
+                round(_cls_pct_set(r, C.OTHER_CLASSES), 2),
                 _f(r.get("clip_frac"), 5), _f(r.get("approx_kl"), 6), _f(r.get("loss_pi"), 6),
                 _f(r.get("wall_iter_s"), 1), round(_num(r.get("decisions_per_s"))),
                 r.get("gates_pass"),
             ])
         return Table(cols, rows,
                      title=f"{sel['name']} · 最近 {len(tail)} 个 iter（共 {len(rows_all)} 行）",
-                     note="『建/拆/升L1/升L2/类13/闪%』都是**占决策数**的比例；"
+                     note="『建/拆/升L1/升L2/类13/闪/其他%』都是**占决策数**的比例，"
                           "分类维度是**目标塔型**：< 10 = L1（类 1/5/9 = HEAVY/QUICK/MORTAR），"
                           "≥ 10 = L2（类 2/3/4/6/7/8/10/11/12/14/15）。"
                           "『类13%』是**歧义类**（24 类空间没有 `BASIC→PRODUCER` 的独立通道，"
                           "`basic→PRODUCER`(L1) 与 `PRODUCER→PRODUCER_+`(L2) 共用类 13），"
-                          "单列且**不计入** L1/L2；三者之和 = 原来的『升级%』。"
+                          "单列且**不计入** L1/L2；升L1+升L2+类13 = 原来的『升级%』。"
+                          "『其他%』= 类 18-22（EMP/偏转/急避/基地产速/基地产蚁）——"
+                          "**加上 HOLD/建/拆/升/闪/其他 正好铺满 24 类，各项之和 = 100%**。"
                           "新 run 的 `train.jsonl` 另有 `upg_trans_hist/upg_l1/upg_l2/upg_producer_root`，"
                           "可以精确拆开（对局日志的 `UPGRADE_TOWER(..., child_type)` 天生不需要混合列）。")
 
