@@ -805,6 +805,15 @@ class PPOTrainer:
                 f"{'None' if logit_bonus is None else 'dict'}) 不一致 ⇒ `logp_old` 与重算的 logp "
                 f"用的不是同一份冻结偏置（会静默破坏 on-policy）。"
                 f"两边的 `--logit-bonus-lambda` 必须一致，且同一 iter 的 f 必须冻结一次后共用。")
+        # 更强的守卫：rollout 侧把 (λ, scope, one_sided) 的**签名**写进 buffer，这里必须逐项相等
+        _lb_sig = getattr(buf, "logit_bonus_sig", None)
+        if _lb_sig is not None:
+            _now = (float(logit_bonus["lam"]), str(logit_bonus["scope"]),
+                    bool(logit_bonus.get("one_sided", False)))
+            if tuple(_lb_sig) != _now:
+                raise AssertionError(
+                    f"logit 偏置的签名不一致：buffer 采集时 {tuple(_lb_sig)} vs update 时 {_now}"
+                    f"（λ/scope/one_sided 任一项变了都会让 `logp_old` 与重算的 logp 不同源）")
         for group in self.opt.param_groups:
             group["lr"] = float(lr_head)
         p_critic = str(getattr(self.policy, "critic", "none")).lower()
@@ -829,13 +838,15 @@ class PPOTrainer:
             _f = np.asarray(logit_bonus["f"], dtype=np.float64).reshape(-1)
             _scope = str(logit_bonus["scope"])
             _lam = float(logit_bonus["lam"])
+            _one_sided = bool(logit_bonus.get("one_sided", False))
             if _f.shape[0] != self.policy.n_macro:
                 raise ValueError(f"logit_bonus['f'] 长度 {_f.shape[0]} ≠ M={self.policy.n_macro}")
             if _scope not in LOGIT_BONUS_SCOPES:
                 raise ValueError(f"logit_bonus['scope'] 非法：{_scope!r}")
             if _lam == 0.0:
                 raise ValueError("logit_bonus 的 λ==0 ⇒ 应该在采集/更新两侧都传 None（不要传零偏置）")
-            bias_np = logit_bias_rows(_f, cols["avail_mask"].cpu().numpy(), _lam, _scope)
+            bias_np = logit_bias_rows(_f, cols["avail_mask"].cpu().numpy(), _lam, _scope,
+                                      one_sided=_one_sided)
             bias_all = torch.from_numpy(bias_np).to(self.device)
 
         # ① aux 加到**环境奖励**上（进 return，不是 V-shaping）；同时保留 r_env 做座位诊断

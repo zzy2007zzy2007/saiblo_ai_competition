@@ -17047,3 +17047,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261123_192618_e6b_scratch_explore/output.log`
 - **result**: ⏹️ **β=0.05 的 E6b 只跑了 5 个 iter 就被 β=0.1 取代（用户"先试极端值再二分"）**，产物改名存档 `training_history/ppo_v3_e6b_scratch_explore_b005/`（**不是结果，别拿它当 E6b**）。**同时抓到一个真问题**：日志 `ResidentPool: workers=5（python 进程 11 个，预算 5）` —— 命令行给的是 `--workers 8`，但池子按 `min(8, 16 − 已有 python 数)` 夹 ⇒ 当时 E6a 的 8 个 worker 还没退干净 ⇒ 只拿到 5。修法：起臂前等到 python 进程数 ≤6（见 `code/run_e6_serial.sh` 的 `run_e6b()`）；19:47:24 重起后实测 `workers=8（预算 13）`。5 iter 读数：`explore_over_r` 0.241%(it0)→0.014%(it1)（`available` 口径下这个比值本来就该很小）；iter0 与 E6a 的 iter0 **逐字段相同**（16,136 决策 / `upg_l1`=176 / `coins_p50`=34.0 / `LIGHT`=0.09%）⇒ 探索奖励只改 reward 列、不改采样（自检通过）
+
+## 2026-11-23 19:47:24 — e6b_scratch_explore
+
+- **commit**: `9102043` (dirty: 6 files)
+- **exit**: 127，用时 6849s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 80 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --explore-beta 0.1 --explore-beta-end 0.0161 --explore-f inv --explore-eps 0.2 --explore-scope available --out-dir training_history/ppo_v3_e6b_scratch_explore_b010
+  ```
+- **output**: `training_history/runs/20261123_194724_e6b_scratch_explore/output.log`
+- **result**: ⏹️ **奖励版探索（β=0.1）跑到 iter 43 被用户叫停**（2026-11-23 21:41:33，按 PID 17584 + 8 个 worker 精确停；目录改名 `ppo_v3_e6b_scratch_explore_b010_stopped`，数据全留、不删）。**为什么停：探索项几乎没效果** —— `explore_over_r`（Σ|r_aux|/Σ|r_true|）= **2.41e-03**(it0) → **3.83e-05**(it43)，`r_aux` 的 |均值| = 6.8e-04 → **6.3e-06 HP**（环境奖励 |r| 均值 5.50 HP）⇒ 扰动比真实奖励小 **4–5 个数量级**，再叠上 batch 级优势归一化 ⇒ 必然没效果（不是调参问题；`f=1/(N+ε)` 随累计计数衰减 ⇒ 越跑越弱 63 倍）。**类曲线 vs E6a 同 iter**：iter0 两臂 rollout 逐字段相同（HOLD 35.07% / DOWN 30.04% / UP 1.78% / LIGHT 0.087%）；之后**混沌分岔** —— iter10 HOLD +10.97pp、iter30 **−12.50pp**、iter40 **−16.26pp**（正负翻转、无单调趋势 ⇒ **不能归因于探索项**）；iter43 UP% 1.59 vs E6a 1.00、LIGHT% 2.54 vs 2.63。完整读数与存档结论：`docs/logit_bonus_exploration_result_20261122.md` §1
+
+## 2026-11-23 22:04:04 — e7a_logit_bonus_l200
+
+- **commit**: `e62f7a0` (dirty: 4 files)
+- **exit**: 127，用时 3084s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_e6a_scratch_noexplore/iter0080.pt --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --critic vsep --aux-lambda 0 --arch small --pos-source s1hp --head-mlp 64 --device cuda --ckpt-every 10 --seed 0 --minibatch 4096 --logit-bonus-lambda 200 --logit-bonus-counts-from-jsonl training_history/ppo_v3_e6a_scratch_noexplore/train.jsonl --out-dir training_history/ppo_v3_e7a_logitbonus_l200
+  ```
+- **output**: `training_history/runs/20261123_220404_e7a_logit_bonus_l200/output.log`
+- **result**: ⏹️ **热启动 A/B 被判定无效 ⇒ 跑到 iter 17（18/40）主动停止**（2026-11-23 22:55，目录改名 `ppo_v3_e7a_logitbonus_l200_warmstart_stopped`，数据全留）。**为什么不停不行**：策略已在 E6a 的局部最优上 ⇒ update 的梯度全程把"被偏置推起的动作"压回去 ⇒ 撤掉偏置就弹回 ⇒ **"探索能否改变收敛点"在热启动下注定测不出** ⇒ 改为从零的 E8/E8b/E9。**18 iter 的存档读数（作为"累计计数口径无效"的证据）**：λ=200 的偏置在**只看可用项**上 `max` 从 +3.04(it0) 自退火到 +2.16(it17)（EMP 的 N 涨了）；逐类采纳率（该类可用时选它）**UP_HEAVY 0.11%（76/68752）/ UP_QUICK 0.22% / UP_MORTAR 0.35% / UP_PRODUCER_FAST 0.26%**，而拿到 **+2.385 logits** 的 **EMP 仍只有 0.21%（19/9150）** ⇒ ① +2~4 logits 对 baseline 概率极低的类**不够**（e^2.4≈11 倍 ⇒ 0.02%→0.21%）；② 4 个升级类只拿到 ±0.03 logits（3 个为负）⇒ **不是偏置无效，是偏置没落在它们身上**。`ratio@epoch0` 全 iter ≤1.43e-06（on-policy 闸门全过）。完整分析 + 两条自检 + λ 标定 + share/单边口径：`docs/logit_bonus_exploration_result_20261122.md`
+
+## 2026-11-23 22:57:17 — e8_lambda_probe_l1
+
+- **commit**: `e62f7a0` (dirty: 4 files)
+- **exit**: 0，用时 202s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 2 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --logit-bonus-lambda 1.0 --explore-eps 0.2 --explore-scope available --out-dir training_history/_probe_e8_lambda_l1
+  ```
+- **output**: `training_history/runs/20261123_225717_e8_lambda_probe_l1/output.log`
+- **result**: _待填_

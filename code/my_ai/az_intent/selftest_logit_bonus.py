@@ -143,11 +143,20 @@ def cmd_cmp_run(args: argparse.Namespace) -> int:
 
 
 def _load_policy(ckpt: str) -> Policy:
-    pol = Policy(ckpt_path=ckpt, warm_start=True, head_stats=True, seed=0, device="cpu",
-                 arch="small", head_mlp=64, critic="vsep")
+    """⚠️ **必须走 `load_ckpt`**（与 `ppo_v3_train.main()` 同一条路）。
+
+    `Policy(ckpt_path=..., arch="small")` 会打印
+    `[Policy] ⚠️ arch=small 从零训 ⇒ 忽略 ckpt_path 的骨干权重` ⇒ 拿到的是**随机骨干**，
+    与训练里真正用的那份**不是同一个策略**（第一版自检踩过这个坑：重放一局的决策数 514 vs 参考 1024）。
+    `load_ckpt` 才是"resume 一个 ckpt"的正路。
+    """
+    from my_ai.az_intent.ppo_v3_train import load_ckpt
+
+    pol, meta = load_ckpt(ckpt, device="cpu", head_mlp=64, critic="vsep")
     pol.to(torch.device("cpu"))
     pol.device = torch.device("cpu")
     pol.eval()
+    print(f"[selftest] 载入 ckpt：iter={meta.get('iter')} params={pol.param_counts()}")
     return pol
 
 
@@ -172,10 +181,12 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
     pol = _load_policy(args.ckpt)
     macro = list(pol.macro_classes)
     ctrl = LogitBonusController(len(macro), lam=float(args.lam), eps=float(args.eps),
-                                scope=str(args.scope), init_counts=counts)
+                                scope=str(args.scope), init_counts=counts, fname=str(args.f),
+                                one_sided=bool(int(args.one_sided)))
     lb = ctrl.freeze()
-    print(f"[onpolicy] λ={ctrl.lam} ε={ctrl.eps} scope={ctrl.scope}；f max={lb['f'].max():.4f} "
-          f"mean={lb['f'].mean():.4f}；ΣN={int(ctrl.counts.sum())}")
+    print(f"[onpolicy] λ={ctrl.lam} f={ctrl.fname} one_sided={int(ctrl.one_sided)} ε={ctrl.eps} "
+          f"scope={ctrl.scope}；f max={lb['f'].max():+.6f} mean={lb['f'].mean():+.6f}；"
+          f"ΣN={int(ctrl.counts.sum())}")
 
     rows: list[dict] = []
     for g in range(int(args.games)):
@@ -189,8 +200,10 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
 
     print("=" * 78)
     print("a. `logit_bias_rows` 的确定性：整块 mask vs 逐行 mask 切片")
-    whole = C.logit_bias_rows(lb["f"], av, lb["lam"], lb["scope"])
-    per_row = np.stack([C.logit_bias_rows(lb["f"], av[i:i + 1], lb["lam"], lb["scope"])[0]
+    whole = C.logit_bias_rows(lb["f"], av, lb["lam"], lb["scope"],
+                              one_sided=bool(lb.get("one_sided", False)))
+    per_row = np.stack([C.logit_bias_rows(lb["f"], av[i:i + 1], lb["lam"], lb["scope"],
+                                          one_sided=bool(lb.get("one_sided", False)))[0]
                         for i in range(n)])
     same = bool(np.array_equal(whole, per_row))
     print(f"   {'✓' if same else '✗'} 逐位相同 = {same}")
@@ -241,9 +254,83 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_replay_l0(args: argparse.Namespace) -> int:
+    """**λ=0 逐位不变（不需要训练）**：用当前代码重放一局，与"改前代码"落的 buffer 逐字段比。
+
+    为什么这样也能证明：`--logit-bonus-lambda 0` ⇒ `main()` **不建控制器**、`logit_bonus=None`
+    一路传下去 ⇒ rollout 里那三个 `if` 全不执行。只要重放出来的 11 列与改前**逐位相同**，
+    就说明默认路径没被动过（`--logit-bonus-f` 也不会被读到，因为 f 只在 λ>0 时才算）。
+    """
+    import os as _os
+    from my_ai.az_intent.ppo_v3_pos import POS_SOURCE_ENV
+    _os.environ.setdefault(POS_SOURCE_ENV, str(args.pos_source))
+
+    ref = C.load_buffer(args.ref)
+    rc = ref.tensors()
+    gid = int(args.game_id)
+    keep = np.asarray(rc["game_id"]) == gid
+    n_ref = int(keep.sum())
+    if n_ref == 0:
+        print(f"✗ 参考 buffer 里没有 game_id={gid}")
+        return 2
+    print(f"[replay-l0] 参考 buffer {args.ref}：game_id={gid} 有 {n_ref} 个决策"
+          f"（全表 {len(ref)} 行）；POS_SOURCE={_os.environ[POS_SOURCE_ENV]}")
+    pol = _load_policy(args.ckpt)
+    st: dict[str, Any] = {}
+    rows = C.collect_game_policy(pol, int(args.seed), game_id=gid, stats_out=st,
+                                 max_rounds=int(args.max_rounds), logit_bonus=None)
+    print(f"[replay-l0] 重采 seed={args.seed}：{len(rows)} 个决策（参考 {n_ref}）")
+    if len(rows) != n_ref:
+        print(f"✗ 决策数不同：{len(rows)} vs {n_ref}")
+        return 1
+    ok = True
+    for k in ("board", "stats", "player", "seat", "macro_id", "avail_mask", "logp_old",
+              "reward", "round", "game_id"):
+        if k == "board":
+            got = np.stack([np.asarray(r["board"], dtype=np.float32) for r in rows])
+        elif k == "stats":
+            got = np.stack([np.asarray(r["stats"], dtype=np.float32) for r in rows])
+        elif k == "avail_mask":
+            got = np.stack([np.asarray(r["avail_mask"], dtype=bool) for r in rows])
+        elif k == "logp_old":
+            got = np.asarray([np.float32(r["logp_old"]) for r in rows])
+        elif k == "reward":          # buffer 的 reward 列 = 结算后的 `r_env`（λ=0 ⇒ 没写 r_aux）
+            got = np.asarray([np.float64(r["r_env"]) for r in rows])
+        else:
+            got = np.asarray([int(r[k]) for r in rows], dtype=np.int64)
+        want = np.asarray(rc[k])[keep]
+        same = bool(got.shape == want.shape and got.dtype == want.dtype
+                    and np.array_equal(got, want))
+        print(f"   {'✓' if same else '✗'} {k:<12} shape={got.shape} dtype={got.dtype} "
+              f"逐位{'相同' if same else '不同'}")
+        if not same:
+            ok = False
+            if got.shape == want.shape and got.dtype.kind in "fiu":
+                d = np.abs(got.astype(np.float64) - want.astype(np.float64))
+                print(f"      max|Δ|={d.max():.3e}  n_diff={int((d != 0).sum())}")
+    hist = np.asarray(st["class_hist"], dtype=np.int64)
+    want_hist = np.bincount(np.asarray(rc["macro_id"])[keep].astype(np.int64), minlength=24)
+    h_same = bool(np.array_equal(hist, want_hist))
+    print(f"   {'✓' if h_same else '✗'} class_hist（本局统计）与参考 buffer 的 macro_id 计数"
+          f"{'相同' if h_same else '不同'}")
+    ok = ok and h_same
+    print("=" * 78)
+    print(f"结论：{'✅ λ=0 路径逐位不变（row 级全同）' if ok else '❌ 有不一致（见上）'}")
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="变体 B（logit 偏置）自检")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p0 = sub.add_parser("replay-l0", help="λ=0 逐位不变（重放一局 vs 改前 buffer；不训练）")
+    p0.add_argument("--ref", required=True, help="改前代码采的 buffer（`--save-buffer` 产物）")
+    p0.add_argument("--ckpt", default="training_history/ppo_v3_e6a_scratch_noexplore/iter0080.pt")
+    p0.add_argument("--game-id", type=int, default=0)
+    p0.add_argument("--seed", type=int, default=0)
+    p0.add_argument("--pos-source", default="s1hp")
+    p0.add_argument("--max-rounds", type=int, default=C.DEFAULT_MAX_ROUNDS)
+    p0.set_defaults(func=cmd_replay_l0)
 
     p1 = sub.add_parser("cmp-run", help="λ=0 逐位不变（buffer/ckpt/jsonl）")
     p1.add_argument("--a", required=True, help="改前的 out-dir（含 buf.pt/iter0001.pt/train.jsonl）")
@@ -255,6 +342,10 @@ def main(argv: list[str] | None = None) -> int:
     p2.add_argument("--counts-from", default="", help="train.jsonl（N 的初值）")
     p2.add_argument("--lam", type=float, default=0.5)
     p2.add_argument("--eps", type=float, default=0.2)
+    p2.add_argument("--f", default="share", choices=("share", "inv_cum"),
+                    help="f 的口径（默认 share = 份额；inv_cum = 旧口径 1/(N+ε)）")
+    p2.add_argument("--one-sided", type=int, default=0, choices=(0, 1),
+                    help="1 = 只抬不压（中心化后 max(0,·)）")
     p2.add_argument("--scope", default="available", choices=("all", "available"))
     p2.add_argument("--games", type=int, default=2)
     p2.add_argument("--seed", type=int, default=777_000)

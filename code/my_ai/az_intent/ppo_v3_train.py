@@ -806,18 +806,55 @@ def append_explore_csvs(out_dir: Path, rec: dict[str, Any], *, macro: Sequence[i
                  f"{_fmt(top.get('rarest'))},{_fmt(top.get('commonest'))}\n")
 
 
-class LogitBonusController:
-    """**变体 B（logit 偏置）的冻结器**：每 iter 开始算一份 `f(N)`，该 iter 内 rollout/update 共用。
+#: **变体 B 的 `f` 口径**（`--logit-bonus-f`）：
+#: `share`（**默认，2026-11-23 用户定**）= 用**份额**而不是累计计数（见 `share_f` 的注释：
+#:   `1/N` 跨 6 个数量级 ⇒ 偏置 ≈ λ/N ⇒ 只有 N≲10³ 的类被抬动，四个升级类拿 ±0.03 logits）；
+#: `inv_cum` = 旧口径 `f(x)=1/(x+ε)`（按**累计**计数），保留作对照。
+LOGIT_BONUS_F = ("share", "inv_cum")
+LOGIT_BONUS_F_DEFAULT = "share"
+
+
+def share_f(counts: Any) -> np.ndarray:
+    """**份额口径**：`f_j = −share_j = −N_j/ΣN`（负号 ⇒ 冷门类拿**正**偏置）。
 
     ```
-        class_logits += λ·[ f(N_j) − mean_{j∈SCOPE} f(N_j) ]，  f(x) = 1/(x+ε)
+        bias_j = λ·[ f_j − mean_{j∈SCOPE} f_j ]
+               = λ·[ mean_{SCOPE}(share) − share_j ]
+      scope=all       ⇒ mean_all(share) = 1/n  ⇒ bias_j = λ·(1/n − share_j)   （= 用户的公式，目标=均匀分布）
+      scope=available ⇒ 基线换成"本步可用集的平均份额"（窄集里基线更大 ⇒ 抬得更准）
+    ```
+
+    **为什么要换掉 `1/(N+ε)`**（实测，`docs/logit_bonus_exploration_result_20261122.md` §4.4）：
+
+    * 累计计数跨 **6 个数量级**（5 → 7e-7）⇒ `bias ≈ λ/N` ⇒ λ=200 只推得动 `N ≲ 10³` 的类
+      （EMP/UP_BASE_*），而真正被选的 4 个升级类 `N` 在 10³–10⁴ ⇒ 只拿 ±0.03 logits（其中 3 个是**负的**）；
+    * 要推 UP_HEAVY 到 +2.5 logits 需要 λ≈2.4e4，那时 EMP 会被抬 **+340** logits（硬强制、数据退化）；
+    * **份额口径与"跑了多少步"无关**：`share` 里 HOLD 54%、UP_QUICK 0.2%、EMP 0.2% **同量级可比**，
+      λ≈5–15 就能给出 ±2~4 logits ⇒ 不被"经历过的总步数"稀释（这是 `1/N` 做不到的）。
+    * `ΣN == 0`（第 0 iter）⇒ 返回全 0 ⇒ 中心化后偏置恒为 0（与旧口径一致，第 0 iter 等于 λ=0）。
+    """
+    n = np.asarray(counts, dtype=np.float64).reshape(-1)
+    tot = float(n.sum())
+    if tot <= 0.0:
+        return np.zeros_like(n)
+    return -(n / tot)
+
+
+class LogitBonusController:
+    """**变体 B（logit 偏置）的冻结器**：每 iter 开始算一份 `f`，该 iter 内 rollout/update 共用。
+
+    ```
+        class_logits += λ·[ f_j − mean_{j∈SCOPE} f_j ]
+        f 的口径由 `--logit-bonus-f` 决定：
+          share（默认）: f_j = −N_j/ΣN          （份额；与"跑了多少步"无关）
+          inv_cum      : f_j = 1/(N_j+ε)        （旧口径；跨 6 个数量级 ⇒ 见 `share_f` 的注释）
         N_j = 类 j 在本 iter **开始之前**的全局累计选择次数（跨 worker、跨 iter）
     ```
 
     与 M53 奖励版（`ExploreCounter`）的三个差别，每一条都是刻意的：
 
     1. **只累加 `class_hist`**（每 iter 一次 24 维向量），不需要逐 step 循环 ——
-       因为偏置是**冻结**的，`f(N)` 在整 iter 内是常数；
+       因为偏置是**冻结**的，`f` 在整 iter 内是常数；
     2. `N_j` 的口径是**上一 iter 结束时的值**（奖励版是"本 step 之前"，因为它要逐 step 变）；
     3. `f` 是 **float64**（→ `logit_bias_rows`），而奖励版的 `r_aux` 是 float64 进 reward 列。
 
@@ -826,18 +863,19 @@ class LogitBonusController:
 
     def __init__(self, n_macro: int, lam: float, eps: float = EXPLORE_EPS_DEFAULT,
                  scope: str = EXPLORE_SCOPE_DEFAULT, init_counts: Any = None,
-                 fname: str = "inv"):
+                 fname: str = LOGIT_BONUS_F_DEFAULT, one_sided: bool = False):
         lo, hi = EXPLORE_EPS_RANGE
         if not (lo - 1e-12 <= float(eps) <= hi + 1e-12):
             raise ValueError(f"--explore-eps 必须在 [{lo}, {hi}]，收到 {eps!r}")
         if str(scope) not in EXPLORE_SCOPES:
             raise ValueError(f"--explore-scope 只能是 {EXPLORE_SCOPES}，收到 {scope!r}")
-        if str(fname) not in EXPLORE_F:
-            raise ValueError(f"--explore-f 只支持 {sorted(EXPLORE_F)}，收到 {fname!r}")
+        if str(fname) not in LOGIT_BONUS_F:
+            raise ValueError(f"--logit-bonus-f 只支持 {LOGIT_BONUS_F}，收到 {fname!r}")
         if float(lam) <= 0.0:
             raise ValueError(f"--logit-bonus-lambda 建控制器时必须 > 0，收到 {lam!r}")
         self.n_macro = int(n_macro)
         self.lam, self.eps, self.scope, self.fname = float(lam), float(eps), str(scope), str(fname)
+        self.one_sided = bool(one_sided)
         self.counts = (np.zeros(self.n_macro, dtype=np.int64) if init_counts is None
                        else np.asarray(init_counts, dtype=np.int64).reshape(-1).copy())
         if self.counts.shape[0] != self.n_macro:
@@ -847,11 +885,17 @@ class LogitBonusController:
 
     def freeze(self) -> dict[str, Any]:
         """该 iter 的**冻结偏置**（rollout 与 update 拿到的是**同一个 dict**）。"""
-        f = np.array([explore_f(int(c), self.fname, self.eps) for c in self.counts],
-                     dtype=np.float64)
+        if self.fname == "share":
+            f = share_f(self.counts)                     # 份额口径（默认）
+        elif self.fname == "inv_cum":                    # 旧口径（对照）
+            f = np.array([explore_f(int(c), "inv", self.eps) for c in self.counts],
+                         dtype=np.float64)
+        else:
+            raise ValueError(f"--logit-bonus-f 只能是 {LOGIT_BONUS_F}，收到 {self.fname!r}")
         self.f_frozen = f
         self.iters += 1
-        return {"f": f, "lam": self.lam, "scope": self.scope}
+        return {"f": f, "lam": self.lam, "scope": self.scope,
+                "one_sided": self.one_sided}
 
     def add_hist(self, hist: Any) -> None:
         """把本 iter 的 `class_hist`（24 维，按**类号**索引）累加进 N。"""
@@ -867,7 +911,8 @@ class LogitBonusController:
             return {}
         order = np.argsort(-f, kind="stable")            # f 大 = N 小 = 最稀有
         return {"logit_bonus_lambda": self.lam, "logit_bonus_eps": self.eps,
-                "logit_bonus_scope": self.scope,
+                "logit_bonus_scope": self.scope, "logit_bonus_f_kind": self.fname,
+                "logit_bonus_one_sided": bool(self.one_sided),
                 "logit_bonus_f_max": float(f.max()), "logit_bonus_f_mean": float(f.mean()),
                 "logit_bonus_f_min": float(f.min()),
                 "logit_bonus_N_sum": int(self.counts.sum()),
@@ -891,7 +936,8 @@ class LogitBonusController:
         cols = buf.tensors()
         av = cols["avail_mask"].numpy()
         mid = cols["macro_id"].numpy().astype(np.int64)
-        bias = logit_bias_rows(self.f_frozen, av, self.lam, self.scope)   # (n, M) float32
+        bias = logit_bias_rows(self.f_frozen, av, self.lam, self.scope,
+                               one_sided=self.one_sided)   # (n, M) float32
         avail_bias = np.where(av, bias, np.nan)
         n_m = int(av.shape[1])
         n_avail = av.sum(axis=0).astype(np.int64)
@@ -1225,8 +1271,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "（做不到就 raise，不静默退化）")
     ap.add_argument("--logit-bonus-counts-from-jsonl", default="",
                     help="可选的 N 初值来源：把该 train.jsonl 里所有 iter 的 `class_hist` 求和当 N。"
-                         "不给 ⇒ N 全 0 ⇒ f 全 = 1/ε ⇒ 中心化后偏置恒等于 0（第 0 iter 等于 λ=0）。"
-                         "A 臂用 E6a 的 80 iter 作初值 ⇒ 第 0 iter 的偏置就已经是稳态量级")
+                         "不给 ⇒ ΣN=0 ⇒ f 全 0 ⇒ 中心化后偏置恒等于 0（第 0 iter 等于 λ=0）")
+    ap.add_argument("--logit-bonus-f", default=LOGIT_BONUS_F_DEFAULT, choices=LOGIT_BONUS_F,
+                    help="**f 的口径**（默认 `share`，2026-11-23 用户定）："
+                         "`share` = `f_j = −N_j/ΣN`（**份额**；scope=all 时偏置 = λ(1/n − share_j)，"
+                         "与'跑了多少步'无关 ⇒ 冷门类与热门类同量级可比，λ≈5–15 即 ±2~4 logits）；"
+                         "`inv_cum` = 旧口径 `f(x)=1/(x+ε)`（按**累计**计数，跨 6 个数量级 ⇒ "
+                         "偏置≈λ/N ⇒ 只有 N≲10³ 的类被抬动；保留作对照）。"
+                         "见 docs/logit_bonus_exploration_result_20261122.md §4.4 / §4.5")
+    ap.add_argument("--logit-bonus-one-sided", type=int, default=0, choices=(0, 1),
+                    help="**单边**（默认 0 = 关）：中心化之后裁掉负的一半 `max(0, ·)` ⇒ "
+                         "**只抬冷门、不压热门**。为什么需要：`share` 口径下 `HOLD`（份额 57.9%%）会拿到 "
+                         "λ·(−0.54)（λ=25 ⇒ **−9 logits**）⇒ '抬冷门' 与 '猛压 HOLD' 两个机制混在一起、"
+                         "结果无法归因；单边之后冷门类的正偏置**数值不变**（λ 不用改），热门类恰好是 0")
     # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
@@ -1393,13 +1450,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         lb_ctrl = LogitBonusController(len(policy.macro_classes),
                                        lam=float(args.logit_bonus_lambda),
                                        eps=float(args.explore_eps), scope=str(args.explore_scope),
-                                       init_counts=_init, fname=str(args.explore_f))
-        print(f"[train] **变体 B：logit 偏置 λ={lb_ctrl.lam:g} ε={lb_ctrl.eps:g} "
-              f"scope={lb_ctrl.scope}**（`class_logits += λ·[f(N_j) − mean_{{j∈{lb_ctrl.scope}}} "
-              f"f(N_j)]`，f(x)=1/(x+ε)，f(0)={1.0 / lb_ctrl.eps:.2f}；N_j = **上一 iter 结束**时的"
-              f"全局累计选择次数 ⇒ 每 iter 冻结一次，rollout 与 update 共用同一份 f；"
-              f"ΣN 初值={int(lb_ctrl.counts.sum())}；对照：不加就是 `--logit-bonus-lambda 0`）",
-              flush=True)
+                                       init_counts=_init, fname=str(args.logit_bonus_f),
+                                       one_sided=bool(int(args.logit_bonus_one_sided)))
+        _fspec = ("f_j = −N_j/ΣN（**份额口径**：与跑了多少步无关 ⇒ 冷门类与热门类同量级可比）"
+                  if str(args.logit_bonus_f) == "share" else
+                  f"f(x) = 1/(x+ε)，f(0)={1.0 / float(args.explore_eps):.2f}（**累计计数口径**，对照）")
+        print(f"[train] **变体 B：logit 偏置 λ={lb_ctrl.lam:g} scope={lb_ctrl.scope} "
+              f"f={lb_ctrl.fname} one_sided={int(lb_ctrl.one_sided)}**"
+              f"（`class_logits += λ·[f_j − mean_{{j∈{lb_ctrl.scope}}} f_j]`"
+              f"{' 再 max(0,·)（只抬不压）' if lb_ctrl.one_sided else ''}，"
+              f"{_fspec}；N_j = **上一 iter 结束**时的全局累计选择次数 ⇒ 每 iter 冻结一次，"
+              f"rollout 与 update 共用同一份 f；ΣN 初值={int(lb_ctrl.counts.sum())}；"
+              f"对照：不加就是 `--logit-bonus-lambda 0`）", flush=True)
         if _init is not None and int(_init.sum()) == 0:
             print("[train] ⚠️ N 初值全 0 ⇒ 中心化后偏置恒等于 0（第 0 iter 等于 λ=0）", flush=True)
     logs: list[dict[str, Any]] = []
@@ -1455,6 +1517,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             # **变体 B**：给 buffer 打标 ⇒ `update()` 见到标记却没收到 f 就 raise（反静默退化）
             if lb_frozen is not None:
                 buf.logit_bonus_active = True
+                buf.logit_bonus_sig = (float(lb_frozen["lam"]), str(lb_frozen["scope"]),
+                                       bool(lb_frozen.get("one_sided", False)))
             if args.save_buffer:
                 print(f"[train] buffer → {C.save_buffer(buf, args.save_buffer)}"
                       f"（{args.buffer_mode}/{args.board_dtype}）", flush=True)
@@ -1557,9 +1621,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 lb_rec = {**lb_ctrl.stats(), **lb_ctrl.adoption(buf, _macro_lb)}
                 append_logit_bonus_csv(out_dir, {**lb_rec, "iter": it}, macro=_macro_lb)
                 _top_lb = lb_rec["logit_bonus_top"]
-                print(f"[train]   logit-bonus: λ={lb_ctrl.lam:g} ε={lb_ctrl.eps:g} "
-                      f"scope={lb_ctrl.scope} | f max={lb_rec['logit_bonus_f_max']:.4f} "
-                      f"mean={lb_rec['logit_bonus_f_mean']:.4f} | "
+                print(f"[train]   logit-bonus: λ={lb_ctrl.lam:g} f={lb_ctrl.fname} "
+                      f"one_sided={int(lb_ctrl.one_sided)} "
+                      f"scope={lb_ctrl.scope} | f max={lb_rec['logit_bonus_f_max']:+.5f} "
+                      f"mean={lb_rec['logit_bonus_f_mean']:+.5f} | "
                       f"**bias** max={lb_rec['logit_bonus_bias_max']:+.3f} "
                       f"min={lb_rec['logit_bonus_bias_min']:+.3f} "
                       f"|mean|={lb_rec['logit_bonus_bias_abs_mean']:.3f} logits "
@@ -1885,6 +1950,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary["logit_bonus_lambda"] = float(args.logit_bonus_lambda)
         summary["logit_bonus_eps"] = float(args.explore_eps)
         summary["logit_bonus_scope"] = str(args.explore_scope)
+        summary["logit_bonus_f"] = str(args.logit_bonus_f)
+        summary["logit_bonus_one_sided"] = bool(int(args.logit_bonus_one_sided))
         summary["logit_bonus_counts_from_jsonl"] = str(args.logit_bonus_counts_from_jsonl)
     with open(out_dir / "summary.json", "w", encoding="utf-8") as fh:
         json.dump(summary, fh, ensure_ascii=False, indent=1)

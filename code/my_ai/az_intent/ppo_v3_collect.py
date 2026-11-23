@@ -505,17 +505,22 @@ LOGIT_BONUS_SCOPES = ("all", "available")
 
 
 def logit_bias_rows(f_frozen: Any, avail_mask: Any, lam: float,
-                    scope: str = "available") -> np.ndarray:
+                    scope: str = "available", one_sided: bool = False) -> np.ndarray:
     """**逐 row 的 logit 偏置**：`λ·[ f_j − mean_{j∈SCOPE} f_j ]` ⇒ `(n, M)` float32。
 
     这是 rollout（worker）与 update（主进程）**共用的唯一实现**（`docs/plan_logit_bonus_exploration_20261122.md` §9.1）：
     两边都喂"同一份冻结 `f`"和"同一份 `avail_mask`"，函数体一模一样 ⇒ 输出**逐位相同** ⇒
     `logp_old`（带偏置）与 update 里重算的 logp（带偏置）是同一个数，而不是"两处各写一遍、靠人保证一致"。
 
-    * `f_frozen`：`(M,)` float64，**该 iter 冻结**的 `f(N_j)=1/(N_j+ε)`（N = 上一 iter 结束时的全局累计计数）；
+    * `f_frozen`：`(M,)` float64，**该 iter 冻结**的 `f`（口径见 `ppo_v3_train.share_f` /
+      `explore_f`）；`N` = 上一 iter 结束时的全局累计计数；
     * `avail_mask`：`(n, M)` bool（buffer 的那一列）；
     * `scope="all"`：`mean` 在**全部 M 类**上取 ⇒ 偏置逐 row 相同（不可用的类也在分母里）；
-    * `scope="available"`：`mean` 只在**本 row 可用的类**上取（"只比可比的类"）⇒ 逐 row 不同。
+    * `scope="available"`：`mean` 只在**本 row 可用的类**上取（"只比可比的类"）⇒ 逐 row 不同；
+    * `one_sided=True`（**默认 False**）：中心化之后**裁掉负的一半** `max(0, ·)` ⇒
+      "只抬冷门、**不压热门**"。为什么需要：`share` 口径下 `HOLD` 会拿到 `−0.54·λ`
+      （λ=25 ⇒ **−9 logits**）⇒ "抬冷门"和"猛压 HOLD"两件事被混在一起，结果无法归因。
+      单边之后冷门类的正偏置**数值不变**（λ 不用改），热门类恰好是 0。
 
     ⚠️ 全程 float64 算、最后转 float32：偏置量级 O(1) 而 float32 的分辨率 ~6e-8 ⇒ float64 里
     1e-16 级别的求和顺序差异**不可能**改变 float32 的结果（同进程/同 numpy 下更是逐位相同）。
@@ -534,7 +539,10 @@ def logit_bias_rows(f_frozen: Any, avail_mask: Any, lam: float,
         if np.any(cnt < 1.0):                        # HOLD 恒在 ⇒ 不该发生
             raise AssertionError("有一行 avail_mask 全 False（HOLD 恒在，不该发生）")
         mean = (f * a).sum(axis=1, keepdims=True) / cnt
-    return (lam * (f - mean)).astype(np.float32)
+    bias = lam * (f - mean)
+    if bool(one_sided):                              # **只抬不压**：负的一半裁成 0
+        bias = np.maximum(bias, 0.0)
+    return bias.astype(np.float32)
 
 
 def assert_buffers_equal(a: RolloutBuffer, b: RolloutBuffer, *, tag: str = "",
@@ -604,7 +612,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             raise ValueError(f"logit_bonus['f'] 长度 {_f.shape[0]} ≠ M={m_dim}")
         if str(lb.get("scope", "")) not in LOGIT_BONUS_SCOPES:
             raise ValueError(f"logit_bonus['scope'] 非法：{lb.get('scope')!r}")
-        lb = {"f": _f, "lam": float(lb["lam"]), "scope": str(lb["scope"])}
+        lb = {"f": _f, "lam": float(lb["lam"]), "scope": str(lb["scope"]),
+              "one_sided": bool(lb.get("one_sided", False))}
     #: 升级类 = 类 1..15（`ppo_v3_pos.TUPGRADE_CLASSES` 的同一口径；判据①的分子）
     _UPG = frozenset(range(1, 16))
 
@@ -699,7 +708,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 if lb is not None:
                     # **变体 B**：`class_logits += λ·[f_j − mean_{j∈scope} f_j]`（mask 之前）
                     # ⇒ logp_old 是带偏置的；update 用同一份 f 重算 ⇒ 逐位一致（计划 §9.1）
-                    _bias = logit_bias_rows(lb["f"], avail_mask[None, :], lb["lam"], lb["scope"])[0]
+                    _bias = logit_bias_rows(lb["f"], avail_mask[None, :], lb["lam"], lb["scope"],
+                                            one_sided=lb["one_sided"])[0]
                     logits = logits + torch.from_numpy(_bias).to(logits.device)
                 logp = masked_log_softmax(logits.view(1, -1), mask_t)[0]      # mask 在 softmax 之前
                 m_id = int(torch.multinomial(logp.exp(), 1, generator=gen).item())
