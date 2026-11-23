@@ -272,8 +272,13 @@ def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
         pol.add_head_mlp(want)
         upgraded = True
     critic_upgraded = False
-    if want_critic != ck_critic:                          # none ⇒ vsmall：原地加 value head（只加旁路）
-        pol.add_value_head(seed=0)
+    if want_critic != ck_critic:                          # none ⇒ vsmall/vsep：原地加 value head（只加旁路）
+        # ⚠️ **必须把 `want_critic` 传下去**：`add_value_head` 的默认值是 `vsmall`，若不传，
+        #    `--resume <critic=none 的 ckpt> --critic vsep` 会**静默**建出一个共享特征的
+        #    `ValueHead`（4,865 参数）而不是独立的 `SmallValueNet`（31,457 参数）——
+        #    然后 `update(critic="vsep")` 与 `policy.critic="vsmall"` 不一致直接 raise
+        #    （M14 的四臂都是**从头**训的，所以这条 `--resume` 通路一直没被走过）。
+        pol.add_value_head(seed=0, critic=want_critic)
         critic_upgraded = True
     pol.to(torch.device(device))
     pol.device = torch.device(device)               # 让 `PPOTrainer` 默认拿到同一 device
@@ -549,6 +554,205 @@ def class_hist_from_buffer(buf: RolloutBuffer, macro: Sequence[int]) -> np.ndarr
     return hist
 
 
+# ─── 3b. 计数式探索奖励（**默认关**；用户 2026-11-22 设计，同日改成 `1/(x+ε)`） ────
+#: `f` 的注册表。**只实现用户设计里的 `inv`**：没人验证过的档位不该出现在 CLI 上
+#: （否则 `--explore-f xxx` 就是一个"看起来能跑、其实没人知道会怎样"的口子）。
+EXPLORE_F = {"inv": "f(x)=1/(x+eps)"}
+#: `--explore-eps` 的允许区间（用户 2026-11-22 定的 0.05–1.0；默认 0.2）
+EXPLORE_EPS_RANGE = (0.05, 1.0)
+EXPLORE_EPS_DEFAULT = 0.2
+#: `--explore-scope`：`all` = 中心化基线在**全部 24 个类**上取平均（默认，用户倾向）；
+#: `available` = 只在**本步真正可用的类**上取平均（"只比可比的类"）
+EXPLORE_SCOPES = ("all", "available")
+EXPLORE_SCOPE_DEFAULT = "all"
+
+
+def explore_f(x: Any, name: str = "inv", eps: float = EXPLORE_EPS_DEFAULT) -> float:
+    """`f(x) = 1/(x + eps)`：`x` = 该类在**本步之前**的累计选择次数。
+
+    `eps` 决定"从来没被选过的类（x=0）"的推力：`f(0) = 1/eps`
+    ⇒ `eps=1.0` 时 1.00（软）、`eps=0.2`（默认）时 **5.00**、`eps=0.1` 时 10.00（硬）。
+    同时 `f(0) − f(1) = 1/(eps(1+eps))` ⇒ **`r_aux` 的绝对量级 ≈ β/eps**（见 `docs/e5a_critic_noq_*.md`
+    的实测表）⇒ **真正该调的是 `β/ε` 这个组合**，单看 β 会误判 5 倍。
+    """
+    if name == "inv":
+        return 1.0 / (float(x) + float(eps))
+    raise ValueError(f"--explore-f 只支持 {sorted(EXPLORE_F)}，收到 {name!r}")
+
+
+class ExploreCounter:
+    """跨 worker / 跨 iter 的**全局**选择计数 `N_i` + 逐 step 的计数式探索奖励。
+
+    ```
+        r_aux(t) = beta · [ f(N_i(t)) − mean_{j ∈ avail(t)} f(N_j(t)) ]，  f(x) = 1/(x + eps)
+    ```
+
+    * `N_i` = 类 i 在**本步之前**的累计选择次数（**不含本步**）。这一条必须写清：若用"含本步"的
+      口径，**首次选中一个罕见类会拿到负奖**（它的 f 从 `1/eps` 掉到 `1/(1+eps)`，而其它没被选过的类
+      的 f 还是 `1/eps` ⇒ `f(N_i) − mean = −1/(eps(1+eps))`），正好把设计意图（"罕见类拿正奖"）做成反向。
+      不含本步时：全新类的 f 最大、老类的 f 很小 ⇒ 罕见/新类拿正奖、常见类拿负奖（有手算断言）。
+    * 🔴 **`mean_j` 的口径由 `--explore-scope` 决定**（两条都实现了，日志/CSV 里记 scope）：
+
+      - `available`（"只比可比的类"）：只对**本步 `available_classes` 里的类**取平均；
+        结构性不可用的类（如二阶升级要 200 金币、开局选不到）既不参与、也不拿负奖。
+      - `all`（**默认**，用户倾向）：对**全部 24 个类**取平均。
+
+      ⚠️ **`all` 的数学后果必须说清**（它是"变弱"，不是"变歪"）：bonus 只作用在**实际被选中的
+      那一个类**上（每步只有一个类拿到 `r_aux`）。`all` 模式下，那些**永远选不到**的类 `N=0`
+      ⇒ `f = 1/ε`（ε=0.2 时 5.0）⇒ 它们把 `mean_j f(N_j)` **抬高** ⇒ 每个真正被选中的类都拿到一个
+      **近乎恒定的负偏移**。而 PPO 的 advantage = 回报 − 基线（且此处还做 batch 归一化）⇒ 这个
+      恒定偏移**在减基线时基本抵消**。⇒ 净效果不是"推动去选不可用类"（不可用类**永远不会被奖励**，
+      因为它**永远不被选中**，这是这套机制的硬约束），而是**把可选类之间的相对差异稀释掉**
+      ⇒ **`all` 让探索信号变弱**。实测见 `docs/e5a_critic_noq_20261122.md` §"scope 量级对比"
+      （`all` 的被选中类 r_aux **std 明显更小**）。
+
+      要让"难达的动作"真正变可达，正确的工具是**前置条件奖励**（precondition bonus），例如
+      "金币 ≥ 该升级成本 且 场上有可升级塔"时给小额正奖 —— 直接奖励"攒到 200 币"这个前置状态。
+      **类计数奖励做不到这件事**（它只看"这个类被选过几次"，看不见前置条件）。本次不实现。
+    * `mean_j` 是**逐 step** 的基线（不是每 iter 一个常数）：减去它之后 `r_aux` 的逐 iter 合计 ≈ 0 ⇒
+      不引入"整体正向偏移"（那只会把回报整体抬高、对 advantage 无意义，且会和 `gamma<1` 混在一起说不清）。
+    * `f` 随计数衰减 ⇒ 各类 `N_i` 同量级增长时 `|r_aux| ~ O(β/ε)` 但**差值** ~ `O(1/N̄)` ⇒ **后期自退火**。
+      （严格说：若分布**极端偏斜**且不收敛，`1/N_i − mean` 会停在某个稳态差上，不再趋 0。）
+    * `beta == 0` ⇒ `apply()` **立刻返回 None**，`main()` 里整块 `if` 不执行（默认路径一个字节都不多跑）。
+
+    **为什么在主进程算、而不是在 worker 里算**（与"每 iter 结束后汇总同步"是等价的）：
+
+    1. rollout 的 reward **不反馈**进本局的采样（PPO 的 reward 只进 return/advantage，不参与 `multinomial`）
+       ⇒ 主进程在 update 前算，与 worker 在采集时算，**轨迹逐位等价**；
+    2. 主进程手里有本 iter 的**全部**行（`macro_id` / `avail_mask` 本来就在 buffer 里，D-M2-1 的真源）
+       ⇒ "跨 worker 的全局计数"天然成立，**不需要新 IPC/共享计数**（少一条可能不同步的共享状态）；
+    3. buffer 的行序（按 game 拼装后的行序）是确定的 ⇒ 计数序列**可复现**，同 seed 同读数。
+       （worker 各自计数再汇总的写法会依赖 worker 调度顺序 ⇒ 不可复现。）
+
+    唯一的口径近似：同 iter 内不同局的步是"按行序串行计数"的，而不是"真并发瞬间"的计数 ——
+    对 `f=1/(x+eps)` 这种**慢变**函数，二者只在第 1-2 个 iter（N 还很小）才可能有可见差别（未验证）。
+    """
+
+    def __init__(self, n_macro: int, fname: str = "inv", eps: float = EXPLORE_EPS_DEFAULT,
+                 scope: str = EXPLORE_SCOPE_DEFAULT):
+        if str(fname) not in EXPLORE_F:
+            raise ValueError(f"--explore-f 只支持 {sorted(EXPLORE_F)}，收到 {fname!r}")
+        lo, hi = EXPLORE_EPS_RANGE
+        if not (lo - 1e-12 <= float(eps) <= hi + 1e-12):
+            raise ValueError(f"--explore-eps 必须在 [{lo}, {hi}]，收到 {eps!r}")
+        if str(scope) not in EXPLORE_SCOPES:
+            raise ValueError(f"--explore-scope 只能是 {EXPLORE_SCOPES}，收到 {scope!r}")
+        self.n_macro = int(n_macro)
+        self.fname = str(fname)
+        self.eps = float(eps)
+        self.scope = str(scope)
+        #: `N_i`（按**槽位**索引；跨 iter / 跨局累积）
+        self.counts = np.zeros(self.n_macro, dtype=np.int64)
+        #: 类 i 出现在 `available_classes` 里的**决策数**（跨 iter 累积）——
+        #: 用来解释"某类 N 恒为 0"到底是"没人选"还是"根本没得选"（结构性不可用）
+        self.avail_counts = np.zeros(self.n_macro, dtype=np.int64)
+        self.iters = 0
+
+    def apply(self, macro_ids: Any, avail_mask: Any, beta: float) -> dict[str, Any] | None:
+        """按**行序**逐 step 累加计数并算 `r_aux`（float64，长度 = 行数）。`beta==0` ⇒ `None`。"""
+        if float(beta) == 0.0:                 # ← 默认路径：一个字节都不多算（硬保证）
+            return None
+        m = np.asarray(macro_ids, dtype=np.int64).reshape(-1)
+        av = np.asarray(avail_mask, dtype=bool)
+        n = int(m.shape[0])
+        if av.shape != (n, self.n_macro):
+            raise ValueError(f"avail_mask 形状 {av.shape} ≠ ({n}, {self.n_macro})")
+        cnt = [int(x) for x in self.counts]
+        fv = np.array([explore_f(c, self.fname, self.eps) for c in cnt], dtype=np.float64)
+        scope_all = self.scope == "all"
+        r = np.zeros(n, dtype=np.float64)
+        for t in range(n):
+            i = int(m[t])
+            if not av[t, i]:                   # 选中的动作必须当时可用（B3 类守卫）
+                raise AssertionError(f"第 {t} 行选中的槽位 {i} 不在可用集里（buffer 与策略口径不一致）")
+            if scope_all:
+                f_sum, n_av = float(fv.sum()), self.n_macro
+            else:                              # available：只比可比的类
+                a = av[t]
+                n_av = int(a.sum())
+                if n_av < 1:                   # HOLD 恒在 ⇒ 不该发生
+                    raise AssertionError(f"第 {t} 行可用集为空（avail_mask 坏了）")
+                f_sum = float(fv[a].sum())
+            # ⚠️ 用**本步之前**的 `N_i`（见类文档：含本步会让"首次选罕见类"拿负奖 ⇒ 方向反了）
+            r[t] = float(beta) * (fv[i] - f_sum / n_av)
+            cnt[i] += 1
+            fv[i] = explore_f(cnt[i], self.fname, self.eps)
+        self.counts = np.asarray(cnt, dtype=np.int64)
+        self.avail_counts += av.sum(axis=0).astype(np.int64)
+        self.iters += 1
+        return {"r_aux": r, "counts": self.counts.copy(),
+                "avail_counts": av.sum(axis=0).astype(np.int64),
+                "n": n}
+
+    def extremes(self, k: int = 3, macro: Sequence[int] | None = None) -> dict[str, list[dict]]:
+        """`k` 个最稀有 / 最常见的槽位（按累计 `N_i`），带 `f(N_i)` —— 护栏日志用。"""
+        order = np.argsort(self.counts, kind="stable")
+        def _rows(idx: Any) -> list[dict[str, Any]]:
+            out = []
+            for i in idx:
+                slot = int(i)
+                out.append({"slot": slot,
+                            "cls": int(macro[slot]) if macro is not None else slot,
+                            "n": int(self.counts[slot]),
+                            "f": float(explore_f(int(self.counts[slot]), self.fname, self.eps))})
+            return out
+        k = max(int(k), 0)
+        return {"rarest": _rows(order[:k]), "commonest": _rows(order[::-1][:k])}
+
+
+def append_explore_csvs(out_dir: Path, rec: dict[str, Any], *, macro: Sequence[int],
+                        counts: np.ndarray, avail_iter: np.ndarray,
+                        avail_cum: np.ndarray, hist_iter: np.ndarray) -> None:
+    """落盘**各类出现次数曲线**（`explore_counts.csv`）+ 逐 iter 的护栏读数（`explore_bonus.csv`）。
+
+    为什么单独落 CSV（train.jsonl 里也有）：长跑后要画"每个类的 N_i 随 iter 的曲线"，
+    从 jsonl 里挖 24×40 个数不如直接 `read_csv().pivot()` 方便；两个文件都是**追加写**。
+    `n_avail_*` 列 = 该类出现在可用集里的决策数 ⇒ "N=0 是没人选还是根本没得选"一眼可辨。
+    """
+    out_dir = Path(out_dir)
+    it = int(rec["iter"])
+    beta = float(rec["explore_beta"])
+    eps = float(rec["explore_eps"])
+    cnt_cls = np.zeros(NUM_CLASSES, dtype=np.int64)      # 槽位 → 类号（macro 可能不是恒等映射）
+    for slot, cls in enumerate(macro):
+        cnt_cls[int(cls)] += int(counts[slot])
+    p = out_dir / "explore_counts.csv"
+    new = not p.exists()
+    with open(p, "a", encoding="utf-8") as fh:
+        if new:
+            fh.write("iter,beta,eps,scope,slot,cls,name,n_iter,n_cum,n_avail_iter,n_avail_cum,"
+                     "pct_iter,pct_cum,f_cum\n")
+        tot_iter = max(int(hist_iter.sum()), 1)
+        tot_cum = max(int(cnt_cls.sum()), 1)
+        for slot, cls in enumerate(macro):
+            c = int(cls)
+            fh.write(f"{it},{beta},{eps},{rec.get('explore_scope')},{slot},{c},"
+                     f"{class_semantics(c)},"
+                     f"{int(hist_iter[c])},{int(counts[slot])},"
+                     f"{int(avail_iter[slot])},{int(avail_cum[slot])},"
+                     f"{100.0 * int(hist_iter[c]) / tot_iter:.6f},"
+                     f"{100.0 * int(counts[slot]) / tot_cum:.6f},"
+                     f"{explore_f(int(counts[slot]), rec['explore_f'], eps):.6f}\n")
+    p2 = out_dir / "explore_bonus.csv"
+    new2 = not p2.exists()
+    with open(p2, "a", encoding="utf-8") as fh:
+        if new2:
+            fh.write("iter,beta,eps,scope,f,r_aux_abs_sum,r_true_abs_sum,ratio,"
+                     "r_aux_mean,r_aux_abs_mean,r_aux_std,r_aux_max,r_aux_min,"
+                     "top_rare,top_common\n")
+        def _fmt(rows: Any) -> str:
+            return "|".join(f"{t['cls']}:N{t['n']}:f{t['f']:.3f}" for t in (rows or []))
+        top = rec.get("explore_top") or {}
+        g = lambda k: (0.0 if rec.get(k) is None else float(rec[k]))   # noqa: E731
+        fh.write(f"{it},{beta},{eps},{rec.get('explore_scope')},{rec['explore_f']},"
+                 f"{g('explore_aux_abs_sum'):.6f},"
+                 f"{g('explore_r_true_abs_sum'):.6f},{rec['explore_over_r']:.6f},"
+                 f"{g('explore_r_aux_mean'):.6f},{g('explore_r_aux_abs_mean'):.6f},"
+                 f"{g('explore_r_aux_std'):.6f},"
+                 f"{g('explore_r_aux_max'):.6f},{g('explore_r_aux_min'):.6f},"
+                 f"{_fmt(top.get('rarest'))},{_fmt(top.get('commonest'))}\n")
+
+
 def resolve_device(flag: str) -> tuple[torch.device, str]:
     """`--device auto|cpu|cuda` ⇒ `(device, 实际名字)`；cuda 不可用 ⇒ **回退 CPU 并打警告**。"""
     f = str(flag).lower()
@@ -746,7 +950,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="**M14c** 0 = 关（默认，与改动前逐位相同）；1 = `V(value_head)` 的输入"
                          " `emb.detach() ⊕ stats` ⇒ 价值项的梯度**到不了共享骨干**，只训 value head。"
                          "实测共享版中后期 `vf_grad_ratio ≈ 18×`、`grad_norm` 1.27（对照 0.73、"
-                         "100% 被裁剪）⇒ 骨干基本在学预测 V。`vf_detach=1` 需要 critic")
+                         "100%% 被裁剪）⇒ 骨干基本在学预测 V。`vf_detach=1` 需要 critic")
     ap.add_argument("--ent-coef", type=float, default=0.01)
     ap.add_argument("--max-grad-norm", type=float, default=0.5)
     ap.add_argument("--seed", type=int, default=0)
@@ -766,6 +970,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--epoch0-on-update-device", type=int, default=1,
                     help="1 = 另在 update 设备上跑全 buffer 的 epoch0 偏差（**诊断**，混设备数值差）")
     ap.add_argument("--pos-source", default="catalog", help="AZAI_PPO_V3_POS_SOURCE（默认 catalog）")
+    # **M53 / 用户 2026-11-22 设计**：计数式探索奖励（**默认关**）
+    ap.add_argument("--explore-beta", type=float, default=0.0,
+                    help="计数式探索奖励的系数 `beta`（**默认 0.0 = 逐位不变**，整块代码不执行）。"
+                         "每步加 `r_aux = beta·[f(N_i) − mean_j f(N_j)]`，`N_i` = 类 i 的**全局**累计"
+                         "选择次数（跨 worker / 跨 iter 累积）⇒ 罕见类拿正奖、常见类拿负奖，且 f 随计数"
+                         "衰减 ⇒ 后期自退火。护栏：每 iter 打印 top-3 最稀有类 + "
+                         "`Σ|r_aux|/Σ|r_true|`（>5%% 说明 beta 太大）")
+    ap.add_argument("--explore-f", default="inv", choices=tuple(EXPLORE_F),
+                    help=f"f 的形式（默认 inv = {EXPLORE_F['inv']}；目前只实现这一种）")
+    ap.add_argument("--explore-eps", type=float, default=EXPLORE_EPS_DEFAULT,
+                    help=f"f(x)=1/(x+ε) 的 ε（默认 {EXPLORE_EPS_DEFAULT}，允许 "
+                         f"[{EXPLORE_EPS_RANGE[0]}, {EXPLORE_EPS_RANGE[1]}]）。ε 越小 ⇒ **从没被选过的类**"
+                         f"（N=0）的推力越大（f(0)=1/ε：ε=1 → 1.00、ε=0.2 → 5.00、ε=0.1 → 10.00），"
+                         f"但 r_aux 的绝对量级也按 ≈1/ε 放大 ⇒ **β/ε 才是强度旋钮**，改 ε 必须同比改 β")
+    ap.add_argument("--explore-scope", default=EXPLORE_SCOPE_DEFAULT, choices=EXPLORE_SCOPES,
+                    help="中心化基线 `mean_j f(N_j)` 在哪个集合上取平均："
+                         "`all`（**默认**，全部 24 类）= 永远选不到的类 N=0、f=1/ε 会把均值抬高 ⇒ "
+                         "被选中的类拿到近乎恒定的负偏移 ⇒ 减基线时抵消、**差分被稀释（信号变弱）**；"
+                         "`available` = 只在本步 `available_classes` 里取平均（只比可比的类）。"
+                         "⚠️ 两种口径都**不会**奖励「拿不到的动作」（不可用类永远不会被选中）")
     # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
@@ -887,6 +1111,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                   file=sys.stderr, flush=True)
     trainer = PPOTrainer(policy, lr_head=float(args.lr_head), max_grad_norm=float(args.max_grad_norm),
                          device=str(device), seed=int(args.seed) + 1)
+    # **M53**：计数式探索奖励的计数器（β==0 ⇒ **不建**：默认路径连一个 24 维向量都不分配）
+    explore_counter = (ExploreCounter(len(policy.macro_classes), fname=str(args.explore_f),
+                                      eps=float(args.explore_eps), scope=str(args.explore_scope))
+                       if float(args.explore_beta) > 0.0 else None)
+    if explore_counter is not None:
+        eps = float(args.explore_eps)
+        print(f"[train] **M53 计数式探索奖励 β={float(args.explore_beta):g} ε={eps:g} "
+              f"scope={args.explore_scope}**（f(x)=1/(x+ε)，f(0)={1.0 / eps:.2f}："
+              f"r_aux = β·[f(N_i) − mean_{{j∈{args.explore_scope}}} f(N_j)]，"
+              f"N_i 是**跨 worker/跨 iter** 的全局累计选择次数；"
+              f"对照：不加就是 `--explore-beta 0`）", flush=True)
     logs: list[dict[str, Any]] = []
     t_start = time.perf_counter()
     try:
@@ -940,6 +1175,65 @@ def main(argv: Sequence[str] | None = None) -> int:
             hold_pct = 100.0 * hist[int(ROLLOUT_HOLD)] / max(n_dec, 1)
             illegal = int(sum(s.get("illegal", 0) for s in stats))
             hist_rows = np.sum([s["class_hist"] for s in stats], axis=0) if stats else hist
+
+            # ── **M53 计数式探索奖励**（用户 2026-11-22 设计；**默认关**）────────────────
+            #    `explore_counter is None`（β==0）⇒ 下面整块**一行都不执行**。
+            explore_rec: dict[str, Any] = {
+                "explore_beta": float(args.explore_beta), "explore_eps": float(args.explore_eps),
+                "explore_f": str(args.explore_f), "explore_scope": str(args.explore_scope),
+                "explore_aux_abs_sum": None, "explore_r_true_abs_sum": None,
+                "explore_over_r": None, "explore_r_aux_mean": None,
+                "explore_r_aux_abs_mean": None, "explore_r_aux_std": None,
+                "explore_r_aux_max": None,
+                "explore_r_aux_min": None, "explore_top": None, "explore_counts": None,
+                "explore_avail_counts": None,
+            }
+            if explore_counter is not None:
+                _macro = list(policy.macro_classes)
+                _cte = buf.tensors()
+                _r_true = _cte["reward"].double()
+                _ex = explore_counter.apply(_cte["macro_id"].numpy(), _cte["avail_mask"].numpy(),
+                                            float(args.explore_beta))
+                _r_aux = torch.from_numpy(_ex["r_aux"])
+                # ⚠️ **就地改 reward 列**（唯一真源）：`update()` / `epoch0` / `adv_by_third` /
+                #    `g_abs_mean` 全都从这一列读 ⇒ 不存在"某个消费者漏加 r_aux"的可能。
+                _cte["reward"] = _r_true + _r_aux
+                _a_aux, _a_true = float(_r_aux.abs().sum()), float(_r_true.abs().sum())
+                _ratio = _a_aux / max(_a_true, 1e-9)
+                _top = explore_counter.extremes(3, macro=_macro)
+                explore_rec.update({
+                    "explore_aux_abs_sum": _a_aux, "explore_r_true_abs_sum": _a_true,
+                    "explore_over_r": _ratio,
+                    "explore_r_aux_mean": float(_r_aux.mean()),
+                    "explore_r_aux_abs_mean": float(_r_aux.abs().mean()),
+                    "explore_r_aux_std": float(_r_aux.std(unbiased=False)),
+                    "explore_r_aux_max": float(_r_aux.max()),
+                    "explore_r_aux_min": float(_r_aux.min()),
+                    "explore_top": _top,
+                    "explore_counts": [int(x) for x in _ex["counts"]],
+                    "explore_avail_counts": [int(x) for x in explore_counter.avail_counts],
+                })
+                # 护栏①：各类出现次数曲线 + 逐 iter 的 β/ε/量级读数（长跑后直接画图）
+                append_explore_csvs(out_dir, {**explore_rec, "iter": it}, macro=_macro,
+                                    counts=_ex["counts"], avail_iter=_ex["avail_counts"],
+                                    avail_cum=explore_counter.avail_counts, hist_iter=hist_rows)
+                del _cte, _r_true, _r_aux
+                # 护栏②：**以 HP 为单位的有效量级** + 唯一能定 β 的那个比值（用户口径：>5% 偏大）
+                print(f"[train]   explore: β={float(args.explore_beta):g} ε={float(args.explore_eps):g} "
+                      f"scope={args.explore_scope} | "
+                      f"r_aux mean={explore_rec['explore_r_aux_mean']:+.4f} "
+                      f"|mean|={explore_rec['explore_r_aux_abs_mean']:.4f} "
+                      f"std={explore_rec['explore_r_aux_std']:.4f} "
+                      f"max={explore_rec['explore_r_aux_max']:+.4f} "
+                      f"min={explore_rec['explore_r_aux_min']:+.4f} HP | "
+                      f"Σ|r_aux|/Σ|r_true| = {100.0 * _ratio:.2f}%"
+                      f"{'  ⚠️ >5% ⇒ β 太大' if _ratio > 0.05 else ''}", flush=True)
+                print("[train]   最稀有: "
+                      + " / ".join(f"{t['cls']}:{class_semantics(t['cls'])}"
+                                   f"N{t['n']}f{t['f']:.3f}" for t in _top["rarest"])
+                      + "   ‖ 最常见: "
+                      + " / ".join(f"{t['cls']}:{class_semantics(t['cls'])}"
+                                   f"N{t['n']}f{t['f']:.3f}" for t in _top["commonest"]), flush=True)
 
             # ① B1 回归检查：**CPU + 子样本**（`logp_old` 是 CPU 前向产的 ⇒ 1e-6 才只反映下标错位）
             ep0_cpu: dict[str, Any] = {"dev": float("nan"), "n": 0}
@@ -1147,6 +1441,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "cuda_alloc_mb_before": cuda0[0], "cuda_reserved_mb_before": cuda0[1],
                 "n": log["n"], "epochs": log["epochs"], "n_minibatch": log["n_minibatch"],
             }
+            rec.update(explore_rec)          # **M53**：β==0 时全是 None（schema 与改动前一致 + 4 个新键）
             # ① 先还内存（`prealloc` 的 buffer 就是共享内存/预分配块本身；不 release 会随 iter 累加）
             buf.release() if hasattr(buf, "release") else None
             del buf
@@ -1228,6 +1523,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "epoch0_s": sum(l["wall_epoch0_s"] for l in logs),
         "iters_with_failed_gate": n_fail,
         "device": dev_name, "train_scope": args.train_scope, "lambda": args.aux_lambda,
+        "explore_beta": float(args.explore_beta), "explore_f": str(args.explore_f),
+        "explore_eps": float(args.explore_eps), "explore_scope": str(args.explore_scope),
         "games_per_iter": int(args.games_per_iter), "workers": int(args.workers),
         "warm_start": (warm_info or {}).get("top"), "warm_probe": probe,
         "ckpt_roundtrip": rt,

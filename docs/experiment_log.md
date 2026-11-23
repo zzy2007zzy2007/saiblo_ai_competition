@@ -16970,3 +16970,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261123_105940_m52_criticleaf/output.log`
 - **result**: **M52 叶子评估器换成 PPO critic（`AZAI_LEAF_SRC=critic`）的镜像 16 局**：A=`az_bridge_ai_m52_criticleaf`（critic 叶 + `hp_now+γ^Δ·V`）/ B=`az_bridge_ai_ppo_e3`（legacy 值网+tanh，M44 口径）。**A 4W-12L = 25.0%**（B 12W-4L），Wilson95 [10.2, 49.5]、二项双侧 p=0.077；**Δhp(A−B) = −4.31 ± 2.66**（se, n=16；按 seed 配对 −4.31 ± 2.17、**t=−1.99**）；配对 0/4/4，分座位 A 坐 P0 25.0%（Δhp −5.50±2.61）/ 坐 P1 25.0%（−3.12±4.80）。16/16 `verdict=engine`、两侧 `illegal=0`、`mismatch=0`；**无重跑**（2021 s / 8 并发）。**每决策耗时（A 更快）**：p50 中位 **0.48 vs 0.57 s**、p95 **3.05 vs 3.74 s**、单局 max 中位 3.77 vs 5.07 s、全局 max **4.19 vs 5.39 s**、两臂 `≥10 s` **0 条**；critic 叶 **0.75 ms/叶**（736,664 叶，31k 参数）。机制：A 非空操作 **104.6 vs 78.9 次/局**（建塔 48.8 vs 37.7、降级 **42.2 vs 27.6**、闪电 13.6 = 13.6）⇒ critic 叶把它推成"更爱花钱"。⚠️ 任务书指定的 `ppo_v3_e3_long/iter0150.pt` **critic="none"（无 value 头）**，用的是 `ppo_v3_m14_g098_vsep/iter0080.pt`（γ=0.98、独立骨干 vsep、EV≈0.45）。自检：默认路径 **18/18 指纹逐位相同**；同局面同候选 **选中项 10/18=55.6% 与 legacy 不同**。详见 `docs/m52_criticleaf_20261122.md`。
+
+## 2026-11-23 12:24:34 — ppo_v3_e5a_critic_noq
+
+- **commit**: `c0670bc` (dirty: 4 files)
+- **exit**: 1，用时 370s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --resume training_history/ppo_v3_e3_long/iter0150.pt --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --out-dir training_history/ppo_v3_e5a_critic_noq
+  ```
+- **output**: `training_history/runs/20261123_122434_ppo_v3_e5a_critic_noq/output.log`
+- **result**: ❌ **崩在 iter1 的采集**：`RuntimeError: 建塔 s1hp 单次耗时 518 ms > 500 ms`（`ppo_v3_pos._check_slow` 的延迟看门狗，阈值 = `AZAI_PPO_V3_POS_MAX_MS`，默认 500；它的用途是抓"引擎选错"，因为官方 Python 引擎在这里是 3812 ms）。**iter0 已完整跑完**（31,544 决策 / HOLD 46.84% / rollout 164.7 s / update 9.3 s / EV 0.0027），iter1 的单次 518 ms 属**环境抖动**（重跑后 40/40 iter 一次跑完、0 次触发）。处置：阈值提到 **1500 ms**（仍比 Python 引擎低 2.5×，看门狗用途不变）；产物留档 `training_history/ppo_v3_e5a_critic_noq_crash1/`。详见 `docs/e5a_critic_noq_20261122.md` §6.0
+
+## 2026-11-23 12:33:56 — ppo_v3_e5a_critic_noq
+
+- **commit**: `c0670bc` (dirty: 5 files)
+- **exit**: 0，用时 8509s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --resume training_history/ppo_v3_e3_long/iter0150.pt --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --out-dir training_history/ppo_v3_e5a_critic_noq
+  ```
+- **output**: `training_history/runs/20261123_123356_ppo_v3_e5a_critic_noq/output.log`
+- **result**: **E5a（关 Q 网奖励 + 训 critic）40 iter 完成**：`--critic vsep`（独立骨干 31,457 参数）+ `--aux-lambda 0`，从 `ppo_v3_e3_long/iter0150.pt`（`critic=none`）续训；**1,280 局 / 1,267,506 决策 / 8,509 s = 2 h 22 min（212 s/iter，E3 是 223）**；**40/40 iter 闸门全 PASS**（`ratio@epoch0` max 5.5e-06、`clip_frac` 0.014、`approx_kl` 0.0017、`ratio_p99` 1.18、非法 0）。**critic：`explained_var` 0.0027 → 最后 10 iter 均值 0.3169（min 0.2329 / max 0.3977），iter13 首次 >0.3 ⇒ 判据（>0.3）达成**；`loss_v` 3.28→2.02、`V_std` 0.084→1.39。**⚠️ `grad_norm` 1.33→4.95（E3 是 0.555）**——联合裁剪（policy+value 一起裁到 0.5）⇒ 每步只留 15%（E3 留 90%），策略有效步长小 ~6×。**行为（训练自对弈，对照 E3 最后 40 iter）**：升级 **0.58 vs 0.82** /100 决策、建塔 23.80 vs 25.30、拆塔 23.14 vs 24.99、闪电 2.58 vs 2.53、**HOLD 49.88% vs 46.32%**（最后 10 iter 52.75%）⇒ **更被动、升级率更低**。**评测**：自对弈 A/B（32 局，同分布采样）vs E3 **53.1%（17/32）**、Δhp **+2.59 ± 2.11（不显著）**；**部署镜像（16 局）vs `az_bridge_ai_ppo_e3` 37.5%（6W-10L）、Δhp −8.56 ± 3.49（显著更差）**，非空操作 75.8 vs 93.8 次/局。⇒ **critic 训出来了，但这 40 iter 的更新让"当搜索先验"变差**。详见 `docs/e5a_critic_noq_20261122.md`
+
+## 2026-11-23 15:39:18 — m53_e5a_vs_e3_ab
+
+- **commit**: `95642bd` (dirty: 5 files)
+- **exit**: 0，用时 214s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_e5a_critic_noq/iter0040.pt --ckpt-b training_history/ppo_v3_e3_long/iter0150.pt --games 16 --workers 8 --pos-a s1hp --pos-b s1hp --rng-mode actor --json match_results/m53_e5a_vs_e3.json
+  ```
+- **output**: `training_history/runs/20261123_153918_m53_e5a_vs_e3_ab/output.log`
+- **result**: _待填_

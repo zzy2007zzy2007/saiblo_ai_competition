@@ -531,7 +531,26 @@ e87a540183b2a1926e195acf13bba0249020170d3596246cc3cae22ae4842704  posnet_rng_sma
 m3a_main/iter0040 ──(catalog, 200 iter×64)──► m5_long/iter0200        ← 现役 PPO 最强（rv4 84.4%）
 e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
         └──(s1hp+MLP64, 150 iter×32)──► e3_long/iter0150            ← rv4 85.9%（只用了 m5 37% 数据）
+                                              └──(+critic vsep, 关Q奖励, 40 iter×32)──► e5a_critic_noq/iter0040
 ```
+
+### `ppo_e5a_s1hp_mlp_vsep_iter0040.pt`（382 KB）
+
+- **来源**：`training_history/ppo_v3_e5a_critic_noq/iter0040.pt`
+- **是什么**：PPO v3 策略 + **独立骨干 critic（`critic=vsep`）**，**关掉 Q 网奖励（`aux_lambda=0`）**
+  续训 40 iter：`--arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0
+  --resume ppo_v3_e3_long/iter0150.pt --iters 40 --games-per-iter 32 --gamma 0.98 --minibatch 4096`
+  ⇒ 1,280 局 / 1.27M 决策 / 8,509 s；可训 93,953 参数（策略 62,496 + critic 31,457）
+- **critic 读数**：`explained_var` 最后 10 iter **0.317**（iter0 0.0027）、`loss_v` 3.28→2.02
+- **实测**：
+  - 自对弈（同分布采样，32 局）：vs `ppo_e3_s1hp_mlp_iter0150.pt` **53.1%（17/32）**、
+    Δhp **+2.59 ± 2.11**（不显著）；
+  - **部署镜像（16 局）**：vs `az_bridge_ai_ppo_e3` **37.5%（6W-10L）**、**Δhp −8.56 ± 3.49（显著更差）**；
+    行为：非空操作 75.8 vs 93.8 次/局、HOLD 85.1% vs 81.5%、升级 0.25 vs 0.20 /100 决策
+- **用途**：① `--critic vsep` 续训通路的第一份可复现 ckpt（顺带修掉 `load_ckpt` 的 vsep 升级 bug）；
+  ② 可当 `AZAI_LEAF_SRC=critic` 的叶子评估器（EV 0.32；M52 用的是 M14-F 的 0.45）
+- 校验：`12ab15134f37dd52cc47841d066ba8d7126c32a832ad4e415325054776931612`
+- 详见 `docs/e5a_critic_noq_20261122.md`
 
 ### `ppo_m5_catalog_iter0200.pt`（229 KB）
 
