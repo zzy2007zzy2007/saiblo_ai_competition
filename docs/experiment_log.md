@@ -17025,3 +17025,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261123_154825_e6a_scratch_noexplore/output.log`
 - **result**: ❌ **崩在 iter1 的采集**（与 E5a 第一次启动**同一条坑**）：`RuntimeError: 建塔 s1hp 单次耗时 500 ms > 500 ms`（`ppo_v3_pos._check_slow` 的延迟看门狗，阈值默认 500 ms；用途是抓"引擎选错"，官方 Python 引擎这里是 3812 ms、C++ facade 是 107 ms）。**iter0 已完整跑完**（16,136 决策 / HOLD 35.07% / `entropy` 0.798 / `explained_var` −0.0065 / 6 项闸门全 PASS / rollout 94 s）。处置：阈值提到 **1500 ms**（`AZAI_PPO_V3_POS_MAX_MS=1500`，仍比 Python 引擎低 2.5×）；崩溃产物留档 `training_history/ppo_v3_e6a_scratch_noexplore_crash1/`（重跑后 iter0 与它**逐字段相同** ⇒ 采集确定性，崩溃是环境抖动）。**15:54:13 重跑**（见下一条）。详见 `docs/e5a_verdict_and_e6_20261122.md` §3.2b
+
+## 2026-11-23 15:54:13 — e6a_scratch_noexplore
+
+- **commit**: `9c17cfc` (dirty: 4 files)
+- **exit**: 127，用时 12664s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 120 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --out-dir training_history/ppo_v3_e6a_scratch_noexplore
+  ```
+- **output**: `training_history/runs/20261123_155413_e6a_scratch_noexplore/output.log`
+- **result**: ✅ **E6a（从零、无探索、critic=vsep）训到 80 iter 被主动停止**（用户 2026-11-23 18:19 决定两臂 120→80）：`iter0080.pt` 于 19:24:47 落盘、19:25:18 由 `code/_e6_stop_at.py` 按 PID 停掉（`exit 127` = 被 kill，**不是崩溃**）。**数据正好 80 个 iter（iter 0..79）/ 2,3xx 万决策 / 3 h 30 min（~158 s/iter 均值）**；**80/80 iter 闸门全 PASS**（`ratio@epoch0 ≤1e-6`、`clip_frac <0.05`、非法 0）。**critic（从零）**：`explained_var` −0.0065(it0) → **iter8 就破 0.3（0.3156）** → iter40–56 均值 **0.2903**（平台 0.28–0.34，偶发单点 0.16）⇒ **"从零 + γ=0.98 + vsep 能到 0.3"已被实测确认（~9 iter 就够）**。**行为**：`LIGHT%` 0.09%→**2.6% 平台**、`UP%` 1.78%→4.26%(it10)→**回落到 ~1.0%(it57)**、`hold_pct` 35.1%→**58.8%** ⇒ **从零这臂明显变保守**（与 E5a 的 hold 53% 同向）。`summary.json` 不会生成（没走到汇总分支）。详见 `docs/e5a_verdict_and_e6_20261122.md` §3.5b / §4.1b
+
+## 2026-11-23 19:26:18 — e6b_scratch_explore
+
+- **commit**: `229202f` (dirty: 4 files)
+- **exit**: 127，用时 1021s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 80 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --explore-beta 0.05 --explore-beta-end 0.0081 --explore-f inv --explore-eps 0.2 --explore-scope available --out-dir training_history/ppo_v3_e6b_scratch_explore
+  ```
+- **output**: `training_history/runs/20261123_192618_e6b_scratch_explore/output.log`
+- **result**: ⏹️ **β=0.05 的 E6b 只跑了 5 个 iter 就被 β=0.1 取代（用户"先试极端值再二分"）**，产物改名存档 `training_history/ppo_v3_e6b_scratch_explore_b005/`（**不是结果，别拿它当 E6b**）。**同时抓到一个真问题**：日志 `ResidentPool: workers=5（python 进程 11 个，预算 5）` —— 命令行给的是 `--workers 8`，但池子按 `min(8, 16 − 已有 python 数)` 夹 ⇒ 当时 E6a 的 8 个 worker 还没退干净 ⇒ 只拿到 5。修法：起臂前等到 python 进程数 ≤6（见 `code/run_e6_serial.sh` 的 `run_e6b()`）；19:47:24 重起后实测 `workers=8（预算 13）`。5 iter 读数：`explore_over_r` 0.241%(it0)→0.014%(it1)（`available` 口径下这个比值本来就该很小）；iter0 与 E6a 的 iter0 **逐字段相同**（16,136 决策 / `upg_l1`=176 / `coins_p50`=34.0 / `LIGHT`=0.09%）⇒ 探索奖励只改 reward 列、不改采样（自检通过）
