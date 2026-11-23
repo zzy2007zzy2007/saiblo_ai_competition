@@ -273,7 +273,7 @@ RuntimeError: 建塔 s1hp 单次耗时 500 ms > 500 ms ⇒ 几乎肯定是引擎
 - ⚠️ 顺带一条给后来者：这个驱动**在失败时不会自动重试**（只在 E6a 成功后起 E6b），
   但它会把已有的 `*.pt` 列进驱动日志 ⇒ 崩在中途时用 `--resume <最后一个 iter*.pt>` 续训。
 
-### 3.3 E6b（等 E6a 结束，同 E6a + 探索奖励）：**iters=80**、β = **0.05**、scope = **`available`**、β 衰减到 **0.0081**
+### 3.3 E6b（等 E6a 结束，同 E6a + 探索奖励）：**iters=80**、β = **0.1**、scope = **`available`**、β 衰减到 **0.0161**
 
 ```bash
 bash code/run_logged.sh e6b_scratch_explore \
@@ -282,21 +282,65 @@ bash code/run_logged.sh e6b_scratch_explore \
   --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 \
   --iters 80 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 \
   --ckpt-every 10 --seed 0 --device cuda \
-  --explore-beta 0.05 --explore-beta-end 0.0081 \
+  --explore-beta 0.1 --explore-beta-end 0.0161 \
   --explore-f inv --explore-eps 0.2 --explore-scope available \
-  --out-dir training_history/ppo_v3_e6b_scratch_explore
+  --out-dir training_history/ppo_v3_e6b_scratch_explore_b010
 ```
 
 启动时会打印（`--print-cmd` 可离线核对同一份内容，已实测 18:23）：
 
 ```
-[driver] β0=0.05  β_end=0.0081  ε=0.2  **EXPLORE_SCOPE=available**  iters=80
-[driver] 衰减表：t=0 0.05000 / t=20 0.03154 / t=40 0.01989 / t=60 0.01255 / t=79 0.00810
-[driver] 等效半衰期 τ = 30.08 iter（β0=0.05 → β_end=0.0081）
-[train] **M53 计数式探索奖励 β=0.05 ε=0.2 scope=available**（f(x)=1/(x+ε)，f(0)=5.00 …）
-[train] **M53 时间衰减**：β(t) = 0.05·(0.0081/0.05)^(t/79) ⇒ t=0 0.05 / t=19 … / t=79 0.0081
-[train]   等效半衰期 τ = 30.1 iter（…）
+[driver] β0=0.1  β_end=0.0161  ε=0.2  **EXPLORE_SCOPE=available**  iters=80  **workers=8**
+[driver] 衰减表：t=0 0.10000 / t=20 0.06298 / t=40 0.03966 / t=60 0.02498 / t=79 0.01610
+[driver] 等效半衰期 τ = 29.98 iter（β0=0.1 → β_end=0.0161）
+[train] **M53 计数式探索奖励 β=0.1 ε=0.2 scope=available**（f(x)=1/(x+ε)，f(0)=5.00 …）
+[train] **M53 时间衰减**：β(t) = 0.1·(0.0161/0.1)^(t/79) ⇒ t=0 0.1 / t=20 0.0629791 / t=79 0.0161
+[train]   等效半衰期 τ = 30.0 iter（…）
 ```
+
+#### 3.3d β 的**最后一版：0.1**（先试极端值再二分）+ β=0.05 那次的存档
+
+用户 2026-11-23 19:4x 决定：**先试极端值再二分** ⇒ β0 = **0.1**，按同一半衰期缩放到 t=79：
+
+```
+β_end = 0.1 · 0.5^(79/30) = 0.016127 → 取 0.0161     （实测半衰期 29.98 iter）
+t=0 0.1 / t=20 0.06298 / t=40 0.03966 / t=60 0.02498 / t=79 0.0161
+```
+
+| β0 | 差分/`adv_std`（N=0 的类） | 位置 |
+|---|---|---|
+| 0.0019 | 0.47% | 第一版（废） |
+| 0.02 | 4.92% | 第二版（废） |
+| **0.05** | **12.3%** | 跑了 **5 个 iter** 就按用户要求换掉 ⇒ 存档 `training_history/ppo_v3_e6b_scratch_explore_b005/` |
+| **0.1（采用）** | **24.6%** | 当前 arm，`training_history/ppo_v3_e6b_scratch_explore_b010/` |
+
+> **β=0.05 那 5 个 iter 的存档**（`..._b005`）不是垃圾：它是 `available` 口径下唯一一份实测，
+> 里面 `explore_over_r` 从 **0.2406%（it0，β=0.1 那次是同一量级）→ 0.0138%（it1）** 迅速掉下来
+> —— 这正是 §4.3 说的"`available` 下这个比值会掉到 ~0.0x%，别当成激励弱"。**不要拿它当 E6b 的结果。**
+
+#### 3.3e **`--workers 8` 会被"进程预算"静默夹小**（实测 5 → 8）
+
+19:26 那次 E6b 的日志里是：
+
+```
+[collect] ResidentPool: workers=5（python 进程 11 个，预算 5）建池 4.4s
+```
+
+原因在 `ppo_v3_collect.py:1219-1225`：
+
+```python
+workers = max(1, min(requested, MAX_WORKERS=8, PROC_LIMIT(16) − 已有 python 进程数))
+```
+
+⇒ **命令行给 8 不等于真的 8**：E6a 的 8 个 worker 当时还没退干净（11 个 python）⇒ 预算只剩 5。
+E6a 起池时只有 3 个 python ⇒ 预算 13 ⇒ 拿满 8。
+
+**处理**：`run_e6_serial.sh` 的 `run_e6b()` 在起臂前加了一段等待 ——
+**python 进程数 ≤ 6 才启动**（16−6=10 ≥ 8），实测 19:47 读到 `python 进程数 = 2` ⇒ 起池
+`ResidentPool: workers=8（python 进程 3 个，预算 13）` ✓，并且进程表里能看到 **8 个 spawn worker**。
+
+> 这条对所有"多进程 + 常驻池"的实验都成立：**看日志里那一行 `ResidentPool: workers=N`，
+> 不要相信命令行**。以后起训练前先确认"没有别的东西在占 python 进程"。
 
 #### 3.3c **为什么 80 iter 就够**（用户 2026-11-23 18:19 的理由，我同意）
 
@@ -304,17 +348,18 @@ bash code/run_logged.sh e6b_scratch_explore \
 
 | t | 0 | 20 | 30 | 40 | 60 | **79** |
 |---|---|---|---|---|---|---|
-| β | 0.0500 | 0.0315 | 0.0250 | 0.0199 | 0.0126 | **0.0081** |
+| β（β0=0.1） | 0.1000 | 0.0630 | 0.0500 | 0.0397 | 0.0250 | **0.0161** |
 
 - 到 **t=79 只剩峰值的 16%** ⇒ 后 40 iter 施加的"探索"推力比前 40 iter 小一个量级
   ⇒ **基本不再增加探索信息**；
-- 而 `--iters` 从 120 砍到 80 能**把两臂都挪进今晚**（E6a ~19:36、E6b ~23:15），
+- 而 `--iters` 从 120 砍到 80 能**把两臂都挪进今晚**（E6a 19:25 停在 80；E6b ~23:0x 完），
   并且**两臂对称**（同一 iter 数、同一衰减窗口）⇒ 对比不受长度差影响；
 - ⚠️ 代价说清：80 iter 的**策略成熟度**不如 120（E5a 那 40 iter 的经验是 40–80 iter 还在明显变化），
   所以 📌 **E6 的结论只对"80 iter 尺度"成立**；若要拿 E6 的 ckpt 当现役，还需要更长的臂。
 
 > ⚠️ 两臂的 `--iters` **不对称会毁掉对比**（衰减窗口不同）。所以 E6a（以 120 起）必须停在 80，
-> 这件事由 `code/_e6_stop_at.py` 完成 —— 见 §3.5b。
+> 这件事由 `code/_e6_stop_at.py` 完成 —— 见 §3.5b。**实测：E6a 于 19:24:47 落盘 `iter0080.pt`、
+> 19:25:18 被按 PID 停掉，`train.jsonl` 正好 80 行（iter 0..79）。**
 
 #### 3.3a 为什么参照系换成 `adv_std`（用户 2026-11-23 的论点，我同意）
 
@@ -484,7 +529,12 @@ python code/_e6_stop_at.py --out-dir training_history/ppo_v3_e6a_scratch_noexplo
 | **18:19:42** | 用户决定**两臂 120 → 80**（§3.3c）⇒ 杀 PID 44268（只杀 bash，E6a 的 python 47996 不动） |
 | **18:21:02** | **`_e6_stop_at.py` 就位**（PID 12576）：等 `iter0080.pt` 写完 ⇒ 按 PID 停 E6a |
 | **18:24:03** | 改完脚本（`--iters 80`、`β_end=0.0081`、等待条件 → `iter0080.pt`）⇒ **新等待驱动 PID 40676** 启动 |
-| （见 §4） | E6a 逐步读数（18:24 时 **53/120**，将在 **80** 被停） |
+| 19:24:47 | **E6a 落盘 `iter0080.pt`**（391 KB）⇒ 数据正好 80 iter |
+| 19:25:18 | `_e6_stop_at.py`（PID 12576）按 PID 停掉 E6a 的 python（47996），复查 0 个匹配存活 ✓ |
+| 19:26:18 | E6b（**β=0.05**）自动起 —— 但 `ResidentPool: workers=5`（预算被 E6a 未退干净的 worker 占掉，见 §3.3e） |
+| 19:41:50 | 用户要求：**workers→8**、**β 0.05→0.1（先试极端值）** ⇒ 杀 E6b（PID 49612，只杀该 python） |
+| 19:43:19 | β=0.05 那 5 个 iter 存档为 `ppo_v3_e6b_scratch_explore_b005/`（不删） |
+| 19:47:24 | **新 E6b（β=0.1, β_end=0.0161, scope=available, workers=8）启动**；起臂前 python=2 ⇒ `ResidentPool: workers=8（预算 13）` ✓，进程表 8 个 spawn worker ✓ |
 
 驱动日志：`training_history/e6_serial_driver.log`；停臂日志：`training_history/e6a_stop_at.log`；
 每臂的 `output.log` 在 `training_history/runs/<时间戳>_e6{a,b}_*/output.log`。
@@ -639,6 +689,38 @@ E6b 的读数会在 `training_history/ppo_v3_e6b_scratch_explore/train.jsonl`。
   （常数项没了，分子只剩 `β·f_i`）⇒ **别把这个小数字读成"激励很弱"**：强度看
   差分/`adv_std`（=12.28%），不看这个比值（见 §0.1 ②）。
 
+### 4.4 **升 L2 是三重前置链的终点**，不能拿"L2=0"当"β 没效果"的证据
+
+用户 2026-11-23 提醒（我同意，并补上可测的对应字段）：
+
+```
+L2 = ① 有 L1 塔活着  ② 金币 ≥ 200  ③ 策略在那一刻选了"升二级"
+⇒ 从零训练的前 1–5 iter 里 L2 几乎必然为 0（策略还在随机阶段、局也刚起）
+⇒ 正确的判据顺序：升 L1% 先动 → 塔活得更久 → 金币攒到 200 → L2 才可能出现
+```
+
+`train.jsonl` 里**已经有**这条链的三段读数（**不需要新代码**）：
+
+| 环节 | 字段 | 备注 |
+|---|---|---|
+| ① L1 升级 | **`upg_l1`**（每 iter 的 L1 升级次数）、`upg_trans_hist`（`0:1/0:2/0:3/0:4` = 建塔型→L1） | 从零 iter0 实测 `upg_l1=176`、`upg_trans_hist={'0:1':23,'0:2':63,'0:3':90,'0:4':111}` |
+| ② 金币 | **`coins_p10 / coins_p50 / coins_p90 / coins_ge90_pct`**（每决策的金币快照分布） | 从零 iter0：`p50=34.0 / p90=62.0 / ge90=0.5%` ⇒ 离 200 还很远 |
+| ③ 升高阶 | **`upg_l2`**（L2 及以上升级次数，实测 **0**）、`upg_producer_root`、`upg_cls_hits`、`upg_hist_mismatch`（自检，应为 0） | `upg_l2` 就是"是否首次离开 0"的直接读数 |
+
+**⚠️ 一处必须说清（未记录）**：**"平均塔数"不在 `train.jsonl` 里**。现有最接近的是
+`build_per_game` / `demolish_per_game`（每局建/拆次数，流量而非存量）与 `upg_*`（升级活动）。
+`n_towers` 只在若干 probe 脚本里被临时抓过（`dec["ntow0"]`），训练主循环没记。
+⇒ **要报"平均塔数"需要给 collect 的每局 stats 加一个 `mean_towers` 聚合（约 3–5 行）**，
+本轮的 E6a/E6b 都不会有这一列；已在 §6 的待办里写明，下一臂补。
+
+**所以本轮"β 够不够"的读法**（按前置链顺序，别再直接看 L2）：
+
+1. 先看 **`upg_l1`（升 L1 的次数）/ `UP%`** 在同 iter 上 E6b 是否高于 E6a；
+2. 再看 **`coins_p90` / `coins_ge90_pct`** 是否上升（= 攒钱能力变好）；
+3. 最后看 **`upg_l2`** 是否首次 > 0、`upg_producer_root` 是否变化；
+4. 若 ①② 明显改善而 ③ 仍为 0 ⇒ **卡在"策略不选升二级"**（而不是前置不足）——
+   这才是"探索奖励无效"的那一种结论。
+
 ---
 
 ## 5. 复现信息
@@ -650,7 +732,8 @@ E6b 的读数会在 `training_history/ppo_v3_e6b_scratch_explore/train.jsonl`。
 | E6a 的 commit | **`9c17cfc`**（`feat(M53): 计数式探索奖励…`，dirty 4） |
 | 本文件的 commit | `8f79413`（初版）+ `b0f49ab`（前 5 iter）+ `365ac0d`（β 换口径/衰减/类曲线）+ `7bc3704`（scope 实测）+ `2aa9fec`（available+β0.05）+ 本次（**iter 120 → 80**） |
 | **两臂 iter 数** | **80 / 80**（E6a 以 120 起、在 `iter0080.pt` 落盘后被 `_e6_stop_at.py` 按 PID 停 ⇒ 数据=80；E6b 直接 `--iters 80`） |
-| E6b 的超参（定稿） | **`--iters 80 --explore-beta 0.05 --explore-beta-end 0.0081 --explore-f inv --explore-eps 0.2 --explore-scope available`** |
+| E6b 的超参（定稿，19:47 起） | **`--iters 80 --workers 8 --explore-beta 0.1 --explore-beta-end 0.0161 --explore-f inv --explore-eps 0.2 --explore-scope available`**，out-dir `training_history/ppo_v3_e6b_scratch_explore_b010` |
+| E6b 的 β=0.05 存档 | `training_history/ppo_v3_e6b_scratch_explore_b005/`（5 iter，被 β=0.1 取代，**不是结果**） |
 | `code/my_ai/az_intent/ppo_v3_train.py` sha256 | 见 `git show <本次commit>:code/my_ai/az_intent/ppo_v3_train.py \| sha256sum`（含 `--explore-beta-end`；改动清单见 §5.1） |
 | `code/my_ai/az_intent/ppo_v3.py` sha256 | `22E75FCE24CC06B4156EF5DD87DDDEAE36BB03F329E766B7BA24E3A1E56CF096`（未改） |
 | 硬件 | RTX 5060 Laptop **8 GB**（训练只用 ~103 MB）+ 16 核 CPU + 31.2 GB RAM |
@@ -683,4 +766,22 @@ explore_beta_at(0.0,  0.001, ...) / explore_beta_at(0.02, 0.0, ...)  ⇒ ValueEr
 ⚠️ **一条给后来者的操作纪律**：`run_e6_serial.sh` 正在被 bash 读着执行时**不要直接改它**
 （bash 可能已经读到内存里 ⇒ 改了不生效；也可能从新偏移继续读 ⇒ 读到半行）。
 本次换 β 的做法是：**只杀驱动 bash（不碰 python）+ 用 `--arm=e6b` 模式重启一个新驱动**，
-由它等 `iter0120.pt` 出现再起 E6b ⇒ E6a 全程没被打断（iter 连续、无重复行）。
+由它等 `iter0080.pt` 出现再起 E6b ⇒ E6a 全程没被打断（iter 连续、无重复行）。
+
+---
+
+## 6. 待办（下一臂，按优先级）
+
+1. **给 collect 的每局 stats 加 `mean_towers` 聚合**（`n_towers` 在引擎状态里现成，约 3–5 行），
+   让 `train.jsonl` 直接有"平均塔数"这一列 ⇒ 才能把 §4.4 的 L2 前置链三段全测到
+   （现在①②③都有读数，唯独"塔的存量"缺）。新增字段会改变 `train.jsonl` 的键集合，
+   要按"β=0 逐位不变"的规矩做成**开关控制**（或接受 schema 变更并在文档里记明）。
+2. **换探索奖励的 `f`**：`f=1/(N+ε)` 只能"启动"从未被选过的类（§0.1 ③）。
+   要推"可达但已探索"的类（闪电 N~4000、常见升级），改用**滑动窗口的比例差**
+   （`f_i = target_share − 近 K iter 的实际份额`）或**前置条件奖励**（§4.2 已推荐）。
+3. **镜像强度评测**：两臂的 `iter0080.pt` 各打一次 vs `ppo_v3_e3_long/iter0150.pt`
+   （`eval_ppo_v3_vs_ppo.py --games 16 --workers 8 --pos-a s1hp --pos-b s1hp --rng-mode actor`，
+   A=挑战臂，基线 8/16），再打亚军。
+4. **E6a 的"保守化"要单独查**：`hold_pct` 35.1% → 58.8%（§4.1b）、`UP%` 4.26% → ~1.0%。
+   这是 `aux_lambda=0 + critic=vsep` 这套奖励的副作用（E5a 也是 hold 53%），
+   值得一个短臂验证（例如加大 `--ent-coef`，或给升级/闪电类加**前置条件奖励**）。

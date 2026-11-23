@@ -39,8 +39,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 1
 export PYTHONIOENCODING=utf-8            # 不设 ⇒ 日志里的中文在 cp936 下乱码
 PY="${PY:-D:/anaconda3/envs/pytorch-gpu/python.exe}"
-BETA="${EXPLORE_BETA:-0.05}"             # 按"反事实差分/adv_std ≈ 10%"标定，见 doc §3.3a
-BETA_END="${EXPLORE_BETA_END:-0.0081}"   # 几何衰减终点（等效半衰期 ~30 iter），见 §3.3b：
+BETA="${EXPLORE_BETA:-0.1}"              # 用户 2026-11-23 19:4x：先试极端值（差分/adv_std ≈ 24.6%），见 doc §3.3d
+BETA_END="${EXPLORE_BETA_END:-0.0161}"   # 几何衰减终点（等效半衰期 ~30 iter），见 §3.3b：
                                          # iters=80 ⇒ β_end = 0.05·0.5^(79/30) = 0.0081
 EPS="${EXPLORE_EPS:-0.2}"
 # **scope=available**：与 `all` 的**类级激励等价**（同状态内差分 = β(f_i−f_j)，与 scope 无关，
@@ -49,6 +49,8 @@ EPS="${EXPLORE_EPS:-0.2}"
 # 实测 `mean_f(all) = 2.9232` vs `mean_f(available) = 0.00186` ⇒ **差 1568 倍**。
 SCOPE="${EXPLORE_SCOPE:-available}"
 DRIVER_LOG="$REPO/training_history/e6_serial_driver.log"
+#: E6b 的 out-dir（β=0.05 那次已改名 `_b005` 存档；本次是 `_b010`）
+E6B_OUT="training_history/ppo_v3_e6b_scratch_explore_b010"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$DRIVER_LOG"; }
 
@@ -86,11 +88,11 @@ esac
 #    不跑任何东西。用途：起臂前肉眼核对 scope / β0 / β_end / 半衰期（用户 2026-11-23 要求
 #    "启动打印里必须能看到这四样"——这里先把运行时打印的内容等价复现一遍）。
 if [ "$MODE" = "print-cmd" ]; then
-    echo "[driver] β0=$BETA  β_end=$BETA_END  ε=$EPS  **EXPLORE_SCOPE=$SCOPE**  iters=80"
+    echo "[driver] β0=$BETA  β_end=$BETA_END  ε=$EPS  **EXPLORE_SCOPE=$SCOPE**  iters=80  **workers=8（请求值，实际见 ResidentPool 行）**  out=$E6B_OUT"
     echo "[driver] E6a:"
     echo "  ${POS_ENV[*]} $PY code/my_ai/az_intent/ppo_v3_train.py ${COMMON[*]} --out-dir training_history/ppo_v3_e6a_scratch_noexplore"
     echo "[driver] E6b:"
-    echo "  ${POS_ENV[*]} $PY code/my_ai/az_intent/ppo_v3_train.py ${COMMON[*]} --explore-beta $BETA --explore-beta-end $BETA_END --explore-f inv --explore-eps $EPS --explore-scope $SCOPE --out-dir training_history/ppo_v3_e6b_scratch_explore"
+    echo "  ${POS_ENV[*]} $PY code/my_ai/az_intent/ppo_v3_train.py ${COMMON[*]} --explore-beta $BETA --explore-beta-end $BETA_END --explore-f inv --explore-eps $EPS --explore-scope $SCOPE --out-dir $E6B_OUT"
     PYTHONPATH="$REPO:$REPO/code${PYTHONPATH:+:$PYTHONPATH}" "$PY" - \
         "$BETA" "$BETA_END" <<'PYEOF'
 import math
@@ -131,16 +133,27 @@ run_e6a() {
 
 run_e6b() {
     gate e6b || { log "❌ gate 未通过 ⇒ 不启动 E6b"; return 1; }
-    log "▶▶▶ 启动 E6b（从零 + 计数式探索奖励 β=$BETA → β_end=$BETA_END 衰减，ε=$EPS scope=$SCOPE）"
+    # ⚠️ **workers 会被"进程预算"夹住**：`ppo_v3_collect.ResidentPool` 里
+    #    `workers = max(1, min(--workers, MAX_WORKERS=8, PROC_LIMIT(16) − 已有 python 进程数))`。
+    #    实测 19:26 那次 E6b 只拿到 **5 个 worker** —— 因为 E6a 的 8 个 worker 还没退干净
+    #    （起池时已有 11 个 python ⇒ 预算 5）。⇒ 起臂前先等 python 进程数降到 ≤6（16−6=10 ≥ 8）。
+    local n=999 i
+    for i in $(seq 1 40); do
+        n=$(powershell -NoProfile -Command '(Get-Process python -ErrorAction SilentlyContinue | Measure-Object).Count')
+        log "  起臂前 python 进程数 = $n（≤6 才能拿到 8 workers）"
+        [ "$n" -le 6 ] && break
+        sleep 15
+    done
+    log "▶▶▶ 启动 E6b（从零 + 计数式探索奖励 β=$BETA → β_end=$BETA_END 衰减，ε=$EPS scope=$SCOPE；请求 workers=8）"
     bash code/run_logged.sh e6b_scratch_explore "${POS_ENV[@]}" "$PY" \
         code/my_ai/az_intent/ppo_v3_train.py "${COMMON[@]}" \
         --explore-beta "$BETA" --explore-beta-end "$BETA_END" \
         --explore-f inv --explore-eps "$EPS" --explore-scope "$SCOPE" \
-        --out-dir training_history/ppo_v3_e6b_scratch_explore
+        --out-dir "$E6B_OUT"
     local rc=$?
     log "◀◀◀ E6b 结束 rc=$rc"
     if [ "$rc" -ne 0 ]; then
-        log "   已有的 ckpt（可用来 --resume 续训）: $(ls training_history/ppo_v3_e6b_scratch_explore/*.pt 2>/dev/null | tr '\n' ' ')"
+        log "   已有的 ckpt（可用来 --resume 续训）: $(ls "$E6B_OUT"/*.pt 2>/dev/null | tr '\n' ' ')"
     fi
     return "$rc"
 }

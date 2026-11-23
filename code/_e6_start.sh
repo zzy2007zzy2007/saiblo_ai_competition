@@ -7,10 +7,11 @@
 #   bash code/_e6_start.sh --gate-only      # 只跑门禁自检
 #   bash code/_e6_start.sh --print-cmd      # 只打印两臂命令 + 现算的衰减表（不跑）
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-# β=0.05：按「反事实差分 / adv_std ≈ 12%」标定（β=0.041 ≈ 10%，见 doc §3.3a）
-export EXPLORE_BETA="${EXPLORE_BETA:-0.05}"
-# iters=80（不是 120）：β 半衰期 30 iter ⇒ t=79 已掉到 0.0081（峰值 16%）⇒ 再跑没信息
-export EXPLORE_BETA_END="${EXPLORE_BETA_END:-0.0081}"
+# ⚠️ **这里的 export 会覆盖 `run_e6_serial.sh` 里的默认值** —— 改 β 要两处一起改。
+# β=0.1：用户 2026-11-23 19:4x 决定"先试极端值再二分" ⇒ 差分/adv_std ≈ 24.6%（带宽靠上沿）
+export EXPLORE_BETA="${EXPLORE_BETA:-0.1}"
+# iters=80（不是 120）：β 半衰期 30 iter ⇒ t=79 已掉到 0.0161（峰值 16%）⇒ 再跑没信息
+export EXPLORE_BETA_END="${EXPLORE_BETA_END:-0.0161}"
 export EXPLORE_EPS="${EXPLORE_EPS:-0.2}"
 # **scope=available**：类级激励与 all 等价，但没有那个 −1.44σ 的"催快"常数（实测差 1568×）
 export EXPLORE_SCOPE="${EXPLORE_SCOPE:-available}"
