@@ -1149,3 +1149,59 @@ AZAI_CAND_VERBOSE=1 <BASE>
 
 **本文明确没做的事**：没跑任何对局、没训练、没起多进程、没改任何一行业务代码。
 所有读数都是**转抄**历史文档/`match_results` 记录，并标注了出处与可信度层。
+
+---
+
+## 1.5 当前最强外部配置（2026-11-22，M48）：**打平亚军本体 8/16**
+
+> 这是**第一次**有我们的 AI 在亚军 `ai_cpp_lure_v4.exe` 身上拿到胜场（此前 BASE / m5 / E3 无 ban 全是 **0/16**）。
+> 臂文件：`code/test_match/az_bridge_ai_ppo_e3.py`（M43 建的臂，M48 用它打外部）。
+
+### 1.5.1 配置 = BASE **只改 5 个变量**（其余逐字沿用 §4.1 的 BASE）
+
+| 变量 | BASE | **本配置** | 作用 |
+|---|---|---|---|
+| `AZAI_POSPIN` | `mc_quiet` | **`ppo`** | 阶段 1 的类菜单改由 PPO 给（top-1 类）|
+| `AZAI_POSPIN_PPO_CKPT` | — | **`training_history/ppo_v3_e3_long/iter0150.pt`** | PPO 三网（class/pos），E3 谱系 |
+| `AZAI_POSPIN_PPO_TOPK` | — | **`1`** | 只取 PPO 的 **top-1 类** |
+| `AZAI_POSPIN_PPO_KPOS` | — | **`8`** | 该类的位置候选取 **top-8** |
+| `AZAI_POSPIN_PPO_BUILD_SCORE` | — | **`s1hp`** | **建塔位置用 s1hp（ΔHP rollout）打分**，不是 action_map |
+
+其余全部 = BASE：`AZAI_CKPT=checkpoints/posnet_A_k5_m32.pt`、`AZAI_ITERS=256`、`AZAI_DEPTH=4`、
+`AZAI_SAMPLE_MULT=15`、`AZAI_MODE=pos-only`、`AZAI_MC_*`（EVERY=1/ROOTONLY=1/CELLS=4/HORIZON=16/SCORE=net/NET_SAMPLES=4）、
+`AZAI_SKIP1=1`、`AZAI_TCLASS=0.5`、`AZAI_TPOS=1.0`、`AZAI_TEMP=1e-6`、`AZAI_POSPRIOR=off`、
+`AZAI_SEARCH=flat`、`AZAI_FLAT_*`（BATCH=32/HORIZON=16/SHARE_PREFIX=1/K=48/**ROLLOUTS=64**/
+ROLLOUT_MODE=random/RANDOM_SIDE=opponent/PROB_MODE=decay/DECAY_C=1.0/DECAY_K=3.0/ROUNDS=49152/**SEED=53**）。
+臂内另设 `AZAI_VERIFY=1`、`AZAI_TRACE=1`、`AZAI_EXPECT_MECH=cand_fn`，并有 3 条启动断言（pos-only / POSPIN=ppo / ckpt 必须含 `e3_long`）。
+
+### 1.5.2 外部战绩（每批 16 局 = seeds 7..14 × 两座位，**座位配对**）
+
+| 批次 | 对手 | 结果 | Δhp（我方−对方）| 分座位 |
+|---|---|---|---|---|
+| **M48** | **亚军本体** `ai_cpp_lure_v4.exe`（JOBS=6）| **8W-8L = 50.0%**（Wilson 28.0–72.0）| **−3.94 ± 3.55** | p0 2/8、p1 6/8 |
+| **M49** | **冠军本体** `magica_v3_O0.exe`（JOBS=8）| **4W-12L = 25.0%**（Wilson 10.2–49.5）| −7.63 ± 3.36 | p0 0/8、p1 4/8 |
+| M50 | 亚军（**只把 KPOS 8→24**）| 6W-10L = 37.5% | −4.88 ± 3.86 | p0 2/8、p1 4/8 |
+
+* 三批都 `verdict=engine` 全 engine、两侧 `illegal=0`、影子对拍 `mismatch=0`。
+* **KPOS=24 在镜像里更强（M46：62.5%）但外部更差（37.5%）** ⇒ **保持 KPOS=8**（又一次"镜像 ≠ 强度"，见 §5.0a）。
+
+### 1.5.3 代价：**每决策耗时接近 3 s 限制**
+
+| 臂 | p50 | p95 | 全局 max |
+|---|---|---|---|
+| 本配置（critic/legacy 叶）| 0.48–0.57 s | **3.05 s** | 4.19–5.39 s |
+| 结构成因 | \multicolumn{3}{l}{每决策 ≈ `0.30 ms × n_cand × FLAT_ROLLOUTS(64) × FLAT_HORIZON(16)` ⇒ n_cand=9（PPO 说建塔）时 **2.76 s**} |
+
+⇒ 官方评测平台（`docs/aaarena_survey_20261122.md`）**每回合默认 3.0 s**，且平局第 4 顺位比"AI 总耗时更低"
+⇒ **本配置在该平台上会因超时弃权**。已定位的零成本修复：**`AZAI_FLAT_ROLLOUTS` 64→16**（p95 → ~0.88 s），待 A/B。
+
+### 1.5.4 复现命令
+
+```bash
+TAG=M48_xxx OPP=runnerup AZAI_BRIDGE=code/test_match/az_bridge_ai_ppo_e3.py JOBS=8 \
+  SEEDS="7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r" \
+  bash code/test_match/_m20_ppo_vs_external.sh
+```
+
+结果目录：`match_results/m20_ppo_vs_external/M48_E3TOP1_VS_RUNNERUP/{summary.json,ladder_logs/}`。
+
