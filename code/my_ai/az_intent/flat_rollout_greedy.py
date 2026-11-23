@@ -226,6 +226,14 @@ class FlatRolloutGreedy(BundleMCTS):
         #   推荐值见 `docs/perdecision_ant_value_tuning_20261107.md`：(0.005, 0.015) ≈ α2/β2。
         self.leaf_ant_k = float(_os.environ.get("AZAI_LEAF_ANT_K", "0") or 0.0)
         self.leaf_hp_k = float(_os.environ.get("AZAI_LEAF_HP_K", "0") or 0.0)
+        # ── **M52**：叶子评估器换成 PPO critic（`AZAI_LEAF_SRC=critic`；默认 `None` = 现役）──
+        #   由 `code/test_match/az_bridge_ai.py` 的 `build_engine` 在开关打开时挂上来
+        #   （`mcts.critic_leaf = load_critic_leaf(...)`）。**默认 None ⇒ `_leaf_values_with`
+        #   开头那个 `if` 恒 False ⇒ 数值路径与改动前逐位相同**（也不多设那两个上下文属性）。
+        #   语义见 `my_ai/az_intent/critic_leaf.py`：叶子分 = `hp_now + γ^Δ·V(leaf)`（HP 量纲）。
+        self.critic_leaf = None
+        self._critic_root_round = None    # 决策点的 round_index（算 γ^Δ 用；只在开关打开时写）
+        self._critic_hp_now = 0.0         # 决策点的原始 base_hp 差（HP；只在开关打开时写）
         # ── Q 网 s2 混合（2026-11-02，实验 B）：`AZAI_QNET_S2_MIX=w`（默认 0 ⇒ 零影响）──
         #   `qnet_scorer` 为 None 或 w=0 时，`search()` 里混合块一步都不执行。
         self.qnet_scorer = qnet_scorer
@@ -511,6 +519,13 @@ class FlatRolloutGreedy(BundleMCTS):
     def _leaf_values_with(self, value_model, feature_extractor, states: list,
                           root_player: int) -> np.ndarray:
         """同 `_leaf_values`，但值网/extractor 由调用方给（稀疏 UCB 的叶子值网通用接口）。"""
+        # ── **M52**：叶子换成 PPO critic（默认 `self.critic_leaf is None` ⇒ 这一行不执行）──
+        #   ⚠️ 额外要求 `value_model is self.value_model`：稀疏 UCB 臂会传**另一个**值网
+        #   （`AZAI_SPARSE_UCB_LEAF_CKPT`），那条路径不该被 critic 劫持。
+        if self.critic_leaf is not None and value_model is self.value_model:
+            return self.critic_leaf.values(states, int(root_player),
+                                           root_round=self._critic_root_round,
+                                           hp_now=float(self._critic_hp_now))
         values = np.zeros(len(states), dtype=np.float64)
         pending, pending_index = [], []
         for index, state in enumerate(states):
@@ -740,6 +755,15 @@ class FlatRolloutGreedy(BundleMCTS):
         _t_expand = _time.perf_counter()
         root = BundleNode(state=state.clone(), player=player)
         self.last_root = root
+        # ── **M52**：critic 叶需要的"现在"（决策点）上下文 —— 只在开关打开时写 ─────────
+        #   `critic_root_round` = 决策点的 round_index（γ^Δ 的基准）；
+        #   `critic_hp_now`    = 决策点的**原始** base_hp 差（HP）。
+        #   ⚠️ 默认（`critic_leaf is None`）⇒ 这两行不执行 ⇒ 现役路径一个字节都不多写。
+        if getattr(self, "critic_leaf", None) is not None:
+            from my_ai.az_intent.critic_leaf import hp_diff as _hp_diff
+
+            self._critic_root_round = int(getattr(state, "round_index", 0))
+            self._critic_hp_now = float(_hp_diff(state, int(player)))
         # ⚠️ 必须和 BundleMCTS.search 一样挂上 `_mc_root`：
         #    `_expand` 里的 MC 类仲裁用 `_is_root = (self._mc_root is not None and node is self._mc_root)`
         #    做门控（`mc_root_only=1` 时只在根仲裁）。不设它 ⇒ 仲裁被静默跳过 ⇒

@@ -31,6 +31,17 @@
                             （**空 = 关 = 完全走原逻辑**，不加载任何额外模型，行为逐位不变）。
                             见 `code/my_ai/az_intent/value_override.py`；产出该 ckpt 用
                             `code/test_match/fold_small_value_ckpt.py`（必须已折 y_std/y_mean）。
+  AZAI_LEAF_SRC=legacy|critic **叶子评估器的来源**（2026-11-22，M52；**默认空/legacy = 现役，
+                             行为逐位不变**）。`critic` ⇒ 用 PPO 的 critic（`V^π`，原始 HP 奖励训的）
+                             取代老值网，且叶子分改成语义对齐的
+                             `hp_now + γ^(leaf.round−root.round) · V(leaf)`（**HP 量纲**；
+                             legacy 的 `tanh` 输出 1.0 ≈ 终局血差 20 HP）。见
+                             `code/my_ai/az_intent/critic_leaf.py` 与 `docs/m52_criticleaf_20261122.md`。
+  AZAI_LEAF_CRITIC_CKPT=<path>  critic 所在 ckpt（默认 `training_history/ppo_v3_m14_g098_vsep/iter0080.pt`
+                             —— ⚠️ 任务书指定的 `ppo_v3_e3_long/iter0150.pt` 实测 `critic="none"`，
+                             **没有** value 头；本项只取 `policy.value_head`，加载不到就 raise）。
+  AZAI_LEAF_CRITIC_GAMMA=<f>  覆盖折扣因子（默认取 ckpt 的 `gamma`，M14 F 臂 = 0.98）。
+  AZAI_LEAF_CRITIC_HP_SCALE=<f> 换算系数：1 单位 critic 输出 = 多少 HP（默认 1.0 = 本来就是 HP）。
   AZAI_UPG_BUNDLES=<int>     **升级候选进束**（2026-10-28，默认 **0 = 完全关闭、行为逐位不变**）：
                              每回合把最多 N 条"合法且买得起"的单 op 升级 `((12, tower_id, target),)`
                              通过**已有的**额外候选通道 `set_extra_bundles`（注入/安慰剂同一条）塞进去，
@@ -312,6 +323,8 @@ _ENGINE = {}   # 2026-10-22：模块级持有 mcts/model，供 _report 读取
 _OP_LABEL_WARNED = False   # 2026-10-22：op 标签解析失败只提示一次
 #: **M30**：阶段 1 = PPO 菜单时的持有者（由 `build_engine` 填；`decide()` 里数"从 ppo 来的决策"）。
 _M30: dict = {"menu": None}
+#: **M52**：critic 叶子评估器（`AZAI_LEAF_SRC=critic` 时的对象；默认 None ⇒ 收尾不多打一行）
+_LEAF: dict = {"obj": None}
 
 # ── **M33 通用护栏**："我以为在测的机制，必须证明它被读过" ────────────────────────
 #   背景：今天**三次**同类事故都是"配了但静默不生效" —— `AZAI_POSPIN` 在 `AZAI_MODE=joint`
@@ -342,6 +355,10 @@ _MECH_MATRIX = {
     #   武装条件只看 env：真正的"随机真的被走到"由 `light_s1hp.TIE_STATS['random_taken']` 证明。
     "s1hp_tierandom": lambda e: (str(e.get("AZAI_S1HP_TIEBREAK", "x")).strip().lower()
                                  == "random"),
+    # **M52**：叶子评估器换成 PPO critic（`AZAI_LEAF_SRC=critic`，默认空/legacy = 现役）。
+    #   武装条件只看 env；"critic 真的给叶子打过分数"由收尾行 `[leaf] 统计 n_states>0` 证明
+    #   （=0 会 FATAL）。
+    "leaf_critic": lambda e: (str(e.get("AZAI_LEAF_SRC", "")).strip().lower() == "critic"),
     "menu_compose": lambda e: bool((e.get("AZAI_MENU_EXTRA") or "").strip()),
     # **M36**：lways_hold = 把空束 () 恒加进候选（z_bridge_ai.py:716，默认 0 = 关）
     "always_hold": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
@@ -1170,8 +1187,7 @@ def _report(*_args) -> None:
     if _AHOLD.get("on"):
         # 2026-10-29：HOLD 恒为候选（消融臂）的收尾读数
         _log(f"[ahold] 统计: {_ahold_stats_text()}")
-    if os.environ.get("AZAI_S1HP_TIEBREAK", "").strip().lower() == "random":
-        # **M51**：随机破平的关键计数（bridge 常硬杀 ⇒ 这条也在 atexit 通道上留一份）
+    if os.environ.get("AZAI_S1HP_TIEBREAK", "").strip().lower() == "random":        # **M51**：随机破平的关键计数（bridge 常硬杀 ⇒ 这条也在 atexit 通道上留一份）
         try:
             from my_ai.az_intent.light_s1hp import tie_stats as _tie_stats
             _ts = _tie_stats()
@@ -1577,6 +1593,28 @@ def build_engine(seed: int, player: int):
             **({} if not _is_unified_cand else {"cand_mode": _cand_mode}),
             **_kw,
         )
+        # ── **M52**：叶子评估器换成 PPO critic（`AZAI_LEAF_SRC=critic`；默认 legacy）────────
+        #   设计/量纲推导：`docs/plan_m52_criticleaf_20261122.md`、`my_ai/az_intent/critic_leaf.py`。
+        #   ⚠️ `AZAI_LEAF_SRC` **不设或=legacy** ⇒ 下面整块不执行（不 import、不加载模型、
+        #   不打日志）⇒ 现役行为**逐位不变**。
+        _leaf_src = _env("AZAI_LEAF_SRC", "").strip().lower()
+        if _leaf_src:
+            if _leaf_src not in ("legacy", "critic"):
+                _log(f"[leaf] ⚠️ AZAI_LEAF_SRC={_leaf_src!r} 不认识 ⇒ 按 legacy（现役行为）")
+                _leaf_src = "legacy"
+            if _leaf_src == "critic":
+                from my_ai.az_intent.critic_leaf import (DEFAULT_CRITIC_CKPT as _CL_DEF,
+                                                         load_critic_leaf as _load_cl)
+                _cl_ckpt = _env("AZAI_LEAF_CRITIC_CKPT", "") or _CL_DEF
+                _cl = _load_cl(_cl_ckpt, feat)
+                mcts.critic_leaf = _cl
+                _LEAF["obj"] = _cl
+                _log(_cl.describe())
+            else:
+                from my_ai.az_intent.critic_leaf import (DEFAULT_CRITIC_CKPT as _CL_DEF,
+                                                         LEGACY_HP_PER_UNIT as _CL_HP)
+                _log(f"[leaf] LEAF_SRC=legacy（老值网 + tanh，1.0 单位≈{_CL_HP:g} HP 终局血差；"
+                     f"critic 可用但未启用：AZAI_LEAF_CRITIC_CKPT={_env('AZAI_LEAF_CRITIC_CKPT', '') or _CL_DEF}）")
         # 2026-11-03（pin 动作注入诊断，`AZAI_PIN_INJECT=1`）：同进程再建一个 pin 搜索器
         #   （`FlatRolloutGreedy`，无 unified 候选生成），每个决策先跑它拿"pin 会选的动作组"，
         #   作为额外候选注入 unified 的候选集（见 UnifiedCandFlatSearch.search 的钩子）。
@@ -3320,6 +3358,21 @@ def main() -> int:
         _log(f"[pospin=ppo] 阶段 1 核对: stage1_from_ppo={_n_ppo} dec_n={_n_dec} "
              f"menu_empty={_bad} ⇒ {'✓ 全部决策都来自 ppo 菜单' if (_n_ppo == _n_dec and _bad <= 0) else '!! 不一致'}")
         _log(_mn.summary())
+    # **M52**：critic 叶子的收尾读数（**只在 `AZAI_LEAF_SRC=critic` 时打** ⇒ 默认日志逐字不变）。
+    #   `n_states` = critic **真的**给多少个叶子打过分的正面证据（=0 ⇒ 机制没接上 ⇒ FATAL）。
+    _clobj = _LEAF.get("obj")
+    if _clobj is not None:
+        _n_st = int(getattr(_clobj, "n_states", 0))
+        _fs = float(getattr(_clobj, "forward_s", 0.0))
+        _log(f"[leaf] 统计: LEAF_SRC=critic ckpt={getattr(_clobj, 'ckpt', '?')} "
+             f"gamma={getattr(_clobj, 'gamma', float('nan')):.4f} "
+             f"n_states={_n_st} forward_s={_fs:.2f} "
+             f"dec_n={STATS.get('dec_n', 0)}"
+             + (f" ms/叶={1000.0 * _fs / _n_st:.3f}" if _n_st else ""))
+        if _n_st <= 0 and int(STATS.get("dec_n", 0)) > 0:
+            _MECH["fatal"] = ("AZAI_LEAF_SRC=critic 武装了但 n_states==0"
+                              "（critic 一次叶子分都没打过 ⇒ 钩子没接上）")
+            _log("[FATAL][mech] " + _MECH["fatal"])
     # **M51**：s1hp 平局键的收尾读数（**只在 random 模式下打** ⇒ 默认路径日志逐字不变）。
     #   `random_taken` = "真的在平局里随机挑过"的决策数（= 机制生效的**正面证据**）；
     #   `flips` = 打乱后首位真换了的次数（≈ 随机键改掉了多少选点）。
