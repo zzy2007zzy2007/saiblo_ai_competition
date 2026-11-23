@@ -127,6 +127,28 @@ Compare-Object ⇒ 无差异
 **为什么这比"我读了一遍 diff"强**：走的是真 `build_engine()`（真值网、真 PPO 菜单、真 rollout
 随机种子），比较的是**决策输出**而不是代码形态。
 
+### 3.1 两臂 smoke（`code/test_match/_smoke_arm.sh`）
+
+```
+$ bash code/test_match/_smoke_arm.sh code/test_match/az_bridge_ai_m52_criticleaf.py 0 11
+[arm] M52 criticleaf MODE=pos-only POSPIN=ppo PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+      TOPK=1 LEAF_SRC=critic LEAF_CRITIC_CKPT=training_history/ppo_v3_m14_g098_vsep/iter0080.pt
+      EXPECT_MECH='cand_fn,leaf_critic'
+[azai] [leaf] LEAF_SRC=critic CKPT=…\ppo_v3_m14_g098_vsep\iter0080.pt critic=vsep
+       params=31,457 gamma=0.9800 hp_scale=1 term=hp_diff 口径: hp_now + gamma^Δ·V(leaf)
+[azai] [mech] armed={'pospin': True, 'cand_fn': True, 'leaf_critic': True}
+[azai] [leaf] 统计: … n_states=64 forward_s=0.04 dec_n=1 ms/叶=0.602
+✅ 通过（启动断言 + 1 个真实决策 + 计数器）   rc=0、dec_max=0.17s
+
+$ bash code/test_match/_smoke_arm.sh code/test_match/az_bridge_ai_ppo_e3.py 0 11
+[arm] M43 E3+top1 … EXPECT_MECH='cand_fn'          # 没动过
+[azai] [mech] ✓ 期望机制都被读到：{'cand_fn': 1}    # 没有 [leaf] 行（LEAF_SRC 不设 ⇒ 零日志）
+✅ 通过   rc=0、dec_max=2.88s（首决策含首个大值网前向的预热）
+```
+
+⇒ A 臂的启动打印里**能直接看到 `LEAF_SRC=critic` 与 critic ckpt 路径**；
+两臂 `_smoke_arm.sh` 都过（`[mech]` 行在、无 `[FATAL]`、真实决策跑过）。
+
 ## 4. 单元自检：legacy vs critic 的叶子打分**排序是否不同**（任务书 ④）
 
 `python code/test_match/_selftest_leaf_src.py`（`--mode candidates`，默认）：
