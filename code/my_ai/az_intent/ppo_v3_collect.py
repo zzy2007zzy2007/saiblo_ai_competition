@@ -498,6 +498,45 @@ def columns_fingerprint(cols: dict[str, np.ndarray], off: int, n: int) -> dict[s
     return _fp_of({k: cols[k][lo:hi] for k in FP_COLUMNS})
 
 
+# ─── 1b. **logit 偏置**（变体 B：把 f(N) 从 reward 搬到 class_logits；默认关） ────
+#: `--explore-scope` 的两个口径（与 M53 奖励版同名同义）：
+#: `all` = 中心化基线在**全部 M 类**上取平均（逐 row 常数）；`available` = 只在本步可用的类上取平均。
+LOGIT_BONUS_SCOPES = ("all", "available")
+
+
+def logit_bias_rows(f_frozen: Any, avail_mask: Any, lam: float,
+                    scope: str = "available") -> np.ndarray:
+    """**逐 row 的 logit 偏置**：`λ·[ f_j − mean_{j∈SCOPE} f_j ]` ⇒ `(n, M)` float32。
+
+    这是 rollout（worker）与 update（主进程）**共用的唯一实现**（`docs/plan_logit_bonus_exploration_20261122.md` §9.1）：
+    两边都喂"同一份冻结 `f`"和"同一份 `avail_mask`"，函数体一模一样 ⇒ 输出**逐位相同** ⇒
+    `logp_old`（带偏置）与 update 里重算的 logp（带偏置）是同一个数，而不是"两处各写一遍、靠人保证一致"。
+
+    * `f_frozen`：`(M,)` float64，**该 iter 冻结**的 `f(N_j)=1/(N_j+ε)`（N = 上一 iter 结束时的全局累计计数）；
+    * `avail_mask`：`(n, M)` bool（buffer 的那一列）；
+    * `scope="all"`：`mean` 在**全部 M 类**上取 ⇒ 偏置逐 row 相同（不可用的类也在分母里）；
+    * `scope="available"`：`mean` 只在**本 row 可用的类**上取（"只比可比的类"）⇒ 逐 row 不同。
+
+    ⚠️ 全程 float64 算、最后转 float32：偏置量级 O(1) 而 float32 的分辨率 ~6e-8 ⇒ float64 里
+    1e-16 级别的求和顺序差异**不可能**改变 float32 的结果（同进程/同 numpy 下更是逐位相同）。
+    """
+    f = np.asarray(f_frozen, dtype=np.float64).reshape(1, -1)
+    a = np.asarray(avail_mask, dtype=bool)
+    if a.ndim != 2 or a.shape[1] != f.shape[1]:
+        raise ValueError(f"avail_mask 形状 {a.shape} 与 f 的 M={f.shape[1]} 不匹配")
+    lam = float(lam)
+    if str(scope) not in LOGIT_BONUS_SCOPES:
+        raise ValueError(f"logit 偏置的 scope 只能是 {LOGIT_BONUS_SCOPES}，收到 {scope!r}")
+    if str(scope) == "all":
+        mean = np.float64(f.mean())                  # 标量 ⇒ 逐 row 相同
+    else:
+        cnt = a.sum(axis=1, keepdims=True).astype(np.float64)
+        if np.any(cnt < 1.0):                        # HOLD 恒在 ⇒ 不该发生
+            raise AssertionError("有一行 avail_mask 全 False（HOLD 恒在，不该发生）")
+        mean = (f * a).sum(axis=1, keepdims=True) / cnt
+    return (lam * (f - mean)).astype(np.float32)
+
+
 def assert_buffers_equal(a: RolloutBuffer, b: RolloutBuffer, *, tag: str = "",
                          verbose: bool = False) -> dict[str, Any]:
     """**逐位**比较两个 buffer 的所有列（T21 与冒烟的判据）；不一致 ⇒ raise。"""
@@ -526,12 +565,19 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                         game_id: int = 0, feat: Any = None, aux: Any = _AUTO,
                         stats_out: dict | None = None,
                         gen: torch.Generator | None = None,
-                        board_dtype: str = "fp32") -> list[dict]:
+                        board_dtype: str = "fp32",
+                        logit_bonus: dict | None = None) -> list[dict]:
     """自对弈一局（**两个座位用同一个 policy**），返回**逐决策的行**（只有被执行的动作）。
 
     每行的 10 个 buffer 列（`RolloutBuffer.COLUMNS`）+ 诊断列（见 `ROW_FIELDS`）。
     `stats_out`（可选）被填进**本局汇总**：决策数、`class_hist(24)`、HOLD%、非法计数、耗时分解、
     `Σr_env`（分座位）、终局/截断标志。返回行里的 `reward` = `r_env`（aux 由 update 再加）。
+
+    `logit_bonus`（**默认 None ⇒ 一行都不多跑、逐位不变**）：
+    `{"f": (M,) float64 冻结的 f(N), "lam": float, "scope": "all"|"available"}` ——
+    每步 `class_logits += logit_bias_rows(f, avail_mask, lam, scope)`（施加点在 `masked_log_softmax`
+    **之前**）⇒ `logp_old` 是**带偏置**的 logp。update 侧必须用**同一份 f**重算（否则 ratio@epoch0 必崩），
+    见 `ppo_v3.PPOTrainer.update(logit_bonus=...)` 与计划 §9.1/§9.3。
 
     ⚠️ `board`/`stats` 的**存储精度必须等于前向精度**：M1 的教训是"存 float16、用 float32 前向"
     ⇒ update 时重算的 logits 会漂 ⇒ `ratio@epoch0` 不再是 1（§7.3 的第一道闸门直接挂）。
@@ -550,6 +596,17 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     # 诊断用 λ：**只影响 row 的 `r_eff` 读数**；buffer 里存的是 λ-free 的 `q_center`，λ 在 update 时乘
     lam_diag = float(aux_lambda()) if aux_obj is not None else 0.0
     gen = torch.Generator().manual_seed(int(seed)) if gen is None else gen
+    # ── 变体 B（logit 偏置）：**默认 None ⇒ 下面三处 if 全不执行**（逐位不变）──────────
+    lb = logit_bonus
+    if lb is not None:                       # 早失败：形状/口径不对就别开局
+        _f = np.asarray(lb["f"], dtype=np.float64).reshape(-1)
+        if _f.shape[0] != m_dim:
+            raise ValueError(f"logit_bonus['f'] 长度 {_f.shape[0]} ≠ M={m_dim}")
+        if str(lb.get("scope", "")) not in LOGIT_BONUS_SCOPES:
+            raise ValueError(f"logit_bonus['scope'] 非法：{lb.get('scope')!r}")
+        lb = {"f": _f, "lam": float(lb["lam"]), "scope": str(lb["scope"])}
+    #: 升级类 = 类 1..15（`ppo_v3_pos.TUPGRADE_CLASSES` 的同一口径；判据①的分子）
+    _UPG = frozenset(range(1, 16))
 
     # ⚠️ **必须在 eval 模式采集**：骨干是 BatchNorm（`posnet_A_k5_m32.pt` 是 `no_bn=False, gn=False`）。
     # train 模式下 BN 用**本 batch 的统计量** ⇒ 单样本前向（rollout）与 2048 样本前向（update）
@@ -583,7 +640,11 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
            # ④ 金币轨迹
            "n_coins_ge90": 0, "coins": [],
            # ② 动作的金币效应（退款比例）：只量 op 本身，不含回合收入
-           "build_dcoin": 0.0, "n_build": 0, "down_dcoin": 0.0, "n_down": 0}
+           "build_dcoin": 0.0, "n_build": 0, "down_dcoin": 0.0, "n_down": 0,
+           # ⑤ **判据①（升级类采纳率）的两个口径** —— 分母 = `av` 里含 ≥1 个升级类(1..15)：
+           #    `n_upg_argmax` = masked argmax 落在升级类（与基线 3.9% 同口径）
+           #    `n_upg_chosen` = **被采样的**类落在升级类（rollout 真的干了什么）
+           "n_upg_avail": 0, "n_upg_argmax": 0, "n_upg_chosen": 0}
     slot_of = {int(c): i for i, c in enumerate(macro)}
     slot_hold, slot_down, slot_light = slot_of.get(HOLD_CLS), slot_of.get(DOWNGRADE_CLS), slot_of.get(17)
     slot_build = slot_of.get(BUILD_CLS)
@@ -635,9 +696,16 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             mask_t = torch.from_numpy(avail_mask).to(device).view(1, -1)
             with torch.no_grad():
                 logits = policy({"board": board_t, "stats": stats_t})         # (M,)
+                if lb is not None:
+                    # **变体 B**：`class_logits += λ·[f_j − mean_{j∈scope} f_j]`（mask 之前）
+                    # ⇒ logp_old 是带偏置的；update 用同一份 f 重算 ⇒ 逐位一致（计划 §9.1）
+                    _bias = logit_bias_rows(lb["f"], avail_mask[None, :], lb["lam"], lb["scope"])[0]
+                    logits = logits + torch.from_numpy(_bias).to(logits.device)
                 logp = masked_log_softmax(logits.view(1, -1), mask_t)[0]      # mask 在 softmax 之前
                 m_id = int(torch.multinomial(logp.exp(), 1, generator=gen).item())
                 logp_old = float(logp[m_id])
+                # **判据①的 argmax 口径**（只读）：masked argmax 落在哪个类（-inf 项不可能赢）
+                m_argmax = int(torch.argmax(logp).item())
             t3 = time.perf_counter()
 
             q_val = 0.0
@@ -646,6 +714,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             t4 = time.perf_counter()
 
             cls = int(macro[m_id])
+            cls_argmax = int(macro[m_argmax])
             # 位置层（只给被采到的类算一次）+ B3 守卫（不合法 ⇒ 直接抛，带 dp 快照）
             op, snap = step_decision(state, player, cls, av=av, macro=macro)
             t5 = time.perf_counter()
@@ -680,6 +749,13 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 dia["n_light_avail"] += 1
                 if cls == 17:
                     dia["n_light_chosen"] += 1
+            # ⑤ 判据①：**升级类可用时**选它的比例（argmax 口径 = 基线 3.9% 的口径；采样口径 = 真行为）
+            if avail_set & _UPG:
+                dia["n_upg_avail"] += 1
+                if cls_argmax in _UPG:
+                    dia["n_upg_argmax"] += 1
+                if cls in _UPG:
+                    dia["n_upg_chosen"] += 1
             dia["coins"].append(coins_before)
             if coins_before >= 90:
                 dia["n_coins_ge90"] += 1
@@ -786,6 +862,10 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "n_chose_build_there": int(dia["n_chose_build_there"]),
             "n_light_avail": int(dia["n_light_avail"]),
             "n_light_chosen": int(dia["n_light_chosen"]),
+            # ⑤ 判据①（升级类采纳率）的两个口径；分母 = 升级类"可用"的决策数
+            "n_upg_avail": int(dia["n_upg_avail"]),
+            "n_upg_argmax": int(dia["n_upg_argmax"]),
+            "n_upg_chosen": int(dia["n_upg_chosen"]),
             "n_coins_ge90": int(dia["n_coins_ge90"]),
             "coins_p10": float(np.percentile(dia["coins"], 10)) if dia["coins"] else float("nan"),
             "coins_p50": float(np.percentile(dia["coins"], 50)) if dia["coins"] else float("nan"),
@@ -1056,15 +1136,21 @@ def _worker_init(spec: dict, state: dict, aux_lam: float | None, device: str,
               f"（torch import + 策略 + facade 自检）", file=sys.stderr, flush=True)
 
 
-def _unpack_job(job: tuple) -> tuple[Any, list[int], list[int], int, str]:
-    """`(state, seeds, gids, max_rounds[, board_dtype])` —— 4 元组是 M12 的老格式（⇒ fp32）。"""
+def _unpack_job(job: tuple) -> tuple[Any, list[int], list[int], int, str, dict | None]:
+    """`(state, seeds, gids, max_rounds[, board_dtype[, logit_bonus]])`。
+
+    第 5 项是 M12 的老格式（⇒ fp32）；第 6 项是**变体 B 的冻结偏置**（`None`/缺省 ⇒ 一行都不多跑）。
+    尾部可选 ⇒ **老 job 元组的语义一字不变**（不是"传了一个 None 占位"）。
+    """
+    bonus = job[5] if len(job) >= 6 else None
     if len(job) >= 5:
-        return job[0], job[1], job[2], int(job[3]), str(job[4])
-    return job[0], job[1], job[2], int(job[3]), "fp32"
+        return job[0], job[1], job[2], int(job[3]), str(job[4]), bonus
+    return job[0], job[1], job[2], int(job[3]), "fp32", bonus
 
 
 def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_rounds: int,
-                feat: Any, aux: Any, board_dtype: str = "fp32") -> tuple[list[dict], list[dict]]:
+                feat: Any, aux: Any, board_dtype: str = "fp32",
+                logit_bonus: dict | None = None) -> tuple[list[dict], list[dict]]:
     """连打几局：返回 `(rows, 每局 stats)`；`stats[i]["n_rows"]` = 该局的决策数（**M13** 的清单）。"""
     rows: list[dict] = []
     stats: list[dict] = []
@@ -1073,7 +1159,7 @@ def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_
         n0 = len(rows)
         rows.extend(collect_game_policy(pol, int(seed), max_rounds=int(max_rounds),
                                        game_id=int(gid), feat=feat, aux=aux, stats_out=st,
-                                       board_dtype=board_dtype))
+                                       board_dtype=board_dtype, logit_bonus=logit_bonus))
         st["n_rows"] = len(rows) - n0                     # **M13**：预分配要靠这个数
         stats.append(st)
     return rows, stats
@@ -1088,14 +1174,15 @@ def _collect_chunk(job: tuple) -> dict[str, Any]:
     ⚠️ 这是 `--buffer-mode copy` 的路径：`rows` 要**整份 pickle 回主进程**（本身就占一份内存）。
     预分配路径走 `_collect_play` / `_collect_dump`（两阶段 + 共享内存），见 `collect_prealloc`。
     """
-    state, seeds, game_ids, max_rounds, board_dtype = _unpack_job(job)
+    state, seeds, game_ids, max_rounds, board_dtype, logit_bonus = _unpack_job(job)
     pol = _W["policy"]
     if state is not None:
         pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
         pol.eval()                                # BN：必须 eval（P1）
     aux = resolve_aux(_AUTO, lam=_W["aux_lam"])
     feat = default_feat()
-    rows, stats = _play_games(pol, seeds, game_ids, max_rounds, feat, aux, board_dtype)
+    rows, stats = _play_games(pol, seeds, game_ids, max_rounds, feat, aux, board_dtype,
+                              logit_bonus=logit_bonus)
     out: dict[str, Any] = {"seeds": list(seeds), "stats": stats}
     out_dir = _W.get("out_dir")
     if out_dir:                                   # 大 batch：落到磁盘，只回传路径（省 IPC 内存）
@@ -1113,14 +1200,15 @@ def _collect_play(job: tuple) -> dict[str, Any]:
     回传的是 `{每局 n_rows, stats}`（几十 KB）⇒ 主进程拿到总数就能**一次性分配**，
     没有任何一份整表要跨进程搬。rows 在阶段 3 被 `_collect_dump` 写进共享内存后才 `pop` 掉。
     """
-    state, seeds, game_ids, max_rounds, board_dtype = _unpack_job(job)
+    state, seeds, game_ids, max_rounds, board_dtype, logit_bonus = _unpack_job(job)
     pol = _W["policy"]
     if state is not None:
         pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
         pol.eval()
     aux = resolve_aux(_AUTO, lam=_W["aux_lam"])
     feat = default_feat()
-    rows, stats = _play_games(pol, seeds, game_ids, max_rounds, feat, aux, board_dtype)
+    rows, stats = _play_games(pol, seeds, game_ids, max_rounds, feat, aux, board_dtype,
+                              logit_bonus=logit_bonus)
     games = _W.setdefault("games", {})
     off = 0
     for st in stats:                              # rows 是连续的 ⇒ 切片（**只切引用，不拷数据**）
@@ -1248,12 +1336,13 @@ class ResidentPool:
 
     def collect(self, state: dict, seeds: Iterable[int], *, max_rounds: int = DEFAULT_MAX_ROUNDS,
                 game_id0: int = 0, rows_out: list | None = None, board_dtype: str = "fp32",
-                sort_by_game: bool = False,
+                sort_by_game: bool = False, logit_bonus: dict | None = None,
                 ) -> tuple[list[dict], list[dict], dict[str, float]]:
         """`policy.state_dict()` + seeds ⇒ `(rows, 每局汇总, 耗时分解)`（**copy 路径**，M12 行为不变）。
 
         `sort_by_game=True` ⇒ 行按 `game_id` **稳定排序**（同局内顺序不变）：这样 copy 与
         prealloc 两条路径的**行序一致**，`assert_buffers_equal` 才能逐位比对（冒烟用）。
+        `logit_bonus`（**变体 B**，默认 None ⇒ job 元组长度与语义都不变）：见 `collect_game_policy`。
         """
         seeds = [int(s) for s in seeds]
         if not seeds:
@@ -1263,8 +1352,8 @@ class ResidentPool:
         n_chunk = max(1, min(self.workers, len(seeds)))
         pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
         chunks = [pairs[i::n_chunk] for i in range(n_chunk)]      # 交错切分（局长差异小，够均衡）
-        jobs = [(state, [p[0] for p in ch], [p[1] for p in ch], int(max_rounds),
-                 str(board_dtype)) for ch in chunks]
+        jobs = [self._job(state, ch, int(max_rounds), str(board_dtype), logit_bonus)
+                for ch in chunks]
         t0 = time.perf_counter()
         results = self._map(_collect_chunk, jobs)
         t_pool = time.perf_counter() - t0
@@ -1296,12 +1385,20 @@ class ResidentPool:
                   f"{self.workers} workers；pool {t_pool:.1f}s + 组装 {t_assemble:.1f}s）", flush=True)
         return rows, stats, timing
 
+    @staticmethod
+    def _job(state: dict | None, ch: list[tuple[int, int]], max_rounds: int,
+             board_dtype: str, logit_bonus: dict | None) -> tuple:
+        """组一个 worker job。`logit_bonus is None` ⇒ **仍是 5 元组**（老格式，逐位/语义都不变）。"""
+        base = (state, [p[0] for p in ch], [p[1] for p in ch], int(max_rounds), str(board_dtype))
+        return base if logit_bonus is None else base + (logit_bonus,)
+
     def collect_prealloc(self, state: dict | None, seeds: Iterable[int], *, n_macro: int,
                          max_rounds: int = DEFAULT_MAX_ROUNDS, game_id0: int = 0,
                          board_dtype: str = "fp32", ipc: str = "shm",
                          stats_dim: int | None = None, verify: bool = True,
                          reward_key: str = "reward",
                          board_shape: Sequence[int] = BOARD_SHAPE,
+                         logit_bonus: dict | None = None,
                          ) -> tuple[RolloutBuffer, list[dict], dict[str, Any]]:
         """**M13 预分配路径**：两阶段 + (共享内存 | 分块流式) ⇒ `(buffer, 每局汇总, 耗时/内存)`。
 
@@ -1331,8 +1428,7 @@ class ResidentPool:
         t_all0 = time.perf_counter()
 
         # ── 阶段 1：打局（rows 留在 worker，只回传清单）────────────────────────────
-        jobs = [(state, [p[0] for p in ch], [p[1] for p in ch], int(max_rounds), bd)
-                for ch in chunks]
+        jobs = [self._job(state, ch, int(max_rounds), bd, logit_bonus) for ch in chunks]
         t0 = time.perf_counter()
         results = self._map(_collect_play, jobs)
         t_play = time.perf_counter() - t0

@@ -187,8 +187,18 @@ def masked_entropy(logp: torch.Tensor, avail_mask: torch.Tensor) -> torch.Tensor
 
 def logprobs_by_macro(policy: "Policy", board: torch.Tensor, stats: torch.Tensor,
                       avail_mask: torch.Tensor, macro_id: torch.Tensor,
+                      class_bias: torch.Tensor | None = None,
                       ) -> tuple[torch.Tensor, torch.Tensor]:
-    logp = masked_log_softmax(policy({"board": board, "stats": stats}), avail_mask)
+    """`logp = masked_log_softmax(logits [+ class_bias], mask)` ⇒ `(logp, logp[被选中的类])`。
+
+    `class_bias`（**变体 B**，默认 None ⇒ 与改动前逐位相同）：`(n, M)` float32 的**逐 row 偏置**，
+    由 `ppo_v3_collect.logit_bias_rows(冻结的 f, avail_mask, λ, scope)` 生成 —— rollout 里用的是
+    **同一个函数、同一份 f** ⇒ `logp_old` 与这里的重算逐位一致（计划 §9.1）。
+    """
+    logits = policy({"board": board, "stats": stats})
+    if class_bias is not None:
+        logits = logits + class_bias
+    logp = masked_log_softmax(logits, avail_mask)
     return logp, logp.gather(1, macro_id.view(-1, 1).long()).squeeze(1)
 
 # ─── 3. 网络（热启 class_state + 新初始化线性头） ───────────────────────────
@@ -764,7 +774,8 @@ class PPOTrainer:
                aux: AuxReward | None = None, aux_lam: float | None = None,
                engine: str = "unspecified", critic: str | None = None,
                vf_coef: float = 0.5, clip_vloss: float | None = None,
-               ret_norm: bool = False, vf_detach: bool = False) -> dict[str, Any]:
+               ret_norm: bool = False, vf_detach: bool = False,
+               logit_bonus: dict | None = None) -> dict[str, Any]:
         """跑 `epochs` 个 epoch 返回日志 dict（字段见 `REQUIRED_LOG_FIELDS`）；`apply=False` 不 step。
 
         **aux 默认开启**（§5.4）：`r' = r + λ·(Q(s,a) − mean_{合法类}Q)`，进 return。
@@ -784,6 +795,16 @@ class PPOTrainer:
         **不受这个缩放影响**。日志里的 `ret_std`/`sigma`/`v_target_std`/`loss_v_scaled`/`vf_grad_ratio`
         是这条通路的读数；`ret_norm=False` 时 `σ≡1.0`，除法是**精确恒等** ⇒ 与改动前逐位相同（T24(i)）。
         """
+        # ── **变体 B（logit 偏置）的 on-policy 守卫**（`docs/plan_logit_bonus_exploration_20261122.md` §9.3）──
+        #   rollout 带偏置 ⇒ `logp_old` 是带偏置的；这里若**不给同一份 f**，重算的 logp 必然对不上
+        #   （ratio@epoch0 会从 1 变成 e^{偏置}）⇒ 必须**当场 raise**，绝不静默退化。
+        _lb_active = bool(getattr(buf, "logit_bonus_active", False))
+        if _lb_active != (logit_bonus is not None):
+            raise AssertionError(
+                f"buffer.logit_bonus_active={_lb_active} 与 update(logit_bonus="
+                f"{'None' if logit_bonus is None else 'dict'}) 不一致 ⇒ `logp_old` 与重算的 logp "
+                f"用的不是同一份冻结偏置（会静默破坏 on-policy）。"
+                f"两边的 `--logit-bonus-lambda` 必须一致，且同一 iter 的 f 必须冻结一次后共用。")
         for group in self.opt.param_groups:
             group["lr"] = float(lr_head)
         p_critic = str(getattr(self.policy, "critic", "none")).lower()
@@ -797,6 +818,25 @@ class PPOTrainer:
         if n == 0:
             raise ValueError("空 buffer")
         assert int(cols["avail_mask"].shape[-1]) == self.policy.n_macro, "buffer/policy 的 M 不一致"
+
+        # ── **变体 B**：把逐 row 偏置算成 `(n, M)` 一次（**每个 minibatch/epoch 都用同一份**）──────
+        #   为什么一次性算 + 用 `logit_bias_rows`（numpy/CPU）：与 worker 里的**字面同一实现**，
+        #   输入同上 ⇒ 输出逐位相同 ⇒ `logp_old`（rollout 侧）与这里的重算严格同源（计划 §9.1）。
+        #   代价：`n×M×4B`（31316×24×4 ≈ 3 MB）+ 一次 CPU→GPU 拷贝；`logit_bonus=None` 时 **0**。
+        bias_all: torch.Tensor | None = None
+        if logit_bonus is not None:
+            from my_ai.az_intent.ppo_v3_collect import LOGIT_BONUS_SCOPES, logit_bias_rows
+            _f = np.asarray(logit_bonus["f"], dtype=np.float64).reshape(-1)
+            _scope = str(logit_bonus["scope"])
+            _lam = float(logit_bonus["lam"])
+            if _f.shape[0] != self.policy.n_macro:
+                raise ValueError(f"logit_bonus['f'] 长度 {_f.shape[0]} ≠ M={self.policy.n_macro}")
+            if _scope not in LOGIT_BONUS_SCOPES:
+                raise ValueError(f"logit_bonus['scope'] 非法：{_scope!r}")
+            if _lam == 0.0:
+                raise ValueError("logit_bonus 的 λ==0 ⇒ 应该在采集/更新两侧都传 None（不要传零偏置）")
+            bias_np = logit_bias_rows(_f, cols["avail_mask"].cpu().numpy(), _lam, _scope)
+            bias_all = torch.from_numpy(bias_np).to(self.device)
 
         # ① aux 加到**环境奖励**上（进 return，不是 V-shaping）；同时保留 r_env 做座位诊断
         r_env = cols["reward"].double()
@@ -904,21 +944,24 @@ class PPOTrainer:
             perm = torch.randperm(n, generator=gen)
             for start in range(0, n, mb_size):
                 mb = perm[start:start + mb_size].to(self.device)
+                bias_mb = None if bias_all is None else bias_all[mb]
                 if critic_ == "none":            # ← **老路径一字不改**（M14 的向后兼容就靠这条分支）
                     logp, logp_taken = logprobs_by_macro(
                         self.policy, cols["board"][mb], cols["stats"][mb],
-                        cols["avail_mask"][mb], cols["macro_id"][mb])
+                        cols["avail_mask"][mb], cols["macro_id"][mb], class_bias=bias_mb)
                     v_mb = None
                 elif critic_ == "vsep":          # **独立骨干**：V 走自己的一次前向（不共享特征）
                     logp, logp_taken = logprobs_by_macro(
                         self.policy, cols["board"][mb], cols["stats"][mb],
-                        cols["avail_mask"][mb], cols["macro_id"][mb])
+                        cols["avail_mask"][mb], cols["macro_id"][mb], class_bias=bias_mb)
                     v_mb = self.policy.forward_value({"board": cols["board"][mb],
                                                       "stats": cols["stats"][mb]})
                 else:                            # critic：**一次**前向同时出 logits 与 V（共享特征）
                     x = self.policy.features(cols["board"][mb], cols["stats"][mb])
-                    logp = masked_log_softmax(self.policy.head_logits(x),
-                                              cols["avail_mask"][mb])
+                    _lg = self.policy.head_logits(x)
+                    if bias_mb is not None:      # 变体 B：与 rollout 同一份偏置
+                        _lg = _lg + bias_mb
+                    logp = masked_log_softmax(_lg, cols["avail_mask"][mb])
                     logp_taken = logp.gather(1, cols["macro_id"][mb].view(-1, 1).long()
                                              ).squeeze(1)
                     v_mb = self.policy.value_logits(x, detach=bool(vf_detach))
