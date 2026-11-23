@@ -77,9 +77,9 @@
   记成了**"达成"**。本报告的分歧只在一处：**末 iter 是 0.2898，低于 0.3**。两份文档的数字**完全一致**，
   差别只是"用单点还是用均值判"。要拍板的话我建议按**"边际可用，别拿它当已经治好"**处理（见下）。
 - 也就是说：**"用优势训值网"这条路没有被证伪，但 E5a 这 40 iter 还不够把 critic 喂饱**
-  （E5a 只训了 40 iter / 1.27M 决策；E3 是 150 iter / 4.6M）。E6 两臂都是 120 iter，
+  （E5a 只训了 40 iter / 1.27M 决策；E3 是 150 iter / 4.6M）。E6 两臂**原本定 120 iter**（后来按 β 窗口砍到 80，见 §3.3c），
   值网能拿到的更新次数是 E5a 的 3 倍，`explained_var` 还有上升空间 —— 这是把 E6 定成
-  120 iter 而不是 40 iter 的直接理由之一。
+  比 E5a 的 40 iter 长得多的直接理由之一。
 - 反过来说：**把 `explained_var` 当"critic 合格证"用之前必须记住它是同一条 on-policy 曲线上的
   读数**——它衡量的是"当前 V 对**刚采出来的**那批状态的回报的解释力"，而不是"值网对任意状态
   都能用"。0.3 的门槛本身是用户定的经验值，本轮不做重新标定。
@@ -213,8 +213,10 @@ tag `E5A_CRITIC_NOQ`，日志 `training_history/_ab_selftest/e5a_ladder.log`）�
 只剩 7 GB 可用）。手动两次 `run_logged.sh` 需要一个整夜都在的终端 ⇒ 写了一个链式驱动：
 
 - `code/run_e6_serial.sh`：门禁 → E6a → **再门禁** → E6b；任一臂失败就停（不会起下一臂）；
+  支持 `--arm=e6a|e6b|both`、`--gate-only`、`--print-cmd`（只打印命令 + 现算衰减表，不跑）；
 - `code/_e6_gate.py`：门禁本体（见下）；
-- `code/_e6_start.sh`：极薄垫片（`Start-Process` 用 ASCII 路径起进程 + 钉住 `EXPLORE_BETA`）。
+- `code/_e6_start.sh`：极薄垫片（`Start-Process` 用 ASCII 路径起进程 + 钉住探索奖励超参）；
+- `code/_e6_stop_at.py`：**按 PID 停在指定 ckpt**（见 §3.5b：E6a 从 120 砍到 80 靠它）。
 
 **门禁判据**（每次起臂前都跑，任一命中就**不启动**）：
 1. `nvidia-smi --query-compute-apps` 里有别的进程占 >500 MiB（= 有人在同一张 GPU 上跑）；
@@ -238,6 +240,14 @@ bash code/run_logged.sh e6a_scratch_noexplore \
   --ckpt-every 10 --seed 0 --device cuda \
   --out-dir training_history/ppo_v3_e6a_scratch_noexplore
 ```
+
+> ⚠️ **注意 `--iters 120` 是实际启动参数**（15:54:13）。18:19 用户决定两臂都砍到 **80**，
+> 于是这臂由 `code/_e6_stop_at.py` 在 `iter0080.pt` 落盘后**按 PID 停掉** ⇒
+> **"E6a 训练到 80 被主动停止"，不是崩溃**（见 §3.5b）。它当时的 python PID 是 **47996**。
+> （`run_logged.sh` 会记一条非零 rc 的 entry，按"主动停止"读；`summary.json` 不会生成，
+> 因为没有走到 §5 的汇总分支 —— 读数直接用 `train.jsonl` 与 `iter0080.pt`。）
+> 重跑这一臂用 `--iters 80` 即可（数值完全相同：前 80 iter 与 120 的设定逐位相同，
+> 因为 `--iters` 只影响循环上界与衰减端点 —— 而 E6a **没有衰减**）。
 
 （**没有 `--resume`** = 从零；`arch=small` 从零会被强制 `train_scope=full`，
 所以这臂训的是**整网 93,953 参数**（含 `vsep` 的 31,457 参数 critic），不是 E5a 的 `head` 口径。）
@@ -263,30 +273,48 @@ RuntimeError: 建塔 s1hp 单次耗时 500 ms > 500 ms ⇒ 几乎肯定是引擎
 - ⚠️ 顺带一条给后来者：这个驱动**在失败时不会自动重试**（只在 E6a 成功后起 E6b），
   但它会把已有的 `*.pt` 列进驱动日志 ⇒ 崩在中途时用 `--resume <最后一个 iter*.pt>` 续训。
 
-### 3.3 E6b（等 E6a 结束，同 E6a + 探索奖励）：β = **0.05**、scope = **`available`**、β 衰减到 0.0032
+### 3.3 E6b（等 E6a 结束，同 E6a + 探索奖励）：**iters=80**、β = **0.05**、scope = **`available`**、β 衰减到 **0.0081**
 
 ```bash
 bash code/run_logged.sh e6b_scratch_explore \
   env AZAI_PPO_V3_POS_MAX_MS=1500 \
   D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py \
   --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 \
-  --iters 120 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 \
+  --iters 80 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 \
   --ckpt-every 10 --seed 0 --device cuda \
-  --explore-beta 0.05 --explore-beta-end 0.0032 \
+  --explore-beta 0.05 --explore-beta-end 0.0081 \
   --explore-f inv --explore-eps 0.2 --explore-scope available \
   --out-dir training_history/ppo_v3_e6b_scratch_explore
 ```
 
-启动时会打印（`--print-cmd` 可离线核对同一份内容，已实测）：
+启动时会打印（`--print-cmd` 可离线核对同一份内容，已实测 18:23）：
 
 ```
-[driver] β0=0.05  β_end=0.0032  ε=0.2  **EXPLORE_SCOPE=available**  iters=120
-[driver] 衰减表：t=0 0.05000 / t=30 0.02500 / t=60 0.01250 / t=90 0.00625 / t=119 0.00320
-[driver] 等效半衰期 τ = 30.01 iter（β0=0.05 → β_end=0.0032）
+[driver] β0=0.05  β_end=0.0081  ε=0.2  **EXPLORE_SCOPE=available**  iters=80
+[driver] 衰减表：t=0 0.05000 / t=20 0.03154 / t=40 0.01989 / t=60 0.01255 / t=79 0.00810
+[driver] 等效半衰期 τ = 30.08 iter（β0=0.05 → β_end=0.0081）
 [train] **M53 计数式探索奖励 β=0.05 ε=0.2 scope=available**（f(x)=1/(x+ε)，f(0)=5.00 …）
-[train] **M53 时间衰减**：β(t) = 0.05·(0.0032/0.05)^(t/119) ⇒ t=0 0.05 / t=29 … / t=119 0.0032
-[train]   等效半衰期 τ = 30.0 iter（…）
+[train] **M53 时间衰减**：β(t) = 0.05·(0.0081/0.05)^(t/79) ⇒ t=0 0.05 / t=19 … / t=79 0.0081
+[train]   等效半衰期 τ = 30.1 iter（…）
 ```
+
+#### 3.3c **为什么 80 iter 就够**（用户 2026-11-23 18:19 的理由，我同意）
+
+β 的半衰期是 **30 iter**（§3.3b），所以有效激励窗口只在前 ~80 iter：
+
+| t | 0 | 20 | 30 | 40 | 60 | **79** |
+|---|---|---|---|---|---|---|
+| β | 0.0500 | 0.0315 | 0.0250 | 0.0199 | 0.0126 | **0.0081** |
+
+- 到 **t=79 只剩峰值的 16%** ⇒ 后 40 iter 施加的"探索"推力比前 40 iter 小一个量级
+  ⇒ **基本不再增加探索信息**；
+- 而 `--iters` 从 120 砍到 80 能**把两臂都挪进今晚**（E6a ~19:36、E6b ~23:15），
+  并且**两臂对称**（同一 iter 数、同一衰减窗口）⇒ 对比不受长度差影响；
+- ⚠️ 代价说清：80 iter 的**策略成熟度**不如 120（E5a 那 40 iter 的经验是 40–80 iter 还在明显变化），
+  所以 📌 **E6 的结论只对"80 iter 尺度"成立**；若要拿 E6 的 ckpt 当现役，还需要更长的臂。
+
+> ⚠️ 两臂的 `--iters` **不对称会毁掉对比**（衰减窗口不同）。所以 E6a（以 120 起）必须停在 80，
+> 这件事由 `code/_e6_stop_at.py` 完成 —— 见 §3.5b。
 
 #### 3.3a 为什么参照系换成 `adv_std`（用户 2026-11-23 的论点，我同意）
 
@@ -329,7 +357,7 @@ bash code/run_logged.sh e6b_scratch_explore \
 | 0.005 | 5.23% | 0.037% | 1.23% | — |
 | 0.02（第二轮，已废） | 20.91% | 0.149% | 4.92% | 30 iter |
 | 0.041 | — | — | **10.0%** | — |
-| **0.05（采用）** | 52.3% | 0.372% | **12.28%** | **30.01 iter（β_end 0.0032）** |
+| **0.05（采用）** | 52.3% | 0.372% | **12.28%** | **30.08 iter（β_end 0.0081，T=80）** |
 | 0.12 | 125.5% | 0.90% | 29.53% | — |
 
 ⇒ 说明三件事：
@@ -397,25 +425,48 @@ replay 40 遍模拟 `N_i` 增长）：
   时整块代码本来就不执行 ⇒ 连一个 float 都不多算）；
 - 两端**钉死**：`t=0` 恰好 β0、`t=T−1` 恰好 β_end。为什么不用 `β0·0.5^{t/τ}`：那个式子
   **没有端点保证**；要等价半衰期 τ，用 `β_end = β0·0.5^{(T−1)/τ}` 反推即可
-  （**β0=0.05、T=120、τ=30 ⇒ β_end = 0.0032**，实测拟合出的半衰期 **30.01 iter**）；
+  （**β0=0.05、T=80、τ=30 ⇒ β_end = 0.05·0.5^{79/30} = 0.0081**，实测拟合出的半衰期
+  **30.08 iter**；旧版 T=120 时是 0.0032 / 30.01 iter，作废）；
 - 记录的 `explore_beta` 字段 = **该 iter 的有效 β**（**不新增 schema 键** ⇒ `train.jsonl` 的键集合
   与 `9c17cfc` 完全一致，只是 β 的数值在变）；
-- 启动时打印一条调度表（t=0 / T/4 / T/2 / T−1）+ 半衰期，逐 iter 的 `explore:` 行也会标
+- 启动时打印一条调度表（t=0 / T/4 / T/2 / 3T/4 / T−1）+ 半衰期，逐 iter 的 `explore:` 行也会标
   `(β0=0.05 衰减中)`；
-- 单测（无引擎、纯函数）：`explore_beta_at(0.05, 0.0032, t, 120)` = 0.05000 / 0.02500(t=30) /
-  0.01250(t=60) / 0.00625(t=90) / 0.00320(t=119)；`beta_end=None` 与 `beta_end==beta0` 都
+- 单测（无引擎、纯函数）：`explore_beta_at(0.05, 0.0081, t, 80)` = 0.05000 / 0.03154(t=20) /
+  0.01989(t=40) / 0.01255(t=60) / 0.00810(t=79)；`beta_end=None` 与 `beta_end==beta0` 都
   **恒返回 β0**；`beta0<=0` 或 `beta_end<=0` 直接 `ValueError`（不做静默近似）。
 
-| t | β（β0=0.05 → β_end=0.0032） |
+| t | β（β0=0.05 → β_end=0.0081，T=80） |
 |---|---|
 | 0 | 0.05000 |
-| 30 | 0.02500 |
-| 60 | 0.01250 |
-| 90 | 0.00625 |
-| 119 | 0.00320 |
+| 20 | 0.03154 |
+| 40 | 0.01989 |
+| 60 | 0.01255 |
+| 79 | 0.00810 |
 
-⇒ 末期 β 只有开头的 6.4% ⇒ **"大 β 只影响前期探索"** 在 E6b 里是真的成立的，
+⇒ 末期 β 只有开头的 16.2% ⇒ **"大 β 只影响前期探索"** 在 E6b 里是真的成立的，
 最终策略不会被 `beta=0.05` 的偏置钉住。
+
+#### 3.5b 把 E6a 从 120 砍到 80 的机制（`code/_e6_stop_at.py`）
+
+`--iters` 是**启动参数**，E6a 15:54 以 `--iters 120` 起，进程里改不了。要让它和第 E6b
+**对称地停在 80**，做法是"等它自己跑到 80 再停"：
+
+```
+python code/_e6_stop_at.py --out-dir training_history/ppo_v3_e6a_scratch_noexplore \
+                           --ckpt iter0080.pt --deadline-hours 8
+```
+
+- 每 15 s 看 `iter0080.pt` 是否**写完**（大小连续两次采样一致才动手 —— torch.save 期间
+  文件已存在但没写完）；
+- 然后从进程表里挑 **`python.exe` 且命令行同时含 `ppo_v3_train.py` 与目标 out-dir** 的进程，
+  **按 PID** `Stop-Process -Force`（**绝不**按镜像名/通配符批量杀，本机常有别人的对局）；
+- 杀完再复查一遍"0 个匹配进程存活"，并把全过程写进 `training_history/e6_serial_driver.log`
+  与 `training_history/e6a_stop_at.log`；
+- 单测（`--dry-run` + 故意给短的 `--deadline-hours`）：会正确报"等满还没看到 ⇒ 放弃、不杀"；
+  `procs_for()` 对 E6a 返回 `[(47996, ...)]`、对 E6b 返回 `[]`（**精确到臂**，已实测）。
+
+⇒ 结果是 **E6a 的数据正好 80 个 iter（`train.jsonl` 的 iter 0..79）+ `iter0080.pt`**，
+与 E6b 的 80 iter 完全对称；`run_logged.sh` 会记一条非零 rc 的 entry，按"主动停止"读。
 
 ### 3.4 进度
 
@@ -424,16 +475,19 @@ replay 40 遍模拟 `N_i` 增长）：
 | 15:40:30 | `--gate-only` 自检：正确地把**正在跑的镜像 A/B** 抓成冲突进程（rc=1）⇒ 门禁有效 |
 | 15:48:23 | 门禁 ✓（GPU 0 MiB / 无冲突进程 / 可用 17.6 GB）→ **E6a 第 1 次启动** |
 | 15:52:13 | ❌ E6a 第 1 次死（rc=1，227 s）：`建塔 s1hp 500 ms > 500 ms`（见 §3.2b）⇒ 驱动**没起 E6b** |
-| 15:54:02 | 门禁 ✓（可用 18.2 GB）→ **E6a 第 2 次启动**（带 `AZAI_PPO_V3_POS_MAX_MS=1500`） |
-| 16:10:00 | 用户改口径：**β 0.0019 → 0.02（按 `adv_std` 标定）+ 新增 `--explore-beta-end` 时间衰减**（§3.3/§3.3b） |
-| 16:11:25 | **换驱动（第 1 次）**：停掉原驱动（PID 43948，只杀 bash，python 不受影响），改用 `--arm=e6b` 的新驱动（PID 35904）—— 它等 `iter0120.pt` 出现 + 门禁通过才起 E6b ⇒ **不打断 E6a** |
-| **16:20:11** | 实测出 `scope=all` 的常数污染（§3.3a-2，1568×/−1.44σ）⇒ 用户决定 **改成 `scope=available` + β=0.05 + β_end=0.0032** |
-| **16:21:00** | 再次换驱动：杀 PID 35904（按 PID，只杀 bash）→ 改脚本（`SCOPE`/`BETA`/`BETA_END`）→ `--print-cmd` 现算核对（`EXPLORE_SCOPE=available`、`β0=0.05`、`β_end=0.0032`、**半衰期 30.01 iter**、衰减表 0.05/0.025/0.0125/0.00625/0.0032） |
-| **16:22:11** | 新等待驱动（PID 44268）启动：等 `iter0120.pt` + 门禁 ⇒ 自动起 **E6b（β=0.05, scope=available, decay→0.0032）**。E6a **全程未被打断**（iter 连续、无重复行） |
-| （见 §4） | E6a 逐步读数（当前 10/120） |
+| 15:54:02 | 门禁 ✓（可用 18.2 GB）→ **E6a 第 2 次启动**（带 `AZAI_PPO_V3_POS_MAX_MS=1500`，`--iters 120`） |
+| 16:10:00 | 用户改口径：**β 0.0019 → 0.02（按 `adv_std` 标定）+ 新增 `--explore-beta-end` 时间衰减** |
+| 16:11:25 | 换驱动（第 1 次）：杀 PID 43948（只杀 bash）→ `--arm=e6b` 驱动 PID 35904 |
+| **16:20:11** | 实测出 `scope=all` 的常数污染（§3.3a-2）⇒ 用户决定 **`scope=available` + β=0.05** |
+| **16:21:00** | 换驱动（第 2 次）：杀 PID 35904 → 改脚本 → `--print-cmd` 核对（available / 0.05 / 半衰期 30.01） |
+| 16:22:11 | 等待驱动 PID 44268 启动（等 `iter0120.pt`） |
+| **18:19:42** | 用户决定**两臂 120 → 80**（§3.3c）⇒ 杀 PID 44268（只杀 bash，E6a 的 python 47996 不动） |
+| **18:21:02** | **`_e6_stop_at.py` 就位**（PID 12576）：等 `iter0080.pt` 写完 ⇒ 按 PID 停 E6a |
+| **18:24:03** | 改完脚本（`--iters 80`、`β_end=0.0081`、等待条件 → `iter0080.pt`）⇒ **新等待驱动 PID 40676** 启动 |
+| （见 §4） | E6a 逐步读数（18:24 时 **53/120**，将在 **80** 被停） |
 
-驱动日志：`training_history/e6_serial_driver.log`；每臂的 `output.log` 在
-`training_history/runs/<时间戳>_e6{a,b}_*/output.log`。
+驱动日志：`training_history/e6_serial_driver.log`；停臂日志：`training_history/e6a_stop_at.log`；
+每臂的 `output.log` 在 `training_history/runs/<时间戳>_e6{a,b}_*/output.log`。
 
 ---
 
@@ -469,7 +523,7 @@ replay 40 遍模拟 `N_i` 增长）：
    十几次以上"的类（闪电就是）几乎**没有**激励（差分量级 1e-5 HP）。事前预测必须写成
    §4.3 那个**分档**的版本（N≈0 的类才会被推动），否则就是拿错误预期去读结果。
 4. **速度**：前 9 iter 平均 **144 s/iter**，且**在变慢**（120 → 177 s；决策数 16.1k → 19.6k）。
-   策略学会打长局后会到 ~30k 决策/iter（E3/E5a 是 210–220 s/iter）⇒ 120 iter 估计 **5–7 h**；
+   策略学会打长局后会到 ~30k 决策/iter（E3/E5a 是 210–220 s/iter）⇒ 120 iter 曾估 **5–7 h**（实际砍到 80 iter；E6a 实测 ~162 s/iter ⇒ 80 iter ≈ 3.6 h）；
    串行两臂合计 **10–14 h**。留档口径：本表第 0–4 行的"build/down/light 每局"旧列已被
    `%` 列替换（`%` 与 `class_hist` 同源，更稳）。
 
@@ -487,10 +541,21 @@ replay 40 遍模拟 `N_i` 增长）：
 
 ### 4.3 E6b（等 E6a 结束才起）与**看什么**
 
-E6b 的读数会在 `training_history/ppo_v3_e6b_scratch_explore/train.jsonl`。判"β 够不够大"**不看**
-`explore_over_r`（那是新参照系下已经不适用的旧护栏），看下面三张：
+> 两臂现在**都是 80 iter**（§3.3c）⇒ "同 iter"对照覆盖 iter 0..79 全部。
 
-1. **类分布曲线**（脚本 `code/test_match/analyze_e6_class_curve.py`，已随本次提交入库）：
+E6b 的读数会在 `training_history/ppo_v3_e6b_scratch_explore/train.jsonl`。判"β 够不够大"**不看**
+`explore_over_r`（旧参照系，见 §0.1 ②），按用户 2026-11-23 定的**四条判据**读：
+
+| # | 判据 | 怎么做 |
+|---|---|---|
+| **①** | **同 iter 轨迹对比**（E6a vs E6b） | `analyze_e6_class_curve.py --arm e6a=… --arm e6b=…` 的"同 iter 对照"段 |
+| **②** | **反向验证：`decisions/iter` 与 `rounds`** | `available` 的常数偏移只有 −0.0009σ ⇒ **不该**出现"局变短"；真变短就要单独归因（不是常数造成的） |
+| **③** | **行为：升 L1% / 升 L2%（是否首次离开 0）/ LIGHT%** | 类曲线脚本的 `UP%` 列 + `explore_counts`（能看到**二阶升级类 2/3/4/… 是否第一次被选中**；E6a 的 `RARE13%` 在 iter10 左右才第一次离开 0） |
+| **④** | **强度：`iter0080` 的镜像 vs E3** | `eval_ppo_v3_vs_ppo.py --ckpt-a <E6臂/iter0080> --ckpt-b ppo_v3_e3_long/iter0150 --games 16 --workers 8 --pos-a s1hp --pos-b s1hp --rng-mode actor`（A=挑战臂；基线 8/16） |
+
+补充的机械检查：
+
+1. **类分布曲线**（脚本 `code/test_match/analyze_e6_class_curve.py`，已入库）：
 
    ```bash
    python code/test_match/analyze_e6_class_curve.py \
@@ -500,14 +565,11 @@ E6b 的读数会在 `training_history/ppo_v3_e6b_scratch_explore/train.jsonl`。
 
    逐 iter 打 `HOLD% / BUILD% / DOWN% / LIGHT% / UP%(类1..15) / RARE13%(结构性不可用的 13 个类)
    / c19:DEFLECTOR / c20:EVASION`，再给"同 iter 的两臂对照"。
-   **E6a 的基线（已实测，前 8 iter）**：`LIGHT%` 0.09% → **1.16%**、`UP%` 1.78% → **4.15%**、
-   `RARE13%` 0 → 0.021% —— 注意**没人教它，它自己就在涨**（罕见类先验随训练自然上升）。
-   ⇒ 判据：**E6b 的 `LIGHT%` / `UP%` / `RARE13%` 在同 iter 上要明显高于 E6a 这条基线**，
-   才算"β=0.02 真的把罕见类抬起来了"。若两条曲线重合 ⇒ β 仍不够（或衰减太快）。
-2. **`beta` 列必须逐 iter 下降**（0.02 → 0.00128），且 `over_r` 同步下降；
-   若 `beta` 一直是 0.02 ⇒ 衰减没生效（回归）。
-3. **末期（it 100–119）的类分布 vs E6a 末期**：衰减的用意是"末期不带偏置"，
-   所以末 20 iter 两臂的行为差**应当收窄**（若末期还差很多，说明衰减还不够狠/或 β0 太大）。
+   **E6a 的基线（已实测）**：`LIGHT%` 0.09%（it0）→ 1.61%（it10）→ **2.6%（it50+ 平台）**、
+   `UP%` 1.78% → 4.26%、`RARE13%` 0 → 0.032% —— 注意**没人教它，它自己就在涨**。
+2. **`beta` 列必须逐 iter 下降**（0.05 → 0.0081，按 §3.3b 的表）；若一直是 0.05 ⇒ 衰减没生效。
+3. **末期（it 60–79）两臂的行为差**：衰减的用意是"末期不带偏置"⇒ 若末期还差很多，
+   说明衰减还不够狠或 β0 太大。
 
 **事前预测（写在这里，读结果时先对这条）—— 用代数算，不靠感觉**
 
@@ -517,16 +579,15 @@ E6b 的读数会在 `training_history/ppo_v3_e6b_scratch_explore/train.jsonl`。
 
 ```
 Δ(N) = β · | 1/(N+ε) − 1/(N_HOLD+ε) |,   ε=0.2、N_HOLD=5659（iter0 实测）
-⇒ Δ/adv_std：β=0.02 时，一个"已被选过 N 次"的类能拿到多少激励
 ```
 
-| N（该类累计被选次数） | f(N) | β=0.02 的 Δ（HP/步） | Δ/adv_std | 要 10% 需要 β |
+| N（该类累计被选次数） | f(N) | **β=0.05** 的 Δ（HP/步） | Δ/adv_std | 要 10% 需要 β |
 |---|---|---|---|---|
-| **0**（从没被选过） | 5.000 | **0.100** | **4.92%** | **0.040** |
-| 10 | 0.098 | 1.96e-3 | 0.096% | 2.07 |
-| 100 | 9.8e-3 | 1.96e-4 | 0.0097% | 20.7 |
-| 1,000 | 1.0e-3 | 2.0e-5 | 0.0010% | 203 |
-| ~4,000（**估计**：闪电实测 ~220 次/iter，累计到第 20 iter 左右） | 2.5e-4 | 4.6e-6 | 0.0002% | 812 |
+| **0**（从没被选过） | 5.000 | **0.250** | **12.3%** | **0.041** |
+| 10 | 0.098 | 4.9e-3 | 0.24% | 2.07 |
+| 100 | 9.8e-3 | 4.9e-4 | 0.024% | 20.7 |
+| 1,000 | 1.0e-3 | 5.0e-5 | 0.0025% | 203 |
+| ~4,000（**估计**：闪电实测 ~220 次/iter，累计到第 20 iter 左右） | 2.5e-4 | 1.25e-5 | 0.0006% | 812 |
 
 ⇒ **结论（事前）**：`f=1/(N+ε)` 的激励是**"前几次选择"奖励**，衰减极快。
 `β=0.02` 能推动的是 **N≈0 的类**（拿到 ~5% of `adv_std`，δ=0.10 HP/步）；
@@ -540,8 +601,9 @@ E6b 的读数会在 `training_history/ppo_v3_e6b_scratch_explore/train.jsonl`。
    下一臂要换 `f`（例如**按滑动窗口的比例差**：`f_i = target_share − 近期实际份额`），
    或者用 E5a doc §4.2 已经推荐的**前置条件奖励**（奖励"攒到 200 币 / 满足升级前置"这个状态）。
 2. **可能看得见的差别只在两处**：① 少数**可达但一直 N≈0/个位数**的类（开局几 iter 的
-   19:DEFLECTOR / 20:EVASION、以及某些升级）；② `explained_var` / `loss_v` 因为多了一个
-   常数偏移而略有不同（这是副作用，不是"探索有效"）。
+   19:DEFLECTOR / 20:EVASION、以及某些升级）；② `explained_var` / `loss_v` 因为多了
+   `r_aux` 而略有不同（这是副作用，不是"探索有效"）。**`available` 下连常数偏移也没有了**
+   ⇒ ② 只剩很小的量。
 3. **若曲线真的明显分开**（比如 LIGHT% 高 1 pp 以上）⇒ **我上面这条代数结论就是错的**，
    优先信数据、把这条当作待推翻的假设记录在案。
 
@@ -566,12 +628,13 @@ E6b 的读数会在 `training_history/ppo_v3_e6b_scratch_explore/train.jsonl`。
 | 镜像 A/B 的 commit | `95642bd`（dirty 5 个已跟踪文件） |
 | β 标定探针的 commit | `95642bd`（dirty 9） |
 | E6a 的 commit | **`9c17cfc`**（`feat(M53): 计数式探索奖励…`，dirty 4） |
-| 本文件的 commit | `8f79413`（初版）+ `b0f49ab`（前 5 iter）+ `365ac0d`（β 换口径/衰减/类曲线）+ `7bc3704`（scope 实测）+ 本次（**定稿 β=0.05 + scope=available**） |
-| E6b 的超参（定稿） | **`--explore-beta 0.05 --explore-beta-end 0.0032 --explore-f inv --explore-eps 0.2 --explore-scope available`** |
+| 本文件的 commit | `8f79413`（初版）+ `b0f49ab`（前 5 iter）+ `365ac0d`（β 换口径/衰减/类曲线）+ `7bc3704`（scope 实测）+ `2aa9fec`（available+β0.05）+ 本次（**iter 120 → 80**） |
+| **两臂 iter 数** | **80 / 80**（E6a 以 120 起、在 `iter0080.pt` 落盘后被 `_e6_stop_at.py` 按 PID 停 ⇒ 数据=80；E6b 直接 `--iters 80`） |
+| E6b 的超参（定稿） | **`--iters 80 --explore-beta 0.05 --explore-beta-end 0.0081 --explore-f inv --explore-eps 0.2 --explore-scope available`** |
 | `code/my_ai/az_intent/ppo_v3_train.py` sha256 | 见 `git show <本次commit>:code/my_ai/az_intent/ppo_v3_train.py \| sha256sum`（含 `--explore-beta-end`；改动清单见 §5.1） |
 | `code/my_ai/az_intent/ppo_v3.py` sha256 | `22E75FCE24CC06B4156EF5DD87DDDEAE36BB03F329E766B7BA24E3A1E56CF096`（未改） |
 | 硬件 | RTX 5060 Laptop **8 GB**（训练只用 ~103 MB）+ 16 核 CPU + 31.2 GB RAM |
-| 驱动 | `code/run_e6_serial.sh`（支持 `--arm=e6a|e6b|both`）+ `code/_e6_gate.py` + `code/_e6_start.sh`；驱动日志 `training_history/e6_serial_driver.log`，stdout/stderr `training_history/e6_driver_{stdout,stderr}.log` / `e6b_driver_*.log` |
+| 驱动 | `code/run_e6_serial.sh`（`--arm=e6a|e6b|both` / `--gate-only` / `--print-cmd`）+ `code/_e6_gate.py` + `code/_e6_start.sh` + `code/_e6_stop_at.py`；驱动日志 `training_history/e6_serial_driver.log`，停臂日志 `training_history/e6a_stop_at.log`，stdout/stderr `training_history/e6*_driver_*.log` |
 | 类曲线分析 | `code/test_match/analyze_e6_class_curve.py` |
 | 崩溃留档 | `training_history/ppo_v3_e6a_scratch_noexplore_crash1/train.jsonl`（iter0 一行） |
 | 实验记录 | `docs/experiment_log.md` 的三条（`m53_e5a_vs_e3_ab` / `e6b_beta_probe` / `e6a_scratch_noexplore`） |
