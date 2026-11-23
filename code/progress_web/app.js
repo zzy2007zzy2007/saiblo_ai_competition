@@ -199,12 +199,15 @@ const PANELS = [
     id: "behav", title: "行为构成 (%) · 对数轴",
     // 各类占比差好几个量级（HOLD ~46% vs 升级 ~1% vs 闪 ~2.5%），线性轴上小类基本是贴地的一条线；
     // 固定 0.01%–100% 的对数轴，跨 run 也能直接比。0 画在 0.01 这条底线上（tooltip 里仍是真实的 0）。
+    // 升级再按**目标塔等级**拆成 升1级（类 1/5/9 = Heavy/Quick/Mortar，basic 是 0 级）和
+    // 升2级（其余 2..15）。依据：SDK model.Tower.level + decoder.CHANNEL_TO_TOWER_TYPE。
     ylog: true, yMin: 0.01, yMax: 100, floor: 0.01,
     series: [
       { k: "calc.hold_pct", l: "HOLD" },
       { k: "calc.build_pct", l: "建" },
       { k: "calc.downgrade_pct", l: "拆" },
-      { k: "calc.upgrade_pct", l: "升级" },
+      { k: "calc.upgrade1_pct", l: "升1级" },
+      { k: "calc.upgrade2_pct", l: "升2级" },
       { k: "calc.lightning_pct", l: "闪" },
     ],
   },
@@ -759,7 +762,10 @@ const TABLE_COLS = [
   { k: "calc.hold_pct", h: "HOLD%", f: f1 },
   { k: "calc.build_pct", h: "建%", f: f1 },
   { k: "calc.downgrade_pct", h: "拆%", f: f1 },
-  { k: "calc.upgrade_pct", h: "升级%", f: f2 },
+  // 升级% 拆成"升一级塔 / 升二级塔"（basic = 0 级）。总数仍可用"自定义指标"里的
+  // calc.upgrade_pct 看；这两列之和 = 原来的 升级%。
+  { k: "calc.upgrade1_pct", h: "升1级%", f: f2, title: "升一级塔（Heavy/Quick/Mortar，类 1/5/9）占决策比" },
+  { k: "calc.upgrade2_pct", h: "升2级%", f: f2, title: "升二级塔（其余类 2..15：Heavy+/Ice/…/Producer 系）占决策比" },
   { k: "calc.lightning_pct", h: "闪%", f: f2 },
   { k: "gates_pass", h: "闸门", f: (v) => (isNum(v) ? String(Math.round(v)) : "—") },
 ];
@@ -774,7 +780,8 @@ function renderTable() {
   const keepTop = wrap.scrollTop;
   const atBottom = keepTop + wrap.clientHeight >= wrap.scrollHeight - 12;
 
-  thead.innerHTML = "<tr>" + TABLE_COLS.map((c) => `<th>${esc(c.h)}</th>`).join("") + "</tr>";
+  thead.innerHTML = "<tr>" + TABLE_COLS.map((c) =>
+    `<th${c.title ? ` title="${esc(c.title)}"` : ""}>${esc(c.h)}</th>`).join("") + "</tr>";
 
   if (!rows.length) {
     tbody.innerHTML = "";
@@ -798,7 +805,8 @@ function renderTable() {
   wrap.scrollTop = atBottom ? wrap.scrollHeight : keepTop;
 
   $("#table-note").textContent =
-    `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；图表里有 ${state.cols.length} 个指标可选）`;
+    `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；图表里有 ${state.cols.length} 个指标可选）`
+    + `；升1级%/升2级% = 升级% 按目标塔等级拆开（basic=0 级，类 1/5/9 是一级塔）`;
 }
 
 /* ============ iter 明细 ============ */

@@ -95,13 +95,19 @@ HTTP API（全只读）：
 `view()` 是通用钩子：任何来源想要一块自定义视图（canvas / iframe / 特殊布局）都可以用，
 不用改主程序。
 
+**数字表里的升级% 已按目标塔等级拆成两列**（`升1级%` / `升2级%`，`basic` 是 0 级）——
+这是改在原面板本体（`code/progress_web/app.js` + `check_progress_web.build_table`）里的，
+所以 `code/dash.py` 的 PPO 页和 `python code/check_progress_web.py`（8765）两边同时生效；
+逐类映射表和依据见 §5.8。`check_progress.py` 的命令行表**没动**（仍显示合并后的升级%）。
+
 真实数据举例（2026-11-21 14:31 时）：
 
 * **总览**：`正在跑 0 训练 + 1 批次`；卡片 `批次 · M35_K2_PINK3 / 0/8（0%）/
   in-flight 8 · ETA 53m48s（约 15:46）· 最后写入 1s 前 · 回合 184/512 · ⚠ az_progress（推断，无 status.txt）`。
 * **PPO 训练**：iframe 里就是原面板 —— 选中 `ppo_v3_e3_long`，进度 150/150 100%，决策数 4,615,762，
   ckpt 15 个，局长度 953 决策/局；右侧 13 张 canvas 图（耗时/吞吐/熵/PPO 诊断/行为构成…），
-  左下"iter 明细"能看该 iter 的全部 133 个指标。
+  左下"iter 明细"能看该 iter 的全部 135 个指标；数字表 iter 149 那行：
+  `建 25.6 / 拆 24.9 / 升1级 0.31 / 升2级 0.27 / 闪 2.52`。
 * **对局批次**：`M32_PPO_VS_TRUABASE` 16/16，逐局 16 个日志、有效 16、AI0 4W/12L = 25.0%、Δhp −5.12；
   `M35_K2_PINK3` 0/8、in-flight 8、回合 187/512、数据源 `az_progress（推断，无 status.txt）`。
 * **H2H 评估**：`m34_e3_iter150.json` A 胜率 75.0%（24W/8L），Wilson [57.9, 86.7]%，Δhp +8.09±2.00，
@@ -199,6 +205,32 @@ class MyThing(BaseSource):
 7. **PPO 的 iter/ETA 与 `check_progress.py` 是同一套算法**（直接 import 它的 `stats()`），
    所以网页（原版面板）、`--list`、命令行三处数字一致。总 iter 数在跑完前来自
    `training_history/runs/*/cmd.txt` 的 `--iters`。
+8. **升级% 拆成"升一级塔 / 升二级塔"**（`basic` = 0 级）。24 类空间的逐类对照：
+
+   | 类号 | 目标塔型（`decoder.CHANNEL_TO_TOWER_TYPE`） | 目标塔等级 |
+   |---|---|---:|
+   | 0 | BASIC（建塔） | 0 |
+   | **1 / 5 / 9** | **HEAVY / QUICK / MORTAR** | **1** ← 升1级% |
+   | 2 / 3 / 4 | HEAVY+ / ICE / BEWITCH | 2 |
+   | 6 / 7 / 8 | QUICK+ / DOUBLE / SNIPER | 2 |
+   | 10 / 11 / 12 | MORTAR+ / PULSE / MISSILE | 2 |
+   | 13 / 14 / 15 | PRODUCER_FAST / PRODUCER_SIEGE / PRODUCER_MEDIC | 2 ← 升2级% |
+   | 16 | 降级 | — |
+   | 17 / 18 / 19 / 20 | 闪电 / EMP / 偏转 / 急避 | — |
+   | 21 / 22 | 基地产速 / 基地产蚁 | — |
+   | 23 | HOLD | — |
+
+   等级依据是**引擎自己的定义**（不是我们猜的）：
+   `Ant-Game/SDK/backend/model.py: Tower.level` = `BASIC→0；tower_type.value < 10 → 1；否则 2`，
+   而 `TowerType` 的值是 `HEAVY=1 QUICK=2 MORTAR=3 PRODUCER=4 / HEAVY_PLUS=11 ICE=12 ... MEDIC=43`。
+   ⚠️ 两个容易错的地方：① `PRODUCER(4)` **不在通道表里**（没有"升到 Producer"这一手），
+   所以 13/14/15 虽然名字带 Producer，都是**二级塔**；② 类 1/5/9 是"目标是一级塔"，
+   也就是从 `basic` 升上去的那一手，别按"塔名带 + 就是二级"或"第几组"去数。
+
+   公式：`升1级% = (ch[1]+ch[5]+ch[9]) / decisions`，`升2级% = (类 2..15 其余) / decisions`，
+   两者之和 **恰好等于** 原来的 `升级% = sum(ch[1:16]) / decisions`（实测 e3_long iter149：
+   0.3088 + 0.2727 = 0.5814 = 升级%）。口径的**唯一实现**在
+   `code/check_progress_web.py: UPGRADE1_CLASSES / _class_pcts()`，画板与 `--list` 都复用它。
 
 ---
 
@@ -324,6 +356,11 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 12. ✅ **（v1.1）PPO 页 = 原版面板**：`/ppo` 返回 `code/progress_web/index.html`，
     `/api/runs` `/api/progress` 转发给 `check_progress_web`，看板里用 `view()` + iframe 嵌入；
     浏览器实测卡片/数字表/iter 明细/13 张 canvas 图与原面板一致，run 下拉切 iframe 也正常。
+13. ✅ **（v1.2）升级% 拆成 升1级%/升2级%**：`/api/progress` 的 `cols` 里出现
+    `calc.upgrade1_pct / calc.upgrade2_pct`，页面数字表表头是 `… 拆% 升1级% 升2级% 闪% 闸门`，
+    "行为构成"图例是 `HOLD / 建 / 拆 / 升1级 / 升2级 / 闪`；实测 e3_long iter149：
+    `升1级=0.3088, 升2级=0.2727, 升级=0.5814`（1+2 = 合并值，纸笔核算也对得上：
+    class_hist 里 `ch[1]+ch[5]+ch[9]=94 → 94/30442=0.3088%`）。`check_progress.py -n` 未受影响。
 
 ---
 
@@ -338,16 +375,26 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/server.py` | 739 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 |
 | `code/dash/sources/base.py` | 160 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
 | `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
-| `code/dash/sources/_common.py` | 649 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 |
+| `code/dash/sources/_common.py` | 662 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级类口径 |
 | `code/dash/sources/overview.py` | 167 | 总览来源 |
-| `code/dash/sources/ppo_train.py` | 205 | PPO 训练来源（`view()` = 原版面板 iframe） |
+| `code/dash/sources/ppo_train.py` | 222 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用拆开的升1级/升2级） |
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
+| `code/check_progress_web.py` | 318 | （v1.2 改）原版面板的数据层：`UPGRADE1_CLASSES` + `calc.upgrade{1,2}_pct` |
+| `code/progress_web/app.js` | 1024 | （v1.2 改）原版面板前端：表格两列 + 行为构成图两条线 |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 |
 
 ## 10. 变更记录
 
+* **v1.2（2026-11-21 晚，按用户要求）** PPO 的 `升级%` 拆成 **`升1级%` / `升2级%`**（basic = 0 级）：
+  - `check_progress_web._class_pcts()` 新增 `calc.upgrade1_pct`（类 1/5/9）和 `calc.upgrade2_pct`
+    （其余 2..15），`build_table` 把它们加进列；依据见 §5.8（引擎 `Tower.level` + 通道表）；
+  - `progress_web/app.js`：数字表把 `升级%` 换成这两列（表头 hover 有解释），
+    "行为构成"对数轴图也拆成 `升1级 / 升2级` 两条线；表格下方小字注明口径；
+  - `code/dash`：`--list` 的 run 列表与 iter 表同样拆列，`ppo_train` 曲线列表去掉合并的
+    `upgrade_pct`、换成 `upgrade1_pct/upgrade2_pct`（`_common.UPG1_CLASSES/UPG2_CLASSES` 复用同一口径）；
+  - `check_progress.py` 命令行**没动**（仍显示合并后的升级%）。
 * **v1.1（2026-11-21 下午，按用户/父会话反馈修 3 个缺口）**
   1. PPO 页改成**原版面板**（`view()` + iframe + `/ppo` 路由），不再是我自己写的 12 张单指标小图；
   2. "最后写入"取 status.txt / az_progress / ladder_logs 三处最新 mtime，TTL 1 s（之前只看 status.txt，

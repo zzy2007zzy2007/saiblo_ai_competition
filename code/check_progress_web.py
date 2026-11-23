@@ -42,6 +42,19 @@ MIME = {
 # 这些键太大/是快照，展平进表没意义；`class_hist` 单独换算成 calc.* 列
 SKIP_KEYS = {"probe", "profile", "class_hist", "class_hist_of_buffer"}
 
+#: 升级类按**目标塔的等级**拆开（basic = 0 级）。依据两条，别自己拍：
+#:   1. `Ant-Game/SDK/backend/model.py: Tower.level` —— `BASIC→0；tower_type.value < 10 → 1；否则 2`；
+#:   2. `code/my_ai/decoder.py: CHANNEL_TO_TOWER_TYPE`（24 类空间的通道号 → 目标塔型）：
+#:        1=HEAVY(1) / 5=QUICK(2) / 9=MORTAR(3)            ⇒ **升一级塔**
+#:        2=HEAVY+(11) 3=ICE(12) 4=BEWITCH(13)
+#:        6=QUICK+(21) 7=DOUBLE(22) 8=SNIPER(23)           ⇒ **升二级塔**
+#:       10=MORTAR+(31) 11=PULSE(32) 12=MISSILE(33)
+#:       13=PRODUCER_FAST(41) 14=PRODUCER_SIEGE(42) 15=PRODUCER_MEDIC(43)
+#:   ⚠️ `PRODUCER(4)` **不在通道表里**（没有"升到 Producer"这一手），所以 13/14/15 名字里带
+#:      Producer 也都是**二级塔**（它们的前提是塔已经是 Producer）。
+UPGRADE1_CLASSES = (1, 5, 9)
+UPGRADE2_CLASSES = tuple(c for c in range(1, 16) if c not in UPGRADE1_CLASSES)
+
 _RUNS_CACHE: tuple[float, dict] | None = None
 
 
@@ -87,15 +100,27 @@ def _tail_row(path: Path, back: int = 65536) -> dict | None:
 
 
 def _class_pcts(row: dict) -> dict:
-    """和 CLI 表格同一套公式（建%=类0、拆%=类16、升级%=类1..15、闪%=类17，除决策数）。"""
+    """和 CLI 表格同一套公式（建%=类0、拆%=类16、升级%=类1..15、闪%=类17，除决策数）。
+
+    额外把 `升级%` 按**目标塔等级**拆成 `upgrade1_pct`（升一级塔：类 1/5/9）和
+    `upgrade2_pct`（升二级塔：类 2..15 里剩下的）——依据见 `UPGRADE1_CLASSES` 上面的注释。
+    """
     ch = row.get("class_hist") or [0] * 24
     d = max(1, int(row.get("decisions", 1) or 1))
     g = int(row.get("games", 0) or 0)
+
+    def _sum_pct(idxs) -> float | None:
+        if not ch:
+            return None
+        return 100 * sum(ch[i] for i in idxs if i < len(ch)) / d
+
     return {
         "calc.hold_pct": _num(row.get("hold_pct")),
         "calc.build_pct": _num(100 * ch[0] / d),
         "calc.downgrade_pct": _num(100 * ch[16] / d),
         "calc.upgrade_pct": _num(100 * sum(ch[1:16]) / d),
+        "calc.upgrade1_pct": _num(_sum_pct(UPGRADE1_CLASSES)),
+        "calc.upgrade2_pct": _num(_sum_pct(UPGRADE2_CLASSES)),
         "calc.lightning_pct": _num(100 * ch[17] / d),
         "calc.decisions_per_game": _num(d / g if g else None),
     }
@@ -123,7 +148,8 @@ def build_table(rows: list[dict]) -> tuple[list[str], list[list]]:
                 push(k)
 
     for name in ("calc.hold_pct", "calc.build_pct", "calc.downgrade_pct",
-                 "calc.upgrade_pct", "calc.lightning_pct", "calc.decisions_per_game"):
+                 "calc.upgrade_pct", "calc.upgrade1_pct", "calc.upgrade2_pct",
+                 "calc.lightning_pct", "calc.decisions_per_game"):
         push(name)
 
     idx = {name: i for i, name in enumerate(order)}
