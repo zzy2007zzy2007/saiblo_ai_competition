@@ -545,6 +545,36 @@ def logit_bias_rows(f_frozen: Any, avail_mask: Any, lam: float,
     return bias.astype(np.float32)
 
 
+def subset_bias_rows(table: Any, game_ids: Any, seats: Any, *, game_id0: int,
+                     seat: int = -1) -> np.ndarray:
+    """**变体 C（子集偏置）的逐 row 偏置**：`bias[row] = table[game_id − game_id0]`，`(n, M)` float32。
+
+    与 `logit_bias_rows` 同样是**rollout 与 update 共用的唯一实现**：偏置是**逐局常量**
+    （每局开局抽一次"要不要偏置 + 抽哪个子集"，见 `ppo_v3_train.SubsetBiasController`），
+    所以 update 侧只要 `game_id` 就能精确重建同一份偏置，**不需要**把偏置存进 buffer
+    （buffer 仍 11 列），也不需要 avail_mask（不可用的类被 mask 掉，加不加都一样）。
+
+    `seat >= 0`（只给某一座位加）：用 `seat` 列把另一座位的行清零 —— 这样**同一局里就是一个
+    天然的 A/B**（偏置座位 vs 不偏置座位，对手完全相同）⇒ 终局 HP 差就是偏置的因果效应。
+    `seat = -1`（默认）⇒ 两个座位都加（对称干预；`docs/plan_logit_bonus_exploration_20261122.md` §9.1 的口径）。
+    """
+    tab = np.asarray(table, dtype=np.float32)
+    if tab.ndim != 2:
+        raise ValueError(f"subset 偏置表形状 {tab.shape} 不是 (n_games, M)")
+    gid = np.asarray(game_ids, dtype=np.int64).reshape(-1)
+    idx = gid - int(game_id0)
+    if idx.size and (int(idx.min()) < 0 or int(idx.max()) >= tab.shape[0]):
+        raise ValueError(f"game_id 越界：idx ∈ [{int(idx.min())}, {int(idx.max())}]，"
+                         f"表只有 {tab.shape[0]} 行（game_id0={game_id0}）")
+    out = tab[idx].astype(np.float32, copy=True)
+    if int(seat) >= 0:
+        s = np.asarray(seats, dtype=np.int64).reshape(-1)
+        if s.shape != gid.shape:
+            raise ValueError(f"seats 形状 {s.shape} 与 game_ids {gid.shape} 不匹配")
+        out[s != int(seat)] = 0.0
+    return out
+
+
 def assert_buffers_equal(a: RolloutBuffer, b: RolloutBuffer, *, tag: str = "",
                          verbose: bool = False) -> dict[str, Any]:
     """**逐位**比较两个 buffer 的所有列（T21 与冒烟的判据）；不一致 ⇒ raise。"""
@@ -604,16 +634,30 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     # 诊断用 λ：**只影响 row 的 `r_eff` 读数**；buffer 里存的是 λ-free 的 `q_center`，λ 在 update 时乘
     lam_diag = float(aux_lambda()) if aux_obj is not None else 0.0
     gen = torch.Generator().manual_seed(int(seed)) if gen is None else gen
-    # ── 变体 B（logit 偏置）：**默认 None ⇒ 下面三处 if 全不执行**（逐位不变）──────────
+    # ── 变体 B/C（logit 偏置）：**默认 None ⇒ 下面三处 if 全不执行**（逐位不变）──────────
     lb = logit_bonus
+    lb_mode: str | None = None
+    _bias_vec: np.ndarray | None = None
     if lb is not None:                       # 早失败：形状/口径不对就别开局
-        _f = np.asarray(lb["f"], dtype=np.float64).reshape(-1)
-        if _f.shape[0] != m_dim:
-            raise ValueError(f"logit_bonus['f'] 长度 {_f.shape[0]} ≠ M={m_dim}")
-        if str(lb.get("scope", "")) not in LOGIT_BONUS_SCOPES:
-            raise ValueError(f"logit_bonus['scope'] 非法：{lb.get('scope')!r}")
-        lb = {"f": _f, "lam": float(lb["lam"]), "scope": str(lb["scope"]),
-              "one_sided": bool(lb.get("one_sided", False))}
+        lb_mode = str(lb.get("mode", "f"))
+        if lb_mode == "f":                   # 变体 B：λ·[f_j − mean_scope f_j]
+            _f = np.asarray(lb["f"], dtype=np.float64).reshape(-1)
+            if _f.shape[0] != m_dim:
+                raise ValueError(f"logit_bonus['f'] 长度 {_f.shape[0]} ≠ M={m_dim}")
+            if str(lb.get("scope", "")) not in LOGIT_BONUS_SCOPES:
+                raise ValueError(f"logit_bonus['scope'] 非法：{lb.get('scope')!r}")
+            lb = {"mode": "f", "f": _f, "lam": float(lb["lam"]), "scope": str(lb["scope"]),
+                  "one_sided": bool(lb.get("one_sided", False))}
+        elif lb_mode == "subset":            # 变体 C：逐局常量（子集 +b）
+            _tab = np.asarray(lb["table"], dtype=np.float32)
+            if _tab.ndim != 2 or _tab.shape[1] != m_dim:
+                raise ValueError(f"logit_bonus['table'] 形状 {_tab.shape} 不是 (n_games, {m_dim})")
+            lb = {"mode": "subset", "table": _tab, "game_id0": int(lb["game_id0"]),
+                  "seat": int(lb.get("seat", -1))}
+            _bias_vec = subset_bias_rows(_tab, [int(game_id)], [int(0)],
+                                         game_id0=lb["game_id0"], seat=-1)[0]
+        else:
+            raise ValueError(f"logit_bonus['mode'] 只能是 ('f','subset')，收到 {lb_mode!r}")
     #: 升级类 = 类 1..15（`ppo_v3_pos.TUPGRADE_CLASSES` 的同一口径；判据①的分子）
     _UPG = frozenset(range(1, 16))
 
@@ -707,10 +751,16 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 logits = policy({"board": board_t, "stats": stats_t})         # (M,)
                 if lb is not None:
                     # **变体 B**：`class_logits += λ·[f_j − mean_{j∈scope} f_j]`（mask 之前）
-                    # ⇒ logp_old 是带偏置的；update 用同一份 f 重算 ⇒ 逐位一致（计划 §9.1）
-                    _bias = logit_bias_rows(lb["f"], avail_mask[None, :], lb["lam"], lb["scope"],
-                                            one_sided=lb["one_sided"])[0]
-                    logits = logits + torch.from_numpy(_bias).to(logits.device)
+                    # **变体 C**：`class_logits += table[game_id]`（逐局常量）
+                    # 两者都由"与 update 共用的那个函数"生成 ⇒ logp_old 是带偏置的，update 用同一份重算
+                    if lb_mode == "f":
+                        _bias = logit_bias_rows(lb["f"], avail_mask[None, :], lb["lam"],
+                                                lb["scope"], one_sided=lb["one_sided"])[0]
+                    else:
+                        _bias = _bias_vec
+                    _seat_ok = (lb.get("seat", -1) < 0) or (int(player) == int(lb["seat"]))
+                    if _bias is not None and _seat_ok:
+                        logits = logits + torch.from_numpy(_bias).to(logits.device)
                 logp = masked_log_softmax(logits.view(1, -1), mask_t)[0]      # mask 在 softmax 之前
                 m_id = int(torch.multinomial(logp.exp(), 1, generator=gen).item())
                 logp_old = float(logp[m_id])

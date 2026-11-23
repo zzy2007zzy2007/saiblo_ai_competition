@@ -202,6 +202,66 @@ def print_block(b: dict[str, Any], tail: int) -> None:
         print(f"  **升级类合计：{uc:.0f}/{ua:.0f} = {100.0 * uc / ua:.2f}%**（= 采样口径的逐类版）")
 
 
+def report_subset_causal(d: Path, min_n: int = 5) -> None:
+    """⭐ **变体 C 的在线因果读数**：`subset_bias_games.csv`（每局一行）⇒ **每类一次免费 A/B**。
+
+    分组：`有偏置的局` vs `完全无偏的局`（同一策略、同一分布、只差"这局有没有被推"）。
+    对每个类 c：`biased_c` = 子集里含 c 的局；比较它们的 **终局 HP 差**（`hp0 − hp1`）与无偏局。
+    `seat=0/1` 时 `hp_diff` 就是"偏置座位 − 对手" ⇒ 直接读"这一类值不值得引导"。
+
+    报 `n / mean / se`（se = std/√n），并给 `Δ = mean(biased_c) − mean(unbiased)` 与其 se。
+    """
+    p = Path(d) / "subset_bias_games.csv"
+    if not p.exists():
+        print(f"[subset] {p} 不存在（这条臂不是变体 C，或还没跑到第 0 iter）")
+        return
+    import csv
+    with open(p, "r", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        print(f"[subset] {p} 是空的")
+        return
+    hp = np.array([_f(r["hp_diff"]) for r in rows], dtype=np.float64)
+    biased = np.array([int(r["biased"]) for r in rows], dtype=bool)
+    seat = rows[-1].get("seat_mode", "-1")
+    print(f"\n### 变体 C 的在线因果读数（`{p.name}`）")
+    print(f"- 局数 {len(rows)}；其中被偏置 **{int(biased.sum())}**（{100.0 * biased.mean():.1f}%）；"
+          f"seat_mode={seat}；HP 差 = `hp0 − hp1`（座位 0 视角）")
+    if biased.all() or not biased.any():
+        print("- ⚠️ 全是偏置局或全无偏局 ⇒ 无法对照（检查 p 或衰减）")
+        return
+    base = hp[~biased]
+    print(f"- **无偏局基线**：n={base.size}，mean HP差 = **{base.mean():+.3f}**，"
+          f"se = {base.std(ddof=1) / np.sqrt(base.size):.3f}")
+    print(f"- 偏置局整体：n={int(biased.sum())}，mean = **{hp[biased].mean():+.3f}**，"
+          f"Δ(偏置−无偏) = **{hp[biased].mean() - base.mean():+.3f}**")
+    # 逐类
+    per: dict[int, list[float]] = {}
+    for r, h in zip(rows, hp):
+        sub = [int(x) for x in str(r["subset"]).split("|") if x != ""]
+        for c in sub:
+            per.setdefault(c, []).append(h)
+    print(f"\n| cls | 名称 | n(被偏置局) | mean HP差 | se | **Δ vs 无偏** | 判读 |")
+    print("|---|---|---|---|---|---|---|")
+    for c in sorted(per):
+        v = np.asarray(per[c], dtype=np.float64)
+        if v.size < min_n:
+            print(f"| {c} | {CLASS_SHORT[c]} | {v.size} | — | — | — | n<{min_n}，未判 |")
+            continue
+        mean = v.mean()
+        se = v.std(ddof=1) / np.sqrt(v.size)
+        delta = mean - base.mean()
+        se_d = float(np.sqrt(se ** 2 + (base.std(ddof=1) / np.sqrt(base.size)) ** 2))
+        verdict = ("**正**（值得引导）" if delta - 2 * se_d > 0 else
+                   ("**负**（有害）" if delta + 2 * se_d < 0 else "不显著"))
+        print(f"| {c} | {CLASS_SHORT[c]} | {v.size} | {mean:+.3f} | {se:.3f} | "
+              f"**{delta:+.3f} ± {2 * se_d:.3f}**（2se） | {verdict} |")
+    print("\n⚠️ 口径提醒：① `hp0−hp1` 在 self-play 里是**对称干预**（两座位都被偏置）⇒ 它测的是"
+          "\"偏置把这一局变得多不对称\"，不是\"谁的强度变高\"；\n"
+          "   要直接读\"偏置座位更占优\"就用 `--logit-bonus-subset-seat 0`（同一局内天然 A/B）。\n"
+          "   ② 每局的偏置是 k 个类**同时**加的 ⇒ 逐类归因是**边际**效应（子集内的类互相混杂）。")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="变体 B（logit 偏置）A/B 判定")
     ap.add_argument("--a", default="training_history/ppo_v3_e7a_logitbonus_l200")
@@ -209,8 +269,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--e6a", default="training_history/ppo_v3_e6a_scratch_noexplore")
     ap.add_argument("--e6b", default="training_history/ppo_v3_e6b_scratch_explore_b010_stopped")
     ap.add_argument("--tail", type=int, default=10)
+    ap.add_argument("--subset-causal", default="",
+                    help="只跑变体 C 的在线因果读数：给一个含 subset_bias_games.csv 的目录")
     args = ap.parse_args(argv)
     tail = int(args.tail)
+    if args.subset_causal:
+        report_subset_causal(Path(args.subset_causal))
+        return 0
 
     blocks = {}
     for nm, d in (("A（λ>0）", args.a), ("B（λ=0，现役）", args.b),

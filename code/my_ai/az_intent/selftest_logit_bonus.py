@@ -175,18 +175,28 @@ def _logp_one(pol: Policy, board: Any, stats: Any, avail: np.ndarray, m_id: int,
 
 
 def cmd_onpolicy(args: argparse.Namespace) -> int:
-    from my_ai.az_intent.ppo_v3_train import LogitBonusController, load_class_hist_sum
+    from my_ai.az_intent.ppo_v3_train import (
+        LogitBonusController, SubsetBiasController, load_class_hist_sum)
 
     counts = load_class_hist_sum(args.counts_from) if args.counts_from else None
     pol = _load_policy(args.ckpt)
     macro = list(pol.macro_classes)
-    ctrl = LogitBonusController(len(macro), lam=float(args.lam), eps=float(args.eps),
-                                scope=str(args.scope), init_counts=counts, fname=str(args.f),
-                                one_sided=bool(int(args.one_sided)))
-    lb = ctrl.freeze()
-    print(f"[onpolicy] λ={ctrl.lam} f={ctrl.fname} one_sided={int(ctrl.one_sided)} ε={ctrl.eps} "
-          f"scope={ctrl.scope}；f max={lb['f'].max():+.6f} mean={lb['f'].mean():+.6f}；"
-          f"ΣN={int(ctrl.counts.sum())}")
+    if args.mode == "subset":
+        pool = [int(x) for x in str(args.pool).replace(";", ",").split(",") if x.strip()]
+        ctrl_s = SubsetBiasController(len(macro), p=float(args.p), k=int(args.k),
+                                      b=float(args.b), pool=pool, seed=int(args.seed_subset),
+                                      seat=int(args.seat))
+        lb, pick, p_eff = ctrl_s.draw(0, 1, list(range(int(args.games))))
+        print(f"[onpolicy] **变体 C：子集偏置** p={ctrl_s.p} (p_eff={p_eff}) k={ctrl_s.k} "
+              f"b={ctrl_s.b} seat={ctrl_s.seat} pool={pool}；逐局子集={pick}")
+    else:
+        ctrl = LogitBonusController(len(macro), lam=float(args.lam), eps=float(args.eps),
+                                    scope=str(args.scope), init_counts=counts, fname=str(args.f),
+                                    one_sided=bool(int(args.one_sided)))
+        lb = ctrl.freeze()
+        print(f"[onpolicy] λ={ctrl.lam} f={ctrl.fname} one_sided={int(ctrl.one_sided)} ε={ctrl.eps} "
+              f"scope={ctrl.scope}；f max={lb['f'].max():+.6f} mean={lb['f'].mean():+.6f}；"
+              f"ΣN={int(ctrl.counts.sum())}")
 
     rows: list[dict] = []
     for g in range(int(args.games)):
@@ -199,12 +209,22 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
           f"avail 平均宽度 {av.sum(axis=1).mean():.2f}")
 
     print("=" * 78)
-    print("a. `logit_bias_rows` 的确定性：整块 mask vs 逐行 mask 切片")
-    whole = C.logit_bias_rows(lb["f"], av, lb["lam"], lb["scope"],
-                              one_sided=bool(lb.get("one_sided", False)))
-    per_row = np.stack([C.logit_bias_rows(lb["f"], av[i:i + 1], lb["lam"], lb["scope"],
-                                          one_sided=bool(lb.get("one_sided", False)))[0]
-                        for i in range(n)])
+    if args.mode == "subset":
+        print("a. `subset_bias_rows` 的确定性：整块（update 侧的调用）vs 逐行（rollout 侧的调用）")
+        whole = C.subset_bias_rows(lb["table"], [int(r["game_id"]) for r in rows],
+                                   [int(r["seat"]) for r in rows],
+                                   game_id0=int(lb["game_id0"]), seat=int(lb["seat"]))
+        per_row = np.stack([C.subset_bias_rows(lb["table"], [int(r["game_id"])],
+                                              [int(r["seat"])],
+                                              game_id0=int(lb["game_id0"]),
+                                              seat=int(lb["seat"]))[0] for r in rows])
+    else:
+        print("a. `logit_bias_rows` 的确定性：整块 mask vs 逐行 mask 切片")
+        whole = C.logit_bias_rows(lb["f"], av, lb["lam"], lb["scope"],
+                                  one_sided=bool(lb.get("one_sided", False)))
+        per_row = np.stack([C.logit_bias_rows(lb["f"], av[i:i + 1], lb["lam"], lb["scope"],
+                                              one_sided=bool(lb.get("one_sided", False)))[0]
+                            for i in range(n)])
     same = bool(np.array_equal(whole, per_row))
     print(f"   {'✓' if same else '✗'} 逐位相同 = {same}")
     ok = same
@@ -346,6 +366,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="f 的口径（默认 share = 份额；inv_cum = 旧口径 1/(N+ε)）")
     p2.add_argument("--one-sided", type=int, default=0, choices=(0, 1),
                     help="1 = 只抬不压（中心化后 max(0,·)）")
+    p2.add_argument("--mode", default="f", choices=("f", "subset"),
+                    help="f = 变体 B（f 偏置）；subset = 变体 C（逐局子集 +b）")
+    p2.add_argument("--p", type=float, default=0.25, help="变体 C：每局限置概率")
+    p2.add_argument("--k", type=int, default=2, help="变体 C：子集大小")
+    p2.add_argument("--b", type=float, default=2.5, help="变体 C：固定偏置幅度（logits）")
+    p2.add_argument("--pool", default="1,5,9,17,18,19,20,21,22", help="变体 C：候选池")
+    p2.add_argument("--seat", type=int, default=-1, choices=(-1, 0, 1), help="变体 C：-1=两座位都加")
+    p2.add_argument("--seed-subset", type=int, default=0, help="变体 C：抽子集的 RNG 基准 seed")
     p2.add_argument("--scope", default="available", choices=("all", "available"))
     p2.add_argument("--games", type=int, default=2)
     p2.add_argument("--seed", type=int, default=777_000)

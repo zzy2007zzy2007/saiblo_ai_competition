@@ -810,7 +810,8 @@ def append_explore_csvs(out_dir: Path, rec: dict[str, Any], *, macro: Sequence[i
 #: `share`（**默认，2026-11-23 用户定**）= 用**份额**而不是累计计数（见 `share_f` 的注释：
 #:   `1/N` 跨 6 个数量级 ⇒ 偏置 ≈ λ/N ⇒ 只有 N≲10³ 的类被抬动，四个升级类拿 ±0.03 logits）；
 #: `inv_cum` = 旧口径 `f(x)=1/(x+ε)`（按**累计**计数），保留作对照。
-LOGIT_BONUS_F = ("share", "inv_cum")
+#: `none` = 不用 f（**变体 C 子集偏置**专用；与 `--logit-bonus-lambda>0` 互斥）。
+LOGIT_BONUS_F = ("share", "inv_cum", "none")
 LOGIT_BONUS_F_DEFAULT = "share"
 
 
@@ -890,6 +891,9 @@ class LogitBonusController:
         elif self.fname == "inv_cum":                    # 旧口径（对照）
             f = np.array([explore_f(int(c), "inv", self.eps) for c in self.counts],
                          dtype=np.float64)
+        elif self.fname == "none":
+            raise ValueError("--logit-bonus-f none（变体 C）不应该走 f 控制器："
+                             "请用 --logit-bonus-subset-p，且把 --logit-bonus-lambda 设为 0")
         else:
             raise ValueError(f"--logit-bonus-f 只能是 {LOGIT_BONUS_F}，收到 {self.fname!r}")
         self.f_frozen = f
@@ -1013,6 +1017,115 @@ def load_class_hist_sum(path: Any) -> np.ndarray:
                 n_it += 1
     print(f"[train] N 初值 ← {p}（{n_it} 个 iter 的 class_hist 求和，ΣN={int(tot.sum())}）", flush=True)
     return tot
+
+
+class SubsetBiasController:
+    """**变体 C（子集偏置）**：每局开局抽一次"要不要偏置 + 抽哪个子集"，该局所有决策加**同一个** `+b`。
+
+    ```
+    每局（game_id 派生 RNG）：
+      u ~ U(0,1)；u < p_t ⇒ 该局"被偏置"：从 pool 里无放回抽 k 个类，给它们各 +b logits
+      p_t = 线性插值 p → p_end（`--logit-bonus-subset-p-end`，默认 None = 不衰减）
+    逐局常量 ⇒ 与变体 B 完全共用 on-policy 机制：rollout 与 update 都从**同一张表**取偏置
+    ```
+
+    **为什么它比 B 干净**（`docs/plan_logit_bonus_exploration_20261122.md` §9.2）：
+    * 剂量是**常数**（不随 N 塌、不随训练退火）；
+    * **只加不减** ⇒ 不会出现"HOLD 被压 −9 logits"这种混杂；
+    * 幅度 `b=2.5` ≈ 6× odds ⇒ 是"推"不是"逼"（不会硬强制到 100%）。
+    * 随机性保证**覆盖**：1280 局 × p=0.25 × |S|=2 ⇒ 每类约被偏置 27 次。
+
+    ⭐ **自带在线因果读数**：每局记 `(是否偏置, 子集 S, 终局 hp0/hp1, 胜者)` 落盘
+    `subset_bias_games.csv` ⇒ 之后能算"**偏置某类的局 vs 无偏局的终局 HP 差**" = 每类一次免费 A/B。
+    （`seat=0/1` 时更干净：同一局里偏置座位 vs 不偏置座位，对手完全相同。）
+
+    `p <= 0` ⇒ `main()` **不建这个对象** ⇒ 逐位不变。
+    """
+
+    def __init__(self, n_macro: int, p: float, k: int, b: float, pool: Sequence[int],
+                 seed: int, *, seat: int = -1, p_end: float | None = None):
+        if not (0.0 <= float(p) <= 1.0):
+            raise ValueError(f"--logit-bonus-subset-p 必须在 [0,1]，收到 {p!r}")
+        if p_end is not None and not (0.0 <= float(p_end) <= 1.0):
+            raise ValueError(f"--logit-bonus-subset-p-end 必须在 [0,1]，收到 {p_end!r}")
+        if float(b) <= 0.0:
+            raise ValueError(f"--logit-bonus-subset-b 必须 > 0，收到 {b!r}")
+        pool = tuple(int(c) for c in pool)
+        if not pool:
+            raise ValueError("--logit-bonus-subset-pool 不能为空")
+        if len(set(pool)) != len(pool):
+            raise ValueError(f"--logit-bonus-subset-pool 有重复类号：{pool}")
+        bad = [c for c in pool if not (0 <= c < int(n_macro))]
+        if bad:
+            raise ValueError(f"--logit-bonus-subset-pool 里有越界类号 {bad}（M={n_macro}）")
+        if not (1 <= int(k) <= len(pool)):
+            raise ValueError(f"--logit-bonus-subset-k 必须在 [1, {len(pool)}]，收到 {k!r}")
+        if int(seat) not in (-1, 0, 1):
+            raise ValueError(f"--logit-bonus-subset-seat 只能是 -1/0/1，收到 {seat!r}")
+        self.n_macro = int(n_macro)
+        self.p, self.p_end, self.k, self.b = float(p), p_end, int(k), float(b)
+        self.pool, self.seed, self.seat = pool, int(seed), int(seat)
+
+    def p_at(self, it: int, iters: int) -> float:
+        """该 iter 的偏置概率（`p_end is None` ⇒ 恒等于 `p`，逐位不变）。"""
+        if self.p_end is None:
+            return self.p
+        n = max(int(iters) - 1, 1)
+        frac = min(max(float(it) / float(n), 0.0), 1.0)
+        return self.p + (float(self.p_end) - self.p) * frac
+
+    def draw(self, it: int, iters: int, game_ids: Sequence[int]
+             ) -> tuple[dict[str, Any], dict[int, list[int]], float]:
+        """抽该 iter 的**逐局偏置表**：返回 `(传给 rollout/update 的 dict, {game_id: 子集}, p_eff)`。"""
+        p_eff = self.p_at(it, iters)
+        gids = [int(g) for g in game_ids]
+        tab = np.zeros((len(gids), self.n_macro), dtype=np.float32)
+        pick: dict[int, list[int]] = {}
+        for i, gid in enumerate(gids):
+            # **可复现**：`(训练 seed, game_id)` 派生 ⇒ 同配置重跑抽到同一张表（与进程/顺序无关）
+            rng = np.random.default_rng([self.seed, int(gid)])
+            if float(rng.random()) < p_eff:
+                sub = sorted(int(c) for c in rng.choice(np.asarray(self.pool), size=self.k,
+                                                        replace=False))
+                tab[i, sub] = self.b
+                pick[gid] = sub
+            else:
+                pick[gid] = []
+        sig = ("subset", round(self.b, 6), self.k, round(p_eff, 6), tuple(self.pool), self.seat)
+        return ({"mode": "subset", "table": tab, "game_id0": gids[0], "seat": self.seat,
+                 "sig": sig}, pick, p_eff)
+
+    def summary(self) -> dict[str, Any]:
+        return {"logit_bonus_mode": "subset", "logit_bonus_subset_p": self.p,
+                "logit_bonus_subset_p_end": (None if self.p_end is None else float(self.p_end)),
+                "logit_bonus_subset_k": self.k, "logit_bonus_subset_b": self.b,
+                "logit_bonus_subset_pool": list(self.pool),
+                "logit_bonus_subset_seat": self.seat}
+
+
+def append_subset_games_csv(out_dir: Path, *, it: int, pick: dict[int, list[int]],
+                            stats: Sequence[dict[str, Any]], seat: int, p_eff: float) -> None:
+    """⭐ **在线因果读数**：每局一行（是否偏置、子集、终局 HP、胜者）⇒ 每类一次免费 A/B。
+
+    列：`iter, game_id, biased, k, subset, seat_mode, p_eff, hp0, hp1, hp_diff, winner, rounds, decisions`
+    `hp_diff = hp0 − hp1`（座位 0 视角；`seat=0/1` 时它**就是**"偏置座位 − 对手"）。
+    """
+    p = Path(out_dir) / "subset_bias_games.csv"
+    new = not p.exists()
+    with open(p, "a", encoding="utf-8") as fh:
+        if new:
+            fh.write("iter,game_id,biased,k,subset,seat_mode,p_eff,hp0,hp1,hp_diff,winner,"
+                     "rounds,decisions\n")
+        for s in stats:
+            gid = int(s["game_id"])
+            sub = pick.get(gid, [])
+            hp = s.get("hp_final") or [0, 0]
+            hp0, hp1 = int(hp[0]), int(hp[1])
+            fh.write(f"{int(it)},{gid},{int(bool(sub))},{len(sub)},"
+                     f"{'|'.join(str(c) for c in sub)},{int(seat)},{p_eff:.6f},"
+                     f"{hp0},{hp1},{hp0 - hp1},"
+                     f"{'' if s.get('winner') is None else int(s['winner'])},"
+                     f"{int(s.get('rounds', 0))},{int(s.get('decisions', 0))}\n")
 
 
 def resolve_device(flag: str) -> tuple[torch.device, str]:
@@ -1284,6 +1397,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "**只抬冷门、不压热门**。为什么需要：`share` 口径下 `HOLD`（份额 57.9%%）会拿到 "
                          "λ·(−0.54)（λ=25 ⇒ **−9 logits**）⇒ '抬冷门' 与 '猛压 HOLD' 两个机制混在一起、"
                          "结果无法归因；单边之后冷门类的正偏置**数值不变**（λ 不用改），热门类恰好是 0")
+    # ── **变体 C（子集偏置，计划 §9）**：每局以概率 p 抽一个 k 类子集，该局所有决策给它们 +b ──
+    ap.add_argument("--logit-bonus-subset-p", type=float, default=0.0,
+                    help="**变体 C**：每局\"要不要偏置\"的概率（默认 0.0 = **整块不执行、逐位不变**；"
+                         "建议实验值 0.25）。被偏置的局从 pool 里抽 k 个类、各 +b logits，**该局所有决策共用**")
+    ap.add_argument("--logit-bonus-subset-k", type=int, default=2,
+                    help="子集大小（默认 2；覆盖算术：1280 局 × p=0.25 × k=2 ⇒ 每类约被偏置 27 次）")
+    ap.add_argument("--logit-bonus-subset-b", type=float, default=2.5,
+                    help="固定偏置幅度（logits，默认 2.5 ≈ 6× odds ⇒ 是'推'不是'逼'）")
+    ap.add_argument("--logit-bonus-subset-pool", default="1,5,9,17,18,19,20,21,22",
+                    help="候选池（逗号分隔类号；默认 **人工先验**：4 个 L1 升级(1/5/9) + 4 超武(17/18/19/20)"
+                         " + 2 基地类(21/22)）")
+    ap.add_argument("--logit-bonus-subset-seat", type=int, default=-1, choices=(-1, 0, 1),
+                    help="-1（默认）= 两个座位都加（对称干预）；0/1 = **只给该座位加** "
+                         "⇒ 同一局里就是一个天然 A/B（偏置座位 vs 不偏置座位，对手完全相同）")
+    ap.add_argument("--logit-bonus-subset-p-end", type=float, default=None,
+                    help="末 iter 的 p（默认 None = 不衰减）。给了就线性插值 p→p_end ⇒ 保证末期数据干净")
     # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
@@ -1440,9 +1569,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"[train]   等效半衰期 τ = {_tau:.1f} iter"
                       f"（= β0·0.5^(t/τ)；β=0 时整块代码本来就不执行 ⇒ 默认路径逐位不变）",
                       flush=True)
-    # ── **变体 B（logit 偏置）**：λ==0 ⇒ **不建**（默认路径连一个 24 维向量都不分配）─────────
+    # ── **变体 B（f 偏置）/ C（子集偏置）**：两者都没开 ⇒ 都不建（默认路径逐位不变）─────────
     if float(args.logit_bonus_lambda) < 0.0:
         raise SystemExit(f"--logit-bonus-lambda 必须 ≥ 0（收到 {args.logit_bonus_lambda}）")
+    if float(args.logit_bonus_subset_p) < 0.0:
+        raise SystemExit(f"--logit-bonus-subset-p 必须 ≥ 0（收到 {args.logit_bonus_subset_p}）")
+    if float(args.logit_bonus_subset_p) > 0.0 and float(args.logit_bonus_lambda) > 0.0:
+        raise SystemExit("--logit-bonus-subset-p 与 --logit-bonus-lambda **不能同时 >0**"
+                         "（变体 C 不用 f；同时开会无法归因）")
+    if float(args.logit_bonus_lambda) > 0.0 and str(args.logit_bonus_f) == "none":
+        raise SystemExit("--logit-bonus-f none 只在变体 C 里有意义（λ>0 时必须给 share 或 inv_cum）")
+    subset_ctrl: SubsetBiasController | None = None
+    if float(args.logit_bonus_subset_p) > 0.0:
+        _pool = [int(x) for x in str(args.logit_bonus_subset_pool).replace(";", ",").split(",")
+                 if x.strip()]
+        subset_ctrl = SubsetBiasController(len(policy.macro_classes),
+                                          p=float(args.logit_bonus_subset_p),
+                                          k=int(args.logit_bonus_subset_k),
+                                          b=float(args.logit_bonus_subset_b), pool=_pool,
+                                          seed=int(args.seed),
+                                          seat=int(args.logit_bonus_subset_seat),
+                                          p_end=args.logit_bonus_subset_p_end)
+        print(f"[train] **变体 C：子集偏置 p={subset_ctrl.p:g} k={subset_ctrl.k} "
+              f"b={subset_ctrl.b:g} seat={subset_ctrl.seat}**（每局以概率 p 从 "
+              f"{list(subset_ctrl.pool)} 抽 {subset_ctrl.k} 个类、该局所有决策各 **+{subset_ctrl.b:g} logits**；"
+              f"不偏置的局完全干净 ⇒ 天然对照；p_end={subset_ctrl.p_end}；"
+              f"RNG 由 (seed={subset_ctrl.seed}, game_id) 派生 ⇒ 可复现；对照：不加就是 p=0）",
+              flush=True)
     lb_ctrl: LogitBonusController | None = None
     if float(args.logit_bonus_lambda) > 0.0:
         _init = (load_class_hist_sum(args.logit_bonus_counts_from_jsonl)
@@ -1471,9 +1624,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             t_it = time.perf_counter()
             # **变体 B**：每 iter **开始**冻结一次 f(N)（用上一 iter 结束时的全局计数）⇒
             # 本 iter 的 rollout 与 update 拿到**同一个 dict**（f/λ/scope）⇒ on-policy 一致。
+            # **变体 C**：每 iter 开局抽一次"逐局偏置表"（同理由 rollout/update 共用）。
             lb_frozen = None if lb_ctrl is None else lb_ctrl.freeze()
+            subset_pick: dict[int, list[int]] = {}
+            subset_p_eff = 0.0
             seeds = [int(args.seed) * 1_000_000 + it * 1000 + i
                      for i in range(int(args.games_per_iter))]
+            if subset_ctrl is not None:      # 变体 C：本 iter 的逐局偏置表（RNG 由 (seed, game_id) 派生）
+                lb_frozen, subset_pick, subset_p_eff = subset_ctrl.draw(
+                    it, int(args.iters), [it * 10000 + i for i in range(len(seeds))])
             rss0 = rss_mb()
             cuda0 = cuda_mb()
             state_now = {k: v.detach().cpu() for k, v in policy.state_dict().items()}
@@ -1517,8 +1676,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             # **变体 B**：给 buffer 打标 ⇒ `update()` 见到标记却没收到 f 就 raise（反静默退化）
             if lb_frozen is not None:
                 buf.logit_bonus_active = True
-                buf.logit_bonus_sig = (float(lb_frozen["lam"]), str(lb_frozen["scope"]),
-                                       bool(lb_frozen.get("one_sided", False)))
+                buf.logit_bonus_sig = tuple(lb_frozen.get("sig") or ())
+                if subset_ctrl is not None:   # ⭐ 变体 C 的在线因果读数（每局一行）
+                    append_subset_games_csv(out_dir, it=it, pick=subset_pick, stats=stats,
+                                            seat=subset_ctrl.seat, p_eff=subset_p_eff)
             if args.save_buffer:
                 print(f"[train] buffer → {C.save_buffer(buf, args.save_buffer)}"
                       f"（{args.buffer_mode}/{args.board_dtype}）", flush=True)
@@ -1616,6 +1777,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             #   报告口径（计划 §9.5）：f 的 max/mean、**偏置的 max/mean（logit 单位）**、
             #   被抬得最多的 3 个类 + 它们的**真实占比/采纳率**。
             lb_rec: dict[str, Any] = {}
+            if subset_ctrl is not None:
+                # 变体 C 的逐 iter 读数：本 iter 有几局被偏置、被偏置的类分布、实际幅值
+                _macro_sb = list(policy.macro_classes)
+                _n_sub = len(subset_pick)
+                _n_b = sum(1 for v in subset_pick.values() if v)
+                _cnt = np.zeros(len(_macro_sb), dtype=np.int64)
+                for _v in subset_pick.values():
+                    for _c in _v:
+                        _cnt[int(_c)] += 1
+                lb_rec = {"logit_bonus_mode": "subset",
+                          "logit_bonus_subset_p_eff": float(subset_p_eff),
+                          "logit_bonus_subset_n_games": int(_n_sub),
+                          "logit_bonus_subset_n_biased": int(_n_b),
+                          "logit_bonus_subset_bias_pct": (100.0 * _n_b / max(_n_sub, 1)),
+                          "logit_bonus_subset_class_cnt": [int(x) for x in _cnt],
+                          "logit_bonus_bias_avail_max": float(subset_ctrl.b)}
+                print(f"[train]   subset-bias: p_eff={subset_p_eff:.4f} "
+                      f"| 本 iter 偏置局 {_n_b}/{_n_sub} = {100.0 * _n_b / max(_n_sub, 1):.1f}% "
+                      f"| k={subset_ctrl.k} +{subset_ctrl.b:g} logits/类 seat={subset_ctrl.seat} | "
+                      + " ".join(f"{c}:{CLASS_SHORT[int(c)]}×{int(_cnt[int(c)])}"
+                                 for c in subset_ctrl.pool if _cnt[int(c)] > 0), flush=True)
             if lb_ctrl is not None:
                 _macro_lb = list(policy.macro_classes)
                 lb_rec = {**lb_ctrl.stats(), **lb_ctrl.adoption(buf, _macro_lb)}
@@ -1953,6 +2135,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary["logit_bonus_f"] = str(args.logit_bonus_f)
         summary["logit_bonus_one_sided"] = bool(int(args.logit_bonus_one_sided))
         summary["logit_bonus_counts_from_jsonl"] = str(args.logit_bonus_counts_from_jsonl)
+    if subset_ctrl is not None:                 # **变体 C**：p==0 ⇒ 键集合不变
+        summary.update(subset_ctrl.summary())
     with open(out_dir / "summary.json", "w", encoding="utf-8") as fh:
         json.dump(summary, fh, ensure_ascii=False, indent=1)
     print(f"\n[train] 汇总：{json.dumps({k: v for k, v in summary.items() if k != 'ckpt_roundtrip'}, ensure_ascii=False)}",

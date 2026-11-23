@@ -480,7 +480,83 @@ on-policy（share+单边）：python code/my_ai/az_intent/selftest_logit_bonus.p
 口径标定：python code/my_ai/az_intent/calibrate_logit_bonus_f.py --counts-from training_history/ppo_v3_e6a_scratch_noexplore/train.jsonl --avail-from training_history/_lb_selftest_after/buf.pt
 判定（三条在线臂跑完后）：python code/my_ai/az_intent/analyze_logit_bonus.py --a <挑战臂> --b <对照臂>
 E7a（已废的热启臂）存档：training_history/ppo_v3_e7a_logitbonus_l200_warmstart_stopped/
-自检日志：training_history/_lb_selftest_{cmp,replay_l0,onpolicy_share25,onpolicy_share25_1s}.log、
-          training_history/_lb_calibrate.log
+自检日志：training_history/_lb_selftest_{cmp,replay_l0,onpolicy_share25,onpolicy_share25_1s,onpolicy_subset}.log、
+          training_history/_lb_calibrate.log、training_history/_lb_subset_causal_selftest.log
+```
+
+---
+
+## 9. **变体 C：子集偏置**（2026-11-23 深夜实现；计划 §9）
+
+### 9.1 机制与实现
+```
+每局开局（`SubsetBiasController`）：
+  u ~ U(0,1)，u < p_t ⇒ **该局被偏置**：从 pool 里无放回抽 k 个类，给它们各 **+b logits**
+  该局**所有决策**加同一个偏置向量（逐局常量）⇒ 与变体 B 共用同一套 on-policy 机制
+  p_t = 线性插值 p → p_end（`--logit-bonus-subset-p-end`，默认 None = 不衰减）
+RNG：`np.random.default_rng([训练 seed, game_id])` ⇒ **可复现**（与进程数/调度顺序无关；
+     同配置重跑抽到同一张表，已单测）
+```
+CLI（**全部默认关**）：
+```
+--logit-bonus-subset-p      0.0    （建议实验值 0.25）
+--logit-bonus-subset-k      2
+--logit-bonus-subset-b      2.5    （≈ 6× odds ⇒ 是"推"不是"逼"）
+--logit-bonus-subset-pool   "1,5,9,17,18,19,20,21,22"   （**人工先验**：4 个 L1 升级里实测有信号的 1/5/9
+                                                       + 4 个超武 17/18/19/20 + 2 个基地类 21/22）
+--logit-bonus-subset-seat   -1     （-1 = 两座位都加；0/1 = **只给该座位** ⇒ 同一局内天然 A/B）
+--logit-bonus-subset-p-end  None
+--logit-bonus-f             none   （C 不用 f；与 λ>0 互斥，同时开会 SystemExit）
+```
+
+**"同一个函数"这条纪律照样守**：新增 `ppo_v3_collect.subset_bias_rows(table, game_ids, seats, game_id0, seat)`
+—— rollout（worker，每局一行）与 update（主进程，整块）**字面上调它**，偏置由 `game_id` 索引
+⇒ 逐位相同。**不需要把偏置存进 buffer**（buffer 仍 11 列）。
+反静默退化的签名：`("subset", b, k, p_eff, pool, seat)`，update 时逐项比对，不等就 raise。
+
+### 9.2 自检（两条都过）
+| 检验 | 结果 |
+|---|---|
+| **p=0 逐位不变** | p=0 ⇒ `main()` **不建 `SubsetBiasController`**、`logit_bonus=None` 一路传下去 ⇒ 与 λ=0 同一条路径。用 `replay-l0` 重放 seed0 一局（1024 决策）与"改前"buffer 比：**10/10 列 `array_equal` + class_hist 相同**（`_lb_selftest_replay_l0_variantC.log`）|
+| **on-policy 一致** | `onpolicy --mode subset --p 1.0 --k 2 --b 2.5`（2 局 / 1984 决策 / 真 ckpt）：<br>(a) `subset_bias_rows` 整块 vs 逐行 **`array_equal`**<br>(b) 逐行 batch=1 + 同一张表重算 vs `logp_old`：**max\|Δlogp\| = 0.000e+00**<br>(c) 去掉偏置重算：max\|Δ\|=2.489（偏置真生效）<br>(d) batch=N：1.19e-06（1–2 ulp）<br>偏置读数：**只看可用项 max=+2.500 / min=+0.000**（正好是 b，且**只加不减**）|
+
+### 9.3 ⭐ 在线因果读数（C 的最大价值）
+`subset_bias_games.csv`（**每局一行**，`append_subset_games_csv`）：
+```
+iter, game_id, biased, k, subset, seat_mode, p_eff, hp0, hp1, hp_diff, winner, rounds, decisions
+```
+`analyze_logit_bonus.py --subset-causal <out-dir>` 直接出**每类一次免费 A/B**：
+分组 = "子集含该类 c 的局" vs "完全无偏的局"，报 `n / mean HP差 / se / Δ±2se / 判读`。
+
+**离线验证过这条管线**（塞已知效应，看能不能还原）：构造 8 局 ×2 iter，偶数局偏置 [9,17] 且
+终局 `hp_diff=+20`、其余 0 ⇒ 报告给出 **类 9/17 的 Δ = +20.000 ± 0.000，判"正（值得引导）"**，
+无偏基线 `+0.000`（`_lb_subset_causal_selftest.log`）。⇒ 写→读→聚合三段的**口径一致**已被验证。
+
+⚠️ 两个必须写进结论的口径限制：
+```
+① `hp0 − hp1` 在 self-play 里是**对称干预**（两座位都被偏置）⇒ 它测的是"偏置把这一局变得多不对称"，
+   不是"谁的强度变高"。要直接读"偏置座位更占优"必须用 `--logit-bonus-subset-seat 0`
+   （同一局内偏置座位 vs 不偏置座位，对手完全相同 ⇒ hp_diff 就是偏置的因果效应）。
+② 每局是 k 个类**同时**加的 ⇒ 逐类归因是**边际**效应（子集内的类互相混杂）；
+   k=2 且 |pool|=9 ⇒ 任意两类同时出现的概率不低，读单类 Δ 时要看 n 与 se。
+```
+
+### 9.4 E10 配置与判据（由另一个 agent 起跑）
+```bash
+--logit-bonus-subset-p 0.25 --logit-bonus-subset-k 2 --logit-bonus-subset-b 2.5 \
+--logit-bonus-subset-pool "1,5,9,17,18,19,20,21,22" --logit-bonus-f none \
+[--logit-bonus-subset-seat 0]   # ← 建议：这样在线因果读数才是"偏置座位 vs 对手"
+# 对照臂 = E8b（从零 + λ=0，同 commit）
+```
+判据：① 各类**实际选择率**是否随"该类被偏置"上升（`logit_bonus.csv` 的 n_chosen/n_avail，
+E8b 作基线）② **偏置局 − 无偏局的终局 HP 差**（按类聚合，报 n 与 se，见 §9.3）
+③ 稳定性：`ratio_p99` / `entropy` / `HOLD%` 是否被掀翻。
+
+### 9.5 与 B 的关系（一句话）
+```
+B 是"按计数/份额**连续地**推冷门类" ⇒ 剂量随统计量变、需要标定 λ、还会压热门类；
+C 是"**随机地、常数剂量地**推人工指定的候选池" ⇒ 剂量恒定、只加不减、自带对照局
+⇒ C 更干净，但**覆盖靠随机**（1280 局 × p=0.25 × k=2 ⇒ 每类约 27 次）
+⇒ 若 C 也抬不动采纳率，问题就不在"推哪些类/怎么推"，而在**反馈与价值**（见 §7）。
 ```
 
