@@ -1035,7 +1035,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
                          "空 = 默认，逐位不变。⚠️ 动作空间不变（24 槽位）、ckpt 全兼容；不许 ban HOLD(23)")
+    # **B（2026-11-21）**：升级跳转直方图（只读统计）。默认开 —— 因为 24 类空间没有
+    # `BASIC→PRODUCER` 的独立通道（被并进类 13），只看 class_hist 分不清一级/二级。
+    ap.add_argument("--no-upg-hist", action="store_true",
+                    help="不记 `upg_trans_hist / upg_l1 / upg_l2 / upg_producer_root`"
+                         "（默认记：只统计、不改训练行为、不动动作空间）")
     args = ap.parse_args(argv)
+
+    # `--no-upg-hist` ⇒ 写 env（worker 由 spawn 继承，必须在建池之前设）
+    os.environ[C.UPG_HIST_ENV] = "0" if bool(args.no_upg_hist) else "1"
 
     # **M14 的前置闸门**：`--gae-lam <1` 配 `--critic none` 是"没有梯度信号来源"的组合 ⇒ 直接退出，
     # 绝不静默退回 λ=1（那会让整组消融悄悄变成同一条臂）。
@@ -1232,6 +1240,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             hold_pct = 100.0 * hist[int(ROLLOUT_HOLD)] / max(n_dec, 1)
             illegal = int(sum(s.get("illegal", 0) for s in stats))
             hist_rows = np.sum([s["class_hist"] for s in stats], axis=0) if stats else hist
+
+            # ── **B**：升级跳转直方图逐 iter 汇总（只读；`--no-upg-hist` 时整块跳过）──────
+            # 键 = "父塔型:子塔型"；三桶互斥：l1（目标一级、非生产根）+ producer_root + l2（目标二级）
+            upg_iter: dict[str, int] = {}
+            upg_l1 = upg_l2 = upg_prod_root = upg_cls_hits = upg_mismatch = 0
+            if C.upg_hist_enabled():
+                for _s in stats:
+                    for _k, _v in (_s.get("upg_trans_hist") or {}).items():
+                        upg_iter[str(_k)] = upg_iter.get(str(_k), 0) + int(_v)
+                    upg_l1 += int(_s.get("upg_l1", 0))
+                    upg_l2 += int(_s.get("upg_l2", 0))
+                    upg_prod_root += int(_s.get("upg_producer_root", 0))
+                    upg_cls_hits += int(_s.get("upg_cls_hits", 0))
+                    upg_mismatch += int(_s.get("upg_hist_mismatch", 0))
+                if upg_mismatch:
+                    print(f"[train] ⚠️ upg_trans_hist 自检失败：l1({upg_l1}) + "
+                          f"producer_root({upg_prod_root}) + l2({upg_l2}) != 升级类命中"
+                          f"({upg_cls_hits})，差 {upg_mismatch}", flush=True)
 
             # ── **M53 计数式探索奖励**（用户 2026-11-22 设计；**默认关**）────────────────
             #    `explore_counter is None`（β==0）⇒ 下面整块**一行都不执行**。
@@ -1479,6 +1505,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 # 行为读数（D-M2-6）
                 "class_hist": [int(x) for x in hist_rows],
                 "class_hist_of_buffer": [int(x) for x in hist],
+                # **B**：升级跳转直方图（`--no-upg-hist` ⇒ 这几个键都不出现，键集合不变）
+                **(dict(upg_trans_hist=upg_iter, upg_l1=int(upg_l1), upg_l2=int(upg_l2),
+                        upg_producer_root=int(upg_prod_root), upg_cls_hits=int(upg_cls_hits),
+                        upg_hist_mismatch=int(upg_mismatch))
+                   if C.upg_hist_enabled() else {}),
                 "hold_pct": hold_pct,
                 "downgrade_pct": 100.0 * float(hist_rows[DOWNGRADE_CLS]) / max(n_dec, 1),
                 "build_per_game": per_game[0], "lightning_per_game": per_game[17],

@@ -91,6 +91,18 @@ from my_ai.az_intent.ppo_v3_pos import (     # noqa: E402 —— 位置层/可�
 MAX_WORKERS = 8               # 仓库铁律：总进程 ≤ 16 ⇒ workers ≤ 8（训练/评估不叠加）
 PROC_LIMIT = 16
 ACC_ENV = "AZAI_PPO_V3_COLLECT_ACC"      # 0 = 不记 per-decision 计时列（省 ~1% 内存）
+#: **B（2026-11-21）**：升级跳转直方图开关。`--no-upg-hist` ⇒ 设成 "0"，train.jsonl 的键集合不变。
+#: 为什么需要它：24 类空间里**没有** `BASIC→PRODUCER` 的独立通道（15 个升级槽 vs 16 个升级跳转），
+#: 它被 `ppo_v3_pos.tower_type_to_class()` 并进类 13 ⇒ 只看 `class_hist` 的 13 分不清
+#: "造生产塔（一级，60 金）"和"生产塔升级（二级，200 金）"。这里直接记 `(父塔型, 子塔型)`，
+#: 从下个 run 起训练侧也能精确拆开。**只统计，不改任何行为。**
+UPG_HIST_ENV = "AZAI_UPG_HIST"
+_UPG_OFF = ("", "0", "off", "false", "no")
+
+
+def upg_hist_enabled() -> bool:
+    """读一次 env（worker 由 spawn 从主进程继承 ⇒ `--no-upg-hist` 对所有 worker 生效）。"""
+    return str(os.environ.get(UPG_HIST_ENV, "1")).strip().lower() not in _UPG_OFF
 DEFAULT_MAX_ROUNDS = 512
 PAYLOAD_FORMAT = "ppo_v3_policy/1"
 #: **M13**：buffer 组装模式（`prealloc` = 两阶段预分配；`copy` = M12 的 np.stack 旧路径）
@@ -553,6 +565,13 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     rows: list[dict] = []
     pending: dict[int, tuple[int, int] | None] = {0: None, 1: None}   # seat → (row_idx, diff)
     hist = np.zeros(NUM_CLASSES, dtype=np.int64)
+    # ── B：升级跳转直方图 `{(父塔型, 子塔型): n}`（只读统计；见 UPG_HIST_ENV 的注释）──
+    want_upg = upg_hist_enabled()
+    upg_hist: dict[tuple[int, int], int] = {}
+    _UPGRADE_OP = 12                                  # = int(OperationType.UPGRADE_TOWER)
+    if want_upg:
+        from SDK.utils.constants import OperationType as _OT     # 每局 import 一次，不在热路径
+        _UPGRADE_OP = int(_OT.UPGRADE_TOWER)
     n_illegal, n_hold, n_rounds = 0, 0, 0
     t_sum = {k: 0.0 for k in ("avail", "encode", "forward", "aux", "pos", "engine", "advance")}
     # ── 机制诊断（**只读，不改行为**；聚合在 `stats_out` 里，每 iter 汇总报）─────────────
@@ -635,7 +654,15 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 raise RuntimeError(f"类 {cls}（{class_semantics(cls)}）的 op 不可执行（复核失败）；"
                                    f"dp 快照 = {snap}")
             coins_before = int(state.coins[int(player)])
+            # B：**必须在 apply 之前**记父塔型（apply 之后 tower_type 已经被改掉了）
+            upg_pair = None
+            if want_upg and op is not None and int(op.op_type) == _UPGRADE_OP:
+                _tw = state.tower_by_id(int(op.arg0))
+                if _tw is not None:
+                    upg_pair = (int(_tw.tower_type), int(op.arg1))
             state.apply_operation_list(int(player), [] if op is None else [op])
+            if upg_pair is not None:
+                upg_hist[upg_pair] = upg_hist.get(upg_pair, 0) + 1
             coins_after = int(state.coins[int(player)])
             t6 = time.perf_counter()
 
@@ -713,7 +740,27 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
 
     if stats_out is not None:
         hp_final = [int(state.bases[0].hp), int(state.bases[1].hp)]
-        stats_out.update({
+        upg_rec: dict[str, Any] = {}
+        if want_upg:
+            # ── B：三桶（按**子塔型**的等级，互斥）+ 自检 ────────────────────────────
+            #   l1            : 目标是二级以下（child < 10）且不是"生产根"那一跳
+            #   producer_root : BASIC(0) -> PRODUCER(4) —— 24 类空间里被类 13 兼任的那一跳
+            #   l2            : 目标是二级（child >= 10）
+            #   自检：三者之和 == 升级类（1..15）的命中数
+            l1 = sum(n for (p, c), n in upg_hist.items()
+                     if int(c) < 10 and not (int(p) == 0 and int(c) == 4))
+            prod_root = int(upg_hist.get((0, 4), 0))
+            l2 = sum(n for (p, c), n in upg_hist.items() if int(c) >= 10)
+            n_upg_cls = int(sum(int(hist[c]) for c in range(1, 16)))
+            upg_rec = {
+                # 键 = "父塔型:子塔型"（TowerType 的数值；0=BASIC .. 43=MEDIC），只记出现过的
+                "upg_trans_hist": {f"{int(p)}:{int(c)}": int(n)
+                                   for (p, c), n in sorted(upg_hist.items())},
+                "upg_l1": int(l1), "upg_l2": int(l2), "upg_producer_root": prod_root,
+                "upg_cls_hits": n_upg_cls,
+                "upg_hist_mismatch": int(n_upg_cls - (l1 + prod_root + l2)),
+            }
+        stats_out.update(upg_rec, **{
             "seed": int(seed), "game_id": int(game_id), "engine": engine_tag(state),
             "decisions": len(rows), "rounds": int(state.round_index), "advance_rounds": n_rounds,
             "terminal": terminal, "truncated": (not terminal),
