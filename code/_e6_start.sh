@@ -5,9 +5,12 @@
 #   bash code/_e6_start.sh                  # 完整链（E6a → E6b）
 #   bash code/_e6_start.sh --arm=e6b        # 只跑 E6b（会先等 E6a 的 iter0120.pt）
 #   bash code/_e6_start.sh --gate-only      # 只跑门禁自检
+#   bash code/_e6_start.sh --print-cmd      # 只打印两臂命令 + 现算的衰减表（不跑）
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
-export EXPLORE_BETA="${EXPLORE_BETA:-0.02}"          # 按 adv_std 标定（见 doc §3.3）
-export EXPLORE_BETA_END="${EXPLORE_BETA_END:-0.00128}"   # 几何衰减终点 ≈ β0·0.5^(t/30)
+# β=0.05：按「反事实差分 / adv_std ≈ 12%」标定（β=0.041 ≈ 10%，见 doc §3.3a）
+export EXPLORE_BETA="${EXPLORE_BETA:-0.05}"
+export EXPLORE_BETA_END="${EXPLORE_BETA_END:-0.0032}"   # ≈ β0·0.5^(t/30) ⇒ 半衰期 30 iter
 export EXPLORE_EPS="${EXPLORE_EPS:-0.2}"
-export EXPLORE_SCOPE="${EXPLORE_SCOPE:-all}"
+# **scope=available**：类级激励与 all 等价，但没有那个 −1.44σ 的"催快"常数（实测差 1568×）
+export EXPLORE_SCOPE="${EXPLORE_SCOPE:-available}"
 exec bash code/run_e6_serial.sh "$@"

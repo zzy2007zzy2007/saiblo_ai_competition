@@ -8,8 +8,8 @@
 #   bash code/run_e6_serial.sh --arm=e6b       # **先等 E6a 跑完**（等 iter0120.pt + 门禁通过）再只跑 E6b
 #   bash code/run_e6_serial.sh --gate-only     # 只跑一次门禁自检
 #
-#   可用环境变量覆盖：EXPLORE_BETA（默认 0.02）/ EXPLORE_BETA_END（默认 0.00128）/ EXPLORE_EPS（0.2）
-#   / EXPLORE_SCOPE（all）
+#   可用环境变量覆盖：EXPLORE_BETA（默认 **0.05**）/ EXPLORE_BETA_END（默认 **0.0032**）
+#   / EXPLORE_EPS（0.2）/ EXPLORE_SCOPE（默认 **available**）
 #
 # 两臂的公共命令（除 `--out-dir` 与 `--explore-*` 外**逐字相同**）：
 #   --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 \
@@ -34,10 +34,14 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 1
 export PYTHONIOENCODING=utf-8            # 不设 ⇒ 日志里的中文在 cp936 下乱码
 PY="${PY:-D:/anaconda3/envs/pytorch-gpu/python.exe}"
-BETA="${EXPLORE_BETA:-0.02}"             # 见 docs/e5a_verdict_and_e6_20261122.md §3.3
-BETA_END="${EXPLORE_BETA_END:-0.00128}"  # 几何衰减终点（等效半衰期 ~30 iter），见 §3.3b
+BETA="${EXPLORE_BETA:-0.05}"             # 按"反事实差分/adv_std ≈ 10%"标定，见 doc §3.3a
+BETA_END="${EXPLORE_BETA_END:-0.0032}"   # 几何衰减终点（等效半衰期 ~30 iter），见 §3.3b
 EPS="${EXPLORE_EPS:-0.2}"
-SCOPE="${EXPLORE_SCOPE:-all}"
+# **scope=available**：与 `all` 的**类级激励等价**（同状态内差分 = β(f_i−f_j)，与 scope 无关，
+# 因为 `mean_f` 是与动作无关的常数），但 `all` 会额外给每步加一个 ≈ −0.0585 HP 的常数
+# （β=0.02 实测：满视界 −2.92 HP ≈ **−1.44× adv_std**），效果像"催快"⇒ 纯混杂、零收益。
+# 实测 `mean_f(all) = 2.9232` vs `mean_f(available) = 0.00186` ⇒ **差 1568 倍**。
+SCOPE="${EXPLORE_SCOPE:-available}"
 DRIVER_LOG="$REPO/training_history/e6_serial_driver.log"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$DRIVER_LOG"; }
@@ -66,10 +70,37 @@ case "${1:-}" in
     --arm=e6b)      MODE="e6b" ;;
     --arm=both)     MODE="both" ;;
     --gate-only)    gate gate-only; exit $? ;;
+    --print-cmd)    MODE="print-cmd" ;;
     -h|--help)
         sed -n '2,26p' "${BASH_SOURCE[0]}"; exit 0 ;;
-    *)  echo "[driver] 不认识的参数 '$1'（用 --arm=e6a|e6b|both 或 --gate-only）" >&2; exit 2 ;;
+    *)  echo "[driver] 不认识的参数 '$1'（用 --arm=e6a|e6b|both / --gate-only / --print-cmd）" >&2; exit 2 ;;
 esac
+
+# ── `--print-cmd`：**只打印**两臂的完整命令 + 用实现里的同一个函数算出来的衰减表，
+#    不跑任何东西。用途：起臂前肉眼核对 scope / β0 / β_end / 半衰期（用户 2026-11-23 要求
+#    "启动打印里必须能看到这四样"——这里先把运行时打印的内容等价复现一遍）。
+if [ "$MODE" = "print-cmd" ]; then
+    echo "[driver] β0=$BETA  β_end=$BETA_END  ε=$EPS  **EXPLORE_SCOPE=$SCOPE**  iters=120"
+    echo "[driver] E6a:"
+    echo "  ${POS_ENV[*]} $PY code/my_ai/az_intent/ppo_v3_train.py ${COMMON[*]} --out-dir training_history/ppo_v3_e6a_scratch_noexplore"
+    echo "[driver] E6b:"
+    echo "  ${POS_ENV[*]} $PY code/my_ai/az_intent/ppo_v3_train.py ${COMMON[*]} --explore-beta $BETA --explore-beta-end $BETA_END --explore-f inv --explore-eps $EPS --explore-scope $SCOPE --out-dir training_history/ppo_v3_e6b_scratch_explore"
+    PYTHONPATH="$REPO:$REPO/code${PYTHONPATH:+:$PYTHONPATH}" "$PY" - \
+        "$BETA" "$BETA_END" <<'PYEOF'
+import math
+import sys
+
+from my_ai.az_intent.ppo_v3_train import explore_beta_at
+
+b0, be, T = float(sys.argv[1]), float(sys.argv[2]), 120
+pts = [0, T // 4, T // 2, 3 * T // 4, T - 1]
+print("[driver] 衰减表（用实现里的 explore_beta_at 现算）："
+      + " / ".join(f"t={t} {explore_beta_at(b0, be, t, T):.5f}" for t in pts))
+print(f"[driver] 等效半衰期 τ = {(T - 1) * math.log(2.0) / math.log(b0 / be):.2f} iter"
+      f"（β0={b0:g} → β_end={be:g}）")
+PYEOF
+    exit 0
+fi
 
 run_e6a() {
     gate e6a || { log "❌ gate 未通过 ⇒ 不启动 E6a（先清掉别的批次）"; return 1; }
