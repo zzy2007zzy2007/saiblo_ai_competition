@@ -30,6 +30,7 @@ import argparse
 import gc
 import hashlib
 import json
+import math
 import os
 import sys
 import time
@@ -580,6 +581,40 @@ def explore_f(x: Any, name: str = "inv", eps: float = EXPLORE_EPS_DEFAULT) -> fl
     raise ValueError(f"--explore-f 只支持 {sorted(EXPLORE_F)}，收到 {name!r}")
 
 
+def explore_beta_at(beta0: float, beta_end: float | None, it: int, iters: int) -> float:
+    """该 iter 的**有效 β**（M53 时间衰减；用户 2026-11-23 要求，默认**关**）。
+
+    * `beta_end is None`（默认）⇒ **恒等于 `beta0`** ⇒ 与"没有衰减"逐位相同；
+    * `beta_end == beta0` ⇒ 同上（显式写"不衰减"也不改任何数值）；
+    * 否则**两端钉住的几何插值**：`β_t = β0 · (β_end/β0)^{t/(T−1)}`（T=`iters`）
+      ⇒ `t=0` 恰好 β0、`t=T−1` 恰好 β_end。
+
+    **为什么需要这条**（不是"保险丝"，是有实测反例的）：计数式奖励**不会自退火到 0**。
+    `docs/e5a_critic_noq_20261122.md` §3.5 的实测是 `ratio 717% → 401.9%(it10) → 395.3%(it40)`
+    之后**停住**：冷门类依赖稀有状态（"200 币的二阶升级"那种），被选中的次数天然拉不平 ⇒
+    `1/N_i − mean` 停在某个**稳态差**上。⇒ β 大时风险不是"浪费初期算力"，而是
+    **永久偏置留在最终策略里**。显式衰减把"大 β 只影响前期"变成真命题。
+
+    **为什么不用 `β0·0.5^{t/τ}`**：那个式子**没有端点保证**（τ 取大一点末期 β 仍然显著）。
+    要等价于"半衰期 τ"，用 `beta_end = beta0·0.5^{(T−1)/τ}` 反推即可：
+    例 `β0=0.02, T=120, τ=30` ⇒ `beta_end = 0.02·0.5^{3.97} = 1.28e-3`。
+    """
+    b0 = float(beta0)
+    if beta_end is None:
+        return b0
+    be = float(beta_end)
+    if be == b0:
+        return b0                                   # 显式"不衰减"⇒ 与改动前逐位相同
+    if b0 <= 0.0:
+        raise ValueError(f"--explore-beta-end 只在 beta>0 时有意义（收到 beta0={b0}）")
+    if be <= 0.0:
+        raise ValueError("--explore-beta-end 必须 > 0（几何插值到 0 会除零；"
+                         "要'末期关掉'就取 β0 的 ~5%，例 0.02 → 0.001）")
+    n = max(int(iters) - 1, 1)
+    frac = min(max(float(it) / float(n), 0.0), 1.0)
+    return b0 * (be / b0) ** frac
+
+
 class ExploreCounter:
     """跨 worker / 跨 iter 的**全局**选择计数 `N_i` + 逐 step 的计数式探索奖励。
 
@@ -984,6 +1019,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                          f"[{EXPLORE_EPS_RANGE[0]}, {EXPLORE_EPS_RANGE[1]}]）。ε 越小 ⇒ **从没被选过的类**"
                          f"（N=0）的推力越大（f(0)=1/ε：ε=1 → 1.00、ε=0.2 → 5.00、ε=0.1 → 10.00），"
                          f"但 r_aux 的绝对量级也按 ≈1/ε 放大 ⇒ **β/ε 才是强度旋钮**，改 ε 必须同比改 β")
+    ap.add_argument("--explore-beta-end", type=float, default=None,
+                    help="**时间衰减的终点 β**（默认 None = 不衰减 ⇒ 逐位不变）。给了就按"
+                         "`β_t = β0·(β_end/β0)^{t/(T−1)}` 逐 iter 几何插值（T=--iters）。"
+                         "动机：计数式奖励**不会自退火到 0**（实测 717%%→395%% 后停住），"
+                         "大 β 的偏置会永久留在策略里 ⇒ 用衰减保证'末期 β→0'。"
+                         "要等价半衰期 τ 就取 `β_end = β0·0.5^{(T−1)/τ}`（β0=0.02,T=120,τ=30 ⇒ 0.00128）")
     ap.add_argument("--explore-scope", default=EXPLORE_SCOPE_DEFAULT, choices=EXPLORE_SCOPES,
                     help="中心化基线 `mean_j f(N_j)` 在哪个集合上取平均："
                          "`all`（**默认**，全部 24 类）= 永远选不到的类 N=0、f=1/ε 会把均值抬高 ⇒ "
@@ -1122,6 +1163,22 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"r_aux = β·[f(N_i) − mean_{{j∈{args.explore_scope}}} f(N_j)]，"
               f"N_i 是**跨 worker/跨 iter** 的全局累计选择次数；"
               f"对照：不加就是 `--explore-beta 0`）", flush=True)
+        if args.explore_beta_end is not None:
+            _T = int(args.iters)
+            _b0, _be = float(args.explore_beta), float(args.explore_beta_end)
+            # 端点 + 1/4 点 + 中点，一眼能看出"末期是不是真的关掉了"
+            print("[train] **M53 时间衰减**：β(t) = %g·(%g/%g)^(t/%d) ⇒ "
+                  "t=0 %g / t=%d %g / t=%d %g / t=%d %g"
+                  % (_b0, _be, _b0, max(_T - 1, 1),
+                     explore_beta_at(_b0, _be, 0, _T), _T // 4,
+                     explore_beta_at(_b0, _be, _T // 4, _T), _T // 2,
+                     explore_beta_at(_b0, _be, _T // 2, _T), _T - 1,
+                     explore_beta_at(_b0, _be, _T - 1, _T)), flush=True)
+            if _be < _b0:
+                _tau = (_T - 1) * math.log(2.0) / math.log(_b0 / _be)
+                print(f"[train]   等效半衰期 τ = {_tau:.1f} iter"
+                      f"（= β0·0.5^(t/τ)；β=0 时整块代码本来就不执行 ⇒ 默认路径逐位不变）",
+                      flush=True)
     logs: list[dict[str, Any]] = []
     t_start = time.perf_counter()
     try:
@@ -1189,11 +1246,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "explore_avail_counts": None,
             }
             if explore_counter is not None:
+                # **M53 时间衰减**（`--explore-beta-end`）：没给 ⇒ `_beta` **恒等于** `--explore-beta`
+                # （⇒ 与改动前逐位相同）；给了就逐 iter 几何插值。记录的 `explore_beta` 是该 iter 的
+                # **有效 β**（不新增 schema 键 ⇒ train.jsonl 的键集合不变）。
+                _beta = explore_beta_at(float(args.explore_beta), args.explore_beta_end,
+                                        it, int(args.iters))
                 _macro = list(policy.macro_classes)
                 _cte = buf.tensors()
                 _r_true = _cte["reward"].double()
                 _ex = explore_counter.apply(_cte["macro_id"].numpy(), _cte["avail_mask"].numpy(),
-                                            float(args.explore_beta))
+                                            _beta)
                 _r_aux = torch.from_numpy(_ex["r_aux"])
                 # ⚠️ **就地改 reward 列**（唯一真源）：`update()` / `epoch0` / `adv_by_third` /
                 #    `g_abs_mean` 全都从这一列读 ⇒ 不存在"某个消费者漏加 r_aux"的可能。
@@ -1202,6 +1264,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _ratio = _a_aux / max(_a_true, 1e-9)
                 _top = explore_counter.extremes(3, macro=_macro)
                 explore_rec.update({
+                    "explore_beta": float(_beta),
                     "explore_aux_abs_sum": _a_aux, "explore_r_true_abs_sum": _a_true,
                     "explore_over_r": _ratio,
                     "explore_r_aux_mean": float(_r_aux.mean()),
@@ -1219,7 +1282,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                                     avail_cum=explore_counter.avail_counts, hist_iter=hist_rows)
                 del _cte, _r_true, _r_aux
                 # 护栏②：**以 HP 为单位的有效量级** + 唯一能定 β 的那个比值（用户口径：>5% 偏大）
-                print(f"[train]   explore: β={float(args.explore_beta):g} ε={float(args.explore_eps):g} "
+                print(f"[train]   explore: β={_beta:.6g}"
+                      f"{'' if args.explore_beta_end is None else f'(β0={float(args.explore_beta):g} 衰减中)'}"
+                      f" ε={float(args.explore_eps):g} "
                       f"scope={args.explore_scope} | "
                       f"r_aux mean={explore_rec['explore_r_aux_mean']:+.4f} "
                       f"|mean|={explore_rec['explore_r_aux_abs_mean']:.4f} "
@@ -1532,6 +1597,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                else ("N/A" if all(l["gates"][k] is None for l in logs) else "PASS"))
                            for k in GATE_SPEC},
     }
+    if args.explore_beta_end is not None:      # 只在开了衰减时出现（β=0/不衰减 ⇒ 键集合不变）
+        summary["explore_beta_end"] = float(args.explore_beta_end)
     with open(out_dir / "summary.json", "w", encoding="utf-8") as fh:
         json.dump(summary, fh, ensure_ascii=False, indent=1)
     print(f"\n[train] 汇总：{json.dumps({k: v for k, v in summary.items() if k != 'ckpt_roundtrip'}, ensure_ascii=False)}",
