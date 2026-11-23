@@ -338,6 +338,10 @@ _MECH_MATRIX = {
                               and bool(e.get("AZAI_SPARSE_UCB_PERDECISION"))),
     "cand_fn": lambda e: e.get("AZAI_POSPIN") == "ppo",
     "tiebreak": lambda e: bool(e.get("AZAI_PPO_POS_TIEBREAK")),
+    # **M51**：s1hp 的平局键换成随机（`AZAI_S1HP_TIEBREAK=random`，默认 `x` = 现状逐位不变）。
+    #   武装条件只看 env：真正的"随机真的被走到"由 `light_s1hp.TIE_STATS['random_taken']` 证明。
+    "s1hp_tierandom": lambda e: (str(e.get("AZAI_S1HP_TIEBREAK", "x")).strip().lower()
+                                 == "random"),
     "menu_compose": lambda e: bool((e.get("AZAI_MENU_EXTRA") or "").strip()),
     # **M36**：lways_hold = 把空束 () 恒加进候选（z_bridge_ai.py:716，默认 0 = 关）
     "always_hold": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
@@ -1166,6 +1170,14 @@ def _report(*_args) -> None:
     if _AHOLD.get("on"):
         # 2026-10-29：HOLD 恒为候选（消融臂）的收尾读数
         _log(f"[ahold] 统计: {_ahold_stats_text()}")
+    if os.environ.get("AZAI_S1HP_TIEBREAK", "").strip().lower() == "random":
+        # **M51**：随机破平的关键计数（bridge 常硬杀 ⇒ 这条也在 atexit 通道上留一份）
+        try:
+            from my_ai.az_intent.light_s1hp import tie_stats as _tie_stats
+            _ts = _tie_stats()
+            _log("[s1hptie] (atexit) " + " ".join(f"{k}={v}" for k, v in _ts.items()))
+        except Exception:                    # noqa: BLE001
+            pass
     sys.stderr.flush()
 
 
@@ -1342,6 +1354,12 @@ def build_engine(seed: int, player: int):
             raise RuntimeError("[FATAL][mech] " + _MECH["fatal"])
         _log("[mech] armed=" + repr({k: v for k, v in _MECH["armed"].items() if v})
              + " expect=" + repr(_MECH["expect"]))
+    # **M51**：s1hp 位置层的**平局键**（无条件打印 ⇒ 两臂的启动日志都能看到用的是哪种）。
+    #   `x` = 现状（同分取 x 最小）；`random` = 同分里均匀随机（种子 = `AZAI_S1HP_TIEBREAK_SEED`
+    #   ⇒ `AZAI_FLAT_SEED` ⇒ 53 ⇒ 同 seed 对局可复现）。
+    from my_ai.az_intent.light_s1hp import s1hp_tiebreak as _s1hp_tiebreak
+    _log(f"[s1hp] S1HP_TIEBREAK={_s1hp_tiebreak()}（x = 同分取 x 最小 = 现状；"
+         f"random = 同分随机）seed={_env('AZAI_S1HP_TIEBREAK_SEED', '') or _env('AZAI_FLAT_SEED', '') or 53}")
     _pospin_raw = _env("AZAI_POSPIN", "argmax")
     # ⚠️ **硬断言**：`bundle_mcts.py` 的 pos_pin 只认 8 个旧值，**不认识的值静默落 else = argmax**
     #   （`bundle_mcts.py:970` 附近的 else 分支）⇒ 拼错/没接上就**静默变成 argmax 臂**、实验作废。
@@ -3171,6 +3189,15 @@ def main() -> int:
                 if _ONLY["on"]:
                     _log(f"[onlyextra] 累计: decided={_ONLY['decided']} ncand={_ONLY['ncand']} "
                          f"pick={_ONLY['pick']}")
+                # **M51**：s1hp 平局随机破平的**累计**（只在 random 模式打 ⇒ 默认零日志）。
+                #   必须周期打：bridge 收尾是 terminate()，收尾块常被硬杀（本批实测 8/16 局丢了
+                #   `[s1hptie]` 收尾行）⇒ 关键计数随对局落盘才拿得到。
+                if _env("AZAI_S1HP_TIEBREAK", "").strip().lower() == "random":
+                    try:
+                        from my_ai.az_intent.light_s1hp import tie_stats_text as _tie_text
+                        _log(f"[s1hptie] 累计: {_tie_text()}")
+                    except Exception:                    # noqa: BLE001
+                        pass
                 # 2026-10-28：双 oracle 的周期汇总（默认 rounds=0 ⇒ 不打；收尾那行常被 bridge 硬杀）
                 if _XOR["rounds"]:
                     _log(f"[xor-sum] {_xor_summary_text()}")
@@ -3293,6 +3320,20 @@ def main() -> int:
         _log(f"[pospin=ppo] 阶段 1 核对: stage1_from_ppo={_n_ppo} dec_n={_n_dec} "
              f"menu_empty={_bad} ⇒ {'✓ 全部决策都来自 ppo 菜单' if (_n_ppo == _n_dec and _bad <= 0) else '!! 不一致'}")
         _log(_mn.summary())
+    # **M51**：s1hp 平局键的收尾读数（**只在 random 模式下打** ⇒ 默认路径日志逐字不变）。
+    #   `random_taken` = "真的在平局里随机挑过"的决策数（= 机制生效的**正面证据**）；
+    #   `flips` = 打乱后首位真换了的次数（≈ 随机键改掉了多少选点）。
+    if _env("AZAI_S1HP_TIEBREAK", "").strip().lower() == "random":
+        from my_ai.az_intent.light_s1hp import tie_stats as _tie_stats
+        _ts = _tie_stats()
+        _log(f"[s1hptie] S1HP_TIEBREAK=random calls={_ts['calls']} "
+             f"s1hp_tie_random_taken={_ts['random_taken']} tie_groups={_ts['tie_groups']} "
+             f"flips={_ts['flips']} n_items={_ts['n_items']}")
+        # 只有在"有足够多机会"时 `random_taken==0` 才是事故（单决策冒烟里本来就可能没有平局）
+        if int(_ts["random_taken"]) == 0 and int(_ts["calls"]) >= 10:
+            _MECH["fatal"] = (f"S1HP_TIEBREAK=random 武装了但 s1hp_tie_random_taken==0"
+                              f"（calls={_ts['calls']} 次打分里一次平局都没有 ⇒ 随机分支从未走到）")
+            _log("[FATAL][mech] " + _MECH["fatal"])
     if _MECH["on"] and _MECH["expect"]:
         _miss = [k for k in _MECH["expect"] if int(STATS.get("mech_" + k, 0)) <= 0]
         _cnt = {k: int(STATS.get("mech_" + k, 0)) for k in _MECH["expect"]}

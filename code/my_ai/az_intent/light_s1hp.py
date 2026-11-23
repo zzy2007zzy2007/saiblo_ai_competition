@@ -42,13 +42,146 @@ HOLD 基线与每个候选都从**同一个 clone 起点**出发 ⇒ **天然 CR
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import random
 
 import numpy as np
 
 # 默认 H / top-K（harness 与搜索共用同一口径；env 只是默认值来源）
 H_DEFAULT = int(os.environ.get("AZAI_S1HP_H", "32"))
 TOPK_DEFAULT = int(os.environ.get("AZAI_S1HP_TOPK", "24"))
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# **M51**：s1hp 的**平局键**（`AZAI_S1HP_TIEBREAK`，默认 `x` = 现状逐位不变）
+# ══════════════════════════════════════════════════════════════════════════
+# 为什么需要它（`docs/verdicts_20261122.md` §7.8、README §5.4）：
+#   建塔决策里 **78.3%** 的最高分被 ≥2 个格共享（34.3% 是全部候选格都 0），
+#   而现役的破平键是 `(score, −x, −y)` ⇒ **平局时恒取 x 最小**（= 贴着自家基地那一列）。
+#   实测 P0 有 39.5% 的建塔落在 x=4、P1 有 65.7% 落在 x=9 ⇒ **位置大半由平局键决定**，
+#   不是由 Δhp 决定。两个后果：(a) 位置层退化成"x 最小"；(b) 采出来的落点分布系统性偏后。
+#
+# 语义（**默认路径一个字节都不变**）：
+#   * `x`（默认）⇒ 完全走原来的 `(score, −x, −y)` 破平，连比较表达式都没动
+#     （调用点保留原行，只在前面 `if s1hp_tiebreak() == "random"` 分叉）；
+#   * `random` ⇒ **分数完全相等**（浮点 `==`，与原来"同分"判等口径一致，不引入 eps 容差）
+#     的那一段里**均匀随机**排列（用同一 seed 的 `random.Random` ⇒ 同 seed 对局逐位可复现）。
+#     ⚠️ 只打乱**同分内部**，分数降序不变 ⇒ `order[:k]` 仍是"最高分的 k 个格"，
+#     只是并列时的**顺序/入选者**随机 —— 单取 argmax 时等价于"从并列者中随机取一个"。
+TIEBREAK_ENV = "AZAI_S1HP_TIEBREAK"
+TIEBREAKS = ("x", "random")
+#: `random` 模式的种子（不设 ⇒ 依次回落到 `AZAI_FLAT_SEED`、53；两者都设时以本变量为准）。
+TIEBREAK_SEED_ENV = "AZAI_S1HP_TIEBREAK_SEED"
+FLAT_SEED_ENV = "AZAI_FLAT_SEED"
+TIE_SEED_DEFAULT = 53
+
+#: **计数（证明随机分支真被走到）**。
+#:   `calls`        = `order_cells_s1hp` 的调用次数（= 有几次"要不要排序选格"）；
+#:   `random_taken` = 其中**真的在平局里抽过签**的决策数（存在 ≥1 个 `==` 同分段）；
+#:   `tie_groups`   = 一共抽了几段（≥ `random_taken`）；
+#:   `flips`        = 抽签后**首位真的换了**的决策数（≈ 随机键改掉了多少选点）。
+TIE_STATS: dict[str, int] = {"calls": 0, "random_taken": 0, "tie_groups": 0,
+                             "flips": 0, "n_items": 0}
+
+
+def reset_tie_stats() -> None:
+    """清零（对局开始/单测用；不改变任何决策）。"""
+    for k in TIE_STATS:
+        TIE_STATS[k] = 0
+
+
+def tie_stats() -> dict:
+    """TIE_STATS 的**副本**（收尾报告用，防止调用方改到内部状态）。"""
+    return dict(TIE_STATS)
+
+
+def tie_stats_text() -> str:
+    return " ".join(f"{k}={v}" for k, v in TIE_STATS.items())
+
+
+def s1hp_tiebreak() -> str:
+    """`AZAI_S1HP_TIEBREAK`：`x`（默认 = 现状，同分取 x 最小）| `random`（同分随机）。"""
+    raw = os.environ.get(TIEBREAK_ENV, "x").strip().lower() or "x"
+    if raw not in TIEBREAKS:
+        raise ValueError(f"{TIEBREAK_ENV} 只能是 {'/'.join(TIEBREAKS)}，收到 {raw!r}")
+    return raw
+
+
+def tie_seed_base() -> int:
+    """`random` 模式的种子基：`AZAI_S1HP_TIEBREAK_SEED` ⇒ `AZAI_FLAT_SEED` ⇒ 53。"""
+    for env in (TIEBREAK_SEED_ENV, FLAT_SEED_ENV):
+        raw = os.environ.get(env, "").strip()
+        if raw:
+            try:
+                return int(raw, 0)
+            except ValueError as exc:
+                raise ValueError(f"{env}: 无法解析整数 {raw!r}") from exc
+    return TIE_SEED_DEFAULT
+
+
+def tie_rng(state=None, player: int = -1, cls: int = -1) -> random.Random:
+    """**可复现**的随机源（纯函数）：`random.Random(H(种子基, 玩家, 类, 回合, 局面指纹))`。
+
+    为什么不是全局流/计数器：那会让随机结果依赖**调用次数与顺序** ⇒ 同 seed 对局不可复现
+    （`pos_menu_ppo` 的菜单是**按局面指纹缓存**的，调用次数本来就不固定）。
+    这里每一决策独立派生 ⇒ 同 seed 的一局只要轨迹一致就给出同一条随机流。
+    `state is None`（单测/纯函数用法）⇒ 只用 `(种子基, player, cls)`。
+    """
+    player, cls = int(player), int(cls)
+    parts = [f"seed={tie_seed_base()}", f"player={player}", f"cls={cls}"]
+    if state is not None:
+        try:
+            hp = (int(state.bases[0].hp), int(state.bases[1].hp))
+        except Exception:                                        # noqa: BLE001
+            hp = (-1, -1)
+        try:
+            towers = tuple(sorted((int(t.x), int(t.y)) for t in state.towers_of(player)))
+        except Exception:                                        # noqa: BLE001
+            towers = ()
+        parts += [f"round={int(getattr(state, 'round_index', -1))}",
+                  f"coins={[int(c) for c in np.asarray(state.coins)]}",
+                  f"hp={hp}", f"towers={towers}"]
+    h = int.from_bytes(hashlib.sha256("|".join(parts).encode("utf-8")).digest()[:8], "big")
+    return random.Random(h)
+
+
+def order_cells_s1hp(scores, state=None, player: int = -1, cls: int = -1):
+    """`{(x, y): Δhp}` → **有序** `[((x, y), Δhp), ...]`（分数降序），平局由 `s1hp_tiebreak()` 决定。
+
+    * `x`（默认）⇒ 与改前的 `sorted(scores.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))`
+      **逐位相同**（这里是同一个表达式；调用点也保留了原来那一行）；
+    * `random` ⇒ 上述序列里**分数完全相等**的连续段用 `tie_rng()` 均匀打乱（`==` 判等，
+      不引入 eps）；分数降序不变。
+
+    ⚠️ 这一段是**唯一**打乱逻辑（`pos_menu_ppo.positions` 与 `ppo_v3_pos._pos_build/_pos_lightning`
+    都调它），避免三处各写一套随机。
+    """
+    items = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))
+    TIE_STATS["calls"] += 1
+    TIE_STATS["n_items"] += len(items)
+    if len(items) < 2 or s1hp_tiebreak() != "random":
+        return items
+    rng = tie_rng(state, player, cls)
+    out: list = []
+    i, n = 0, len(items)
+    touched = False
+    while i < n:
+        j = i + 1
+        while j < n and items[j][1] == items[i][1]:      # 同一分数段（== 判等，无容差）
+            j += 1
+        run = items[i:j]
+        if len(run) > 1:
+            TIE_STATS["tie_groups"] += 1
+            touched = True
+            rng.shuffle(run)
+            if run[0][0] != items[i][0]:                 # 首位换了（= 平局键真的改了选点）
+                TIE_STATS["flips"] += 1
+        out.extend(run)
+        i = j
+    if touched:
+        TIE_STATS["random_taken"] += 1
+    return out
 
 
 # ══════════════════════════════════════════════════════════════════════════

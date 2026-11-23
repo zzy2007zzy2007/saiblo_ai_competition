@@ -164,7 +164,8 @@ class PpoMenu:
         if cls == P.BUILD_CLS or cls == 17:
             if cls == P.BUILD_CLS and self.build_score == "catalog":
                 return self._catalog_positions(state, player, cls)
-            from my_ai.az_intent.light_s1hp import make_build_op, score_cells_s1hp
+            from my_ai.az_intent.light_s1hp import (make_build_op, order_cells_s1hp,
+                                                    s1hp_tiebreak, score_cells_s1hp)
             from my_ai.decoder import make_position_masks
 
             cells = np.asarray(make_position_masks(state, player)[cls], dtype=bool)
@@ -175,7 +176,12 @@ class PpoMenu:
                                           make_op=make_build_op, prescreen=False)
             else:
                 scores = score_cells_s1hp(state, player, cells, horizon=P.S1HP_H)
-            order = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))
+            # **M51**：平局键（`AZAI_S1HP_TIEBREAK`，默认 `x` = 现状逐位不变）。
+            #   `random` ⇒ 同分（`==`）的那一段均匀随机；分数降序不变 ⇒ `[:k_pos]` 仍是最高分的 k 格。
+            if s1hp_tiebreak() == "random":
+                order = order_cells_s1hp(scores, state=state, player=player, cls=cls)
+            else:
+                order = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))
             from SDK.backend.model import Operation
             from SDK.utils.constants import OperationType
 

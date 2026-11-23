@@ -570,8 +570,13 @@ def _check_slow(t0: float, what: str) -> None:
             f"或 s1hp 视界太大（当前 S1HP_H={S1HP_H}）。实测参考：facade H=32 = 107/67 ms。")
 
 def _pos_build(state: Any, player: int, cls: int = 0) -> tuple[int, int, int] | None:
-    """建塔落点：`s1hp`（决策时现算 Δhp，H=32）——**证据**：真对局 83.6% vs 战略序。"""
-    from my_ai.az_intent.light_s1hp import make_build_op, score_cells_s1hp
+    """建塔落点：`s1hp`（决策时现算 Δhp，H=32）——**证据**：真对局 83.6% vs 战略序。
+
+    **M51**：平局键由 `light_s1hp.s1hp_tiebreak()`（`AZAI_S1HP_TIEBREAK`）决定 ——
+    `x`（默认）= 原 `(Δhp, −x, −y)` 取最大，**逐位不变**；`random` = 分数完全相等的格均匀随机。
+    """
+    from my_ai.az_intent.light_s1hp import (make_build_op, order_cells_s1hp, s1hp_tiebreak,
+                                            score_cells_s1hp)
     from SDK.utils.constants import OperationType
 
     assert_cpp_engine(state, what="建塔 s1hp")
@@ -582,12 +587,18 @@ def _pos_build(state: Any, player: int, cls: int = 0) -> tuple[int, int, int] | 
     _check_slow(t0, "建塔 s1hp")
     if not scores:
         return None
-    (x, y), _v = max(scores.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))
+    if s1hp_tiebreak() == "random":
+        (x, y), _v = order_cells_s1hp(scores, state=state, player=player, cls=BUILD_CLS)[0]
+    else:
+        (x, y), _v = max(scores.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))
     return (int(OperationType.BUILD_TOWER), int(x), int(y))     # op=11，不是通道 0
 
 def _pos_lightning(state: Any, player: int, cls: int = 17) -> tuple[int, int, int] | None:
-    """闪电落点：`s1hp`（H=32，预筛 top-K=24）——**证据**：真对局 75.0% vs 敌蚁最多。"""
-    from my_ai.az_intent.light_s1hp import score_cells_s1hp
+    """闪电落点：`s1hp`（H=32，预筛 top-K=24）——**证据**：真对局 75.0% vs 敌蚁最多。
+
+    **M51**：平局键同 `_pos_build`（`AZAI_S1HP_TIEBREAK`，默认 `x` = 逐位不变）。
+    """
+    from my_ai.az_intent.light_s1hp import order_cells_s1hp, s1hp_tiebreak, score_cells_s1hp
     from SDK.utils.constants import OperationType
 
     assert_cpp_engine(state, what="闪电 s1hp")
@@ -596,7 +607,10 @@ def _pos_lightning(state: Any, player: int, cls: int = 17) -> tuple[int, int, in
     _check_slow(t0, "闪电 s1hp")
     if not scores:
         return None
-    (x, y), _v = max(scores.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))
+    if s1hp_tiebreak() == "random":
+        (x, y), _v = order_cells_s1hp(scores, state=state, player=player, cls=17)[0]
+    else:
+        (x, y), _v = max(scores.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))
     return (int(OperationType.USE_LIGHTNING_STORM), int(x), int(y))
 
 def _op_to_pos(op: Any) -> tuple[int, int, int]:
