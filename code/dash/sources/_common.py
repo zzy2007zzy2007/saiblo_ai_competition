@@ -49,18 +49,22 @@ _CODE = REPO / "code"
 if str(_CODE) not in __import__("sys").path:
     __import__("sys").path.insert(0, str(_CODE))
 
-#: 升级类按**目标塔等级**拆（basic = 0 级）：1/5/9 = Heavy/Quick/Mortar（一级塔），
-#: 其余 2..15 = 二级塔（含 13/14/15 的 Producer 系 —— 通道表里没有"升到 Producer"这一手）。
-#: 依据（别自己拍）：`Ant-Game/SDK/backend/model.py: Tower.level` +
-#: `code/my_ai/decoder.py: CHANNEL_TO_TOWER_TYPE`；口径的**唯一权威定义**在
-#: `code/check_progress_web.py: UPGRADE1_CLASSES`（那边注释写了逐类对照表），这里直接复用。
+#: 升级类按**目标塔等级**分组（basic = 0 级）：1/5/9 = HEAVY/QUICK/MORTAR（一级塔）；
+#: 2..15 里除 13 都是**纯二级塔**；**13 = 生产系（混合）** —— 24 类空间没有"升到 PRODUCER"的
+#: 独立通道，`ppo_v3_pos.tower_type_to_class()` 把 PRODUCER(4) 也映射成类 13，
+#: 所以 `basic→PRODUCER`（一级塔）和 `PRODUCER→PRODUCER_+`（二级塔）都记在类 13 上，分不开。
+#: 依据（别自己拍）：`Ant-Game/README.md` 塔表 + `SDK/utils/constants.py: TOWER_UPGRADE_TREE`
+#: + `SDK/backend/model.py: Tower.level`；口径的**唯一权威定义**在 `code/check_progress_web.py`
+#: 的 `UPGRADE1_CLASSES / UPGRADE2_CLASSES / PRODUCER_CLASSES`（那边注释有逐类对照表）。
 try:                                                      # noqa: SIM105
     import check_progress_web as _cpw                      # noqa: E402
     UPG1_CLASSES = tuple(_cpw.UPGRADE1_CLASSES)
     UPG2_CLASSES = tuple(_cpw.UPGRADE2_CLASSES)
+    PRODUCER_CLASSES = tuple(_cpw.PRODUCER_CLASSES)
 except Exception:                                         # noqa: BLE001
     UPG1_CLASSES = (1, 5, 9)
-    UPG2_CLASSES = tuple(c for c in range(1, 16) if c not in UPG1_CLASSES)
+    UPG2_CLASSES = (2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15)
+    PRODUCER_CLASSES = (13,)
 
 
 # --------------------------------------------------------------------------- 小工具
@@ -680,9 +684,10 @@ def _build_ppo_runs() -> list[dict]:
             "build_pct": (100.0 * ch[0] / d) if ch else None,
             "downgrade_pct": (100.0 * ch[16] / d) if len(ch) > 16 else None,
             "upgrade_pct": (100.0 * sum(ch[1:16]) / d) if len(ch) > 16 else None,
-            # 升级% 按目标塔等级拆（basic=0 级）：1/5/9 是一级塔，其余 2..15 是二级塔
+            # 升级% 按目标塔等级拆三桶（basic=0 级）：1/5/9 一级；2..15 除 13 纯二级；13 生产系混合
             "upgrade1_pct": (100.0 * sum(ch[i] for i in UPG1_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
             "upgrade2_pct": (100.0 * sum(ch[i] for i in UPG2_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
+            "upgrade_producer_pct": (100.0 * sum(ch[i] for i in PRODUCER_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
             "lightning_pct": (100.0 * ch[17] / d) if len(ch) > 17 else None,
             "games": last.get("games"), "decisions": last.get("decisions"),
             "gates_pass": last.get("gates_pass"),

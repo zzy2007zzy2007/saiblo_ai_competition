@@ -42,18 +42,26 @@ MIME = {
 # 这些键太大/是快照，展平进表没意义；`class_hist` 单独换算成 calc.* 列
 SKIP_KEYS = {"probe", "profile", "class_hist", "class_hist_of_buffer"}
 
-#: 升级类按**目标塔的等级**拆开（basic = 0 级）。依据两条，别自己拍：
-#:   1. `Ant-Game/SDK/backend/model.py: Tower.level` —— `BASIC→0；tower_type.value < 10 → 1；否则 2`；
-#:   2. `code/my_ai/decoder.py: CHANNEL_TO_TOWER_TYPE`（24 类空间的通道号 → 目标塔型）：
-#:        1=HEAVY(1) / 5=QUICK(2) / 9=MORTAR(3)            ⇒ **升一级塔**
-#:        2=HEAVY+(11) 3=ICE(12) 4=BEWITCH(13)
-#:        6=QUICK+(21) 7=DOUBLE(22) 8=SNIPER(23)           ⇒ **升二级塔**
-#:       10=MORTAR+(31) 11=PULSE(32) 12=MISSILE(33)
-#:       13=PRODUCER_FAST(41) 14=PRODUCER_SIEGE(42) 15=PRODUCER_MEDIC(43)
-#:   ⚠️ `PRODUCER(4)` **不在通道表里**（没有"升到 Producer"这一手），所以 13/14/15 名字里带
-#:      Producer 也都是**二级塔**（它们的前提是塔已经是 Producer）。
+#: 升级类按**目标塔的等级**分组（basic = 0 级）。依据三条，别自己拍：
+#:   1. `Ant-Game/README.md` 塔表 + `SDK/utils/constants.py: TOWER_UPGRADE_TREE`：
+#:        BASIC → (HEAVY, QUICK, MORTAR, **PRODUCER**)    ← 这四个都是**一级塔**（**包含 Producer**）
+#:        HEAVY → (HEAVY_PLUS, ICE, BEWITCH) / QUICK → (QUICK_PLUS, DOUBLE, SNIPER)
+#:        MORTAR → (MORTAR_PLUS, PULSE, MISSILE) / PRODUCER → (PRODUCER_FAST, SIEGE, MEDIC)
+#:   2. `SDK/backend/model.py: Tower.level` —— `BASIC→0；tower_type.value < 10 → 1；否则 2`
+#:      （PRODUCER=4 ⇒ 一级；PRODUCER_FAST=41 ⇒ 二级）
+#:   3. `decoder.CHANNEL_TO_TOWER_TYPE`（类号 → 目标塔型）
+#:        1=HEAVY 5=QUICK 9=MORTAR                     ⇒ 升一级塔（战斗系，BASIC 的直接子类型）
+#:        2=HEAVY_PLUS 3=ICE 4=BEWITCH 6=QUICK+ 7=DOUBLE 8=SNIPER
+#:        10=MORTAR+ 11=PULSE 12=MISSILE 14=PRODUCER_SIEGE 15=PRODUCER_MEDIC
+#:                                                     ⇒ 升二级塔（父类型必须已经是一级塔）
+#:   ⚠️ **生产系（13）单列**：24 类空间里**没有**"升到 PRODUCER"的独立通道，
+#:      `ppo_v3_pos.tower_type_to_class()` 用 `m.setdefault(PRODUCER, 13)` 把 PRODUCER(4)
+#:      也映射成类 13 ⇒ **类 13 既可能是 `basic → Producer`（一级塔），也可能是
+#:      `Producer → Producer+`（二级塔）**，光看 `class_hist` 分不开，所以单独一列『生产系』。
+#:      （14/15 只能从 Producer 升上去，是纯二级塔。）
 UPGRADE1_CLASSES = (1, 5, 9)
-UPGRADE2_CLASSES = tuple(c for c in range(1, 16) if c not in UPGRADE1_CLASSES)
+UPGRADE2_CLASSES = (2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15)
+PRODUCER_CLASSES = (13,)
 
 _RUNS_CACHE: tuple[float, dict] | None = None
 
@@ -102,8 +110,10 @@ def _tail_row(path: Path, back: int = 65536) -> dict | None:
 def _class_pcts(row: dict) -> dict:
     """和 CLI 表格同一套公式（建%=类0、拆%=类16、升级%=类1..15、闪%=类17，除决策数）。
 
-    额外把 `升级%` 按**目标塔等级**拆成 `upgrade1_pct`（升一级塔：类 1/5/9）和
-    `upgrade2_pct`（升二级塔：类 2..15 里剩下的）——依据见 `UPGRADE1_CLASSES` 上面的注释。
+    额外把 `升级%` 按**目标塔等级**拆成 `upgrade1_pct`（升一级塔：类 1/5/9）、
+    `upgrade2_pct`（纯二级塔：2/3/4/6/7/8/10/11/12/14/15）和 `upgrade_producer_pct`
+    （生产系 13 —— 一级/二级混在同一个类里，分不开）。依据见 `UPGRADE1_CLASSES` 上面的注释。
+    三者之和 == `upgrade_pct`。
     """
     ch = row.get("class_hist") or [0] * 24
     d = max(1, int(row.get("decisions", 1) or 1))
@@ -121,6 +131,7 @@ def _class_pcts(row: dict) -> dict:
         "calc.upgrade_pct": _num(100 * sum(ch[1:16]) / d),
         "calc.upgrade1_pct": _num(_sum_pct(UPGRADE1_CLASSES)),
         "calc.upgrade2_pct": _num(_sum_pct(UPGRADE2_CLASSES)),
+        "calc.upgrade_producer_pct": _num(_sum_pct(PRODUCER_CLASSES)),
         "calc.lightning_pct": _num(100 * ch[17] / d),
         "calc.decisions_per_game": _num(d / g if g else None),
     }
@@ -149,7 +160,7 @@ def build_table(rows: list[dict]) -> tuple[list[str], list[list]]:
 
     for name in ("calc.hold_pct", "calc.build_pct", "calc.downgrade_pct",
                  "calc.upgrade_pct", "calc.upgrade1_pct", "calc.upgrade2_pct",
-                 "calc.lightning_pct", "calc.decisions_per_game"):
+                 "calc.upgrade_producer_pct", "calc.lightning_pct", "calc.decisions_per_game"):
         push(name)
 
     idx = {name: i for i, name in enumerate(order)}

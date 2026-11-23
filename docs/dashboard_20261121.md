@@ -205,32 +205,40 @@ class MyThing(BaseSource):
 7. **PPO 的 iter/ETA 与 `check_progress.py` 是同一套算法**（直接 import 它的 `stats()`），
    所以网页（原版面板）、`--list`、命令行三处数字一致。总 iter 数在跑完前来自
    `training_history/runs/*/cmd.txt` 的 `--iters`。
-8. **升级% 拆成"升一级塔 / 升二级塔"**（`basic` = 0 级）。24 类空间的逐类对照：
+8. **升级% 拆成"升1级% / 升2级% / 生产系%"三个桶**（`basic` = 0 级）。24 类空间的逐类对照：
 
-   | 类号 | 目标塔型（`decoder.CHANNEL_TO_TOWER_TYPE`） | 目标塔等级 |
+   | 类号 | 目标塔型（`decoder.CHANNEL_TO_TOWER_TYPE`） | 实际目标塔等级 |
    |---|---|---:|
    | 0 | BASIC（建塔） | 0 |
    | **1 / 5 / 9** | **HEAVY / QUICK / MORTAR** | **1** ← 升1级% |
    | 2 / 3 / 4 | HEAVY+ / ICE / BEWITCH | 2 |
    | 6 / 7 / 8 | QUICK+ / DOUBLE / SNIPER | 2 |
    | 10 / 11 / 12 | MORTAR+ / PULSE / MISSILE | 2 |
-   | 13 / 14 / 15 | PRODUCER_FAST / PRODUCER_SIEGE / PRODUCER_MEDIC | 2 ← 升2级% |
+   | 14 / 15 | PRODUCER_SIEGE / PRODUCER_MEDIC | 2 ← 升2级% |
+   | **13** | PRODUCER_FAST **或** PRODUCER（同一个类！） | **1 或 2** ← 生产系% |
    | 16 | 降级 | — |
    | 17 / 18 / 19 / 20 | 闪电 / EMP / 偏转 / 急避 | — |
    | 21 / 22 | 基地产速 / 基地产蚁 | — |
    | 23 | HOLD | — |
 
    等级依据是**引擎自己的定义**（不是我们猜的）：
-   `Ant-Game/SDK/backend/model.py: Tower.level` = `BASIC→0；tower_type.value < 10 → 1；否则 2`，
-   而 `TowerType` 的值是 `HEAVY=1 QUICK=2 MORTAR=3 PRODUCER=4 / HEAVY_PLUS=11 ICE=12 ... MEDIC=43`。
-   ⚠️ 两个容易错的地方：① `PRODUCER(4)` **不在通道表里**（没有"升到 Producer"这一手），
-   所以 13/14/15 虽然名字带 Producer，都是**二级塔**；② 类 1/5/9 是"目标是一级塔"，
-   也就是从 `basic` 升上去的那一手，别按"塔名带 + 就是二级"或"第几组"去数。
+   `Ant-Game/README.md` 塔表（`4 | Producer | 上级防御塔 = 0`）+ `SDK/utils/constants.py: TOWER_UPGRADE_TREE`
+   （`BASIC → (HEAVY, QUICK, MORTAR, PRODUCER)`）+ `SDK/backend/model.py: Tower.level`
+   （`BASIC→0；tower_type.value < 10 → 1；否则 2`，`PRODUCER=4` ⇒ 一级、`PRODUCER_FAST=41` ⇒ 二级）。
 
-   公式：`升1级% = (ch[1]+ch[5]+ch[9]) / decisions`，`升2级% = (类 2..15 其余) / decisions`，
-   两者之和 **恰好等于** 原来的 `升级% = sum(ch[1:16]) / decisions`（实测 e3_long iter149：
-   0.3088 + 0.2727 = 0.5814 = 升级%）。口径的**唯一实现**在
-   `code/check_progress_web.py: UPGRADE1_CLASSES / _class_pcts()`，画板与 `--list` 都复用它。
+   ⚠️ **`PRODUCER` 是一级塔，但它在 24 类空间里没有自己的通道**：`CHANNEL_TO_TOWER_TYPE`
+   的 1..15 只覆盖了 15 个升级目标，而升级跳转其实有 **16 个**（BASIC 的 4 个孩子 + 四个一级塔各自的
+   3 个孩子）⇒ 漏的是 `BASIC→PRODUCER`。`ppo_v3_pos.tower_type_to_class()` 用
+   `m.setdefault(PRODUCER, 13)` 把它并进类 13，所以 **类 13 既是 `basic→Producer`（一级塔，
+   60 金）又是 `Producer→Producer+`（二级塔，200 金）**，光看 `class_hist` 分不开 ⇒ 单列『生产系』。
+   （14/15 只能从 Producer 升上去，是纯二级塔。）
+   这个"少一个槽"的来龙去脉见 §11，**它是个真 bug（能力没丢，语义丢了）**。
+
+   公式：`升1级% = (ch[1]+ch[5]+ch[9]) / decisions`，`升2级% = (ch[2,3,4,6,7,8,10,11,12,14,15]) / decisions`，
+   `生产系% = ch[13] / decisions`，三者之和 **恰好等于** `升级% = sum(ch[1:16]) / decisions`
+   （实测 `ppo_v3_e6a_scratch_noexplore` iter8：2.7755 + 0 + 1.2114 = 3.9869 = 升级%）。口径的
+   **唯一实现**在 `code/check_progress_web.py: UPGRADE1_CLASSES / UPGRADE2_CLASSES /
+   PRODUCER_CLASSES / _class_pcts()`，看板、`--list`、原面板都复用它。
 
 ---
 
@@ -381,12 +389,19 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 318 | （v1.2 改）原版面板的数据层：`UPGRADE1_CLASSES` + `calc.upgrade{1,2}_pct` |
-| `code/progress_web/app.js` | 1024 | （v1.2 改）原版面板前端：表格两列 + 行为构成图两条线 |
+| `code/check_progress_web.py` | 322 | （v1.2/1.3 改）原版面板的数据层：`UPGRADE1/2/PRODUCER_CLASSES` + `calc.upgrade{1,2,producer}_pct` |
+| `code/progress_web/app.js` | 1026 | （v1.2/1.3 改）原版面板前端：表格三列 + 行为构成图三条线 |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 |
 
 ## 10. 变更记录
 
+* **v1.3（2026-11-21 晚，用户指出"Producer 也是一级塔"）** 修正 v1.2 的口径错误：
+  - v1.2 把类 13/14/15 全算成"升二级"，但 `PRODUCER(4)` 是**一级塔**（README 塔表 + `TOWER_UPGRADE_TREE`），
+    而且 24 类空间**没有** `BASIC→PRODUCER` 的独立通道 —— 它被 `tower_type_to_class()` 并进类 13。
+    所以类 13 = `basic→Producer`（一级）或 `Producer→Producer+`（二级），`class_hist` 分不开；
+  - 现在改成**三个桶**：`升1级%`(1/5/9) + `升2级%`(2,3,4,6,7,8,10,11,12,14,15) + `生产系%`(13)，
+    三者之和 = 原来的 `升级%`；面板表头/小字、`--list`、曲线都同步，新增 `calc.upgrade_producer_pct`；
+  - 附录 §11 记录了"为什么少一个通道"的完整证据链（这是个真 bug，能力没丢、语义丢了）。
 * **v1.2（2026-11-21 晚，按用户要求）** PPO 的 `升级%` 拆成 **`升1级%` / `升2级%`**（basic = 0 级）：
   - `check_progress_web._class_pcts()` 新增 `calc.upgrade1_pct`（类 1/5/9）和 `calc.upgrade2_pct`
     （其余 2..15），`build_table` 把它们加进列；依据见 §5.8（引擎 `Tower.level` + 通道表）；
@@ -403,3 +418,71 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
      UI 标『数据源 = az_progress（推断，无 status.txt）』（之前显示"进度未知"）；
   4. "正在跑"改成三档：≤2 min 运行中 / 2~10 min 可能卡住（黄）/ >10 min 空闲（灰）。
 * **v1.0（2026-11-21 中午）** 首次落地：五个来源 + 注册表 + `--list` + 网页。
+
+---
+
+## 11. 附录：为什么 24 类空间少了一个"生产塔"通道（证据链）
+
+> 用户提问："PRODUCER 不在通道表是什么情况？不会是有 bug 吧"、"PPO 完全关掉了意图解码，
+> 理论上升级/其他动作和网络输出通道应该一一对应，不应该缺一个？" —— **对，这是个真 bug。**
+
+**① 需要一一对应的东西有多少个？**
+
+`TOWER_UPGRADE_TREE`（`Ant-Game/SDK/utils/constants.py:185`）：
+
+```
+BASIC    → HEAVY, QUICK, MORTAR, PRODUCER          （4 个一级塔，含 Producer）
+HEAVY    → HEAVY_PLUS, ICE, BEWITCH
+QUICK    → QUICK_PLUS, DOUBLE, SNIPER
+MORTAR   → MORTAR_PLUS, PULSE, MISSILE
+PRODUCER → PRODUCER_FAST, SIEGE, MEDIC
+```
+
+升级跳转（父类型 → 直接子类型）共 **4 + 3×4 = 16** 个。
+
+**② 类空间给了多少个槽？** 24 类里：1 个建塔（类 0）+ **15 个升级（类 1..15）** + 1 个降级 +
+4 个超武 + 2 个基地升级 + 1 个 HOLD = 24。⇒ **升级槽 15 < 升级跳转 16**，必然少一个。
+
+**③ 少的是哪个？** `decoder.CHANNEL_TO_TOWER_TYPE` 的 1..15 依次是
+`HEAVY, HEAVY_PLUS, ICE, BEWITCH, QUICK, QUICK_PLUS, DOUBLE, SNIPER, MORTAR, MORTAR_PLUS,
+PULSE, MISSILE, PRODUCER_FAST, PRODUCER_SIEGE, PRODUCER_MEDIC`
+—— 战斗三支都是"根 + 3 孩子"（4 个各占一格），生产支只剩"3 个孩子"，
+**根 `PRODUCER(4)` 没有槽**。所以缺的正是 `BASIC → PRODUCER`。
+
+**④ 现在怎么糊过去的？** `ppo_v3_pos.tower_type_to_class()`（`ppo_v3_pos.py:208`）：
+
+```python
+m = {int(t): int(c) for c, t in CHANNEL_TO_TOWER_TYPE.items()}
+m.setdefault(int(TowerType.PRODUCER), 13)   # PRODUCER 无位置网通道 ⇒ 归 13（官方同口径）
+```
+
+于是 **类 13 对应两个不同 op**：
+* 选中类 13 且落在我方 `BASIC` 塔上 ⇒ `direct_child_class(BASIC, 13)` 返回 `PRODUCER(4)`
+  ⇒ `UPGRADE_TOWER(tower_id, 4)` = **升一级塔（60 金）**；
+* 选中类 13 且落在 `PRODUCER` 塔上 ⇒ 返回 `PRODUCER_FAST(41)` ⇒ **升二级塔（200 金）**。
+
+`decode_action`/`rule_position` 的口径是"升级 = `(tower_id, **直接子类型**)`"（意图解码已关），
+所以关掉意图解码不但没有消除这个别名，反而把它变成了"同一个类号、取决于落在哪座塔上"。
+
+**⑤ 副作用清单**
+
+| 影响 | 说明 |
+|---|---|
+| **能力** | 没丢：`basic→Producer` 仍能执行（走类 13），PPO 也确实在造生产塔（`e6a` iter8：`class_hist[13]=237`） |
+| **策略语义** | 丢了：模型**无法区分**"造一个生产塔"和"把生产塔升级"，两者共用一个 logit ⇒ 先验/熵/信用分配混在一起 |
+| **统计** | `class_hist[13]` 混合一级/二级 ⇒ 本文档 §5.8 只能单列『生产系』 |
+| **特征** | `fireable_features.FIREABLE_CHANNEL_TO_TOWER[13] = PRODUCER_FAST` ⇒ 成本/可负担特征按 200 金算，而实际可能是 60 金那一手（买得起/买不起的判断会偏） |
+| **可用性证据** | `docs/diag_upgrade_availability_20261122.md`：类 1/5/9/**13** 在 16 局里各出现 4009 次（=49.3%，**恒同时出现**，因为它们由同一座 BASIC 塔解锁），而 14/15 **从未可用** —— 正是"13 被当成生产支入口"的直接证据 |
+
+**⑥ 要不要修 / 怎么修**
+
+| 方案 | 成本 | 后果 |
+|---|---|---|
+| **A. 只做文档 + 统计单列**（本次采用） | 0 | 不改动作空间、旧 ckpt 全兼容；但"造/升生产塔"仍共用 logit |
+| **B. 采集端多记一份真实跳转**（推荐下一步） | 小（`ppo_v3_collect` 里 apply 前顺带统计 `(parent_type, child_type)` 直方图） | 从下个 run 起就能**精确**拆开一级/二级，不用动动作空间、不破 ckpt |
+| **C. 修成真 1:1**：把 16 个跳转映到 16 个槽 | 大 | 要么扩到 **25 类**（head 变宽 ⇒ 旧 ckpt 不能直接续训），要么把某个冷门类（14/15 从未可用）让给 `PRODUCER`（但那会改变旧 ckpt 里 15 号通道的语义） |
+| **D. 按"父类型"重编码**（class = 父塔类型 × 子类型） | 更大 | 更干净，但要重训 |
+
+> 结论：**这不是"我们看错了"，而是 `CHANNEL_TO_TOWER_TYPE` 只有 15 个升级槽却要覆盖 16 个跳转**
+> —— 枚举时把 `PRODUCER` 漏掉了，然后用 `setdefault(PRODUCER, 13)` 兜住。
+> 能力上没坏（生产塔造得出来），语义/统计/特征上有偏差；最便宜的修法是 B（采集端多记跳转）。
