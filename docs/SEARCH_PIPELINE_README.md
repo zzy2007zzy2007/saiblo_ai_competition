@@ -1193,7 +1193,14 @@ ROLLOUT_MODE=random/RANDOM_SIDE=opponent/PROB_MODE=decay/DECAY_C=1.0/DECAY_K=3.0
 | 结构成因 | \multicolumn{3}{l}{每决策 ≈ `0.30 ms × n_cand × FLAT_ROLLOUTS(64) × FLAT_HORIZON(16)` ⇒ n_cand=9（PPO 说建塔）时 **2.76 s**} |
 
 ⇒ 官方评测平台（`docs/aaarena_survey_20261122.md`）**每回合默认 3.0 s**，且平局第 4 顺位比"AI 总耗时更低"
-⇒ **本配置在该平台上会因超时弃权**。已定位的零成本修复：**`AZAI_FLAT_ROLLOUTS` 64→16**（p95 → ~0.88 s），待 A/B。
+⇒ **本配置在该平台上会因超时弃权**。
+
+⚠️ **修复方向是「工程提速」，不是「砍 rollout 数」**：削减 `FLAT_ROLLOUTS` 会降低搜索准确度、可能直接掉强度
+（亚军恰恰相反——它做了大量工程优化把 rollout 数**做上去**，虽然它的搜索形式与我们差别不小）。
+按 `docs/search_cpp_rewrite_feasibility_20261122.md` 的 profiling，可动的工程项（按占比）：
+引擎 `deep_clone` 提速 **17.4%**（只改 C++ 一个函数）、`encode_board` 下沉 C++ **11.5%**、
+叶值特征**批量编码**（现在是逐叶 `encode_observation`，是那 11.5% 的主要部分）。
+这三项都**不改变搜索语义** ⇒ 提速后应该拿去**换更多 rollout**，而不是更少。
 
 ### 1.5.4 复现命令
 
