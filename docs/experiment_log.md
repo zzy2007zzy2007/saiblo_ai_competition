@@ -17002,4 +17002,26 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_e5a_critic_noq/iter0040.pt --ckpt-b training_history/ppo_v3_e3_long/iter0150.pt --games 16 --workers 8 --pos-a s1hp --pos-b s1hp --rng-mode actor --json match_results/m53_e5a_vs_e3.json
   ```
 - **output**: `training_history/runs/20261123_153918_m53_e5a_vs_e3_ab/output.log`
-- **result**: _待填_
+- **result**: **镜像 A/B（A=E5a/iter0040 挑战臂，B=E3/iter0150 现役臂）**：32 局 / 16 seed × 2 座位 / 209 s / `engine=cpp_native` / 终止 32/32 / **非法 0**。**A 胜 17/32 = 53.1%**（Wilson 95%CI **36.4–69.1%**）、**Δhp(A−B) = +2.59 ± 2.11 (se)**（t≈1.23）；配对 **A 全胜 3 / 1-1 11 / B 全胜 2**。分座位：A 坐 0 → 7/16=43.8%（Δhp −0.62）、A 坐 1 → 10/16=62.5%（Δhp +5.81）；座位 0（先手）总胜率 13/32=40.6%。行为（各 15,792 次出招）：A **HOLD 50.5%** / BUILD 23.5% / DOWN 22.8% / LIGHT 2.6% / 升级 0.5% vs B **HOLD 47.7%** / 24.9% / 24.4% / 2.5% / 0.3% ⇒ **E5a 更保守（HOLD +2.8pp、建拆各 −1.5pp）**。**结论：统计上打平**（CI 跨 50%，32 局只能检出 ≥±17pp 的差）；且这批局 **rounds 400–512、终局 HP 只有 9.8/7.2**（几乎全是 512 回合截断后的官方级联），`Δhp` 与胜率说的是同一件事。⚠️ 另一批 bridge 通路 16 局同对 ckpt 是 **E3 10 : E5a 6**（`_ab_selftest/e5a_ladder.log`），合并看 23/48=47.9% ⇒ 仍是打平。详见 `docs/e5a_verdict_and_e6_20261122.md` §2
+
+## 2026-11-23 15:44:51 — e6b_beta_probe
+
+- **commit**: `95642bd` (dirty: 9 files)
+- **exit**: 0，用时 150s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 1 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 0 --seed 0 --device cuda --explore-beta 0.02 --explore-f inv --explore-eps 0.2 --explore-scope all --out-dir training_history/ppo_v3_e6b_beta_probe
+  ```
+- **output**: `training_history/runs/20261123_154451_e6b_beta_probe/output.log`
+- **result**: **E6b 的 β 标定探针**（1 iter / 32 局 / 16,136 决策 / 135 s，从零 + `--critic vsep`）：`--explore-beta 0.02 --explore-eps 0.2 --explore-scope all` 实测 **Σ|r_aux| = 951.52 HP、Σ|r_true| = 4,550.0 HP、`explore_over_r` = 20.91%**（r_aux mean −0.0589 / std 0.0030 / max +0.0342 / min −0.0898 HP；最稀有 3 类 N=0 ⇒ f=5.0；最常见 23:HOLD N=5659 f=0.00018）。`r_aux ∝ β` 严格线性 ⇒ **`β@2% = 0.02 × 0.02 / 0.20912 = 0.00191` ⇒ 正式取 β = 0.0019**（预期 iter1 的 ratio 1.99%、稳态 ~1.8%，5% 护栏不触发）。同时给出从零 iter0 的基线：`explained_var=−0.0065`、`hold 35.1%`、`entropy 0.798`、**闪电 0 次/局**、6 项闸门全 PASS
+
+## 2026-11-23 15:48:25 — e6a_scratch_noexplore
+
+- **commit**: `9c17cfc` (dirty: 4 files)
+- **exit**: 1，用时 227s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 120 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --out-dir training_history/ppo_v3_e6a_scratch_noexplore
+  ```
+- **output**: `training_history/runs/20261123_154825_e6a_scratch_noexplore/output.log`
+- **result**: ❌ **崩在 iter1 的采集**（与 E5a 第一次启动**同一条坑**）：`RuntimeError: 建塔 s1hp 单次耗时 500 ms > 500 ms`（`ppo_v3_pos._check_slow` 的延迟看门狗，阈值默认 500 ms；用途是抓"引擎选错"，官方 Python 引擎这里是 3812 ms、C++ facade 是 107 ms）。**iter0 已完整跑完**（16,136 决策 / HOLD 35.07% / `entropy` 0.798 / `explained_var` −0.0065 / 6 项闸门全 PASS / rollout 94 s）。处置：阈值提到 **1500 ms**（`AZAI_PPO_V3_POS_MAX_MS=1500`，仍比 Python 引擎低 2.5×）；崩溃产物留档 `training_history/ppo_v3_e6a_scratch_noexplore_crash1/`（重跑后 iter0 与它**逐字段相同** ⇒ 采集确定性，崩溃是环境抖动）。**15:54:13 重跑**（见下一条）。详见 `docs/e5a_verdict_and_e6_20261122.md` §3.2b
