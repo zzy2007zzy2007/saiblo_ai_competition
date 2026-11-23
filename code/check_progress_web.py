@@ -50,18 +50,25 @@ SKIP_KEYS = {"probe", "profile", "class_hist", "class_hist_of_buffer"}
 #:   2. `SDK/backend/model.py: Tower.level` —— `BASIC→0；tower_type.value < 10 → 1；否则 2`
 #:      （PRODUCER=4 ⇒ 一级；PRODUCER_FAST=41 ⇒ 二级）
 #:   3. `decoder.CHANNEL_TO_TOWER_TYPE`（类号 → 目标塔型）
-#:        1=HEAVY 5=QUICK 9=MORTAR                     ⇒ 升一级塔（战斗系，BASIC 的直接子类型）
+#:        1=HEAVY 5=QUICK 9=MORTAR                     ⇒ 目标塔型 < 10 ⇒ **L1**
 #:        2=HEAVY_PLUS 3=ICE 4=BEWITCH 6=QUICK+ 7=DOUBLE 8=SNIPER
 #:        10=MORTAR+ 11=PULSE 12=MISSILE 14=PRODUCER_SIEGE 15=PRODUCER_MEDIC
-#:                                                     ⇒ 升二级塔（父类型必须已经是一级塔）
-#:   ⚠️ **生产系（13）单列**：24 类空间里**没有**"升到 PRODUCER"的独立通道，
-#:      `ppo_v3_pos.tower_type_to_class()` 用 `m.setdefault(PRODUCER, 13)` 把 PRODUCER(4)
-#:      也映射成类 13 ⇒ **类 13 既可能是 `basic → Producer`（一级塔），也可能是
-#:      `Producer → Producer+`（二级塔）**，光看 `class_hist` 分不开，所以单独一列『生产系』。
-#:      （14/15 只能从 Producer 升上去，是纯二级塔。）
+#:                                                     ⇒ 目标塔型 ≥ 10 ⇒ **L2**
+#:   ⚠️ **类 13 是歧义类：单列，且不计入 L1/L2**。24 类空间里没有 `BASIC→PRODUCER` 的独立通道，
+#:      `ppo_v3_pos.tower_type_to_class()` 用 `m.setdefault(PRODUCER, 13)` 把 `PRODUCER(4)` 也映射成 13
+#:      ⇒ 同一个类号既可能是 `basic→Producer`（**L1**，60 金）也可能是 `Producer→Producer+`
+#:      （**L2**，200 金），只看 `class_hist` 分不开。
+#:
+#: **两个数据源的口径不一样，别混成一套**：
+#:   * **训练侧 `class_hist`**：只有类号 ⇒ 必然带一个"混合"列（就是本文件这套 `calc.upgrade_*`）。
+#:     2026-11-21 起 `train.jsonl` 另记 `upg_trans_hist`（`(父塔型, 子塔型)` 直方图）+
+#:     `upg_l1 / upg_l2 / upg_producer_root` ⇒ **新 run 可以精确拆开**，混合列可以退休
+#:     （见 `code/my_ai/az_intent/ppo_v3_collect.py: UPG_HIST_ENV`）。
+#:   * **对局日志的 op**：`UPGRADE_TOWER(tower_id, child_type)` 的 `child_type` 直接可判等级
+#:     ⇒ 对局统计**不需要**混合列，直接给干净的 L1/L2 两列。
 UPGRADE1_CLASSES = (1, 5, 9)
 UPGRADE2_CLASSES = (2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15)
-PRODUCER_CLASSES = (13,)
+AMBIG_CLASSES = (13,)
 
 _RUNS_CACHE: tuple[float, dict] | None = None
 
@@ -110,9 +117,10 @@ def _tail_row(path: Path, back: int = 65536) -> dict | None:
 def _class_pcts(row: dict) -> dict:
     """和 CLI 表格同一套公式（建%=类0、拆%=类16、升级%=类1..15、闪%=类17，除决策数）。
 
-    额外把 `升级%` 按**目标塔等级**拆成 `upgrade1_pct`（升一级塔：类 1/5/9）、
-    `upgrade2_pct`（纯二级塔：2/3/4/6/7/8/10/11/12/14/15）和 `upgrade_producer_pct`
-    （生产系 13 —— 一级/二级混在同一个类里，分不开）。依据见 `UPGRADE1_CLASSES` 上面的注释。
+    额外把 `升级%` 按**目标塔型**拆成 `upgrade_l1_pct`（< 10：类 1/5/9）、
+    `upgrade_l2_pct`（≥ 10：类 2/3/4/6/7/8/10/11/12/14/15）和 `upgrade_ambig_pct`
+    （**类 13 = 歧义** —— 同一个类号可能落成 L1 的 `basic→Producer`，也可能是 L2 的
+    `Producer→Producer+`，所以**单列、不计入 L1/L2**）。依据见 `UPGRADE1_CLASSES` 上面的注释。
     三者之和 == `upgrade_pct`。
     """
     ch = row.get("class_hist") or [0] * 24
@@ -129,9 +137,9 @@ def _class_pcts(row: dict) -> dict:
         "calc.build_pct": _num(100 * ch[0] / d),
         "calc.downgrade_pct": _num(100 * ch[16] / d),
         "calc.upgrade_pct": _num(100 * sum(ch[1:16]) / d),
-        "calc.upgrade1_pct": _num(_sum_pct(UPGRADE1_CLASSES)),
-        "calc.upgrade2_pct": _num(_sum_pct(UPGRADE2_CLASSES)),
-        "calc.upgrade_producer_pct": _num(_sum_pct(PRODUCER_CLASSES)),
+        "calc.upgrade_l1_pct": _num(_sum_pct(UPGRADE1_CLASSES)),
+        "calc.upgrade_l2_pct": _num(_sum_pct(UPGRADE2_CLASSES)),
+        "calc.upgrade_ambig_pct": _num(_sum_pct(AMBIG_CLASSES)),
         "calc.lightning_pct": _num(100 * ch[17] / d),
         "calc.decisions_per_game": _num(d / g if g else None),
     }
@@ -159,8 +167,8 @@ def build_table(rows: list[dict]) -> tuple[list[str], list[list]]:
                 push(k)
 
     for name in ("calc.hold_pct", "calc.build_pct", "calc.downgrade_pct",
-                 "calc.upgrade_pct", "calc.upgrade1_pct", "calc.upgrade2_pct",
-                 "calc.upgrade_producer_pct", "calc.lightning_pct", "calc.decisions_per_game"):
+                 "calc.upgrade_pct", "calc.upgrade_l1_pct", "calc.upgrade_l2_pct",
+                 "calc.upgrade_ambig_pct", "calc.lightning_pct", "calc.decisions_per_game"):
         push(name)
 
     idx = {name: i for i, name in enumerate(order)}

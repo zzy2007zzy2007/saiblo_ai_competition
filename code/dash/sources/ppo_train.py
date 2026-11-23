@@ -12,13 +12,14 @@ from .. import cache
 from . import _common as C
 from .base import BaseSource, Card, Param, Series, Table, register
 
-#: 升级类按**目标塔等级**分组（basic = 0 级）。口径只有一份，定义写 `check_progress_web.py`
-#: （那边注释有逐类对照 + 依据）。1/5/9 = HEAVY/QUICK/MORTAR（一级塔）；2..15 里除 13 是纯二级；
-#: **13 = 生产系混合**（basic→PRODUCER 一级 / PRODUCER→PRODUCER_+ 二级，共用一个类）。
+#: 升级类按**目标塔型**分组（basic = 0 级）。口径只有一份，定义写 `check_progress_web.py`。
+#: 目标塔型 < 10 = **L1**（类 1/5/9 = HEAVY/QUICK/MORTAR）；≥ 10 = **L2**（类 2..15 里除 13）；
+#: **类 13 = 歧义**（24 类空间没有 `BASIC→PRODUCER` 的独立通道，`TowerType.PRODUCER` 被并进 13
+#: ⇒ 同一类号可能落成 L1 的 `basic→PRODUCER` 或 L2 的 `PRODUCER→PRODUCER_+`），单列、不计入 L1/L2。
 try:                                              # noqa: SIM105
-    _UPG1, _UPG2, _UPGP = C.UPG1_CLASSES, C.UPG2_CLASSES, C.PRODUCER_CLASSES
+    _UPG1, _UPG2, _AMBIG = C.UPG1_CLASSES, C.UPG2_CLASSES, C.AMBIG_CLASSES
 except Exception:                                 # noqa: BLE001
-    _UPG1, _UPG2, _UPGP = (1, 5, 9), (2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15), (13,)
+    _UPG1, _UPG2, _AMBIG = (1, 5, 9), (2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15), (13,)
 
 #: 曲线列：名字 -> (取值函数, 单位, 说明)
 CURVES = {
@@ -27,9 +28,9 @@ CURVES = {
     "hold_pct": (lambda r: r.get("hold_pct"), "%", "HOLD 占决策比"),
     "build_pct": (lambda r: _cls_pct(r, 0), "%", "建塔占决策比"),
     "downgrade_pct": (lambda r: _cls_pct(r, 16), "%", "拆塔占决策比"),
-    "upgrade1_pct": (lambda r: _cls_pct_set(r, _UPG1), "%", "升一级塔占决策比（类 1/5/9）"),
-    "upgrade2_pct": (lambda r: _cls_pct_set(r, _UPG2), "%", "升二级塔占决策比（纯二级，不含生产系）"),
-    "upgrade_producer_pct": (lambda r: _cls_pct_set(r, _UPGP), "%", "生产系占决策比（类 13，一/二级混合）"),
+    "upgrade_l1_pct": (lambda r: _cls_pct_set(r, _UPG1), "%", "升L1占决策比（目标塔型 < 10，类 1/5/9）"),
+    "upgrade_l2_pct": (lambda r: _cls_pct_set(r, _UPG2), "%", "升L2占决策比（目标塔型 ≥ 10，不含歧义类 13）"),
+    "upgrade_ambig_pct": (lambda r: _cls_pct_set(r, _AMBIG), "%", "歧义类 13 占决策比（一/二级混合）"),
     "lightning_pct": (lambda r: _cls_pct(r, 17), "%", "闪电占决策比"),
     "clip_frac": (lambda r: r.get("clip_frac"), "", "PPO 裁切比例"),
     "approx_kl": (lambda r: r.get("approx_kl"), "", "近似 KL（对旧策略）"),
@@ -110,7 +111,7 @@ class PpoTrain(BaseSource):
     def tables(self) -> list[Table]:
         sel, runs = self._sel()
         cols = ["run", "iter", "总", "进度%", "状态", "最后写入", "速度(决策/s)", "每iter(s)",
-                "ETA", "hold%", "ent", "loss_pi", "建%", "拆%", "升1级%", "升2级%", "生产系%",
+                "ETA", "hold%", "ent", "loss_pi", "建%", "拆%", "升L1%", "升L2%", "类13%",
                 "闪%", "ckpt", "train.jsonl(MB)"]
         rows = []
         for r in runs:
@@ -122,7 +123,7 @@ class PpoTrain(BaseSource):
                 C.fmt_dur(r["eta_s"]) if r["eta_s"] else "",
                 _f(r["hold_pct"], 1), _f(r["entropy"], 3), _f(r["loss_pi"], 4),
                 _f(r["build_pct"], 2), _f(r["downgrade_pct"], 2),
-                _f(r["upgrade1_pct"], 2), _f(r["upgrade2_pct"], 2), _f(r["upgrade_producer_pct"], 2),
+                _f(r["upgrade_l1_pct"], 2), _f(r["upgrade_l2_pct"], 2), _f(r["upgrade_ambig_pct"], 2),
                 _f(r["lightning_pct"], 2), r["n_ckpt"], _f(r["size_mb"], 2),
             ])
         out = [Table(cols, rows, title=f"run 列表（{len(runs)} 个，按 train.jsonl mtime 倒序）",
@@ -137,7 +138,7 @@ class PpoTrain(BaseSource):
         rows_all = cache.cached("jsonl", f, cache.load_jsonl) or []
         tail = rows_all[-100:]
         cols = ["iter", "games", "decisions", "决策/局", "ent", "hold%", "建%", "拆%",
-                "升1级%", "升2级%", "生产系%", "闪%",
+                "升L1%", "升L2%", "类13%", "闪%",
                 "clip_frac", "approx_kl", "loss_pi", "iter耗时(s)", "决策/s", "闸门"]
         rows = []
         for r in tail:
@@ -150,7 +151,7 @@ class PpoTrain(BaseSource):
                 _f(r.get("hold_pct"), 1),
                 round(100 * ch[0] / d, 2), round(100 * ch[16] / d, 2),
                 round(_cls_pct_set(r, _UPG1), 2), round(_cls_pct_set(r, _UPG2), 2),
-                round(_cls_pct_set(r, _UPGP), 2),
+                round(_cls_pct_set(r, _AMBIG), 2),
                 round(100 * ch[17] / d, 2),
                 _f(r.get("clip_frac"), 5), _f(r.get("approx_kl"), 6), _f(r.get("loss_pi"), 6),
                 _f(r.get("wall_iter_s"), 1), round(_num(r.get("decisions_per_s"))),
@@ -158,12 +159,14 @@ class PpoTrain(BaseSource):
             ])
         return Table(cols, rows,
                      title=f"{sel['name']} · 最近 {len(tail)} 个 iter（共 {len(rows_all)} 行）",
-                     note="『建/拆/升1级/升2级/生产系/闪%』都是**占决策数**的比例；"
-                          "升1级% = 类 1/5/9（HEAVY/QUICK/MORTAR，一级塔）；"
-                          "升2级% = 纯二级塔（类 2/3/4/6/7/8/10/11/12/14/15）；"
-                          "生产系% = 类 13（`basic→PRODUCER` 是一级塔、`PRODUCER→PRODUCER_+` 是二级塔，"
-                          "24 类空间没有独立通道 ⇒ 同一个类分不开，所以单列）。三者之和 = 原来的『升级%』。"
-                          "和 `check_progress.py -n` 表里同一套公式（那边只显示合并后的升级%）。")
+                     note="『建/拆/升L1/升L2/类13/闪%』都是**占决策数**的比例；"
+                          "分类维度是**目标塔型**：< 10 = L1（类 1/5/9 = HEAVY/QUICK/MORTAR），"
+                          "≥ 10 = L2（类 2/3/4/6/7/8/10/11/12/14/15）。"
+                          "『类13%』是**歧义类**（24 类空间没有 `BASIC→PRODUCER` 的独立通道，"
+                          "`basic→PRODUCER`(L1) 与 `PRODUCER→PRODUCER_+`(L2) 共用类 13），"
+                          "单列且**不计入** L1/L2；三者之和 = 原来的『升级%』。"
+                          "新 run 的 `train.jsonl` 另有 `upg_trans_hist/upg_l1/upg_l2/upg_producer_root`，"
+                          "可以精确拆开（对局日志的 `UPGRADE_TOWER(..., child_type)` 天生不需要混合列）。")
 
     # ---------------------------------------------------------------- series
     def series(self) -> list[Series]:
@@ -230,13 +233,13 @@ class PpoTrain(BaseSource):
             "ETA = 最近 10 个 iter 的平均耗时 × 剩余 iter（比全程平均更能反映当前负载）。",
             "『正在跑』= train.jsonl 最近 **2 分钟**内有写入；2~10 分钟标黄『可能卡住』；"
             "超过 10 分钟只算空闲，不会当成跑完。",
-            "『升1级%』= 类 1/5/9（HEAVY/QUICK/MORTAR，一级塔）占决策比；"
-            "『升2级%』= 纯二级塔（类 2/3/4/6/7/8/10/11/12/14/15）；"
-            "『生产系%』= 类 13 —— `basic→PRODUCER` 是一级塔、`PRODUCER→PRODUCER_+` 是二级塔，"
-            "24 类空间里没有独立的 PRODUCER 通道（`tower_type_to_class()` 把 PRODUCER 也映射成 13），"
-            "所以这一类分不开，单列。三者之和 = 原来的『升级%』。"
-            "依据：`Ant-Game/README.md` 塔表 + `SDK/utils/constants.py: TOWER_UPGRADE_TREE` + "
-            "`SDK/backend/model.py: Tower.level`。",
+            "『升L1%』= 目标塔型 < 10 的升级（类 1/5/9 = HEAVY/QUICK/MORTAR）；"
+            "『升L2%』= 目标塔型 ≥ 10 的升级（类 2/3/4/6/7/8/10/11/12/14/15）；"
+            "『类13%』= **歧义类** —— 24 类空间没有 `BASIC→PRODUCER` 的独立通道，"
+            "`tower_type_to_class()` 把 `PRODUCER` 也映射成 13，所以同一类号可能是 L1 的 "
+            "`basic→PRODUCER` 或 L2 的 `PRODUCER→PRODUCER_+`；单列、不计入 L1/L2。"
+            "三者之和 = 原来的『升级%』。依据：`Ant-Game/README.md` 塔表 + "
+            "`SDK/utils/constants.py: TOWER_UPGRADE_TREE` + `SDK/backend/model.py: Tower.level`。",
         ]
 
 

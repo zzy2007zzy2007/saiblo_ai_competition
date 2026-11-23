@@ -199,18 +199,19 @@ const PANELS = [
     id: "behav", title: "行为构成 (%) · 对数轴",
     // 各类占比差好几个量级（HOLD ~46% vs 升级 ~1% vs 闪 ~2.5%），线性轴上小类基本是贴地的一条线；
     // 固定 0.01%–100% 的对数轴，跨 run 也能直接比。0 画在 0.01 这条底线上（tooltip 里仍是真实的 0）。
-    // 升级按**目标塔等级**拆开（basic = 0 级）：升一级塔(1/5/9) / 升二级塔(纯二级 2..15) /
-    // 生产系(13)：24 类空间没有"升到 PRODUCER"的独立通道，basic→Producer（一级塔）和
-    // Producer→Producer+（二级塔）都记在类 13 上 ⇒ 分不开，单列。
+    // 升级按**目标塔型**拆开（basic = 0 级）：升L1（目标塔型 < 10：HEAVY/QUICK/MORTAR）/
+    // 升L2（目标塔型 ≥ 10：HEAVY+..MEDIC）/ 类13（**歧义**：24 类空间没有"升到 PRODUCER"的
+    // 独立通道，`tower_type_to_class()` 把 PRODUCER(4) 也映射成 13 ⇒ 同一类号可能是
+    // basic→Producer(L1) 或 Producer→Producer+(L2)，单列且不计入 L1/L2）。
     // 依据：SDK TOWER_UPGRADE_TREE / model.Tower.level + ppo_v3_pos.tower_type_to_class()。
     ylog: true, yMin: 0.01, yMax: 100, floor: 0.01,
     series: [
       { k: "calc.hold_pct", l: "HOLD" },
       { k: "calc.build_pct", l: "建" },
       { k: "calc.downgrade_pct", l: "拆" },
-      { k: "calc.upgrade1_pct", l: "升1级" },
-      { k: "calc.upgrade2_pct", l: "升2级" },
-      { k: "calc.upgrade_producer_pct", l: "生产系" },
+      { k: "calc.upgrade_l1_pct", l: "升L1" },
+      { k: "calc.upgrade_l2_pct", l: "升L2" },
+      { k: "calc.upgrade_ambig_pct", l: "类13" },
       { k: "calc.lightning_pct", l: "闪" },
     ],
   },
@@ -765,12 +766,13 @@ const TABLE_COLS = [
   { k: "calc.hold_pct", h: "HOLD%", f: f1 },
   { k: "calc.build_pct", h: "建%", f: f1 },
   { k: "calc.downgrade_pct", h: "拆%", f: f1 },
-  // 升级% 拆成"升一级塔 / 升二级塔 / 生产系"（basic = 0 级）。三列之和 = 原来的 升级%；
-  // 生产系(类 13) 单列：24 类空间没有"升到 PRODUCER"的独立通道，basic→Producer（一级塔）和
-  // Producer→Producer+（二级塔）共用类 13，光看 class_hist 分不开。
-  { k: "calc.upgrade1_pct", h: "升1级%", f: f2, title: "升一级塔（HEAVY/QUICK/MORTAR，类 1/5/9）占决策比" },
-  { k: "calc.upgrade2_pct", h: "升2级%", f: f2, title: "升二级塔（纯二级：类 2/3/4/6/7/8/10/11/12/14/15）占决策比" },
-  { k: "calc.upgrade_producer_pct", h: "生产系%", f: f2, title: "生产塔那一支（类 13）：basic→Producer 是一级塔、Producer→Producer+ 是二级塔，同一个类分不开" },
+  // 升级% 拆成"升L1 / 升L2 / 类13"（basic = 0 级）。三列之和 = 原来的 升级%；
+  // 分类维度是**目标塔型**：< 10 = L1，≥ 10 = L2。类 13 是**歧义类**（同一类号可能落成
+  // basic→Producer(L1) 或 Producer→Producer+(L2)，24 类空间没有 PRODUCER 的独立通道），
+  // 所以单列、**不计入** L1/L2。
+  { k: "calc.upgrade_l1_pct", h: "升L1%", f: f2, title: "目标塔型 < 10 的升级（HEAVY/QUICK/MORTAR，类 1/5/9）占决策比" },
+  { k: "calc.upgrade_l2_pct", h: "升L2%", f: f2, title: "目标塔型 ≥ 10 的升级（HEAVY+..MEDIC，类 2/3/4/6/7/8/10/11/12/14/15）占决策比" },
+  { k: "calc.upgrade_ambig_pct", h: "类13%", f: f2, title: "歧义类 13（混合）：basic→Producer 是 L1（60 金）、Producer→Producer+ 是 L2（200 金），同一个类号分不开 ⇒ 不计入 L1/L2" },
   { k: "calc.lightning_pct", h: "闪%", f: f2 },
   { k: "gates_pass", h: "闸门", f: (v) => (isNum(v) ? String(Math.round(v)) : "—") },
 ];
@@ -811,7 +813,7 @@ function renderTable() {
 
   $("#table-note").textContent =
     `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；图表里有 ${state.cols.length} 个指标可选）`
-    + `；升1级%/升2级%/生产系% = 升级% 按目标塔等级拆开（basic=0 级；生产系那支一级/二级共用类 13）`;
+    + `；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2`;
 }
 
 /* ============ iter 明细 ============ */
