@@ -39,13 +39,24 @@
 > ⚠️ 上一版本文档把这一段**擅自改写成了固定偏置 b**（不要 v_j、不要 B），与用户原意不符。这里改回原设计。
 
 ```
-① **前置矩阵** B = (b_ij)，i,j ∈ 类：b_ij = "要做动作 j，需要先做动作 i"（n×n，n=类数）
-   用户说法："相当于一个 0 层的神经网络"。**它是设计的一部分**，不是可选项。
-
-② **每类的独立奖励流** r_j（**不加进真实奖励**）：
+① **一个东西，两种写法：矩阵 B ⇔ 列向量集合 {v_j}**
+```
+B = (b_ij) 是 n×n 矩阵，同时也可以写成它的 n 个**列向量**：
+    B = [ v_1  v_2  …  v_n ]        （v_j = B[:, j]，长度 n 的列向量）
+⇒ 「矩阵 B」和「n 个 v_j」**完全等价**，只是表示法不同：
+     · 按"矩阵"看：第 i 行第 j 列是 b_ij
+     · 按"列向量"看：第 j 列整体就是"做动作 j 需要什么"的那张权重表
+索引约定（**必须钉死，别搞反**）：
+    b_ij / v_j[i] = "**要做出目标类 j，类 i 的权重有多大**"
+    ⇒ **i = 前置/条件方向（行）**，**j = 目标（列）**
+    ⇒ 例：b_{QUICK, SNIPER} = "想升 SNIPER，QUICK 这一手有多重要" ⇒ 这一项会是大的正数
+n = 类数（当前 24 类空间：1 建塔 + 15 升级 + 1 降级 + 4 超武 + 2 基地 + 1 HOLD）
+```
+② **每类的独立奖励流** r_j（**不加进真实奖励**；用来训 **v_j 这整个列向量**）：
    做出动作类 j ⇒ r_j += 1（其余类 0）
-   ⇒ 用**与 PPO 相同的方法**去"训练" v_j（第 j 类自己的价值/拉力），即 v_j 是 r_j 的
-     折扣回报的估计（γ 同 PPO）
+   ⇒ 用**与 PPO 相同的方法**去"训练" v_j（**注意是 n 维向量**）：把"目标 j 的价值"写成对 logits 的线性函数
+     `V_j(s) = v_j · logits(s)`（这就是"0 层神经网络"），用 r_j 的折扣回报回归它（γ 同 PPO）
+     ⇒ 学出来的 `v_j` 各分量就是在说"**哪些类的 logit 能促成类 j**"
 
 ③ **每局一个目标**：开局按权重 **f(N_j)**（与计数探索同一套）抽一个目标类 j，
    该局所有决策：**class_logits += v_j**（或等效地"该局网络最后一层偏置 += v_j"）
@@ -194,4 +205,63 @@ B 直接加计数信号，A 加"**该类被证明能带来多少后续使用**"�
 B（把 f(N_j) 直接加 logits）是"**不看前置**的盲推"：只抬冷门类自己
 A（v_j = B 的一列）是"**顺着前置关系推**"：抬的是能促成目标的前置类
 ⇒ B 更便宜、能先验证"logit 偏置是否有效"；A 才是真正解决"高门槛动作"的那一层
+```
+
+---
+
+## 9. **实现决定**（2026-11-23，动手前写）
+
+### 9.1 施加点（唯一真源）
+```
+偏置 = λ·[ f(N_j) − mean_{j∈SCOPE} f(N_j) ]， f(x)=1/(x+ε)
+① **冻结的是 f(N)，不是偏置向量**：每 iter 开始时用"上一 iter 结束时的全局累计计数"算一次 f（24 维 float64）;
+   该 iter 内 rollout 与 update **都只拿到这一份 f** ⇒ 逐 row 的 bias 由 (f, 该 row 的 avail_mask, λ, scope) 决定
+   ⇒ 它是确定性函数 ⇒ 两边逐位相同（不需要把偏置向量存进 buffer，buffer 仍是 11 列）
+② 单一实现：`ppo_v3_collect.logit_bias_rows(f, avail_mask, lam, scope)` ——
+   **rollout（worker）与 update（主进程）都调它**，输入 dtype/形状唯一（f=float64、mask=bool、(n,24)），
+   输出 float32。⇒ "同一份冻结偏置"不是靠两边各写一遍，而是**字面上同一个函数**
+③ 施加位置：`masked_log_softmax(logits + bias, mask)` 之前；`logp_old` 与 update 重算的 logp 都过这一行
+④ `--logit-bonus-lambda 0`（默认）⇒ **整块不执行**：`logit_bias_rows` 不被调用、job 元组不变、
+   update 不收 bias ⇒ 与改动前逐位相同（9.4 有实测证据链）
+```
+
+### 9.2 计数从哪来（与奖励版的关键差别）
+```
+奖励版（M53）：逐 step 累加 N（r_aux 要逐 step 的值）
+logit 版：**每 iter 一次**就够（f 是冻结的）⇒ 直接用 buffer 的 `class_hist`（24 维）累加
+⇒ 不需要 M53 那个逐 step 循环 ⇒ 便宜，且"每 iter 冻结一次"这条约束**自动成立**
+初值：`--logit-bonus-counts-from-jsonl <train.jsonl>`（可选）把某次跑的全部 `class_hist` 求和当 N 的初值。
+  不给 ⇒ N 全 0 ⇒ f 全 = 1/ε ⇒ **中心化后偏置恒等于 0**（第 0 iter 等于 λ=0）。
+  A 臂用 E6a 的 80 iter `class_hist` 作初值（"现役策略的历史选择分布"）⇒ 第 0 iter 的偏置**已经是稳态量级**。
+```
+
+### 9.3 反"静默退化"
+```
+① `--logit-bonus-lambda>0` 但 update 没收到冻结 f ⇒ **raise**（不是警告）
+② buffer 打标：采集时施加了偏置 ⇒ `buf.logit_bonus_active=True`；
+   update 见到标记却没给 f、或给了 f 却没标记 ⇒ 都 **raise**（抓"两边不一致"）
+③ 参数校验：λ≥0、ε∈[0.05,1.0]、scope∈(all, available)、len(f)==M
+```
+
+### 9.4 自检（照 M53 的证据链，两个方向都做）
+```
+A. λ=0 逐位不变（改前 vs 改后，同 ckpt 同 seed 各跑 1 iter，8 局）：
+   buffer 11 列逐位（`--save-buffer` 落盘后 torch.equal 逐列）、
+   train.jsonl **共有**数值字段逐位、iter0001.pt 每个张量逐位
+B. λ>0 on-policy（单进程、CPU）：
+   · bias 生成器对"整块 mask"与"逐行 mask 切片"输出 `np.array_equal` ⇒ 逐位
+   · 逐行 batch=1 重算 logp（与 rollout 同形状同路径）vs `logp_old`：max|Δ| 必须 == 0
+   · 去掉偏置重算：Δ 很大（证明偏置**真的被用上**，没被悄悄丢掉）
+   · batch=N 重算（update 的真实形状）vs `logp_old`：Δ ≈ 1 ulp（**改动前就有**的卷积 batch 差异，
+     与 λ=0 同量级）⇒ 偏置没引入新的漂移源
+```
+
+### 9.5 判据的**口径**（训练侧）
+```
+主判据①（升级类"可用时"被选中的比例）两个口径都记：
+  · argmax 口径（与基线 **3.9%** 同口径，`diag_upgrade_availability` 的就是这个）：
+      `upg_argmax_pct` = n(argmax∈UP_1..15 且 av 含 ≥1 个 UP_1..15) / n(av 含 ≥1 个 UP_1..15)
+  · 采样口径（rollout 真的干了什么）：`upg_sampled_pct`（同分母，分子 = 被采样的类 ∈ UP_1..15）
+前置溢出③：`build_per_game / lightning_per_game / coins_p90`（两臂都有）
+稳定性④：`ratio_p99 / clip_frac / entropy`
 ```
