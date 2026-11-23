@@ -16618,3 +16618,355 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261120_124202_m25_tiebreak_mid_ab/output.log`
 - **result**: 镜像 A/B 32 局（A = `AZAI_PPO_POS_TIEBREAK=mid` 挑战臂 / B = `minx` 现役，两臂都 `--pos-source s1hp`）：**17W-15L-0D = 53.1%**（Wilson [36.4, 69.1]），**Δhp(A−B) = +1.81 ± 1.67**（`Δhp − se = +0.14`，**擦过**"Δhp−se>0"这条但不是 ≥58%）；分座位 **P0 6/16 = 37.5%、P1 11/16 = 68.8%**（P1 受益明显更大，符合机制：P1 的默认位置在最左列 = 离自己基地最远，`mid` 把它挪到中间带）。硬断言全过（verdict=engine 32/32、illegal=0、mismatch=0）。**判定：方向为正但未达预注册门槛 ⇒ 暂不采纳**，等"位置是否重要"（random vs catalog，另一 agent）定案后再决定是否重跑。详见 `docs/ppo_v3_pos_scorer_20261120.md` §5
+
+## 2026-11-20 13:08:14 — m26_arm_B_catalog
+
+- **commit**: `70846ba` (dirty: 2 files)
+- **exit**: 0，用时 18s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --pos-a catalog --pos-b catalog --pos-light-a catalog --pos-light-b catalog --tag armB --json match_results/m26_arm_B_catalog.json
+  ```
+- **output**: `training_history/runs/20261120_130814_m26_arm_B_catalog/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:08:32 — m26_arm_A1_random
+
+- **commit**: `70846ba` (dirty: 3 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --pos-a random --pos-b catalog --pos-light-a catalog --pos-light-b catalog --tag armA1 --json match_results/m26_arm_A1_random.json
+  ```
+- **output**: `training_history/runs/20261120_130832_m26_arm_A1_random/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:08:53 — m26_arm_A2_s1hp
+
+- **commit**: `70846ba` (dirty: 3 files)
+- **exit**: 0，用时 59s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --pos-a s1hp --pos-b catalog --pos-light-a catalog --pos-light-b catalog --tag armA2 --json match_results/m26_arm_A2_s1hp.json
+  ```
+- **output**: `training_history/runs/20261120_130853_m26_arm_A2_s1hp/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:11:44 — m26_arm_B_catalog_rep
+
+- **commit**: `70846ba` (dirty: 3 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7100000 --pos-a catalog --pos-b catalog --pos-light-a catalog --pos-light-b catalog --tag armB_rep --json match_results/m26_arm_B_catalog_rep.json
+  ```
+- **output**: `training_history/runs/20261120_131144_m26_arm_B_catalog_rep/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:12:04 — m26_arm_A1_random_rep
+
+- **commit**: `70846ba` (dirty: 3 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7100000 --pos-a random --pos-b catalog --pos-light-a catalog --pos-light-b catalog --tag armA1_rep --json match_results/m26_arm_A1_random_rep.json
+  ```
+- **output**: `training_history/runs/20261120_131204_m26_arm_A1_random_rep/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:12:28 — m26_arm_A2_s1hp_rep
+
+- **commit**: `70846ba` (dirty: 3 files)
+- **exit**: 0，用时 57s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7100000 --pos-a s1hp --pos-b catalog --pos-light-a catalog --pos-light-b catalog --tag armA2_rep --json match_results/m26_arm_A2_s1hp_rep.json
+  ```
+- **output**: `training_history/runs/20261120_131228_m26_arm_A2_s1hp_rep/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:15:31 — m26_arm_A1b_buildonly_random
+
+- **commit**: `70846ba` (dirty: 5 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --pos-a catalog --pos-b catalog --pos-build-a random --pos-light-a catalog --pos-light-b catalog --tag armA1b --json match_results/m26_arm_A1b_buildonly_random.json
+  ```
+- **output**: `training_history/runs/20261120_131531_m26_arm_A1b_buildonly_random/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:16:58 — m26_arm_A1c_random_nobuild
+
+- **commit**: `70846ba` (dirty: 5 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --pos-a random --pos-b catalog --pos-build-a catalog --pos-light-a catalog --pos-light-b catalog --tag armA1c --json match_results/m26_arm_A1c_random_nobuild.json
+  ```
+- **output**: `training_history/runs/20261120_131658_m26_arm_A1c_random_nobuild/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:28:06 — m27_R1_ref_7000000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 162s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7000000 --pos-a s1hp --pos-b s1hp --pos-light-a s1hp --pos-light-b s1hp --pos-downgrade-a catalog --pos-downgrade-b catalog --pos-upgrade-a catalog --pos-upgrade-b catalog --tag R1_ref_7000000 --json match_results/m27_R1_ref_7000000.json
+  ```
+- **output**: `training_history/runs/20261120_132806_m27_R1_ref_7000000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:30:49 — m27_U1_down_7000000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 131s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7000000 --pos-a s1hp --pos-b s1hp --pos-light-a s1hp --pos-light-b s1hp --pos-downgrade-a s1hp --pos-downgrade-b catalog --pos-upgrade-a catalog --pos-upgrade-b catalog --tag U1_down_7000000 --json match_results/m27_U1_down_7000000.json
+  ```
+- **output**: `training_history/runs/20261120_133049_m27_U1_down_7000000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:33:02 — m27_U2_up_7000000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 126s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7000000 --pos-a s1hp --pos-b s1hp --pos-light-a s1hp --pos-light-b s1hp --pos-downgrade-a catalog --pos-downgrade-b catalog --pos-upgrade-a s1hp --pos-upgrade-b catalog --tag U2_up_7000000 --json match_results/m27_U2_up_7000000.json
+  ```
+- **output**: `training_history/runs/20261120_133301_m27_U2_up_7000000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:35:08 — m27_U3_both_7000000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 155s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7000000 --pos-a s1hp --pos-b s1hp --pos-light-a s1hp --pos-light-b s1hp --pos-downgrade-a s1hp --pos-downgrade-b catalog --pos-upgrade-a s1hp --pos-upgrade-b catalog --tag U3_both_7000000 --json match_results/m27_U3_both_7000000.json
+  ```
+- **output**: `training_history/runs/20261120_133508_m27_U3_both_7000000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:37:44 — m27_R1_ref_7100000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 154s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7100000 --pos-a s1hp --pos-b s1hp --pos-light-a s1hp --pos-light-b s1hp --pos-downgrade-a catalog --pos-downgrade-b catalog --pos-upgrade-a catalog --pos-upgrade-b catalog --tag R1_ref_7100000 --json match_results/m27_R1_ref_7100000.json
+  ```
+- **output**: `training_history/runs/20261120_133744_m27_R1_ref_7100000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:40:18 — m27_U1_down_7100000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 163s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7100000 --pos-a s1hp --pos-b s1hp --pos-light-a s1hp --pos-light-b s1hp --pos-downgrade-a s1hp --pos-downgrade-b catalog --pos-upgrade-a catalog --pos-upgrade-b catalog --tag U1_down_7100000 --json match_results/m27_U1_down_7100000.json
+  ```
+- **output**: `training_history/runs/20261120_134018_m27_U1_down_7100000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:43:01 — m27_U2_up_7100000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 153s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7100000 --pos-a s1hp --pos-b s1hp --pos-light-a s1hp --pos-light-b s1hp --pos-downgrade-a catalog --pos-downgrade-b catalog --pos-upgrade-a s1hp --pos-upgrade-b catalog --tag U2_up_7100000 --json match_results/m27_U2_up_7100000.json
+  ```
+- **output**: `training_history/runs/20261120_134301_m27_U2_up_7100000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:45:34 — m27_U3_both_7100000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 164s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7100000 --pos-a s1hp --pos-b s1hp --pos-light-a s1hp --pos-light-b s1hp --pos-downgrade-a s1hp --pos-downgrade-b catalog --pos-upgrade-a s1hp --pos-upgrade-b catalog --tag U3_both_7100000 --json match_results/m27_U3_both_7100000.json
+  ```
+- **output**: `training_history/runs/20261120_134534_m27_U3_both_7100000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:48:19 — m27_U1_lam05
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 155s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0.5 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7000000 --pos-a s1hp --pos-b s1hp --pos-light-a s1hp --pos-light-b s1hp --pos-downgrade-a s1hp --pos-downgrade-b catalog --pos-upgrade-a catalog --pos-upgrade-b catalog --tag U1_lam05 --json match_results/m27_U1_lam05.json
+  ```
+- **output**: `training_history/runs/20261120_134819_m27_U1_lam05/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:50:55 — m27_U1_lam10
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 157s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_S1HP_REFUND_LAMBDA=1.0 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7000000 --pos-a s1hp --pos-b s1hp --pos-light-a s1hp --pos-light-b s1hp --pos-downgrade-a s1hp --pos-downgrade-b catalog --pos-upgrade-a catalog --pos-upgrade-b catalog --tag U1_lam10 --json match_results/m27_U1_lam10.json
+  ```
+- **output**: `training_history/runs/20261120_135055_m27_U1_lam10/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:55:27 — m28_B_catalog_first_7000000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7000000 --pos-a catalog --pos-b catalog --pos-light-a catalog --pos-light-b catalog --catalog-tiebreak-a first --catalog-tiebreak-b first --tag B_7000000 --json match_results/m28_B_catalog_first_7000000.json
+  ```
+- **output**: `training_history/runs/20261120_135527_m28_B_catalog_first_7000000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:55:51 — m28_C1_catalog_tierandom_7000000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 26s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7000000 --pos-a catalog --pos-b catalog --pos-light-a catalog --pos-light-b catalog --catalog-tiebreak-a random --catalog-tiebreak-b first --tag C1_7000000 --json match_results/m28_C1_catalog_tierandom_7000000.json
+  ```
+- **output**: `training_history/runs/20261120_135551_m28_C1_catalog_tierandom_7000000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:56:18 — m28_B_catalog_first_7100000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 22s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7100000 --pos-a catalog --pos-b catalog --pos-light-a catalog --pos-light-b catalog --catalog-tiebreak-a first --catalog-tiebreak-b first --tag B_7100000 --json match_results/m28_B_catalog_first_7100000.json
+  ```
+- **output**: `training_history/runs/20261120_135618_m28_B_catalog_first_7100000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 13:56:41 — m28_C1_catalog_tierandom_7100000
+
+- **commit**: `bb6809c` (dirty: 5 files)
+- **exit**: 0，用时 24s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_m5_long/iter0200.pt --ckpt-b training_history/ppo_v3_m5_long/iter0200.pt --games 16 --workers 6 --max-rounds 512 --seed0 7100000 --pos-a catalog --pos-b catalog --pos-light-a catalog --pos-light-b catalog --catalog-tiebreak-a random --catalog-tiebreak-b first --tag C1_7100000 --json match_results/m28_C1_catalog_tierandom_7100000.json
+  ```
+- **output**: `training_history/runs/20261120_135641_m28_C1_catalog_tierandom_7100000/output.log`
+- **result**: _待填_
+
+## 2026-11-20 22:12:40 — m34_e1_timing5
+
+- **commit**: `164a163` (dirty: 3 files)
+- **exit**: 0，用时 1051s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --iters 5 --games-per-iter 64 --workers 8 --gamma 0.98 --aux-lambda 0.1 --minibatch 4096 --ckpt-every 10 --seed 0 --out-dir training_history/ppo_v3_e1_s1hp_linear
+  ```
+- **output**: `training_history/runs/20261120_221240_m34_e1_timing5/output.log`
+- **result**: _待填_
+
+## 2026-11-20 22:31:42 — m34_E1_s1hp_linear
+
+- **commit**: `164a163` (dirty: 3 files)
+- **exit**: 0，用时 5984s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --aux-lambda 0.1 --minibatch 4096 --ckpt-every 10 --seed 0 --out-dir training_history/ppo_v3_e1_s1hp_linear
+  ```
+- **output**: `training_history/runs/20261120_223142_m34_E1_s1hp_linear/output.log`
+- **result**: _待填_
+
+## 2026-11-21 00:12:14 — m34_E2_s1hp_mlp
+
+- **commit**: `12ceac3` (dirty: 4 files)
+- **exit**: 0，用时 6591s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --aux-lambda 0.1 --minibatch 4096 --ckpt-every 10 --seed 0 --out-dir training_history/ppo_v3_e2_s1hp_mlp
+  ```
+- **output**: `training_history/runs/20261121_001214_m34_E2_s1hp_mlp/output.log`
+- **result**: _待填_
+
+## 2026-11-21 02:10:26 — m34_E4a_ban17_20iter
+
+- **commit**: `465ae84` (dirty: 4 files)
+- **exit**: 0，用时 2400s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --ban-classes 17 --iters 20 --games-per-iter 32 --workers 8 --gamma 0.98 --aux-lambda 0.1 --minibatch 4096 --ckpt-every 10 --seed 0 --out-dir training_history/ppo_v4_e4_ban_release
+  ```
+- **output**: `training_history/runs/20261121_021026_m34_E4a_ban17_20iter/output.log`
+- **result**: _待填_
+
+## 2026-11-21 02:58:02 — m34_E4b_release_20iter
+
+- **commit**: `465ae84` (dirty: 4 files)
+- **exit**: 0，用时 2932s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --resume training_history/ppo_v4_e4_ban_release/iter0020.pt --iters 20 --games-per-iter 32 --workers 8 --gamma 0.98 --aux-lambda 0.1 --minibatch 4096 --ckpt-every 10 --seed 0 --out-dir training_history/ppo_v4_e4_ban_release
+  ```
+- **output**: `training_history/runs/20261121_025802_m34_E4b_release_20iter/output.log`
+- **result**: _待填_
+
+## 2026-11-21 03:56:58 — m34_E3_long_150iter
+
+- **commit**: `465ae84` (dirty: 4 files)
+- **exit**: 0，用时 33382s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --resume training_history/ppo_v3_e2_s1hp_mlp/iter0040.pt --iters 150 --games-per-iter 32 --workers 8 --gamma 0.98 --aux-lambda 0.1 --minibatch 4096 --ckpt-every 10 --seed 0 --out-dir training_history/ppo_v3_e3_long
+  ```
+- **output**: `training_history/runs/20261121_035658_m34_E3_long_150iter/output.log`
+- **result**: _待填_
+
+## 2026-11-23 08:09:01 — M51_TIEBREAK_RAND
+
+- **commit**: `9bd133e` (dirty: 8 files)
+- **exit**: 0，用时 2061s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=M51_TIEBREAK_RAND --jobs=8 --retry-invalid 1 --final-sweep --ai0=code/test_match/az_bridge_ai_m51_tierandom.py --ai1=code/test_match/az_bridge_ai_ppo_e3.py 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261123_080901_M51_TIEBREAK_RAND/output.log`
+- **result**: **16/16 verdict=engine**、`illegal=0`（两侧）、16/16 打满 512 回合；A（`az_bridge_ai_m51_tierandom`，`AZAI_S1HP_TIEBREAK=random`）**9W-7L = 56.2%**（n=16），B（`az_bridge_ai_ppo_e3`）7W-9L；Δhp(A−B) **+4.38 ± 2.89**（se, n=16，95%CI [−1.30, +10.05]）；分座位 A 坐 P0 37.5%（3-5, n=8）/ P1 75.0%（6-2, n=8）。建塔落点（座位归一）A 698 次 mean x **6.34**、落最小 x 占 **13.2%**；B 637 次 mean x **6.19**、落最小 x 占 **20.7%**（分座位 P0：A x=4 17.9% vs B **40.3%**）⇒ 随机破平把 `-x` 的偏置摊平了。判据（A≥58% 或 Δhp 显著为正）**未过** ⇒ 强度不变差、方向可能略好但 n=16 分辨不出来。详见 `docs/m51_tiebreak_random_20261122.md`
+
+## 2026-11-23 08:45:02 — M51_TIEBREAK_COUNTER
+
+- **commit**: `9bd133e` (dirty: 8 files)
+- **exit**: 0，用时 917s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=M51_TIEBREAK_COUNTER --jobs=2 --ai0=code/test_match/az_bridge_ai_m51_tierandom.py --ai1=code/test_match/az_bridge_ai_ppo_e3.py 7 7r
+  ```
+- **output**: `training_history/runs/20261123_084502_M51_TIEBREAK_COUNTER/output.log`
+- **result**: 与主批同 seed 的 `RESULT` **逐字段相同**（7: winner=p1 hp=(13,17) rounds=512；7r: winner=p0 hp=(20,13) rounds=512）⇒ 后加的周期打印是纯日志、不改决策，且随机破平同 seed 可复现。`[s1hptie]` 计数器：两局 `calls=121`、**`s1hp_tie_random_taken=121`**、`tie_groups=461`、`flips=356`（77.2% 的同分段首位真的换了）；两座位各覆盖一局（P0 `calls=57`、P1 `calls=64`）
+
+## 2026-11-23 10:21:58 — collect_ent_smoke8
+
+- **commit**: `d160118` (dirty: 4 files)
+- **exit**: 0，用时 55s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/collect_ent_frames_selfplay.py --ckpt training_history/ppo_v3_e3_long/iter0150.pt --seeds 7,8,9,10 --both-seats 1 --frames-per-game 64 --workers 8 --out training_history/collect_ent_1024 --tag smoke
+  ```
+- **output**: `training_history/runs/20261123_102158_collect_ent_smoke8/output.log`
+- **result**: **8 局 49.6s（摊 6.2s/局；单局 34.6–44.0s）、0 非法 op；A/B/C 全过**（replay 重放 `base_hp`/`winner`/`rounds`/`terminal` **4/4 一致**；随机 20 帧的 coins/hp/塔 29 项/蚁 202 项/stats(Δ=0)/board **20/20 一致**；512 帧标签 0 NaN、0 缺失）。**E：L2+ 帧占比 = 0.000%（我方/敌方/任一方）；全决策流 0/7,922（8 局全部重放扫描），整局最高等级只到 L1** ⇒ **"E3 自对弈"同样造不出高级塔**（对照：`entity_ds_128` 任一方 L2+ 73.85%；`lowq_f64_ent` 0.00%）。机制：建塔 25.2% ≈ 卖塔 24.4%（塔轮换）、升级类仅 **0.37%**。体积：board 20,216 B/帧、实体 2,263 B/帧(raw)、replay 25.25 KB/局 ⇒ **1024 局 ≈ 1.4 GB / 8 并发 1.4–1.8 h**。详见 `docs/collect_smoke_20261122.md`。
+
+## 2026-11-23 10:59:40 — m52_criticleaf
+
+- **commit**: `10eb6ac` (dirty: 6 files)
+- **exit**: 0，用时 2021s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=M52_CRITICLEAF --jobs=8 --retry-invalid 1 --final-sweep --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=code/test_match/az_bridge_ai_ppo_e3.py 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261123_105940_m52_criticleaf/output.log`
+- **result**: **M52 叶子评估器换成 PPO critic（`AZAI_LEAF_SRC=critic`）的镜像 16 局**：A=`az_bridge_ai_m52_criticleaf`（critic 叶 + `hp_now+γ^Δ·V`）/ B=`az_bridge_ai_ppo_e3`（legacy 值网+tanh，M44 口径）。**A 4W-12L = 25.0%**（B 12W-4L），Wilson95 [10.2, 49.5]、二项双侧 p=0.077；**Δhp(A−B) = −4.31 ± 2.66**（se, n=16；按 seed 配对 −4.31 ± 2.17、**t=−1.99**）；配对 0/4/4，分座位 A 坐 P0 25.0%（Δhp −5.50±2.61）/ 坐 P1 25.0%（−3.12±4.80）。16/16 `verdict=engine`、两侧 `illegal=0`、`mismatch=0`；**无重跑**（2021 s / 8 并发）。**每决策耗时（A 更快）**：p50 中位 **0.48 vs 0.57 s**、p95 **3.05 vs 3.74 s**、单局 max 中位 3.77 vs 5.07 s、全局 max **4.19 vs 5.39 s**、两臂 `≥10 s` **0 条**；critic 叶 **0.75 ms/叶**（736,664 叶，31k 参数）。机制：A 非空操作 **104.6 vs 78.9 次/局**（建塔 48.8 vs 37.7、降级 **42.2 vs 27.6**、闪电 13.6 = 13.6）⇒ critic 叶把它推成"更爱花钱"。⚠️ 任务书指定的 `ppo_v3_e3_long/iter0150.pt` **critic="none"（无 value 头）**，用的是 `ppo_v3_m14_g098_vsep/iter0080.pt`（γ=0.98、独立骨干 vsep、EV≈0.45）。自检：默认路径 **18/18 指纹逐位相同**；同局面同候选 **选中项 10/18=55.6% 与 legacy 不同**。详见 `docs/m52_criticleaf_20261122.md`。
