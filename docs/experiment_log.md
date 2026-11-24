@@ -17269,3 +17269,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261124_223856_e11b_onpolicy/output.log`
 - **result**: _待填_
+
+## 2026-11-24 22:40:58 — e11b_goal_both
+
+- **commit**: `4923dea` (dirty: 3 files)
+- **exit**: 1，用时 4047s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --goal-bias-p 0.6 --goal-bias-seat -1 --goal-bias-pool 5,9,8,CTRL --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e11b_goal_both_sides
+  ```
+- **output**: `training_history/runs/20261124_224058_e11b_goal_both/output.log`
+- **result**: _待填_
+
+## 2026-11-24 23:29:14 — e11_selfplay_corpus_24g
+
+- **commit**: `17b185f` (dirty: 9 files)
+- **exit**: 0，用时 624s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_e11_goal_bias_p50/iter0040.pt --ckpt-b training_history/ppo_v3_e11_goal_bias_p50/iter0040.pt --games 24 --workers 4 --pos-a s1hp --pos-b s1hp --rng-mode actor --trace-ops match_results/e11_selfplay_trace --json match_results/e11_selfplay_corpus.json --tag e11_selfplay_24
+  ```
+- **output**: `training_history/runs/20261124_232914_e11_selfplay_corpus_24g/output.log`
+- **result**: 48 局（24 seed × 2 座位）全部 terminated、**illegal 0**、engine cpp_native；A=B 镜像自检通过（24:24 / 0 sweeps / 24 splits）⇒ 两局逐位相同（去重后 **只有 24 局不同**）；46516 个决策；op 流水 48 个 `.log` 落到 `match_results/e11_selfplay_trace`。耗时 624 s（4 worker，纯 CPU，s1hp 位置层）。⚠️ 首次尝试（`20261124_232647_...`）被 s1hp 的 500ms 墙钟护栏打断（512 ms —— 机器上有别的会话 22:41 起的训练在抢 CPU）；本次设 `AZAI_PPO_V3_POS_MAX_MS=2000`（引擎正确性另有 `assert_cpp_engine` 保证）后通过。
+
+## 2026-11-24 23:47:00 — e11_selfplay_l2_readout
+
+- **commit**: `17b185f` (dirty: 9 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/_measure_l2_logits_selfplay.py --md _tmp/l2_selfplay.md --json _tmp/l2_selfplay.json --append-doc docs/e11_goal_bias_20261123.md
+  ```
+- **output**: `training_history/runs/20261124_232914_e11_selfplay_corpus_24g/measure.log`
+- **result**: 48/48 局回放**保真**（终局 base_hp 逐位等于流水 `RESULT hp=`）；**L2-可用决策点 = 0 / 46516 = 0.0000%**（M48 我方座位 0.1354%、对手座位 4.0246%）；**SNIPER(类 8) n=0 ⇒ 主口径未测**。普查：金币 ≥ 200 = 456 点（0.98%）、有 QUICK 塔 = 216 点（0.46%）、**两者同时满足 = 0**；机制是「有 L1 塔时金币最大 154 < 200」且「金币 ≥ 200 时场上 L1 塔数最大 0」⇒ 有钱时没塔、有塔时没钱。补充读数（有 QUICK 塔但买不起，**不在任务书口径内**）n=216：SNIPER 原始 logit p50 = +0.9898 / p90 = +1.2443、24 类排名 p50 = 第 11 名、可用集内排名 p50 = 第 3 名。§10.1 已追加进 `docs/e11_goal_bias_20261123.md`（+183 行，纯追加）。
