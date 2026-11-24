@@ -176,19 +176,19 @@ def _logp_one(pol: Policy, board: Any, stats: Any, avail: np.ndarray, m_id: int,
 
 def cmd_onpolicy(args: argparse.Namespace) -> int:
     from my_ai.az_intent.ppo_v3_train import (
-        GoalBiasController, LogitBonusController, SubsetBiasController, goal_key_logits,
-        load_class_hist_sum, load_goal_bias_table)
+        GOAL_CTRL_TOKEN, GoalBiasController, LogitBonusController, SubsetBiasController,
+        goal_key_logits, load_class_hist_sum, load_goal_bias_table, parse_goal_bias_pool)
 
     counts = load_class_hist_sum(args.counts_from) if args.counts_from else None
     pol = _load_policy(args.ckpt)
     macro = list(pol.macro_classes)
     if args.mode == "goal":
         # **A1**：每局抽一个目标 j（这里用 --p/--pool 控覆盖率），该局所有决策 += η_j·v_j/‖v_j‖
-        pool = [int(x) for x in str(args.pool).replace(";", ",").split(",") if x.strip()]
+        pool = list(parse_goal_bias_pool(args.pool))
         table = load_goal_bias_table(args.table, n_macro=len(macro))
         ctrl_g = GoalBiasController(len(macro), p=float(args.p), pool=pool, table=table,
                                     macro=macro, seed=int(args.seed_subset),
-                                    seat=int(args.seat))
+                                    seat=int(args.seat), ctrl_eta=float(args.ctrl_eta))
         lb, pick, p_eff = ctrl_g.draw(0, 1, list(range(int(args.games))))
         print(f"[onpolicy] **A1：目标条件探索** p={ctrl_g.p} (p_eff={p_eff}) seat={ctrl_g.seat} "
               f"pool={pool} 表={args.table} hash={ctrl_g.table_hash}")
@@ -197,6 +197,18 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
             gcls = pick[g]
             if gcls is None:
                 print(f"[onpolicy]   game {g}: 无目标（该局**不加任何偏置** ⇒ 天然对照）")
+                continue
+            if gcls == GOAL_CTRL_TOKEN:
+                e = ctrl_g.ctrl_entry
+                b = np.asarray(e["bias"], dtype=np.float64)
+                k5 = {"目标(—)": 0.0, "父类(—)": 0.0,
+                      **{f"{nm}({c})": float(b[ctrl_g.macro.index(int(c))])
+                         for nm, c in (("HOLD", 23), ("DOWN", 16), ("闪", 17))}}
+                row = lb["table"][int(g)]
+                print(f"[onpolicy]   game {g}: **{GOAL_CTRL_TOKEN}（伪目标）** η={e['eta']:g} "
+                      f"‖v‖={e['norm']:.4f} ⇒ 表里这一行**实际加上的 logits**："
+                      + " ".join(f"{k}={v:+.4f}" for k, v in k5.items())
+                      + f" | 表的 max={float(row.max()):+.3f} min={float(row.min()):+.3f}")
                 continue
             e = ctrl_g.entries[int(gcls)]
             k5 = goal_key_logits({**e, "target": int(gcls)})
@@ -279,6 +291,43 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
     print(f"   {'✓' if ok_b else '✗'} 逐位相同 = {ok_b}"
           f"{'' if ok_b else '（≠0 ⇒ 偏置没被两边一致地施加）'}")
     ok = ok and ok_b
+
+    if args.mode == "goal":
+        # ── (e) **座位对称性**（E11b 的核心前提：`--seat -1` ⇒ 两座位目标相同）─────────────
+        print("=" * 78)
+        print("e. **座位对称性**：`--seat -1` ⇒ 同一局两个座位的偏置向量必须**逐位相同**且都非零")
+        _seats = np.array([int(r["seat"]) for r in rows])
+        _gids = np.array([int(r["game_id"]) for r in rows])
+        _d = np.abs(np.array(rec) - old)
+        n_pair, n_bad_pair, n_biased_g = 0, 0, 0
+        for _g in np.unique(_gids):
+            _m = _gids == _g
+            _v0 = whole[_m & (_seats == 0)]
+            _v1 = whole[_m & (_seats == 1)]
+            if int(lb.get("seat", -1)) < 0:
+                if np.abs(_v0).max() > 0:
+                    n_biased_g += 1
+                if _v0.size == 0 or _v1.size == 0:
+                    continue
+                n_pair += 1
+                if not (np.array_equal(_v0, _v1) and float(np.abs(_v0).max()) > 0.0):
+                    n_bad_pair += 1
+        print(f"   本批 {int(args.games)} 局里被偏置的局 = {n_biased_g}；"
+              f"可比较的两座位局 = {n_pair}；**两座位向量不同/为零的局 = {n_bad_pair}**")
+        for _s in (0, 1):
+            _m = np.flatnonzero(_seats == _s)
+            if _m.size:
+                print(f"   seat {_s}: {_m.size} 个决策，max|Δlogp|（同一份逐局偏置重算 vs logp_old）"
+                      f" = {_d[_m].max():.3e}")
+        ok_e = (n_bad_pair == 0) if int(lb.get("seat", -1)) < 0 else True
+        if int(lb.get("seat", -1)) < 0:
+            print(f"   {'✓' if ok_e else '✗'} 两座位目标相同 = {ok_e}"
+                  f"（一局只抽一次目标 ⇒ 不是'各抽一个'）")
+        else:
+            print(f"   （seat={lb.get('seat')} ⇒ 只给该座位加；另一座位的行偏置恒为 0："
+                  f"seat0 max|bias|={np.abs(whole[_seats == 0]).max():.3f} "
+                  f"seat1 max|bias|={np.abs(whole[_seats == 1]).max():.3f}）")
+        ok = ok and ok_e
 
     print("=" * 78)
     print("c. **去掉偏置**重算（证明偏置真的被用上，不是被悄悄丢掉）")
@@ -408,7 +457,10 @@ def main(argv: list[str] | None = None) -> int:
     p2.add_argument("--k", type=int, default=2, help="变体 C：子集大小")
     p2.add_argument("--b", type=float, default=2.5, help="变体 C：固定偏置幅度（logits）")
     p2.add_argument("--pool", default="1,5,9,17,18,19,20,21,22",
-                    help="变体 C：候选池；A1：目标池（默认沿用 C 的，用时显式给 5,9,8）")
+                    help="变体 C：候选池；A1：目标池（默认沿用 C 的，用时显式给 `5,9,8,CTRL` —— "
+                         "`CTRL` 是伪目标：只有 HOLD/DOWN/闪电、**无目标项/父类项**）")
+    p2.add_argument("--ctrl-eta", type=float, default=10.8,
+                    help="A1：**CTRL 伪目标**的 η（默认 10.8；与 `--goal-bias-ctrl-eta` 同口径）")
     p2.add_argument("--seat", type=int, default=-1, choices=(-1, 0, 1),
                     help="变体 C / A1：-1=两座位都加；0/1=只给该座位")
     p2.add_argument("--seed-subset", type=int, default=0, help="变体 C：抽子集的 RNG 基准 seed")
