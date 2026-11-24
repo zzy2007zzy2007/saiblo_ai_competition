@@ -17080,3 +17080,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261123_225717_e8_lambda_probe_l1/output.log`
 - **result**: _待填_
+
+## 2026-11-24 10:53:25 — e8b_scratch_control
+
+- **commit**: `8bdb369` (dirty: 3 files)
+- **exit**: 0，用时 5991s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --out-dir training_history/ppo_v3_e8b_scratch_control
+  ```
+- **output**: `training_history/runs/20261124_105325_e8b_scratch_control/output.log`
+- **result**: ✅ 40 iter 跑完（rc=0，99 分 57 秒，`ResidentPool: workers=8`）。λ=0 干净对照，尾 10 iter：`upg_argmax_pct` **0.010%**、`upg_sampled_pct` **5.448%**；类份额 HOLD/建/拆/升L1/升L2/类13/闪/其他 = **63.49/16.03/16.38/0.67/0.00/0.81/2.61/0.02 = 100.00**；build 158.2 局、闪 25.7 局、coins_p90 123.2；ratio_p99 1.1986 / clip_frac 0.0170 / entropy 0.7068 / approx_kl 0.0024（阈值全过）。**训练侧 argmax 基线 ≈0% 复现**（与 result 文档 §6.2 的 0/2219 一致）。详见 `docs/exploration_queue_20261123.md` §2
+
+## 2026-11-24 12:33:29 — e9_scratch_share25
+
+- **commit**: `8bdb369` (dirty: 5 files)
+- **exit**: 0，用时 4641s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --logit-bonus-lambda 25 --logit-bonus-f share --logit-bonus-one-sided 1 --out-dir training_history/ppo_v3_e9_scratch_share25
+  ```
+- **output**: `training_history/runs/20261124_123329_e9_scratch_share25/output.log`
+- **result**: ✅ 40 iter 跑完（rc=0，77 分 23 秒，`ResidentPool: workers=8`；banner `变体 B：λ=25 f=share one_sided=1`，ΣN 初值=0）。**机制生效**：尾 10 iter（与 E8b 同窗口 iter 30..39）`upg_argmax_pct` **46.754%**（E8b 0.010% ⇒ **+46.74pp**）、`upg_sampled_pct` **51.865%**（5.448% ⇒ **+46.42pp**）；逐类（CSV 口径）升级类合计 **12.791%**（UP_HEAVY 11.21 / UP_QUICK 26.95 / UP_MORTAR 4.47 / UP_PRODUCER_FAST 8.54，实测偏置 +2.17~+2.61 logits）。类份额 HOLD/建/拆/升L1/升L2/类13/闪/其他 = **41.45/25.68/26.56/4.68/0.00/0.94/0.59/0.11 = 100.00**（HOLD −22.05pp、升L1 +4.01pp、建 +9.65pp、拆 +10.18pp）。**单边副作用如实出现**：BUILD +1.139 / DOWN +1.582 logits（HOLD 精确 +0.000）。代价：决策数 31575→18200/iter、coins_p90 123.2→63.5、闪/局 25.7→**3.34**。稳定性全过（ratio_p99 1.1886 / clip_frac 0.0135 / entropy 0.7162）。详见 `docs/exploration_queue_20261123.md` §3
+
+## 2026-11-24 13:53:21 — e10_subset_bias_p25
+
+- **commit**: `8bdb369` (dirty: 4 files)
+- **exit**: 1，用时 102s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --logit-bonus-f none --logit-bonus-subset-p 0.25 --logit-bonus-subset-k 2 --logit-bonus-subset-b 2.5 --logit-bonus-subset-pool 1,5,9,8,17,18,19,20,21,22 --logit-bonus-subset-seat 0 --out-dir training_history/ppo_v3_e10_subset_bias_p25
+  ```
+- **output**: `training_history/runs/20261124_135321_e10_subset_bias_p25/output.log`
+- **result**: ❌ **崩了（rc=1，102 s）**：采完 32 局/16112 决策、指纹核对 ✓ 之后，在 `ppo_v3_train.py:1799` 的逐 iter 日志 `f"{c}:{CLASS_SHORT[int(c)]}×..."` 抛 `NameError: name 'CLASS_SHORT' is not defined`（变体 C 的日志分支用了未导入的名字；此前只验过 selftest 的 onpolicy 路径 ⇒ 潜伏 bug）。**修复 = commit `aceb906`（补导入一行，不动数值路径）+ `--iters 2` 冒烟（`training_history/_e10_smoke_2iter/`）**；正式臂 14:02:28 重起，见下一条（`20261124_140228_e10_subset_bias_p25`）
+
+## 2026-11-24 14:02:28 — e10_subset_bias_p25
+
+- **commit**: `8bdb369` (dirty: 5 files)
+- **exit**: 0，用时 5882s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --logit-bonus-f none --logit-bonus-subset-p 0.25 --logit-bonus-subset-k 2 --logit-bonus-subset-b 2.5 --logit-bonus-subset-pool 1,5,9,8,17,18,19,20,21,22 --logit-bonus-subset-seat 0 --out-dir training_history/ppo_v3_e10_subset_bias_p25
+  ```
+- **output**: `training_history/runs/20261124_140228_e10_subset_bias_p25/output.log`
+- **result**: ✅ 40 iter 跑完（rc=0，98 分 7 秒，`ResidentPool: workers=8`；banner `变体 C：p=0.25 k=2 b=2.5 seat=0`，池子 **[1,5,9,8,17,18,19,20,21,22]** —— 含 SNIPER(8)）。尾 10 iter（与 E8b 同窗口）：`upg_argmax_pct` **1.283%**（E8b 0.010% ⇒ +1.27pp）、`upg_sampled_pct` **9.007%**（5.448% ⇒ +3.56pp）；类份额 HOLD/建/拆/升L1/升L2/类13/闪/其他 = **46.71/23.75/24.96/1.14/0.00/0.89/2.54/0.01 = 100.00**；稳定性全过（ratio_p99 1.1982 / clip_frac 0.0183 / entropy 0.7920）。**每类在线因果 Δ（seat0 ⇒ hp_diff 是因果效应，1280 局去重后）**：偏置局整体 Δ = **−2.953 HP**；类 1 −4.684±3.064、5 −3.279±3.130、9 −4.987±2.931、19 −5.644±3.266、20 −4.927±3.039 均**显著为负**；17/18/21/22 不显著；**类 8 = +1.371±2.993 不显著，且该类在训练分布上 0 次可用（E8 的 498,624 决策里 n_avail=0）⇒ 标"样本不足"，不当"没用"**。详见 `docs/exploration_queue_20261123.md` §4

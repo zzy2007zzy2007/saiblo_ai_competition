@@ -131,11 +131,17 @@ run_arm() {
         code/my_ai/az_intent/ppo_v3_train.py "${COMMON[@]}" "$@" --out-dir "$out" &
     local rpid=$!
 
-    # ── 找到本次的 run 目录（run_logged 刚建的那个）──
+    # ── 找到**本次**的 run 目录（run_logged 刚建的那个）──
+    #   ⚠️ 只按 tag 取最新不够：同一臂重跑时会把**上一次**的目录取来（2026-11-24 实测踩到，
+    #   E10 第一次崩掉后重起，抓到的是崩溃那次的 output.log）⇒ 用 meta.txt 里的 `start:` 逐字比对。
     local rd="" k
     for k in $(seq 1 60); do
         rd=$(ls -dt training_history/runs/*_"$tag" 2>/dev/null | head -1)
-        [ -n "$rd" ] && [ -f "$rd/output.log" ] && break
+        if [ -n "$rd" ] && [ -f "$rd/output.log" ] \
+           && grep -q "^start: ${t0}\$" "$rd/meta.txt" 2>/dev/null; then
+            break
+        fi
+        rd=""
         sleep 2
     done
     log "  run_logged 目录: ${rd:-（没找到！）}"
