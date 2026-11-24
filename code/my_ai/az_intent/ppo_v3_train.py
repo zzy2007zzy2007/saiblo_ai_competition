@@ -54,7 +54,8 @@ from my_ai.az_intent.ppo_v3 import (                                # noqa: E402
     check_critic_lam, compute_returns, masked_log_softmax)
 from my_ai.az_intent.ppo_v3_arch import count_bn as bn_count                 # noqa: E402
 from my_ai.az_intent.ppo_v3_pos import (                            # noqa: E402
-    BAN_ENV, DOWNGRADE_CLS, POS_SOURCE_ENV, banned_classes, class_semantics, pos_source)
+    BAN_ENV, CLASS_SHORT, DOWNGRADE_CLS, POS_SOURCE_ENV, banned_classes, class_semantics,
+    pos_source)
 
 CKPT_FORMAT = "ppo_v3_ckpt/1"
 BN_TYPES = (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d, nn.SyncBatchNorm, nn.LayerNorm)
