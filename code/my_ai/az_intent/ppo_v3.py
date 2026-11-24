@@ -835,7 +835,7 @@ class PPOTrainer:
         bias_all: torch.Tensor | None = None
         if logit_bonus is not None:
             from my_ai.az_intent.ppo_v3_collect import (
-                LOGIT_BONUS_SCOPES, logit_bias_rows, subset_bias_rows)
+                LOGIT_BONUS_SCOPES, logit_bias_rows, subset_bias_rows, goal_bias_rows)
             _mode = str(logit_bonus.get("mode", "f"))
             if _mode == "f":                     # 变体 B
                 _f = np.asarray(logit_bonus["f"], dtype=np.float64).reshape(-1)
@@ -856,8 +856,14 @@ class PPOTrainer:
                                            cols["seat"].cpu().numpy(),
                                            game_id0=int(logit_bonus["game_id0"]),
                                            seat=int(logit_bonus.get("seat", -1)))
+            elif _mode == "goal":                # **A1**（逐局一个目标；与 rollout 同一个函数）
+                bias_np = goal_bias_rows(logit_bonus["table"],
+                                         cols["game_id"].cpu().numpy(),
+                                         cols["seat"].cpu().numpy(),
+                                         game_id0=int(logit_bonus["game_id0"]),
+                                         seat=int(logit_bonus.get("seat", -1)))
             else:
-                raise ValueError(f"logit_bonus['mode'] 只能是 ('f','subset')，收到 {_mode!r}")
+                raise ValueError(f"logit_bonus['mode'] 只能是 ('f','subset','goal')，收到 {_mode!r}")
             bias_all = torch.from_numpy(np.ascontiguousarray(bias_np, dtype=np.float32)).to(self.device)
 
         # ① aux 加到**环境奖励**上（进 return，不是 V-shaping）；同时保留 r_env 做座位诊断

@@ -1129,8 +1129,293 @@ def append_subset_games_csv(out_dir: Path, *, it: int, pick: dict[int, list[int]
                      f"{int(s.get('rounds', 0))},{int(s.get('decisions', 0))}\n")
 
 
+# ─── A1（目标条件探索）：手工 B 矩阵表 + 每局抽一个目标 ─────────────────────────
+#: L2 目标的父类映射（A1 的表里 L2 那一列有**两个** +1.0 项：目标自己 + 父类）。
+#: 只在打印「实际加到 logits 的 5 个关键值」时用来取名，**不参与任何数值计算**。
+GOAL_PARENT_HINT: dict[int, int] = {2: 1, 6: 5, 8: 5, 10: 9}
+
+#: 「实际加到 logits 的 5 个关键值」里的固定三项（用户 2026-11-23 点名要看的）
+GOAL_KEY_CLASSES: tuple[tuple[str, int], ...] = (("HOLD", 23), ("DOWN", 16), ("闪", 17))
+
+
+def _class_of_key(key: Any) -> int:
+    """表里的键 → 类号：既接受 `"5"` 也接受 `"UP_QUICK"`（`CLASS_SHORT` 的短名）。"""
+    s = str(key).strip()
+    if s.lstrip("-").isdigit():
+        return int(s)
+    for c, nm in CLASS_SHORT.items():
+        if nm == s.upper():
+            return int(c)
+    raise ValueError(f"--goal-bias-table 里的键 {key!r} 既不是类号也不是类名"
+                     f"（可用类名见 ppo_v3_pos.CLASS_SHORT）")
+
+
+def load_goal_bias_table(path: Any, n_macro: int = NUM_CLASSES) -> dict[int, dict[str, Any]]:
+    """读 `--goal-bias-table` 的 JSON ⇒ `{目标类号: {w, eta, bias, norm, parent}}`。
+
+    文件格式（计划 §2.1/§2.2；`code/test_match/goal_bias_table_a1.json` 是 A1 的手工版）::
+
+        {"UP_QUICK": {"eta": 10.8, "weights": {"5": 1.0, "16": -0.7, "17": -0.7, "23": 0.6}},
+         ...}                       # 顶层以 "_" 开头的键当注释，忽略
+
+    * `w`：长度 M 的 float64，**含负权重**（负 = 压）；
+    * `bias = eta · w/‖w‖`（float32，(M,)）—— 这就是 A1 每局加到 `class_logits` 上的那个向量
+      （计划 §3②：必须归一化，否则量级随人写的权重缩放乱飞）；
+    * `parent`：除了目标自己之外**唯一的正权重类**（L2 的父类），没有就是 `None`。
+    """
+    p = Path(str(path))
+    if not p.exists():
+        raise FileNotFoundError(f"--goal-bias-table: {p} 不存在")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(f"--goal-bias-table: {p} 必须是非空 JSON 对象")
+    out: dict[int, dict[str, Any]] = {}
+    for k, v in raw.items():
+        if str(k).startswith("_"):                 # 注释/元信息（"_source"/"_eta_rule" …）
+            continue
+        goal = _class_of_key(k)
+        if not (0 <= goal < int(n_macro)):
+            raise ValueError(f"--goal-bias-table: 目标类号 {goal} 越界（M={n_macro}）")
+        if not isinstance(v, dict) or "weights" not in v or "eta" not in v:
+            raise ValueError(f"--goal-bias-table: 目标 {k!r} 的条目必须有 'weights' 和 'eta'")
+        eta = float(v["eta"])
+        if not np.isfinite(eta) or eta <= 0.0:
+            raise ValueError(f"--goal-bias-table: 目标 {k!r} 的 eta 必须 > 0（收到 {eta}）")
+        w = np.zeros(int(n_macro), dtype=np.float64)
+        for ck, cv in dict(v["weights"]).items():
+            c = _class_of_key(ck)
+            if not (0 <= c < int(n_macro)):
+                raise ValueError(f"--goal-bias-table: 目标 {k!r} 里的类号 {c} 越界（M={n_macro}）")
+            w[c] = float(cv)
+        if not np.any(w != 0.0):
+            raise ValueError(f"--goal-bias-table: 目标 {k!r} 的 weights 全 0")
+        if w[goal] <= 0.0:
+            raise ValueError(f"--goal-bias-table: 目标 {k!r} 的自项权重必须 > 0"
+                             f"（收到 {w[goal]}）；A1 的语义是『把目标类抬起来』")
+        norm = float(np.linalg.norm(w))
+        bias = (eta * w / norm).astype(np.float32)
+        # 父类 = 除了**自己和 HOLD(23)** 之外权重最大的正项（L2 那一列的唯一 +1.0）
+        pos = [c for c in range(int(n_macro)) if c not in (goal, 23) and w[c] > 0.0]
+        parent = (int(max(pos, key=lambda c: w[c])) if pos
+                  else GOAL_PARENT_HINT.get(goal))
+        out[goal] = {"name": CLASS_SHORT.get(goal, str(goal)), "w": w, "eta": eta,
+                     "norm": norm, "bias": bias, "parent": parent,
+                     "weights": {int(c): float(w[c]) for c in np.nonzero(w)[0]}}
+    if not out:
+        raise ValueError(f"--goal-bias-table: {p} 里一个目标列都没有（除 '_' 注释外全是空？）")
+    return out
+
+
+def goal_key_logits(entry: dict[str, Any]) -> dict[str, float]:
+    """一个目标列『实际加上的 logits』的 5 个关键值：目标 / 父类 / HOLD / DOWN / 闪。"""
+    bias = np.asarray(entry["bias"], dtype=np.float64)
+    out: dict[str, float] = {}
+    tgt = int(entry["target"])
+    slot = int(entry["slot"])
+    out[f"目标({tgt})"] = float(bias[slot])          # 目标类的自项（bias 按 slot 索引）
+    par = entry.get("parent_slot", entry.get("parent"))
+    out[f"父类({entry.get('parent') if entry.get('parent') is not None else '—'})"] = (
+        float(bias[int(par)]) if par is not None else 0.0)
+    for nm, c in GOAL_KEY_CLASSES:
+        out[f"{nm}({c})"] = float(bias[int(c)])
+    return out
+
+
+class GoalBiasController:
+    """**A1（目标条件探索）**：每局以概率 `p` 抽一个目标类 `j`，该局所有决策
+    `class_logits += η_j·v_j/‖v_j‖`（`v_j` = 手工 B 矩阵的第 j 列，**含负权重**）。
+
+    ```
+    每局（RNG 由 (seed, game_id) 派生 ⇒ 可复现、与进程数/调度顺序无关）：
+      u ~ U(0,1)；u < p ⇒ 从 pool 里**均匀**抽一个目标 j（父类/目标/HOLD 被抬，DOWN/闪被压）
+      seat=-1 ⇒ 两个座位都加；seat=0/1 ⇒ **只给该座位**（同一局内天然 A/B：hp 差 = 因果效应）
+    ```
+
+    与变体 C 完全共用 on-policy 机制（见 `ppo_v3_collect.goal_bias_rows`）：
+    逐局常量表 ⇒ rollout（worker）与 update（主进程）从**同一张表**取同一行 ⇒ 逐位相同。
+
+    `p == 0` ⇒ `main()` **不建这个对象** ⇒ 整块不执行 ⇒ 逐位不变。
+    """
+
+    def __init__(self, n_macro: int, p: float, pool: Sequence[int],
+                 table: dict[int, dict[str, Any]], macro: Sequence[int], seed: int, *,
+                 seat: int = 0):
+        if not (0.0 <= float(p) <= 1.0):
+            raise ValueError(f"--goal-bias-p 必须在 [0,1]，收到 {p!r}")
+        if int(seat) not in (-1, 0, 1):
+            raise ValueError(f"--goal-bias-seat 只能是 -1/0/1，收到 {seat!r}")
+        pool = tuple(int(c) for c in pool)
+        if not pool:
+            raise ValueError("--goal-bias-pool 不能为空（p>0 时必须给目标池）")
+        if len(set(pool)) != len(pool):
+            raise ValueError(f"--goal-bias-pool 有重复类号：{pool}")
+        bad = [c for c in pool if not (0 <= c < int(n_macro))]
+        if bad:
+            raise ValueError(f"--goal-bias-pool 里有越界类号 {bad}（M={n_macro}）")
+        miss = [c for c in pool if c not in table]
+        if miss:
+            raise ValueError(f"--goal-bias-pool 里的类 {miss} 不在 --goal-bias-table 里"
+                             f"（表里只有 {sorted(table)}）")
+        self.n_macro = int(n_macro)
+        self.p, self.pool, self.seat, self.seed = float(p), pool, int(seat), int(seed)
+        self.table = table
+        # **slot 索引**：buffer 的 `avail_mask`/`macro_id` 都是 macro 槽位（本仓库恒等 0..23，
+        # 但按槽位构造才与 collect 里的 `avail_mask[m_id]` 严格一致）。
+        macro = [int(c) for c in macro]
+        self.macro = macro
+        slot = {c: i for i, c in enumerate(macro)}
+        self.bias = np.zeros((int(n_macro), len(macro)), dtype=np.float32)  # [goal_cls, slot]
+        self.entries: dict[int, dict[str, Any]] = {}
+        for c, ent in table.items():
+            s = slot[int(c)]
+            e = dict(ent)
+            e["target"] = int(c)
+            e["slot"] = int(s)
+            # bias 里的第 s 个槽位放该目标的自项 ✓（其余权重按类→槽位搬过去）
+            vec = np.zeros(len(macro), dtype=np.float32)
+            for cc, wv in ent["weights"].items():
+                vec[slot[int(cc)]] = np.float32(wv)
+            vec *= np.float32(ent["eta"] / ent["norm"])
+            e["bias"] = vec
+            e["parent_slot"] = None if ent.get("parent") is None else slot[int(ent["parent"])]
+            self.entries[int(c)] = e
+            self.bias[s] = vec
+        # 表指纹：同一进程内 rollout/update 共用一份；跨进程改表 ⇒ update 时签名不一致就 raise
+        h = hashlib.sha1()
+        for c in sorted(self.entries):
+            h.update(np.ascontiguousarray(self.bias[self.entries[c]["slot"]]).tobytes())
+        self.table_hash = h.hexdigest()[:12]
+
+    # ── 每 iter 抽表 ────────────────────────────────────────────────────────
+    def draw(self, it: int, iters: int, game_ids: Sequence[int]
+             ) -> tuple[dict[str, Any], dict[int, int | None], float]:
+        """抽该 iter 的**逐局偏置表**：返回 `(传给 rollout/update 的 dict, {game_id: 目标类号或 None}, p)`。"""
+        p_eff = self.p
+        gids = [int(g) for g in game_ids]
+        tab = np.zeros((len(gids), len(self.macro)), dtype=np.float32)
+        pick: dict[int, int | None] = {}
+        for i, gid in enumerate(gids):
+            rng = np.random.default_rng([self.seed, int(gid)])
+            goal: int | None = None
+            if float(rng.random()) < p_eff:
+                goal = int(self.pool[int(rng.integers(len(self.pool)))])   # **均匀**抽一个目标
+            pick[gid] = goal
+            if goal is not None:
+                tab[i] = self.bias[self.entries[goal]["slot"]]
+        sig = ("goal", round(p_eff, 6), tuple(self.pool), self.seat, self.table_hash)
+        return ({"mode": "goal", "table": tab, "game_id0": gids[0], "seat": self.seat,
+                 "sig": sig}, pick, p_eff)
+
+    def summary(self) -> dict[str, Any]:
+        return {"goal_bias_p": self.p, "goal_bias_seat": self.seat,
+                "goal_bias_pool": list(self.pool),
+                "goal_bias_table_hash": self.table_hash,
+                "goal_bias_targets": sorted(int(c) for c in self.entries),
+                "goal_bias_eta": {int(c): float(e["eta"]) for c, e in sorted(self.entries.items())},
+                # 每个池子目标**实际加上的 logits**（5 个关键值 + 全部非 0 项）⇒ summary 里可复查
+                "goal_bias_applied": {
+                    int(c): {"goal": int(c), "name": e["name"], "eta": float(e["eta"]),
+                             "norm": float(e["norm"]),
+                             "key5": goal_key_logits({**e, "target": int(c)}),
+                             "all": {int(cc): float(self.bias[e["slot"]][self.macro.index(int(cc))])
+                                     for cc in e["weights"]}}
+                    for c, e in sorted(self.entries.items())}}
+
+    # ── 逐 iter 读数 ────────────────────────────────────────────────────────
+    def iter_record(self, buf: "RolloutBuffer", pick: dict[int, int | None], p_eff: float
+                    ) -> dict[str, Any]:
+        """本 iter 的目标分布 + **逐类可用/被选次数**（判据①的分母：`n_avail(L2)`）。"""
+        cols = buf.tensors()
+        av = np.asarray(cols["avail_mask"].numpy(), dtype=bool)
+        mid = np.asarray(cols["macro_id"].numpy(), dtype=np.int64)
+        n_m = int(av.shape[1])
+        n_avail = av.sum(axis=0).astype(np.int64)
+        n_chosen = np.bincount(mid, minlength=n_m).astype(np.int64)
+        cnt: dict[int, int] = {}
+        for g in pick.values():
+            if g is not None:
+                cnt[int(g)] = cnt.get(int(g), 0) + 1
+        n_b = int(sum(cnt.values()))
+        goal_cnt = [int(cnt.get(c, 0)) for c in range(n_m)]     # 按类号索引（本仓库 macro=恒等）
+        L2 = (2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15)
+        return {"goal_bias_p_eff": float(p_eff),
+                "goal_bias_n_games": int(len(pick)),
+                "goal_bias_n_biased": n_b,
+                "goal_bias_bias_pct": 100.0 * n_b / max(len(pick), 1),
+                "goal_bias_goal_cnt": goal_cnt,
+                "goal_bias_n_avail": [int(x) for x in n_avail],
+                "goal_bias_n_chosen": [int(x) for x in n_chosen],
+                "goal_bias_n_avail_l2": int(sum(int(n_avail[self.macro.index(c)]) for c in L2
+                                                if c in self.macro)),
+                **{f"goal_bias_n_avail_{self.entries[c]['name']}":
+                   int(n_avail[self.entries[c]["slot"]]) for c in sorted(self.entries)
+                   if c in self.pool}}
+
+
+def append_goal_bias_games_csv(out_dir: Path, *, it: int, ctrl: "GoalBiasController",
+                               pick: dict[int, int | None], stats: Sequence[dict[str, Any]],
+                               p_eff: float) -> None:
+    """⭐ A1 的逐局读数（每局一行）：本局目标类 + **实际加到 logits 的 5 个关键值** + 终局 HP。
+
+    `lg_*` 就是该局加在 `class_logits` 上的那个向量里的 5 个分量（rollout 与 update 用的同一份）；
+    `hp_diff = hp0 − hp1`，`seat=0/1` 时它就是"**偏置座位 − 对手**"⇒ 每局一次天然 A/B。
+    """
+    p = Path(out_dir) / "goal_bias_games.csv"
+    new = not p.exists()
+    with open(p, "a", encoding="utf-8") as fh:
+        if new:
+            fh.write("iter,game_id,biased,goal_cls,goal_name,seat_mode,p_eff,eta,norm,"
+                     "lg_target,lg_parent,lg_hold,lg_down,lg_light,"
+                     "hp0,hp1,hp_diff,winner,rounds,decisions\n")
+        for s in stats:
+            gid = int(s["game_id"])
+            goal = pick.get(gid)
+            hp = s.get("hp_final") or [0, 0]
+            hp0, hp1 = int(hp[0]), int(hp[1])
+            if goal is None:
+                fh.write(f"{int(it)},{gid},0,,,,{int(ctrl.seat)},{p_eff:.6f},,,,,,,,"
+                         f"{hp0},{hp1},{hp0 - hp1},"
+                         f"{'' if s.get('winner') is None else int(s['winner'])},"
+                         f"{int(s.get('rounds', 0))},{int(s.get('decisions', 0))}\n")
+                continue
+            e = ctrl.entries[int(goal)]
+            b = np.asarray(ctrl.bias[e["slot"]], dtype=np.float64)
+            par = e.get("parent_slot")
+            fh.write(f"{int(it)},{gid},1,{int(goal)},{e['name']},{int(ctrl.seat)},"
+                     f"{p_eff:.6f},{e['eta']:.6g},{e['norm']:.6f},"
+                     f"{b[int(e['slot'])]:+.6f},"
+                     f"{(b[int(par)] if par is not None else 0.0):+.6f},"
+                     f"{b[int(ctrl.macro.index(23))]:+.6f},"
+                     f"{b[int(ctrl.macro.index(16))]:+.6f},"
+                     f"{b[int(ctrl.macro.index(17))]:+.6f},"
+                     f"{hp0},{hp1},{hp0 - hp1},"
+                     f"{'' if s.get('winner') is None else int(s['winner'])},"
+                     f"{int(s.get('rounds', 0))},{int(s.get('decisions', 0))}\n")
+
+
+def append_goal_bias_classes_csv(out_dir: Path, *, it: int, rec: dict[str, Any],
+                                 macro: Sequence[int]) -> None:
+    """逐类落盘：`iter,slot,cls,name,n_avail,n_chosen,adopt_pct`（判据①的可复算原料）。
+
+    ⚠️ 变体 B 的 `logit_bonus.csv` 只在 λ>0 时写；A1（goal 模式）单独写这张表，
+    这样「`n_avail(L2) > 0` 第一次出现在哪个 iter」可以**逐 iter 复查**（第一级判据①）。
+    """
+    n_av = rec.get("goal_bias_n_avail")
+    n_ch = rec.get("goal_bias_n_chosen")
+    if not n_av or not n_ch:
+        return
+    p = Path(out_dir) / "goal_bias_classes.csv"
+    new = not p.exists()
+    with open(p, "a", encoding="utf-8") as fh:
+        if new:
+            fh.write("iter,slot,cls,name,n_avail,n_chosen,adopt_pct\n")
+        for i, c in enumerate(macro):
+            nv = int(n_av[i])
+            fh.write(f"{int(it)},{i},{int(c)},{class_semantics(int(c))},{nv},"
+                     f"{int(n_ch[i])},{(100.0 * int(n_ch[i]) / nv) if nv else float('nan'):.6f}\n")
+
+
 def resolve_device(flag: str) -> tuple[torch.device, str]:
-    """`--device auto|cpu|cuda` ⇒ `(device, 实际名字)`；cuda 不可用 ⇒ **回退 CPU 并打警告**。"""
     f = str(flag).lower()
     if f == "cpu":
         return torch.device("cpu"), "cpu"
@@ -1414,6 +1699,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "⇒ 同一局里就是一个天然 A/B（偏置座位 vs 不偏置座位，对手完全相同）")
     ap.add_argument("--logit-bonus-subset-p-end", type=float, default=None,
                     help="末 iter 的 p（默认 None = 不衰减）。给了就线性插值 p→p_end ⇒ 保证末期数据干净")
+    # ── **A1（目标条件探索，计划 plan_goal_conditioned_exploration_20261123.md §2）** ──────
+    ap.add_argument("--goal-bias-p", type=float, default=0.0,
+                    help="**A1**：每局\"设不设目标\"的概率（默认 0.0 = **整块不执行、逐位不变**；"
+                         "第一轮实验值 0.5）。设了就从 `--goal-bias-pool` 里**均匀**抽一个目标 j，"
+                         "该局所有决策 `class_logits += η_j·v_j/‖v_j‖`（v_j = 表里第 j 列，**含负权重**）")
+    ap.add_argument("--goal-bias-seat", type=int, default=0, choices=(-1, 0, 1),
+                    help="0/1 = **只给该座位**设目标（默认 0 ⇒ 同一局内天然 A/B：hp 差即因果效应）；"
+                         "-1 = 两个座位都用同一个目标（对称干预）")
+    ap.add_argument("--goal-bias-table", default="",
+                    help="B 矩阵表（JSON）：`{目标: {\"weights\": {类号: 权重}, \"eta\": η}}`；"
+                         "A1 的手工版在 `code/test_match/goal_bias_table_a1.json`（24 类 × 13 目标）")
+    ap.add_argument("--goal-bias-pool", default="5,9,8",
+                    help="目标池（逗号分隔类号，**均匀抽**；默认第一轮 `5,9,8` = QUICK / MORTAR / SNIPER，"
+                         "按解锁链先 L1 父类再 SNIPER）。池里每个类都必须在表里有列")
     # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
@@ -1618,6 +1917,37 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"对照：不加就是 `--logit-bonus-lambda 0`）", flush=True)
         if _init is not None and int(_init.sum()) == 0:
             print("[train] ⚠️ N 初值全 0 ⇒ 中心化后偏置恒等于 0（第 0 iter 等于 λ=0）", flush=True)
+    # ── **A1（目标条件探索）**：`p == 0`（或表为空）⇒ 不建控制器 ⇒ 整块不执行、逐位不变 ──────
+    if not (0.0 <= float(args.goal_bias_p) <= 1.0):
+        raise SystemExit(f"--goal-bias-p 必须在 [0,1]（收到 {args.goal_bias_p}）")
+    goal_ctrl: GoalBiasController | None = None
+    if float(args.goal_bias_p) > 0.0:
+        if not str(args.goal_bias_table):
+            raise SystemExit("--goal-bias-p > 0 时必须给 --goal-bias-table"
+                             "（A1 的手工版：code/test_match/goal_bias_table_a1.json）")
+        if float(args.logit_bonus_lambda) > 0.0 or float(args.logit_bonus_subset_p) > 0.0:
+            raise SystemExit("--goal-bias-p 与 --logit-bonus-lambda / --logit-bonus-subset-p "
+                             "**不能同时 >0**（A1 复用同一条 logit 偏置通道；同时开会无法归因）")
+        _gpool = [int(x) for x in str(args.goal_bias_pool).replace(";", ",").split(",") if x.strip()]
+        _gtable = load_goal_bias_table(args.goal_bias_table, n_macro=len(policy.macro_classes))
+        goal_ctrl = GoalBiasController(len(policy.macro_classes), p=float(args.goal_bias_p),
+                                       pool=_gpool, table=_gtable,
+                                       macro=list(policy.macro_classes), seed=int(args.seed),
+                                       seat=int(args.goal_bias_seat))
+        print(f"[train] **A1：目标条件探索 p={goal_ctrl.p:g} seat={goal_ctrl.seat} "
+              f"pool={list(goal_ctrl.pool)}**（每局以概率 p 从 pool **均匀**抽一个目标 j，"
+              f"该局所有决策 `class_logits += η_j·v_j/‖v_j‖`；"
+              f"seat<0 ⇒ 两座位都加，seat=0/1 ⇒ 只给该座位 ⇒ 同一局天然 A/B；"
+              f"表={args.goal_bias_table} hash={goal_ctrl.table_hash} 列数={len(_gtable)}；"
+              f"不设目标的局完全干净 ⇒ 天然对照；对照：不加就是 `--goal-bias-p 0`）", flush=True)
+        for _c in sorted(goal_ctrl.pool):
+            _e = goal_ctrl.entries[_c]
+            _k5 = goal_key_logits({**_e, "target": int(_c)})
+            print(f"[train]   A1 目标 {_c}:{_e['name']} η={_e['eta']:g} ‖v‖={_e['norm']:.4f} "
+                  f"⇒ 实际加到 logits："
+                  + " ".join(f"{k}={v:+.3f}" for k, v in _k5.items())
+                  + f" | 全表 " + " ".join(f"{c}:{w:+.2f}" for c, w in _e["weights"].items()),
+                  flush=True)
     logs: list[dict[str, Any]] = []
     t_start = time.perf_counter()
     try:
@@ -1633,6 +1963,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                      for i in range(int(args.games_per_iter))]
             if subset_ctrl is not None:      # 变体 C：本 iter 的逐局偏置表（RNG 由 (seed, game_id) 派生）
                 lb_frozen, subset_pick, subset_p_eff = subset_ctrl.draw(
+                    it, int(args.iters), [it * 10000 + i for i in range(len(seeds))])
+            # **A1**：本 iter 的逐局目标表（同一个 dict 同时喂 rollout 与 update ⇒ on-policy 一致）
+            goal_pick: dict[int, int | None] = {}
+            goal_p_eff = 0.0
+            if goal_ctrl is not None:
+                lb_frozen, goal_pick, goal_p_eff = goal_ctrl.draw(
                     it, int(args.iters), [it * 10000 + i for i in range(len(seeds))])
             rss0 = rss_mb()
             cuda0 = cuda_mb()
@@ -1681,6 +2017,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if subset_ctrl is not None:   # ⭐ 变体 C 的在线因果读数（每局一行）
                     append_subset_games_csv(out_dir, it=it, pick=subset_pick, stats=stats,
                                             seat=subset_ctrl.seat, p_eff=subset_p_eff)
+                if goal_ctrl is not None:     # ⭐ A1 的逐局读数（每局的目标类 + 5 个关键 logits）
+                    append_goal_bias_games_csv(out_dir, it=it, ctrl=goal_ctrl, pick=goal_pick,
+                                               stats=stats, p_eff=goal_p_eff)
             if args.save_buffer:
                 print(f"[train] buffer → {C.save_buffer(buf, args.save_buffer)}"
                       f"（{args.buffer_mode}/{args.board_dtype}）", flush=True)
@@ -1799,6 +2138,34 @@ def main(argv: Sequence[str] | None = None) -> int:
                       f"| k={subset_ctrl.k} +{subset_ctrl.b:g} logits/类 seat={subset_ctrl.seat} | "
                       + " ".join(f"{c}:{CLASS_SHORT[int(c)]}×{int(_cnt[int(c)])}"
                                  for c in subset_ctrl.pool if _cnt[int(c)] > 0), flush=True)
+            if goal_ctrl is not None:
+                # ⭐ **A1 的逐 iter 读数**：本 iter 的目标分布、逐类 n_avail（判据①的分母）、
+                #    每个出现过的目标**实际加到 logits 的 5 个关键值**（目标/父类/HOLD/DOWN/闪）。
+                _grec = goal_ctrl.iter_record(buf, goal_pick, goal_p_eff)
+                lb_rec = {"logit_bonus_mode": "goal", **_grec}
+                append_goal_bias_classes_csv(out_dir, it=it, rec=_grec,
+                                             macro=list(policy.macro_classes))
+                for _c in sorted({int(g) for g in goal_pick.values() if g is not None}):
+                    _e = goal_ctrl.entries[_c]
+                    _k5 = goal_key_logits({**_e, "target": int(_c)})
+                    print(f"[train]   A1 目标 {_c}:{_e['name']} × "
+                          f"{_grec['goal_bias_goal_cnt'][_c]} 局 ⇒ **实际加到 logits**："
+                          + " ".join(f"{k}={v:+.3f}" for k, v in _k5.items()), flush=True)
+                print(f"[train]   goal-bias: p={goal_p_eff:.4f} | 本 iter 目标局 "
+                      f"{_grec['goal_bias_n_biased']}/{_grec['goal_bias_n_games']} = "
+                      f"{_grec['goal_bias_bias_pct']:.1f}% | seat={goal_ctrl.seat} | 分布 "
+                      + " ".join(f"{c}:{CLASS_SHORT[int(c)]}×{_grec['goal_bias_goal_cnt'][c]}"
+                                 for c in goal_ctrl.pool)
+                      + f" | n_avail(L2)={_grec['goal_bias_n_avail_l2']} | 池子逐类 n_avail/"
+                        f"n_chosen "
+                      + " ".join(f"{c}:{CLASS_SHORT[int(c)]}="
+                                 f"{_grec['goal_bias_n_avail'][goal_ctrl.entries[c]['slot']]}/"
+                                 f"{_grec['goal_bias_n_chosen'][goal_ctrl.entries[c]['slot']]}"
+                                 for c in goal_ctrl.pool), flush=True)
+                print("[train]   A1 逐局目标: "
+                      + " ".join(f"g{int(g)}:"
+                                 f"{'-' if v is None else CLASS_SHORT[int(v)]}"
+                                 for g, v in sorted(goal_pick.items())), flush=True)
             if lb_ctrl is not None:
                 _macro_lb = list(policy.macro_classes)
                 lb_rec = {**lb_ctrl.stats(), **lb_ctrl.adoption(buf, _macro_lb)}
@@ -2138,6 +2505,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary["logit_bonus_counts_from_jsonl"] = str(args.logit_bonus_counts_from_jsonl)
     if subset_ctrl is not None:                 # **变体 C**：p==0 ⇒ 键集合不变
         summary.update(subset_ctrl.summary())
+    if goal_ctrl is not None:                   # **A1**：p==0 ⇒ 键集合不变
+        summary.update(goal_ctrl.summary())
     with open(out_dir / "summary.json", "w", encoding="utf-8") as fh:
         json.dump(summary, fh, ensure_ascii=False, indent=1)
     print(f"\n[train] 汇总：{json.dumps({k: v for k, v in summary.items() if k != 'ckpt_roundtrip'}, ensure_ascii=False)}",

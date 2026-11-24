@@ -575,6 +575,24 @@ def subset_bias_rows(table: Any, game_ids: Any, seats: Any, *, game_id0: int,
     return out
 
 
+def goal_bias_rows(table: Any, game_ids: Any, seats: Any, *, game_id0: int,
+                   seat: int = -1) -> np.ndarray:
+    """**A1（目标条件探索）的逐 row 偏置**：`bias[row] = table[game_id − game_id0]`，`(n, M)` float32。
+
+    A1 与变体 C 在**机制层是同一个东西**（逐局常量向量 + 可选只给某一座位），差别只在
+    "那张表怎么造"：C 是"随机抽 k 个类各 +b"，A1 是"每局抽一个目标 j，加 `η_j·v_j/‖v_j‖`"
+    （`v_j` = 手工 B 矩阵的第 j 列，**含负权重**；见 `docs/plan_goal_conditioned_exploration_20261123.md` §2）。
+    所以这里**直接复用** `subset_bias_rows()` 的实现 —— rollout（worker）与 update（主进程）
+    字面上调同一个函数、喂同一张表与同一份 `game_id`/`seat` ⇒ 偏置逐位相同
+    （这就是 `logit_bias_rows` 那条"唯一真源"纪律，A1 沿用同一套）。
+
+    ⚠️ **不做中心化**：`logit_bias_rows` 里那步 `f_j − mean_{j∈SCOPE} f_j` 是变体 B 的口径
+    （它要把"计数偏少"变成偏置），A1 的偏置是**人写的固定有符号向量**（目标 +1.0 / 父类 +1.0 /
+    HOLD +0.6 / DOWN −0.7 / 闪 −0.7），中心化会把它平移掉 ⇒ 这里不走那条分支。
+    """
+    return subset_bias_rows(table, game_ids, seats, game_id0=game_id0, seat=seat)
+
+
 def assert_buffers_equal(a: RolloutBuffer, b: RolloutBuffer, *, tag: str = "",
                          verbose: bool = False) -> dict[str, Any]:
     """**逐位**比较两个 buffer 的所有列（T21 与冒烟的判据）；不一致 ⇒ raise。"""
@@ -648,16 +666,18 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 raise ValueError(f"logit_bonus['scope'] 非法：{lb.get('scope')!r}")
             lb = {"mode": "f", "f": _f, "lam": float(lb["lam"]), "scope": str(lb["scope"]),
                   "one_sided": bool(lb.get("one_sided", False))}
-        elif lb_mode == "subset":            # 变体 C：逐局常量（子集 +b）
+        elif lb_mode in ("subset", "goal"):
+            # 变体 C：逐局常量（子集 +b）；A1：逐局常量（目标 j 的 η̂_j 向量）——**同一个取行函数**
             _tab = np.asarray(lb["table"], dtype=np.float32)
             if _tab.ndim != 2 or _tab.shape[1] != m_dim:
                 raise ValueError(f"logit_bonus['table'] 形状 {_tab.shape} 不是 (n_games, {m_dim})")
-            lb = {"mode": "subset", "table": _tab, "game_id0": int(lb["game_id0"]),
+            lb = {"mode": lb_mode, "table": _tab, "game_id0": int(lb["game_id0"]),
                   "seat": int(lb.get("seat", -1))}
-            _bias_vec = subset_bias_rows(_tab, [int(game_id)], [int(0)],
-                                         game_id0=lb["game_id0"], seat=-1)[0]
+            _row_fn = goal_bias_rows if lb_mode == "goal" else subset_bias_rows
+            _bias_vec = _row_fn(_tab, [int(game_id)], [int(0)],
+                                game_id0=lb["game_id0"], seat=-1)[0]
         else:
-            raise ValueError(f"logit_bonus['mode'] 只能是 ('f','subset')，收到 {lb_mode!r}")
+            raise ValueError(f"logit_bonus['mode'] 只能是 ('f','subset','goal')，收到 {lb_mode!r}")
     #: 升级类 = 类 1..15（`ppo_v3_pos.TUPGRADE_CLASSES` 的同一口径；判据①的分子）
     _UPG = frozenset(range(1, 16))
 
@@ -752,7 +772,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 if lb is not None:
                     # **变体 B**：`class_logits += λ·[f_j − mean_{j∈scope} f_j]`（mask 之前）
                     # **变体 C**：`class_logits += table[game_id]`（逐局常量）
-                    # 两者都由"与 update 共用的那个函数"生成 ⇒ logp_old 是带偏置的，update 用同一份重算
+                    # **A1（goal）**：`class_logits += η_j·v_j/‖v_j‖`（同样逐局常量、同一个取行函数）
+                    # 三者都由"与 update 共用的那个函数"生成 ⇒ logp_old 是带偏置的，update 用同一份重算
                     if lb_mode == "f":
                         _bias = logit_bias_rows(lb["f"], avail_mask[None, :], lb["lam"],
                                                 lb["scope"], one_sided=lb["one_sided"])[0]

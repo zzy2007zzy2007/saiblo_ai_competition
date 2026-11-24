@@ -176,12 +176,36 @@ def _logp_one(pol: Policy, board: Any, stats: Any, avail: np.ndarray, m_id: int,
 
 def cmd_onpolicy(args: argparse.Namespace) -> int:
     from my_ai.az_intent.ppo_v3_train import (
-        LogitBonusController, SubsetBiasController, load_class_hist_sum)
+        GoalBiasController, LogitBonusController, SubsetBiasController, goal_key_logits,
+        load_class_hist_sum, load_goal_bias_table)
 
     counts = load_class_hist_sum(args.counts_from) if args.counts_from else None
     pol = _load_policy(args.ckpt)
     macro = list(pol.macro_classes)
-    if args.mode == "subset":
+    if args.mode == "goal":
+        # **A1**：每局抽一个目标 j（这里用 --p/--pool 控覆盖率），该局所有决策 += η_j·v_j/‖v_j‖
+        pool = [int(x) for x in str(args.pool).replace(";", ",").split(",") if x.strip()]
+        table = load_goal_bias_table(args.table, n_macro=len(macro))
+        ctrl_g = GoalBiasController(len(macro), p=float(args.p), pool=pool, table=table,
+                                    macro=macro, seed=int(args.seed_subset),
+                                    seat=int(args.seat))
+        lb, pick, p_eff = ctrl_g.draw(0, 1, list(range(int(args.games))))
+        print(f"[onpolicy] **A1：目标条件探索** p={ctrl_g.p} (p_eff={p_eff}) seat={ctrl_g.seat} "
+              f"pool={pool} 表={args.table} hash={ctrl_g.table_hash}")
+        print(f"[onpolicy] 逐局目标={pick}")
+        for g in sorted(pick):
+            gcls = pick[g]
+            if gcls is None:
+                print(f"[onpolicy]   game {g}: 无目标（该局**不加任何偏置** ⇒ 天然对照）")
+                continue
+            e = ctrl_g.entries[int(gcls)]
+            k5 = goal_key_logits({**e, "target": int(gcls)})
+            row = lb["table"][int(g)]
+            print(f"[onpolicy]   game {g}: 目标 {gcls}:{e['name']} η={e['eta']:g} "
+                  f"‖v‖={e['norm']:.4f} ⇒ 表里这一行**实际加上的 logits**："
+                  + " ".join(f"{k}={v:+.4f}" for k, v in k5.items())
+                  + f" | 表的 max={float(row.max()):+.3f} min={float(row.min()):+.3f}")
+    elif args.mode == "subset":
         pool = [int(x) for x in str(args.pool).replace(";", ",").split(",") if x.strip()]
         ctrl_s = SubsetBiasController(len(macro), p=float(args.p), k=int(args.k),
                                       b=float(args.b), pool=pool, seed=int(args.seed_subset),
@@ -209,7 +233,16 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
           f"avail 平均宽度 {av.sum(axis=1).mean():.2f}")
 
     print("=" * 78)
-    if args.mode == "subset":
+    if args.mode == "goal":
+        print("a. `goal_bias_rows` 的确定性：整块（update 侧的调用）vs 逐行（rollout 侧的调用）")
+        whole = C.goal_bias_rows(lb["table"], [int(r["game_id"]) for r in rows],
+                                 [int(r["seat"]) for r in rows],
+                                 game_id0=int(lb["game_id0"]), seat=int(lb["seat"]))
+        per_row = np.stack([C.goal_bias_rows(lb["table"], [int(r["game_id"])],
+                                            [int(r["seat"])],
+                                            game_id0=int(lb["game_id0"]),
+                                            seat=int(lb["seat"]))[0] for r in rows])
+    elif args.mode == "subset":
         print("a. `subset_bias_rows` 的确定性：整块（update 侧的调用）vs 逐行（rollout 侧的调用）")
         whole = C.subset_bias_rows(lb["table"], [int(r["game_id"]) for r in rows],
                                    [int(r["seat"]) for r in rows],
@@ -236,7 +269,7 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
     print(f"   有任一可用项偏置 >1 logit 的行占比 = {100.0 * frac:.2f}%")
 
     print("=" * 78)
-    print("b. **逐行 batch=1 + 同一份 f** 重算 logp vs `logp_old`（必须逐位相同）")
+    print("b. **逐行 batch=1 + 同一份逐局偏置** 重算 logp vs `logp_old`（必须逐位相同）")
     rec = [_logp_one(pol, r["board"], r["stats"], np.asarray(r["avail_mask"], bool),
                      int(r["macro_id"]), whole[i]) for i, r in enumerate(rows)]
     old = np.array([float(r["logp_old"]) for r in rows], dtype=np.float64)
@@ -366,13 +399,18 @@ def main(argv: list[str] | None = None) -> int:
                     help="f 的口径（默认 share = 份额；inv_cum = 旧口径 1/(N+ε)）")
     p2.add_argument("--one-sided", type=int, default=0, choices=(0, 1),
                     help="1 = 只抬不压（中心化后 max(0,·)）")
-    p2.add_argument("--mode", default="f", choices=("f", "subset"),
-                    help="f = 变体 B（f 偏置）；subset = 变体 C（逐局子集 +b）")
-    p2.add_argument("--p", type=float, default=0.25, help="变体 C：每局限置概率")
+    p2.add_argument("--mode", default="f", choices=("f", "subset", "goal"),
+                    help="f = 变体 B（f 偏置）；subset = 变体 C（逐局子集 +b）；"
+                         "**goal = A1（逐局一个目标，加 η·v/‖v‖）**")
+    p2.add_argument("--table", default="code/test_match/goal_bias_table_a1.json",
+                    help="A1：B 矩阵表 JSON（默认用手工 A1 表）")
+    p2.add_argument("--p", type=float, default=0.25, help="变体 C：每局限置概率；A1：每局设目标概率")
     p2.add_argument("--k", type=int, default=2, help="变体 C：子集大小")
     p2.add_argument("--b", type=float, default=2.5, help="变体 C：固定偏置幅度（logits）")
-    p2.add_argument("--pool", default="1,5,9,17,18,19,20,21,22", help="变体 C：候选池")
-    p2.add_argument("--seat", type=int, default=-1, choices=(-1, 0, 1), help="变体 C：-1=两座位都加")
+    p2.add_argument("--pool", default="1,5,9,17,18,19,20,21,22",
+                    help="变体 C：候选池；A1：目标池（默认沿用 C 的，用时显式给 5,9,8）")
+    p2.add_argument("--seat", type=int, default=-1, choices=(-1, 0, 1),
+                    help="变体 C / A1：-1=两座位都加；0/1=只给该座位")
     p2.add_argument("--seed-subset", type=int, default=0, help="变体 C：抽子集的 RNG 基准 seed")
     p2.add_argument("--scope", default="available", choices=("all", "available"))
     p2.add_argument("--games", type=int, default=2)
