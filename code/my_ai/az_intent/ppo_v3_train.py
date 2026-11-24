@@ -1359,38 +1359,52 @@ def append_goal_bias_games_csv(out_dir: Path, *, it: int, ctrl: "GoalBiasControl
 
     `lg_*` 就是该局加在 `class_logits` 上的那个向量里的 5 个分量（rollout 与 update 用的同一份）；
     `hp_diff = hp0 − hp1`，`seat=0/1` 时它就是"**偏置座位 − 对手**"⇒ 每局一次天然 A/B。
+
+    ⚠️ **2026-11-24 修**：第一版用两段 f-string 手写"无偏局"那一行的空字段，**多写了一个逗号**
+    ⇒ 无偏局整行右移 1 列（`hp0` 落进 `hp_diff` 列）。E11 的 CSV 因此被就地修复过
+    （原文件留档 `goal_bias_games.csv.broken_cols`；修复脚本 `code/_tmp_fix_goal_csv.py`）。
+    现在**每一行都用 list + `join` 拼**，字段数由代码保证。
     """
     p = Path(out_dir) / "goal_bias_games.csv"
     new = not p.exists()
+    cols = ("iter,game_id,biased,goal_cls,goal_name,seat_mode,p_eff,eta,norm,"
+            "lg_target,lg_parent,lg_hold,lg_down,lg_light,"
+            "hp0,hp1,hp_diff,winner,rounds,decisions").split(",")
+    n_col = len(cols)
     with open(p, "a", encoding="utf-8") as fh:
         if new:
-            fh.write("iter,game_id,biased,goal_cls,goal_name,seat_mode,p_eff,eta,norm,"
-                     "lg_target,lg_parent,lg_hold,lg_down,lg_light,"
-                     "hp0,hp1,hp_diff,winner,rounds,decisions\n")
+            fh.write(",".join(cols) + "\n")
         for s in stats:
             gid = int(s["game_id"])
             goal = pick.get(gid)
             hp = s.get("hp_final") or [0, 0]
             hp0, hp1 = int(hp[0]), int(hp[1])
-            if goal is None:
-                fh.write(f"{int(it)},{gid},0,,,,{int(ctrl.seat)},{p_eff:.6f},,,,,,,,"
-                         f"{hp0},{hp1},{hp0 - hp1},"
-                         f"{'' if s.get('winner') is None else int(s['winner'])},"
-                         f"{int(s.get('rounds', 0))},{int(s.get('decisions', 0))}\n")
-                continue
-            e = ctrl.entries[int(goal)]
-            b = np.asarray(ctrl.bias[e["slot"]], dtype=np.float64)
-            par = e.get("parent_slot")
-            fh.write(f"{int(it)},{gid},1,{int(goal)},{e['name']},{int(ctrl.seat)},"
-                     f"{p_eff:.6f},{e['eta']:.6g},{e['norm']:.6f},"
-                     f"{b[int(e['slot'])]:+.6f},"
-                     f"{(b[int(par)] if par is not None else 0.0):+.6f},"
-                     f"{b[int(ctrl.macro.index(23))]:+.6f},"
-                     f"{b[int(ctrl.macro.index(16))]:+.6f},"
-                     f"{b[int(ctrl.macro.index(17))]:+.6f},"
-                     f"{hp0},{hp1},{hp0 - hp1},"
-                     f"{'' if s.get('winner') is None else int(s['winner'])},"
-                     f"{int(s.get('rounds', 0))},{int(s.get('decisions', 0))}\n")
+            row = ["", ] * n_col
+            row[0] = str(int(it))
+            row[1] = str(gid)
+            row[2] = "0" if goal is None else "1"
+            row[5] = str(int(ctrl.seat))
+            row[6] = f"{p_eff:.6f}"
+            row[14], row[15], row[16] = str(hp0), str(hp1), str(hp0 - hp1)
+            row[17] = "" if s.get("winner") is None else str(int(s["winner"]))
+            row[18] = str(int(s.get("rounds", 0)))
+            row[19] = str(int(s.get("decisions", 0)))
+            if goal is not None:
+                e = ctrl.entries[int(goal)]
+                b = np.asarray(ctrl.bias[e["slot"]], dtype=np.float64)
+                par = e.get("parent_slot")
+                row[3] = str(int(goal))
+                row[4] = str(e["name"])
+                row[7] = f"{e['eta']:.6g}"
+                row[8] = f"{e['norm']:.6f}"
+                row[9] = f"{b[int(e['slot'])]:+.6f}"
+                row[10] = f"{(b[int(par)] if par is not None else 0.0):+.6f}"
+                row[11] = f"{b[int(ctrl.macro.index(23))]:+.6f}"
+                row[12] = f"{b[int(ctrl.macro.index(16))]:+.6f}"
+                row[13] = f"{b[int(ctrl.macro.index(17))]:+.6f}"
+            if len(row) != n_col:                                  # 不可能发生，但别静默
+                raise AssertionError(f"goal_bias_games.csv 行字段数 {len(row)} ≠ {n_col}")
+            fh.write(",".join(row) + "\n")
 
 
 def append_goal_bias_classes_csv(out_dir: Path, *, it: int, rec: dict[str, Any],
@@ -2379,6 +2393,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "downgrade_pct": 100.0 * float(hist_rows[DOWNGRADE_CLS]) / max(n_dec, 1),
                 "build_per_game": per_game[0], "lightning_per_game": per_game[17],
                 "demolish_per_game": per_game[DOWNGRADE_CLS],
+                # 局面长度 + 塔存活时间（判据③；`tower_life_*` 由 collect 记，逐游戏取均值）
+                "rounds_per_game": float(np.mean([float(g.get("rounds", np.nan))
+                                                 for g in stats])) if stats else float("nan"),
+                "tower_life_mean": float(np.nanmean([float(g.get("tower_life_mean", np.nan))
+                                                    for g in stats])) if stats else float("nan"),
+                "tower_life_n_per_game": float(np.nanmean([float(g.get("tower_life_n", np.nan))
+                                                          for g in stats])) if stats else float("nan"),
+                "tower_born_per_game": float(np.nanmean([float(g.get("n_tower_born", np.nan))
+                                                        for g in stats])) if stats else float("nan"),
                 # ── 4 项机制诊断（零成本、只读；见 `aggregate_diagnostics`）──
                 **diag,
                 # 闸门 / 耗时 / 内存

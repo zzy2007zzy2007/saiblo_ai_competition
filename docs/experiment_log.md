@@ -17124,3 +17124,91 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261124_140228_e10_subset_bias_p25/output.log`
 - **result**: ✅ 40 iter 跑完（rc=0，98 分 7 秒，`ResidentPool: workers=8`；banner `变体 C：p=0.25 k=2 b=2.5 seat=0`，池子 **[1,5,9,8,17,18,19,20,21,22]** —— 含 SNIPER(8)）。尾 10 iter（与 E8b 同窗口）：`upg_argmax_pct` **1.283%**（E8b 0.010% ⇒ +1.27pp）、`upg_sampled_pct` **9.007%**（5.448% ⇒ +3.56pp）；类份额 HOLD/建/拆/升L1/升L2/类13/闪/其他 = **46.71/23.75/24.96/1.14/0.00/0.89/2.54/0.01 = 100.00**；稳定性全过（ratio_p99 1.1982 / clip_frac 0.0183 / entropy 0.7920）。**每类在线因果 Δ（seat0 ⇒ hp_diff 是因果效应，1280 局去重后）**：偏置局整体 Δ = **−2.953 HP**；类 1 −4.684±3.064、5 −3.279±3.130、9 −4.987±2.931、19 −5.644±3.266、20 −4.927±3.039 均**显著为负**；17/18/21/22 不显著；**类 8 = +1.371±2.993 不显著，且该类在训练分布上 0 次可用（E8 的 498,624 决策里 n_avail=0）⇒ 标"样本不足"，不当"没用"**。详见 `docs/exploration_queue_20261123.md` §4
+
+## 2026-11-24 16:39:57 — goal_selftest_before
+
+- **commit**: `b923545` (dirty: 3 files)
+- **exit**: 0，用时 52s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 1 --games-per-iter 8 --workers 4 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --buffer-mode copy --save-buffer training_history/_goal_selftest_before/buf.pt --out-dir training_history/_goal_selftest_before
+  ```
+- **output**: `training_history/runs/20261124_163957_goal_selftest_before/output.log`
+- **result**: A1（目标条件探索）**改前**基准：从零 + seed 0 + 8 局/1 iter/4 workers + `--buffer-mode copy --save-buffer`，4016 决策；产物 `training_history/_goal_selftest_before/{buf.pt,iter0001.pt,train.jsonl}`。用于自检①「p=0 逐位不变」的 A 侧（见 `docs/e11_goal_bias_20261123.md` §1）。
+
+## 2026-11-24 16:49:33 — goal_selftest_after
+
+- **commit**: `b923545` (dirty: 8 files)
+- **exit**: 0，用时 51s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 1 --games-per-iter 8 --workers 4 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --buffer-mode copy --save-buffer training_history/_goal_selftest_after/buf.pt --goal-bias-p 0 --goal-bias-seat 0 --goal-bias-pool 5,9,8 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/_goal_selftest_after
+  ```
+- **output**: `training_history/runs/20261124_164933_goal_selftest_after/output.log`
+- **result**: A1 的**改后**同一命令（+ `--goal-bias-p 0 ...`）：`cmp-run` 与 A 侧比对 ⇒ **buffer 11 列逐位相同、policy_state 18 张量逐位相同、99 个训练数值字段全同**（`docs/e11_goal_bias_20261123.md` §1）。
+
+## 2026-11-24 16:51:20 — e11_goal_bias
+
+- **commit**: `9590466` (dirty: 4 files)
+- **exit**: 0，用时 5549s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --goal-bias-p 0.5 --goal-bias-seat 0 --goal-bias-pool 5,9,8 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e11_goal_bias_p50
+  ```
+- **output**: `training_history/runs/20261124_165120_e11_goal_bias/output.log`
+- **result**: **A1 正式臂 40 iter 成功**（92 分 19 秒，rc=0，闸门全 PASS，1,047,404 决策）。第一级：`n_avail(L2)` 0 → 40/40 iter 全 >0（iter0=118）、`upg_l2` 0 → 5.85/iter（合计 234，其中 QUICK→SNIPER 85）、coins_p50 74.5→95.4 / p90 123.2→157.4（尾10 vs E8b 同窗口）；churn 未降（+22/局）、塔存活变短（探针 4.56→2.25 回合）。第二级：L2 采纳率 SNIPER 34.7%，每类因果 Δ 全负（目标 5/8/9 = −3.12/−2.07/−3.93 HP）；镜像 vs E8b 43.75%（14:18，Δhp −2.59±2.30，不显著）。详见 `docs/e11_goal_bias_20261123.md`。
+
+## 2026-11-24 18:23:58 — e11_mirror_vs_e8b
+
+- **commit**: `9590466` (dirty: 6 files)
+- **exit**: 0，用时 250s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_e11_goal_bias_p50/iter0040.pt --ckpt-b training_history/ppo_v3_e8b_scratch_control/iter0040.pt --games 16 --workers 4 --pos-source s1hp --json match_results/e11_vs_e8b_mirror.json --tag e11_vs_e8b
+  ```
+- **output**: `training_history/runs/20261124_182358_e11_mirror_vs_e8b/output.log`
+- **result**: 镜像 A/B（A=E11 `iter0040`，B=E8b `iter0040`，paired sides、s1hp、32 局）：**A 14 : B 18**、a_winrate **43.75%**（Wilson 28.2–60.7%）、Δhp(A−B) **−2.594 ± 2.304(se)** ⇒ **不显著**（CI 含 0/50%）⇒「没把强度打崩，但也没变强」。`match_results/e11_vs_e8b_mirror.json`。
+
+## 2026-11-24 18:33:28 — goal_selftest_after2
+
+- **commit**: `9590466` (dirty: 6 files)
+- **exit**: 1，用时 1s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 1 --games-per-iter 8 --workers 4 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --buffer-mode copy --save-buffer training_history/_goal_selftest_after2/buf.pt --goal-bias-p 0 --out-dir training_history/_goal_selftest_after2
+  ```
+- **output**: `training_history/runs/20261124_183328_goal_selftest_after2/output.log`
+- **result**: _待填_
+
+## 2026-11-24 18:33:28 — goal_smoke_p50
+
+- **commit**: `9590466` (dirty: 6 files)
+- **exit**: 1，用时 1s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 3 --device cuda --goal-bias-p 0.5 --goal-bias-seat 0 --goal-bias-pool 5,9,8 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/_goal_smoke_p50
+  ```
+- **output**: `training_history/runs/20261124_183328_goal_smoke_p50/output.log`
+- **result**: _待填_
+
+## 2026-11-24 18:35:45 — goal_selftest_after2
+
+- **commit**: `9590466` (dirty: 6 files)
+- **exit**: 0，用时 50s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 1 --games-per-iter 8 --workers 4 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --buffer-mode copy --save-buffer training_history/_goal_selftest_after2/buf.pt --goal-bias-p 0 --out-dir training_history/_goal_selftest_after2
+  ```
+- **output**: `training_history/runs/20261124_183545_goal_selftest_after2/output.log`
+- **result**: _待填_
+
+## 2026-11-24 18:36:36 — goal_smoke_p50
+
+- **commit**: `9590466` (dirty: 6 files)
+- **exit**: 0，用时 14s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 3 --device cuda --goal-bias-p 0.5 --goal-bias-seat 0 --goal-bias-pool 5,9,8 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/_goal_smoke_p50
+  ```
+- **output**: `training_history/runs/20261124_183636_goal_smoke_p50/output.log`
+- **result**: _待填_

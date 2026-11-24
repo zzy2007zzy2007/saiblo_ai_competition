@@ -703,6 +703,12 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
         from SDK.utils.constants import OperationType as _OT     # 每局 import 一次，不在热路径
         _UPGRADE_OP = int(_OT.UPGRADE_TOWER)
     n_illegal, n_hold, n_rounds = 0, 0, 0
+    # ── 塔存活时间（只读；`AZAI_PPO_V3_TOWER_LIFE=0` 可关）────────────────────────────
+    want_life = str(os.environ.get("AZAI_PPO_V3_TOWER_LIFE", "1")).strip() not in ("0", "false", "")
+    life_born: dict[int, tuple[int, int]] = {}      # tower_id → (出生回合, 最近一次看到的塔型)
+    life_all: list[float] = []                      # 已消失塔的存活回合数
+    life_by_type: dict[int, list[float]] = {}
+    n_born = 0
     t_sum = {k: 0.0 for k in ("avail", "encode", "forward", "aux", "pos", "engine", "advance")}
     # ── 机制诊断（**只读，不改行为**；聚合在 `stats_out` 里，每 iter 汇总报）─────────────
     #  ① 用户假设：建完塔→钱不够→合法集只剩 {HOLD, 拆塔}→无差异→一半概率拆
@@ -877,6 +883,26 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             state.advance_round()
             t_sum["advance"] += time.perf_counter() - t0
             n_rounds += 1
+        # ── 塔存活时间（**只读统计**，2026-11-24 加；**不影响任何决策/数值**）────────────
+        #   逐回合快照 tower_id 集合：新出现的记出生回合，消失的那一刻结算存活回合数。
+        #   为什么要它：判据③「塔存活时间是否变长」。注意**局面长度不是代理**——
+        #   `--max-rounds`（默认 257）会把大多数局截断 ⇒ rounds/局 恒 ≈ 上限（实测 256~257）。
+        if want_life:
+            _alive = {}
+            for _t in state.towers:
+                _alive[int(_t.tower_id)] = (int(_t.player), int(_t.tower_type), float(_t.hp))
+            _r = int(state.round_index)
+            for _tid, _info in _alive.items():
+                if _tid not in life_born:
+                    life_born[_tid] = (_r, _info[1])          # (出生回合, 当前塔型)
+                    n_born += 1
+                else:
+                    life_born[_tid] = (life_born[_tid][0], _info[1])   # 塔型会随升级变
+            for _tid in [x for x in life_born if x not in _alive]:
+                _b, _tt = life_born.pop(_tid)
+                _lf = float(_r - _b)
+                life_all.append(_lf)
+                life_by_type.setdefault(int(_tt), []).append(_lf)
 
     # 尾账：两个座位最后一个决策用**终局** diff 结算（done = 是否真的终局；max_rounds 截断 ⇒ False）
     terminal = bool(state.terminal)
@@ -922,6 +948,15 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "decisions": len(rows), "rounds": int(state.round_index), "advance_rounds": n_rounds,
             "terminal": terminal, "truncated": (not terminal),
             "hp_final": hp_final, "winner": (None if state.winner is None else int(state.winner)),
+            # ── 塔存活时间（只读统计；判据③"塔存活时间是否变长"的**直接**读数）─────────────
+            #   `tower_life_mean` = 本局**已消失**的塔的平均存活回合（不含终局仍在的塔 ⇒ 有截尾偏小）
+            "tower_life_mean": (float(np.mean(life_all)) if life_all else float("nan")),
+            "tower_life_p50": (float(np.median(life_all)) if life_all else float("nan")),
+            "tower_life_n": int(len(life_all)),
+            "tower_life_alive_end": int(len(life_born)),
+            "n_tower_born": int(n_born),
+            "tower_life_by_type": {int(t): [int(len(v)), float(np.mean(v))]
+                                   for t, v in sorted(life_by_type.items())},
             "class_hist": hist.tolist(), "hold": int(n_hold),
             "hold_pct": (100.0 * n_hold / len(rows)) if rows else float("nan"),
             "illegal": int(n_illegal),
