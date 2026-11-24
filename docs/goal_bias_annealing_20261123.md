@@ -504,3 +504,45 @@ $P code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-ml
    --goal-bias-table code/test_match/goal_bias_table_a1.json --goal-bias-eta-end 0.3 \
    --out-dir _tmp/anneal_selftest/run_iter2c
 ```
+
+---
+
+## 8. 一条**必须记录**的自检事故：旧 `cmp-run` 是**空转的**
+
+```
+旧口径：`selftest_logit_bonus.py cmp-run` 只找 ckpt 里的键 `policy` / `state_dict`
+而本仓库的键名是 **`policy_state`** ⇒ **一个权重都没比**（报出的"18 个张量"其实是**顶层键数**）
+⇒ 之前所有基于它写的"policy_state 18 张量逐位相同"**都是空转结论**
+修复后重跑 E11 那对产物：**28 张量 / 99 字段全同**（另修 NaN≠NaN 误报）
+```
+
+**教训（写进方法论）**：
+```
+"自检通过"必须能证明它**真的比到了东西** —— 至少报"比较的对象数量 > 0"，并做一次**故意制造差异**的反向验证
+（我们已经在 λ/on-policy 上做过反向验证：去掉偏置后 max|Δlogp| ≠ 0 ✅；但 ckpt 比对缺了这一步）
+```
+
+## 9. E13 起跑参数（按实测定，**注意 ε**）
+
+```
+--goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2
+--explore-eps **50** --goal-bias-seat 0 --goal-bias-pool 5,9,8
+（其余同 E11：40 iter / 32 局 / 8 workers / γ=0.98）
+```
+**为什么 ε=50**：ε 是"计数多快起作用"的时间常数。
+```
+ε=0.2（默认）：32 局/iter、3 个目标 ⇒ 第 1 个 iter 就把 Σw 从 15 砸到 **0.59（25×）**
+              ⇒ p_eff 0.5 → **0.036** ⇒ 全程只有 ~29 局带目标（E11 是 650）⇒ 等于"踢一脚"，几乎没做实验
+ε=50：n/ε = 3/50 = 0.06 ⇒ **p_eff(0)=0.5000（与 E11 完全一致）**、全程 ~232 局带目标
+      ⇒ E13 vs E11 **只差"退火"一个变量**
+```
+**为什么 `avail-weight=0`**：γ>0 会把 SNIPER 掐死（其逐决策可用率 ~1e-4 vs QUICK 0.02-0.22 ⇒ γ=0.5 时权重只有 1/37，γ=1 时 1/2700）⇒ 与"退火"混在一起无法归因。
+
+**拆分方案**（若要分开测）：E13a 只退 p（`--goal-bias-eta-end 1.0`）、E13b 只退 η（`--goal-bias-c0 0 --goal-bias-p 0.5 --goal-bias-eta-end 0.2`）。
+
+## 10. git 记账说明（不重写历史）
+```
+子会话的 `git commit --amend` 落在了兄弟会话的 `bc46a6c` 上 ⇒ 那条 commit 多带了一处 doc 行号小改
+⇒ 决定：**不拆**（拆会改写 bc46a6c 的哈希，风险大于收益）；文件内容以 HEAD 为准，仅 last-touch 归属有偏
+```
+
