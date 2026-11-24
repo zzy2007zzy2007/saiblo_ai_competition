@@ -80,6 +80,40 @@ SIDES = ("a", "b")
 #: 每进程的全局（worker 里由 `_worker_init` 填）——spawn 语义下**每个 worker 一份**
 _W: dict[str, Any] = {}
 
+# ─── **op 流水（opt-in，默认关）**：`--trace-ops <dir>` ⇒ 逐决策一行 op tuple ─────
+# 动机（2026-11-23，`docs/e11_goal_bias_20261123.md` §X）：E11 训练侧有 `QUICK→SNIPER` 85 次，
+# 但**部署侧从来没落过 op 流水** ⇒「对局里到底有没有升 SNIPER」无法回答（类号直方图不够：
+# `UPGRADE_TOWER` 的目标是 **TowerType 数值**（23=SNIPER），不是类号）。
+# 为什么加在这里而不是改用 `match_via_sdk.py --trace-ops`：本文件与已有镜像 json（actor/s1hp/
+# paired）**逐位同口径**；SDK 桥那条路的采样 RNG 是 `sha256(seed|player|dec_n)`，复现不了同一批局。
+# 默认空 ⇒ `play_one` 不 open 任何文件 ⇒ 逐位/零额外 IO 不变。
+TRACE_OPS_ENV = "M10_TRACE_OPS_DIR"
+TRACE_CKPT_A_ENV = "M10_TRACE_CKPT_A"
+TRACE_CKPT_B_ENV = "M10_TRACE_CKPT_B"
+
+
+def _trace_ops_open(seed: int, seat_a: int) -> Any:
+    """按 `TRACE_OPS_ENV` 开一局的 op 流水文件；未设置 ⇒ `None`（什么都不做）。"""
+    tdir = os.environ.get(TRACE_OPS_ENV, "").strip()
+    if not tdir:
+        return None
+    out = Path(tdir)
+    if not out.is_absolute():
+        out = _REPO_ROOT / out
+    out.mkdir(parents=True, exist_ok=True)
+    fh = open(out / f"seed{int(seed):07d}_seata{int(seat_a)}.log", "w", encoding="utf-8")
+    # 头行只用 ASCII ⇒ 不踩 `match_results/ladder_logs/M48_*` 那种「中文双重编码」坑
+    fh.write(f"[trace] ckpt_a={os.environ.get(TRACE_CKPT_A_ENV, '')} "
+             f"ckpt_b={os.environ.get(TRACE_CKPT_B_ENV, '')} "
+             f"seed={int(seed)} seat_a={int(seat_a)} "
+             f"rng_mode={os.environ.get('AZAI_RNG_MODE', 'seat')} "
+             f"pos_a={(_W.get('pos') or {}).get('a', '')} "
+             f"pos_b={(_W.get('pos') or {}).get('b', '')} "
+             f"policy_mode_a={(os.environ.get('M10_POLICY_MODE_A') or '')} "
+             f"policy_mode_b={(os.environ.get('M10_POLICY_MODE_B') or '')}\n")
+    fh.flush()
+    return fh
+
 
 # ─── 1. 一方的**一个决策**（纯策略，无搜索） ────────────────────────────────
 def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
@@ -168,6 +202,7 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
     set_random_game_seed(seed)                     # M26：`random` 位置层按键 = (种子基, 本局 seed, …)
     reset_tower_ages()                             # M29：塔龄表按局清零（R=0 时无副作用）
     _W["t"] = {s: {"avail": 0.0, "encode": 0.0, "n": 0} for s in SIDES}
+    _tr_fh = _trace_ops_open(seed, seat_a)         # op 流水（未设 `M10_TRACE_OPS_DIR` ⇒ None）
     state = make_facade(seed, what=f"m10 seed={seed} seat_a={seat_a}")   # ① 建局即红线
     hist = {s: {} for s in SIDES}
     decided = {s: False for s in SIDES}
@@ -190,6 +225,14 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
                 side, state, player, gen=(gen[int(player)] if _actor_rng else gen[side]))
             dec_ms.append((time.perf_counter() - t_d) * 1000.0)
             hist[side][cls] = hist[side].get(cls, 0) + 1
+            if _tr_fh is not None:
+                # `ops=[]` = HOLD（保留：分母要用）。t/a0/a1 = (OperationType, arg0, arg1)；
+                # **UPGRADE_TOWER(12) 的 a1 = 目标 TowerType 数值**（23=SNIPER），不是类号。
+                _tr_fh.write(
+                    f"[round {int(state.round_index)}] p{int(player)} side={side} "
+                    f"cls={int(cls)} ops=["
+                    + ", ".join(f"({int(o.op_type)},{int(o.arg0)},{int(o.arg1)})" for o in ops)
+                    + "]\n")
             good = []
             for op in ops:                     # 复核：非法 op 不喂给引擎，只记账（必须 0）
                 if state.can_apply_operation(int(player), op):
@@ -203,6 +246,15 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
     b_seat = 1 - seat_a
     w = state.winner
     winner = None if w is None else ("a" if int(w) == seat_a else "b")
+    if _tr_fh is not None:
+        # 终局行：hp 按**座位**给（`hp=`）+ 按**臂**给（`a_hp=`/`b_hp=`）⇒ 统计脚本两种口径都能读
+        _tr_fh.write(f"RESULT seed={int(seed)} seat_a={int(seat_a)} seat_b={int(b_seat)} "
+                     f"winner={winner} a_hp={hp[seat_a]} b_hp={hp[b_seat]} "
+                     f"hp={hp[0]},{hp[1]} rounds={int(state.round_index)} "
+                     f"terminal={bool(state.terminal)} decisions={len(dec_ms)} "
+                     f"illegal={int(n_illegal)}\n")
+        _tr_fh.close()
+        _tr_fh = None
     return {"seed": seed, "seat_a": seat_a, "seat_b": b_seat,
             "hp": hp, "a_hp": hp[seat_a], "b_hp": hp[b_seat], "winner": winner,
             "terminal": bool(state.terminal), "rounds": int(state.round_index),
@@ -373,6 +425,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--policy-mode-b", default="sample",
                     choices=("sample", "argmax-no-hold", "argmax"), help="B 侧的出招规则")
     ap.add_argument("--json", default="", help="把**一行 JSON** 结果写进这个文件（同时打到 stdout）")
+    ap.add_argument("--trace-ops", default="",
+                    help="**op 流水（默认关）**：目录；每局一个 `seed<N>_seata<S>.log`，逐决策一行 "
+                         "`[round R] pX side=… cls=… ops=[(t,arg0,arg1),…]`+ 末行 `RESULT`。"
+                         "`UPGRADE_TOWER`(12) 的 `arg1` = **目标 TowerType**（23=SNIPER）"
+                         "⇒ 用它回答「部署侧到底有没有升 SNIPER」（`code/_e11_trace_count.py`）")
     ap.add_argument("--tag", default="", help="只用于日志前缀")
     args = ap.parse_args(argv)
     for s in (sys.stdout, sys.stderr):
@@ -418,8 +475,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     hb_a = float(args.hold_bias_a or 0.0)
     hb_b = float(args.hold_bias_b or 0.0)
     os.environ["AZAI_RNG_MODE"] = str(args.rng_mode)   # spawn 的 worker 继承；默认 seat = 现状
+    # **op 流水（默认关）**：只在这里写环境变量，worker（spawn）继承 ⇒ `play_one` 里非空才开文件。
+    #   policy_mode 也放进来，只为了让流水头行能自证「这批局用的是哪个出招规则」。
+    os.environ["M10_POLICY_MODE_A"] = str(args.policy_mode_a)
+    os.environ["M10_POLICY_MODE_B"] = str(args.policy_mode_b)
+    if str(args.trace_ops).strip():
+        _td = Path(str(args.trace_ops).strip())
+        os.environ[TRACE_OPS_ENV] = str(_td)
+        os.environ[TRACE_CKPT_A_ENV] = str(args.ckpt_a)
+        os.environ[TRACE_CKPT_B_ENV] = str(args.ckpt_b)
+    else:
+        os.environ.pop(TRACE_OPS_ENV, None)            # 显式清掉（外部环境里有人设了也不生效）
     torch.set_num_threads(1)
     tag = f"[m10 {args.tag}]" if args.tag else "[m10]"
+    if str(args.trace_ops).strip():
+        print(f"{tag} op 流水：每局一个文件 ⇒ {_td}（{2 * int(args.games)} 局 ⇒ "
+              f"{2 * int(args.games)} 个 .log）", flush=True)
     print(f"{tag} rng_mode={args.rng_mode}"
           f"（actor = 精确镜像：A=B 时必须 16-16 / 0 sweeps；seat = 旧行为）", flush=True)
     if pos_a != "catalog" or pos_b != "catalog":
@@ -571,6 +642,7 @@ def main(argv: Sequence[str] | None = None) -> int:
            "posnet_a": pn_a, "posnet_b": pn_b,
            "hold_bias_a": hb_a, "hold_bias_b": hb_b,
            "rng_mode": str(args.rng_mode),
+           "trace_ops": str(args.trace_ops or ""),
            "s1hp_refund_lambda": os.environ.get("AZAI_PPO_V3_S1HP_REFUND_LAMBDA", "0"),
            "pos_random_seed": os.environ.get("AZAI_PPO_V3_POS_RANDOM_SEED", "20261120"),
            "arch_a": loaded["a"]["spec"]["arch"], "arch_b": loaded["b"]["spec"]["arch"],
