@@ -63,6 +63,37 @@ def _num(v: Any) -> Any:
     return ("repr", json.dumps(v, ensure_ascii=False, sort_keys=True))
 
 
+def _eq_num(a: Any, b: Any) -> bool:
+    """数值字段判等：**两个 NaN 算相等**（`collect-only`/`critic=none` 时很多字段是 NaN，
+    `float('nan') != float('nan')` 会把"完全相同"误报成不同）。"""
+    if a[0] != b[0]:
+        return False
+    if a[0] == "num":
+        x, y = a[1], b[1]
+        if x != x and y != y:          # 两个 NaN
+            return True
+        return bool(x == y)
+    if a[0] == "list":
+        xa, ya = a[1], b[1]
+        return len(xa) == len(ya) and all(
+            (xi == yi) or (xi != xi and yi != yi) for xi, yi in zip(xa, ya))
+    return bool(a[1] == b[1])
+
+
+def _policy_tensors(ck: dict) -> dict:
+    """从 ckpt 里取出**真正的策略权重**。
+
+    ⚠️ 2026-11-24 修：旧版只找 `policy`/`state_dict`，但本仓库的 ckpt 用的是
+    **`policy_state`** ⇒ 旧版悄悄退化成"比较 ckpt 的顶层键"，一个张量都没比
+    （`iter0001.pt` 只报了 `18 个键`，而 `policy_state` 本身是 dict 被跳过）。
+    """
+    for k in ("policy_state", "policy", "state_dict", "model"):
+        v = ck.get(k)
+        if isinstance(v, dict) and any(isinstance(t, torch.Tensor) for t in v.values()):
+            return v
+    return {k: v for k, v in ck.items() if isinstance(v, torch.Tensor)}
+
+
 def cmd_cmp_run(args: argparse.Namespace) -> int:
     a_dir, b_dir = Path(args.a), Path(args.b)
     ok = True
@@ -87,10 +118,7 @@ def cmd_cmp_run(args: argparse.Namespace) -> int:
     print(f"② policy_state 逐位比较：\n   A={a_dir/'iter0001.pt'}\n   B={b_dir/'iter0001.pt'}")
     sa = torch.load(str(a_dir / "iter0001.pt"), map_location="cpu", weights_only=False)
     sb = torch.load(str(b_dir / "iter0001.pt"), map_location="cpu", weights_only=False)
-    ta, tb = sa.get("policy") or sa.get("state_dict") or {}, sb.get("policy") or \
-        sb.get("state_dict") or {}
-    if not ta:
-        ta, tb = sa, sb
+    ta, tb = _policy_tensors(sa), _policy_tensors(sb)
     keys = sorted(set(ta) & set(tb))
     n_bad = 0
     for k in keys:
@@ -101,8 +129,9 @@ def cmd_cmp_run(args: argparse.Namespace) -> int:
             n_bad += 1
             print(f"   ✗ {k}: shape {tuple(x.shape)} vs {tuple(y.shape)}，"
                   f"max|Δ|={float((x.float() - y.float()).abs().max()):.3e}")
-    print(f"   张量 {len(keys)} 个，逐位不同 {n_bad} 个（0 = 逐位相同）")
-    ok = ok and n_bad == 0
+    print(f"   A 独有键 {sorted(set(ta) - set(tb))}；B 独有键 {sorted(set(tb) - set(ta))}")
+    print(f"   policy_state 张量 {len(keys)} 个，逐位不同 {n_bad} 个（0 = 逐位相同）")
+    ok = ok and n_bad == 0 and set(ta) == set(tb)
 
     print("=" * 78)
     print("③ train.jsonl **共有**数值字段逐位比较（排除计时/内存字段）")
@@ -130,7 +159,7 @@ def cmd_cmp_run(args: argparse.Namespace) -> int:
                 continue
             va, vb = _num(x[k]), _num(y[k])
             n_cmp += 1
-            if va[1] != vb[1]:
+            if not _eq_num(va, vb):
                 n_diff += 1
                 print(f"   ✗ iter{i} {k}: {va[1]} vs {vb[1]}")
     print(f"   共比较 {n_cmp} 个**训练数值**字段值，不同 {n_diff} 个（0 = 逐位相同）")
@@ -176,44 +205,67 @@ def _logp_one(pol: Policy, board: Any, stats: Any, avail: np.ndarray, m_id: int,
 
 def cmd_onpolicy(args: argparse.Namespace) -> int:
     from my_ai.az_intent.ppo_v3_train import (
-        GOAL_CTRL_TOKEN, GoalBiasController, LogitBonusController, SubsetBiasController,
-        goal_key_logits, load_class_hist_sum, load_goal_bias_table, parse_goal_bias_pool)
+        GOAL_CTRL_TOKEN, GOAL_KEY_CLASSES, GoalBiasController, LogitBonusController,
+        SubsetBiasController, goal_key_logits, load_class_hist_sum, load_goal_bias_table,
+        parse_goal_bias_pool)
 
     counts = load_class_hist_sum(args.counts_from) if args.counts_from else None
     pol = _load_policy(args.ckpt)
     macro = list(pol.macro_classes)
     if args.mode == "goal":
         # **A1**：每局抽一个目标 j（这里用 --p/--pool 控覆盖率），该局所有决策 += η_j·v_j/‖v_j‖
+        # **A1 退火（2026-11-24）**：`--c0 > 0` ⇒ `--p` 被忽略、p_eff 由
+        #   `Σw/(Σw+C(t))` 现算；`--eta-end < 1` ⇒ 表里每行再乘时间排程的 η 比值。
+        #   ⇒ 这里跑出的是**开了退火之后**的 rollout，用来做 on-policy 一致（自检②）。
         pool = list(parse_goal_bias_pool(args.pool))
         table = load_goal_bias_table(args.table, n_macro=len(macro))
         ctrl_g = GoalBiasController(len(macro), p=float(args.p), pool=pool, table=table,
                                     macro=macro, seed=int(args.seed_subset),
-                                    seat=int(args.seat), ctrl_eta=float(args.ctrl_eta))
-        lb, pick, p_eff = ctrl_g.draw(0, 1, list(range(int(args.games))))
+                                    seat=int(args.seat), ctrl_eta=float(args.ctrl_eta),
+                                    c0=float(args.c0), c_grow=float(args.c_grow),
+                                    eta_end=float(args.eta_end),
+                                    avail_weight=float(args.avail_weight),
+                                    eps=float(args.eps))
+        lb, pick, p_eff = ctrl_g.draw(int(args.iter_t), int(args.iters_anneal),
+                                      list(range(int(args.games))))
         print(f"[onpolicy] **A1：目标条件探索** p={ctrl_g.p} (p_eff={p_eff}) seat={ctrl_g.seat} "
               f"pool={pool} 表={args.table} hash={ctrl_g.table_hash}")
+        if ctrl_g.anneal or ctrl_g.eta_anneal:
+            print(f"[onpolicy] **退火开**：c0={ctrl_g.c0:g} grow={ctrl_g.c_grow:g} "
+                  f"eps={ctrl_g.eps:g} γ={ctrl_g.avail_weight:g} | t={args.iter_t}/"
+                  f"{int(args.iters_anneal) - 1} ⇒ p_eff={p_eff:.4f}"
+                  f"（Σw={ctrl_g.last_p_info.get('w_sum', float('nan')):.4f}，"
+                  f"C={ctrl_g.last_c:.4g}）| **η_eff/η_table={ctrl_g.last_eta_scale:.4f}**"
+                  f" ⇒ 表里的幅值应当 = 原值 × {ctrl_g.last_eta_scale:.4f}")
         print(f"[onpolicy] 逐局目标={pick}")
         for g in sorted(pick):
             gcls = pick[g]
             if gcls is None:
                 print(f"[onpolicy]   game {g}: 无目标（该局**不加任何偏置** ⇒ 天然对照）")
                 continue
+            # ⚠️ 一律从 **`lb["table"]` 的那一行**读（不是从 `entries[j]["bias"]` 读）：
+            #    开了 η 退火之后**表里那一行**才是真正加到 logits 上的东西（= η_table 的向量 × 比值）
+            row = np.asarray(lb["table"][int(g)], dtype=np.float64)
             if gcls == GOAL_CTRL_TOKEN:
                 e = ctrl_g.ctrl_entry
-                b = np.asarray(e["bias"], dtype=np.float64)
                 k5 = {"目标(—)": 0.0, "父类(—)": 0.0,
-                      **{f"{nm}({c})": float(b[ctrl_g.macro.index(int(c))])
-                         for nm, c in (("HOLD", 23), ("DOWN", 16), ("闪", 17))}}
-                row = lb["table"][int(g)]
-                print(f"[onpolicy]   game {g}: **{GOAL_CTRL_TOKEN}（伪目标）** η={e['eta']:g} "
-                      f"‖v‖={e['norm']:.4f} ⇒ 表里这一行**实际加上的 logits**："
+                      **{f"{nm}({c})": float(row[ctrl_g.macro.index(int(c))])
+                         for nm, c in GOAL_KEY_CLASSES}}
+                print(f"[onpolicy]   game {g}: **{GOAL_CTRL_TOKEN}（伪目标）** η={e['eta']:g}"
+                      f"×{ctrl_g.last_eta_scale:.4f} ‖v‖={e['norm']:.4f} ⇒ "
+                      f"表里这一行**实际加上的 logits**："
                       + " ".join(f"{k}={v:+.4f}" for k, v in k5.items())
                       + f" | 表的 max={float(row.max()):+.3f} min={float(row.min()):+.3f}")
                 continue
             e = ctrl_g.entries[int(gcls)]
-            k5 = goal_key_logits({**e, "target": int(gcls)})
-            row = lb["table"][int(g)]
-            print(f"[onpolicy]   game {g}: 目标 {gcls}:{e['name']} η={e['eta']:g} "
+            k5 = {"目标(%d)" % int(gcls): float(row[int(e["slot"])]),
+                  "父类(%s)" % (e.get("parent") if e.get("parent") is not None else "—"):
+                      (float(row[int(e["parent_slot"])]) if e.get("parent_slot") is not None
+                       else 0.0),
+                  **{f"{nm}({c})": float(row[ctrl_g.macro.index(int(c))])
+                     for nm, c in GOAL_KEY_CLASSES}}
+            print(f"[onpolicy]   game {g}: 目标 {gcls}:{e['name']} η={e['eta']:g}"
+                  f"×{ctrl_g.last_eta_scale:.4f}={e['eta'] * ctrl_g.last_eta_scale:.4g} "
                   f"‖v‖={e['norm']:.4f} ⇒ 表里这一行**实际加上的 logits**："
                   + " ".join(f"{k}={v:+.4f}" for k, v in k5.items())
                   + f" | 表的 max={float(row.max()):+.3f} min={float(row.min()):+.3f}")
@@ -443,7 +495,9 @@ def main(argv: list[str] | None = None) -> int:
     p2.add_argument("--ckpt", required=True)
     p2.add_argument("--counts-from", default="", help="train.jsonl（N 的初值）")
     p2.add_argument("--lam", type=float, default=0.5)
-    p2.add_argument("--eps", type=float, default=0.2)
+    p2.add_argument("--eps", type=float, default=0.2,
+                    help="变体 B 的 ε（`1/(N+ε)`）；**A1 退火的 `w_j = 1/(N_j+ε)` 也用这一个**"
+                         "（与 `--explore-eps` / `--goal-bias-*` 同口径）")
     p2.add_argument("--f", default="share", choices=("share", "inv_cum"),
                     help="f 的口径（默认 share = 份额；inv_cum = 旧口径 1/(N+ε)）")
     p2.add_argument("--one-sided", type=int, default=0, choices=(0, 1),
@@ -463,6 +517,18 @@ def main(argv: list[str] | None = None) -> int:
                     help="A1：**CTRL 伪目标**的 η（默认 10.8；与 `--goal-bias-ctrl-eta` 同口径）")
     p2.add_argument("--seat", type=int, default=-1, choices=(-1, 0, 1),
                     help="变体 C / A1：-1=两座位都加；0/1=只给该座位")
+    p2.add_argument("--c0", type=float, default=0.0,
+                    help="**A1 的 p 退火**（默认 0 = 关）：>0 ⇒ **忽略 `--p`**，"
+                         "`p_eff = Σw/(Σw+C(t))`、`C(t)=C0·grow^(t/(T-1))`")
+    p2.add_argument("--c-grow", type=float, default=8.0, help="A1 的 C 增长倍数（默认 8）")
+    p2.add_argument("--eta-end", type=float, default=1.0,
+                    help="**A1 的 η 时间排程**（默认 1.0 = 关）：末 iter 保留比例 r")
+    p2.add_argument("--avail-weight", type=float, default=0.0,
+                    help="A1：`w_j ← w_j·(可用率^γ)` 的 γ（默认 0 = 关）")
+    p2.add_argument("--iters-anneal", type=int, default=40,
+                    help="A1 退火的总 iter 数 T（默认 40，与 E11/E13 一致）")
+    p2.add_argument("--iter-t", type=int, default=0,
+                    help="A1 退火里『当前』是第几个 iter t（默认 0 ⇒ C=C0、η 乘子=1）")
     p2.add_argument("--seed-subset", type=int, default=0, help="变体 C：抽子集的 RNG 基准 seed")
     p2.add_argument("--scope", default="available", choices=("all", "available"))
     p2.add_argument("--games", type=int, default=2)

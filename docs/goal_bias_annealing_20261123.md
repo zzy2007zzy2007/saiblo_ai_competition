@@ -1,0 +1,506 @@
+# A1 的两个退火：**p 用计数采样（+ C 增长）、η 用时间排程**
+
+> 2026-11-24。上游：`docs/plan_goal_conditioned_exploration_20261123.md` **§8.6②**（设计 + 为什么 η 不能用计数衰减）、
+> `docs/e11_goal_bias_20261123.md`（E11 实测）、`docs/logit_bonus_exploration_result_20261122.md` §4.4（`inv_cum` 的 22× 塌）。
+> 本文 = **实现 + 四条自检 + 用 E11 真实计数模拟出来的曲线**。
+>
+> **纪律**：默认全关（`--goal-bias-c0 0` 且 `--goal-bias-eta-end 1.0`）⇒ **逐位不变**（§3.1 是实测，不是承诺）。
+> **本会话没有起任何训练**：所有证据来自 (a) CPU 上的 `--collect-only` 冒烟（只采集、不 update）、
+> (b) 2 局 CPU 回放、(c) 纯算术。GPU 上没跑过任何东西。
+
+---
+
+## §0 一页纸结论
+
+```
+① 实现了 4 个参数（任务书写"三个新参数"= p 那一组，η 的 --goal-bias-eta-end 是第 4 个）：
+     --goal-bias-c0           0.0   （>0 启用 p 退火；启用后 --goal-bias-p 被忽略）
+     --goal-bias-c-grow       8.0   （C 从 C0 涨到 8·C0）
+     --goal-bias-eta-end      1.0   （1.0 = 不退火；0.2 ⇒ 末期留 20%）
+     --goal-bias-avail-weight 0.0   （γ；>0 时 w_j ← w_j·可用率^γ）
+   权重里的 ε **复用 `--explore-eps`**（默认 0.2），没有新参数。
+② 默认关逐位不变：HEAD 的代码 vs 新代码、同 seed 同参数、CPU `--collect-only` 采 1 iter/2 局
+   ⇒ buffer **11/11 列**、`policy_state` **28/28 张量**、train.jsonl **91 个数值字段**全部逐位相同。
+③ ⚠️ **最重要的发现（会影响 E13 怎么起）**：把 ε 留在默认 **0.2** 时，`w_j = 1/(N_j+0.2)` 的计数项
+   **掉得极快**（32 局/iter、3~4 个目标的池子，第 1 个 iter 就把 Σw 从 15 砸到 0.6）
+   ⇒ p_eff 从 0.500 掉到 **0.036（第 2 个 iter）**、40 iter 全程只有 **~29 局**带目标（E11 是 650）。
+   **ε 就是"计数多快开始起作用"的时间常数**：`--explore-eps 50` ⇒ p: 0.500→0.047、全程 **~232 局**。
+   ⇒ E13 建议 `--explore-eps 50 --goal-bias-c0 0.06`（见 §5）。
+④ 用 **E11 的真实计数**模拟（`c0=0.06 grow=8 ε=50 eta_end=0.2`）：
+     t=0/10/20/30/39 ⇒ p_eff = 0.500 / 0.220 / 0.099 / 0.046 / 0.023
+                       η_eff/η_table = 1.000 / 0.795 / 0.590 / 0.385 / 0.200      （两者都在降 ✓）
+⑤ 顺带修了 `cmp-run` 的两个 bug —— 不修的话"逐位不变"是**空话**：
+   * 它只找 ckpt 里的 `policy`/`state_dict`，而本仓库的键叫 **`policy_state`**
+     ⇒ 旧版"18 个张量逐位相同"其实**一个张量都没比**（18 是 ckpt 顶层键数）。E11 文档 §1 那一行是空转的。
+   * `float('nan') != float('nan')` ⇒ `collect-only`/`critic=none` 的 NaN 字段被误报成"不同"。
+```
+
+---
+
+## §1 设计
+
+### 1.1 p 的退火（用户原设计 + 一处修正）
+
+目标采样权重用**计数**，另加一个"**不设目标**"的选项，其权重**随时间增长**：
+
+```
+每个目标 j ∈ pool（池子里 `CTRL` 也算一员）：
+    N_j(t)   = 迭代到第 t 个 iter **开始**时，累计"抽到 j"的局数
+    w_j(t)   = f(N_j) · (可用率_j)^γ = 1/(N_j + ε) · (可用率_j)^γ        γ = --goal-bias-avail-weight
+    C(t)     = C0 · grow^(t/(T−1))                                       C0 = --goal-bias-c0
+    p_eff(t) = Σ_j w_j(t) / ( Σ_j w_j(t) + C(t) )
+抽签：每局 rng(seed, game_id) 先抽 u~U(0,1)，u < p_eff(t) 才从 pool 里**均匀**抽一个目标 j
+```
+
+三条性质（都来自算术，不依赖训练）：
+
+| 性质 | 说明 |
+|---|---|
+| `p_eff(0)` 只由 `C0/ε` 决定 | `N_j(0)=0` ⇒ `Σw(0)=n_pool/ε` ⇒ `p_eff(0) = (n_pool/ε)/(n_pool/ε + C0)`。**想要 p(0)=p₀ ⇒ `C0 = (n_pool/ε)·(1/p₀ − 1)`**（如 n=3、ε=50、p₀=0.5 ⇒ C0=0.06）|
+| 计数涨 ⇒ p 落 | `N_j` 涨 ⇒ `Σw` 落 ⇒ p 落。**不需要排程**（这正是用户设计里最漂亮的一点）|
+| C 涨 ⇒ p 落 | 即使某目标的 `N_j` 永远小（结构性不可用，如 SNIPER），C 也把 p 按时挤到 0 |
+| `γ>0` ⇒ 把"抽了也没用"的目标降权 | 可用率 = `抽到 j 且 j 可用的次数 / 抽到 j 的决策数`，取**上一 iter** 的实测值 |
+
+**为什么需要 C(t) 这条"保险丝"**（计划 §8.6 的失效情形）：SNIPER 的可用率是 0.136%
+（`n_avail(8)=245 / n_avail(5)=180,606`，E11 §7④）⇒ 抽到它也没法升 ⇒ 它的 `N_j` 涨得一样快
+（抽签与可用性无关），但**"有效样本"永远不涨**。只靠计数的 p 衰减在那种目标上等于"白抽"。
+C 与可用率降权是两种独立修法，**可以同时开**，本实现两个都做了、默认都关。
+
+**与 `--goal-bias-p` 的关系**：`c0 > 0` ⇒ **`--goal-bias-p` 被忽略**（启动 banner 会明说，
+`summary.json` 里 `goal_bias_anneal.p_arg_ignored = true`）；`c0 == 0` ⇒ 完全退回固定 p
+（逐位不变，§3.1 实测）。
+
+### 1.2 η 的退火（**时间排程，不是计数**）
+
+```
+η_eff(t) = η_table · [ (1 − r)·(1 − t/(T−1)) + r ]        r = --goal-bias-eta-end
+```
+
+| 端点 | 值 |
+|---|---|
+| `t = 0` | 乘子 `(1−r)·1 + r = 1` ⇒ **η_eff = η_table**（第一 iter 与 E11 完全同幅）|
+| `t = T−1` | 乘子 `r` ⇒ 末期保留 `100r`%（`r=0.2` ⇒ 20%）|
+| `r = 1.0`（默认） | 乘子**恰 1.0**，代码里**根本不做乘法** ⇒ `η_eff ≡ η_table`（逐位不变）|
+| `T ≤ 1` | 进度取 0 ⇒ 乘子 1.0（单 iter 谈不上退火）|
+
+⚠️ **明令禁止**：**不要**用 `f(N_j)` 去缩放 η。那就是 `inv_cum` 的口径，实测
+**1 个 iter 塌 22×** 且随后反向（`docs/logit_bonus_exploration_result_20261122.md` §4.4 / 计划 §8.6）。
+η 是"**剂量**"（我们要求的偏置有多强），它该随**时间**收，而不是随"探索得多不多"收 ——
+否则第一个 iter 一探索就把剂量掐死，等于没做实验。
+
+### 1.3 参数表
+
+| 参数 | 默认 | 语义 | 关掉时 |
+|---|---|---|---|
+| `--goal-bias-c0` | 0.0 | "不设目标"选项的初始权重 C0；>0 ⇒ 启用 p 退火 | `--goal-bias-p` 照旧生效 |
+| `--goal-bias-c-grow` | 8.0 | C 从 C0 涨到 `grow·C0`（指数 `t/(T−1)`；必须 ≥1）| 不参与 |
+| `--goal-bias-eta-end` | 1.0 | 末 iter 保留比例 r（`(0,1]`）| `η_eff ≡ η_table`（不乘）|
+| `--goal-bias-avail-weight` | 0.0 | γ：`w_j ← w_j·(可用率_j)^γ`，`(0,1,2…)` | 不乘 |
+| `--explore-eps`（复用）| 0.2 | `w_j` 里的 ε：`1/(N_j+ε)` | 恒定 |
+
+### 1.4 与 E11 的关系
+
+E11 = 本实现的**退化情形**（`c0=0`、`eta_end=1.0`、`p=0.5` 固定）⇒ 表逐位相同（§3.1 的 head-vs-new）。
+所以 `E13 = E11 + 退火` 是**单一变量**的对照。
+
+---
+
+## §2 实现位置
+
+文件：`code/my_ai/az_intent/ppo_v3_train.py`
+
+| 内容 | 位置 |
+|---|---|
+| 5 个常量（`GOAL_BIAS_EPS_DEFAULT / _C0_ / _C_GROW_ / _ETA_END_ / _AVAIL_WEIGHT_DEFAULT`）| `L1255-1270` 附近（`goal_key_logits` 之后）|
+| **纯函数** `goal_bias_progress / goal_bias_c_at / goal_bias_eta_scale / goal_bias_weights / goal_bias_p_from_weights / goal_bias_p_eff` | 紧随其后（**训练、单测、模拟三处共用同一份算术**）|
+| 退火状态（`c0/c_grow/eta_end/avail_weight/eps`、`anneal/eta_anneal`、`n_draw`、`avail_rate`、`last_p_info/last_eta_scale/last_c`）| `GoalBiasController.__init__`（`--goal-bias-ctrl-eta` 之后）|
+| 现算 `p_eff(t)` + 表行乘 `η_scale` + 累计 `N_j` + 签名加 η 比值 | `GoalBiasController.draw()` |
+| 逐 iter 读数：`C(t)/Σw/w_j/N_j/可用率(drawn,hit,rate)/η 比值/η_eff/none%` | `GoalBiasController.iter_record()` |
+| `summary.json` 的 `goal_bias_anneal{...公式...}` | `GoalBiasController.summary()` |
+| 逐局 CSV 的 `eta`/`lg_*` 写**实际用上的 η_eff** | `append_goal_bias_games_csv()` |
+| 4 个 CLI 参数 | `main()` 的 `--goal-bias-ctrl-eta` 之后 |
+| 门（`c0>0 或 p>0` 才建控制器）+ 启动 banner 两段公式 + "`--goal-bias-p` 被忽略" | `main()`（`if _goal_p_anneal or float(args.goal_bias_p) > 0.0:`）|
+| 每 iter 一行退火日志 | `main()` 训练循环里 `A1 逐局目标` 之后 |
+| 自检 / 模拟脚本 | `code/_goal_anneal_selftest.py`（新，`head-vs-new/defaults/columns/pure/sim`）|
+| ② 用的 on-policy 自检 | `code/my_ai/az_intent/selftest_logit_bonus.py`（加 `--c0/--c-grow/--eta-end/--avail-weight/--iters-anneal/--iter-t`；并修了 `cmp-run` 的两个 bug）|
+
+**默认路径为什么是"逐位"而不是"几乎逐位"**：
+
+```
+① `c0 == 0 且 p == 0` ⇒ `main()` 那个 if 是 False ⇒ `goal_ctrl = None`（§3.1 用探针真跑证了：构造 0 次）
+   ⇒ `logit_bonus=None` 一路传下去 ⇒ rollout/update 里那几处 `if` 一行都不执行；
+② `eta_end == 1.0` ⇒ `goal_bias_eta_scale()` 直接 `return 1.0`，`draw()` 里 `if eta_scale == 1.0`
+   **不乘**；`iter_record`/`summary` 的退火键**不产生**（`anneal_rec = {}`）⇒ train.jsonl 键集合不变；
+③ 采样路径（`ppo_v3_collect.py`）与 update 路径（`ppo_v3.py`）**一个字都没改**（`git diff --stat` 可查）。
+```
+
+---
+
+## §3 四条自检（全部实测，命令可复现）
+
+### 3.1 ① 默认关 ⇒ **逐位不变**（三段证据）
+
+**(a) 端到端：HEAD 的代码 vs 新代码，同 seed 同参数，CPU `--collect-only`（不 update、不碰 GPU）**
+
+```bash
+# A 侧 = HEAD 的源码（写到临时文件，跑完删掉；不动工作区）
+git show HEAD:code/my_ai/az_intent/ppo_v3_train.py > code/my_ai/az_intent/_head_probe_ppo_v3_train.py
+$P code/my_ai/az_intent/_head_probe_ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 \
+  --critic vsep --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --gamma 0.98 --minibatch 4096 \
+  --seed 0 --device cpu --buffer-mode copy --collect-only --save-buffer _tmp/anneal_selftest/cmp_head/buf.pt \
+  --out-dir _tmp/anneal_selftest/cmp_head                                        # rc=0，1010 决策
+# B 侧 = 新代码，**同一条命令，一个 --goal-bias-* 都不传**（= 默认关）
+$P code/my_ai/az_intent/ppo_v3_train.py <同上，--out-dir _tmp/anneal_selftest/cmp_new>   # rc=0，1010 决策
+$P code/my_ai/az_intent/selftest_logit_bonus.py cmp-run \
+  --a _tmp/anneal_selftest/cmp_head --b _tmp/anneal_selftest/cmp_new             # rc=0
+```
+
+```
+① buffer 11 列逐位比较：  n = 1010 vs 1010；列数 = 11；board_dtype = fp32 vs fp32
+   ✓ board ✓ stats ✓ player ✓ seat ✓ macro_id ✓ avail_mask ✓ logp_old ✓ reward ✓ round
+   ✓ game_id ✓ q_center                                          ← 11/11 逐位相同
+② policy_state 张量 28 个，逐位不同 0 个                          ← 28/28 逐位相同
+③ train.jsonl：共比较 91 个训练数值字段值，不同 0 个
+结论：✅ 全部逐位相同
+```
+
+**(b) "默认关 ⇒ 整块不执行"（真跑 `main()`，`--iters 0` ⇒ 0 局）**
+
+```
+①-a 三个新参数的**默认值**（AST 取自真源码）
+   ✓ --goal-bias-c0 0.0   ✓ --goal-bias-c-grow 8.0
+   ✓ --goal-bias-eta-end 1.0   ✓ --goal-bias-avail-weight 0.0
+①-b 默认参数：rc=0，GoalBiasController 构造次数 = **0**（必须 0）
+   正对照 `--goal-bias-c0 15`：rc=0，构造次数 = **1**（⇒ 上面的 0 不是探针失灵）
+   ⇒ ✅ 默认关 ⇒ 整块不执行（与改动前同一条路）
+```
+
+**(c) 即使 `p > 0`（退火仍关），控制器输出与 HEAD **逐位同构**（`head-vs-new`）**
+
+```
+p=0.0  目标局  0/32 | p_eff 0.0 vs 0.0 | 表逐位相同 | summary 相同 | pick 新增键 []
+p=0.5  目标局 15/32 | p_eff 0.5 vs 0.5 | 表逐位相同 | summary 相同 | pick 新增键 []
+p=1.0  目标局 32/32 | p_eff 1.0 vs 1.0 | 表逐位相同 | summary 相同 | pick 新增键 []
+⇒ ✅ 默认关时新代码与 HEAD **完全同构**
+```
+
+**(d) 顺带发现并修掉的 `cmp-run` bug（否则上面"逐位"是空话）**
+
+| bug | 后果 | 现在 |
+|---|---|---|
+| 只找 ckpt 的 `policy`/`state_dict`，本仓库键名是 **`policy_state`** | 旧版只比了 ckpt 的**顶层键名**，`policy_state` 是 dict 被跳过 ⇒ **一个权重都没比**（打印出的"18 个"是顶层键数，不是张量数）| 找 `policy_state` 等 4 个候选键；报"张量 N 个"+两侧独有键 |
+| `nan != nan` | `collect-only`/`critic=none` 的 18 个 NaN 字段被误报"不同" | 两个 NaN 算相等 |
+
+修完重跑 **E11 时代那对产物**（`_goal_selftest_before/after`，A1 改前/改后）：
+`policy_state` **28 张量、不同 0 个**；train.jsonl **99 字段、不同 0 个**。
+⇒ A1 的结论仍成立，但之前"18 张量逐位相同"那一行确实是空转，**已修正口径**（`docs/e11_goal_bias_20261123.md` §1
+的表格现在应读作"buffer 11 列 ✓ + jsonl 99 字段 ✓ + 权重 28 张量 ✓"）。
+
+### 3.2 ② 开退火时 on-policy 一致：`max|Δlogp| = 0.000e+00`
+
+```bash
+$P code/my_ai/az_intent/selftest_logit_bonus.py onpolicy --mode goal \
+  --ckpt training_history/_goal_selftest_before/iter0001.pt \
+  --p 1.0 --pool 5,9,8 --seat 0 --games 2 \
+  --c0 0.01 --eta-end 0.2 --iters-anneal 40 --iter-t 13        # rc=0，974 决策
+```
+
+```
+[onpolicy] **退火开**：c0=0.01 grow=8 eps=0.2 γ=0 | t=13/39 ⇒ p_eff=0.9987（Σw=15.0000，C=0.02）
+           | **η_eff/η_table=0.7333** ⇒ 表里的幅值应当 = 原值 × 0.7333
+[onpolicy] 逐局目标={0: 9, 1: 8}
+[onpolicy]   game 0: 目标 9:UP_MORTAR η=10.8×0.7333=7.92 ⇒ 实际加上的 logits：
+             目标(9)=+5.1775 父类(—)=+0.0000 HOLD(23)=+3.1065 DOWN(16)=-3.6242 闪(17)=-3.6242
+[onpolicy]   game 1: 目标 8:UP_SNIPER η=13.2×0.7333=9.68 ⇒ 目标(8)=+5.2967 父类(5)=+5.2967 …
+```
+
+| 检验 | 结果 |
+|---|---|
+| 实测幅值 = η_table 的向量 × 0.7333 | `7.0602×0.7333 = 5.1775` ✓、`7.2227×0.7333 = 5.2967` ✓ |
+| (a) `goal_bias_rows` 整块 vs 逐行切片 | **`array_equal = True`** |
+| (b) **逐行 batch=1 + 同一份逐局偏置**重算 vs `logp_old` | **`max|Δlogp| = 0.000e+00`**（974 决策；seat0/seat1 各 487 也都是 0）|
+| (c) 去掉偏置重算（证明偏置真被用上）| `max|Δ| = 5.978e+00`、mean 5.89e-01、p99 2.38e+00 |
+| (d) batch=N（update 的真实形状）| `2.384e-07`（既有卷积 batch 差异，1–2 ulp）|
+| 座位掩码 | seat0 `max|bias|=5.297`、seat1 `0.000`（`seat=0` ⇒ 只给该座位）|
+
+### 3.3 ③ 每 iter 打印/记录：p_eff、实际目标分布（含 none）、η_eff/η_table
+
+用 CPU `--collect-only` 真跑 2 iter × 2 局（**不 update**；`T=2` 只为把两端都打到日志里，
+真实排程见 §4）：
+
+```bash
+$P code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep \
+  --aux-lambda 0 --iters 2 --games-per-iter 2 --workers 2 --gamma 0.98 --minibatch 4096 --seed 0 \
+  --device cpu --buffer-mode copy --collect-only \
+  --goal-bias-c0 0.5 --goal-bias-seat 0 --goal-bias-pool 5,9,8 \
+  --goal-bias-table code/test_match/goal_bias_table_a1.json --goal-bias-eta-end 0.3 \
+  --out-dir _tmp/anneal_selftest/run_iter2c                                 # rc=0
+```
+
+```
+[train] **A1 ① p 退火（自动，无排程）：`--goal-bias-p 0` 被忽略**；C0=0.5 grow=8 ε=0.2 γ(avail)=0
+        | t=0: N_j=0 ⇒ w_j=1/ε=5.000/目标, Σw=15.0000, C=0.5000 ⇒ **p_eff(0)=0.9677**；
+        C(末 iter)=C0·grow=4 ⇒ 计数涨 + C 涨 ⇒ **p_eff→0**（不需要排程）
+[train] **A1 ② η 退火（时间排程，**不是计数**）：eta_end r=0.3 ⇒ η_eff(t)=η_table·[(1−r)(1−t/(T−1))+r]，T=2**：
+        t=0 ⇒ ×1.0000，t=1 ⇒ ×0.3000 | 逐目标 η_table→η_eff(末)：5 10.8→3.24  8 13.2→3.96  9 10.8→3.24
+        | ⚠️ **不用 f(N_j) 缩放 η**（那是 inv_cum：1 个 iter 塌 22× 并反向）
+[train]   A1 退火 t=0/1 | **p_eff=0.9677**（C(t)=0.5 Σw=15 5:N=0,w=5,avail=1.0000 9:N=0,w=5,avail=0.0188
+          8:N=0,w=5,avail=0.0041）| **η_eff/η_table=1.0000**（5:10.8→10.8 8:13.2→13.2 9:10.8→10.8）
+          | **实际目标分布** none=0.0% 5=0.0% 9=50.0% 8=50.0% | n_avail(L2)=3
+[train]   A1 退火 t=1/1 | **p_eff=0.6250**（C(t)=4 Σw=6.667 5:N=0,w=5,avail=1.0000 9:N=1,w=0.8333,avail=0.0962
+          8:N=1,w=0.8333,avail=0.0041）| **η_eff/η_table=0.3000**（5:10.8→3.24 8:13.2→3.96 9:10.8→3.24）
+          | **实际目标分布** none=50.0% 5=0.0% 9=50.0% 8=0.0% | n_avail(L2)=0
+```
+
+`train.jsonl` 里对应新增的键（**只在 `c0>0` 或 `eta_end≠1` 时出现**，E11 的 jsonl 里 0 个）：
+
+| 键 | t=0 | t=1 |
+|---|---|---|
+| `goal_bias_p_eff` | 0.967742 | 0.625 |
+| `goal_bias_c` | 0.5 | 4.0 |
+| `goal_bias_w_sum` / `goal_bias_w` | 15.0 / `{5:5, 9:5, 8:5}` | 6.667 / `{5:5, 9:0.833, 8:0.833}` |
+| `goal_bias_n_draw`（**算 p_eff 时用的 N_j**）| `{5:0, 9:0, 8:0}` | `{5:0, 9:1, 8:1}` |
+| `goal_bias_avail_rate` / `_drawn` / `_hit` | 1.0 / 0.0188 / 0.0041；drawn 0/266/243，hit 0/5/1 | 0.0962 / 0.0041；drawn 0/239/0，hit 0/23/0 |
+| `goal_bias_eta_scale` / `goal_bias_eta_eff` | 1.0 / `{5:10.8, 8:13.2, 9:10.8}` | 0.3 / `{5:3.24, 8:3.96, 9:3.24}` |
+| `goal_bias_group_cnt`（含 `none`）+ `goal_bias_none_pct` | `{none:0,5:0,9:1,8:1}` / 0.0% | `{none:1,5:0,9:1,8:0}` / 50.0% |
+
+`goal_bias_games.csv` 的 `eta` 与 `lg_*` 列在开退火时写**实际用上的 η_eff**（自洽；不开退火时一个数都不变）：
+
+```
+0,1,1,8,UP_SNIPER,0,0.967742,13.2,1.827567,+7.222719,+7.222719,+4.333632,-5.055903,-5.055903,...
+1,10001,1,9,UP_MORTAR,0,0.625000,**3.24**,1.529706,**+2.118054**,+0.000000,+1.270833,-1.482638,-1.482638,...
+                                   ↑ η_eff                ↑ = 7.060181 × 0.3
+```
+
+### 3.4 ④ 纯函数单测
+
+```bash
+$P code/_goal_anneal_selftest.py pure      # rc=0
+```
+
+```
+④-a `p_eff` 对 N 单调不增（C0=15, grow=8, ε=0.2）：
+   N_j=0 ⇒ p=0.500  N=1 ⇒ 0.1429  N=2 ⇒ 0.0833  N=5 ⇒ 0.0370  N=10 ⇒ 0.0192  N=100 ⇒ 0.00199  N=1000 ⇒ 0.000200
+   ✓ 11 个点全部单调不增（Δ<0）
+④-b `p_eff` 对 t 单调不增（N=30 固定）：t=0/5/10/20/30/39 ⇒ 0.006579/0.005047/0.003871/0.002275/0.001336/0.000827 ✓
+④-c `eta_end == 1.0` ⇒ 乘子 ≠1.0 的 t 个数 = **0**（T=40 全 40 个 t）⇒ η_eff ≡ η_table ✓
+④-d `r=0.2`：f(0)=1.0、f(39)=0.2、单调不增 ✓；t=0/10/20/30/39 = 1.0000/0.7949/0.5897/0.3846/0.2000
+④-e 边界：T=1 ⇒ f(0)=1.0、C(0)=C0；c0=0 ⇒ p_eff=1.0（**此时 main 根本不用它**）
+结论：✅ 纯函数全过
+```
+
+---
+
+## §4 示例曲线（把 p_eff(t) 与 η_eff(t) 打在表里）
+
+### 4.0 数据来源与口径
+
+* **计数**：`training_history/ppo_v3_e11_goal_bias_p50/train.jsonl` 的 `goal_bias_goal_cnt`（40 iter，每 iter 真抽到的
+  5/9/8 局数；合计 **650 局**）。`N_j(t) = Σ_{s<t} cnt_j(s)` — **E11 实测**，不是重采。
+* **可用率**：同一文件的 `goal_bias_n_avail[5/9/8] / decisions`（全局口径的近似；代码里的分母是"抽到 j 的局里的
+  决策数"，比全局小 ⇒ 实现测出来的率会大一个 `1/(goal 局占比)` 的因子。γ=0 时两者都不参与，本表 γ=0）。
+* **模拟脚本**：`code/_goal_anneal_selftest.py sim`（跑的是**训练同一个纯函数** `goal_bias_p_eff`）。
+* ⚠️ **口径警告**：E11 的计数是"p 恒 0.5"跑出来的 ⇒ 它是**退火下 p 的上界偏保守的版本**（真实退火时计数更小、
+  p 会更高）。§4.2 给了"自洽模拟"（N 由 p 自己产生）作对照。
+
+### 4.1 推荐参数：`c0=0.06  grow=8  ε=50  γ=0  eta_end=0.2`（= §5 的 E13 建议）
+
+```
+$P code/_goal_anneal_selftest.py sim --c0 0.06 --grow 8 --eps 50 --eta-end 0.2 --pool 5,9,8
+```
+
+| t | Σw | C(t) | **p_eff(t)** | w_5 | w_9 | w_8 | **η_eff/η_table** | η_eff(5/9/8) |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 0.06 | 0.06 | **0.5000** | 0.02 | 0.02 | 0.02 | 1.0000 | 10.80/10.80/13.20 |
+| 1 | 0.05456 | 0.06329 | **0.4630** | 0.01818 | 0.01786 | 0.01852 | 0.9795 | 10.58/10.58/12.93 |
+| 2 | 0.04896 | 0.06675 | **0.4231** | 0.01667 | 0.01667 | 0.01562 | 0.9590 | 10.36/10.36/12.66 |
+| 3 | 0.04462 | 0.07041 | **0.3879** | 0.01515 | 0.01538 | 0.01408 | 0.9385 | 10.14/10.14/12.39 |
+| 4 | 0.04142 | 0.07426 | **0.3580** | 0.01389 | 0.01471 | 0.01282 | 0.9179 | 9.91/9.91/12.12 |
+| 5 | 0.03867 | 0.07833 | **0.3305** | 0.01250 | 0.01351 | 0.01266 | 0.8974 | 9.69/9.69/11.85 |
+| 6 | 0.03664 | 0.08262 | **0.3072** | 0.01163 | 0.01282 | 0.01220 | 0.8769 | 9.47/9.47/11.58 |
+| 7 | 0.03427 | 0.08715 | **0.2822** | 0.01031 | 0.01220 | 0.01176 | 0.8564 | 9.25/9.25/11.30 |
+| 8 | 0.03213 | 0.09192 | **0.2590** | 0.00990 | 0.01136 | 0.01087 | 0.8359 | 9.03/9.03/11.03 |
+| 9 | 0.03032 | 0.09695 | **0.2382** | 0.00980 | 0.01042 | 0.01010 | 0.8154 | 8.81/8.81/10.76 |
+| **10** | 0.02888 | 0.1023 | **0.2202** | 0.00917 | 0.01000 | 0.00971 | **0.7949** | 8.58/8.58/10.49 |
+| 11 | 0.02712 | 0.1079 | **0.2009** | 0.00885 | 0.00935 | 0.00893 | 0.7744 | 8.36/8.36/10.22 |
+| 12 | 0.02595 | 0.1138 | **0.1857** | 0.00840 | 0.00885 | 0.00870 | 0.7538 | 8.14/8.14/9.95 |
+| 13 | 0.02488 | 0.1200 | **0.1717** | 0.00800 | 0.00855 | 0.00833 | 0.7333 | 7.92/7.92/9.68 |
+| 14 | 0.02389 | 0.1266 | **0.1588** | 0.00769 | 0.00826 | 0.00794 | 0.7128 | 7.70/7.70/9.41 |
+| 15 | 0.02296 | 0.1335 | **0.1467** | 0.00714 | 0.00807 | 0.00775 | 0.6923 | 7.48/7.48/9.14 |
+| 16 | 0.02222 | 0.1408 | **0.1363** | 0.00690 | 0.00775 | 0.00758 | 0.6718 | 7.26/7.26/8.87 |
+| 17 | 0.02142 | 0.1485 | **0.1261** | 0.00649 | 0.00758 | 0.00735 | 0.6513 | 7.03/7.03/8.60 |
+| 18 | 0.02064 | 0.1567 | **0.1164** | 0.00625 | 0.00730 | 0.00709 | 0.6308 | 6.81/6.81/8.33 |
+| 19 | 0.01978 | 0.1652 | **0.1069** | 0.00602 | 0.00704 | 0.00671 | 0.6103 | 6.59/6.59/8.06 |
+| **20** | 0.01917 | 0.1743 | **0.0991** | 0.00588 | 0.00671 | 0.00658 | **0.5897** | 6.37/6.37/7.78 |
+| 21 | 0.01848 | 0.1838 | **0.0913** | 0.00578 | 0.00629 | 0.00641 | 0.5692 | 6.15/6.15/7.51 |
+| 22 | 0.01794 | 0.1939 | **0.0847** | 0.00562 | 0.00599 | 0.00633 | 0.5487 | 5.93/5.93/7.24 |
+| 23 | 0.01732 | 0.2045 | **0.0781** | 0.00544 | 0.00575 | 0.00614 | 0.5282 | 5.70/5.70/6.97 |
+| 24 | 0.01679 | 0.2157 | **0.0722** | 0.00532 | 0.00562 | 0.00585 | 0.5077 | 5.48/5.48/6.70 |
+| 25 | 0.01628 | 0.2275 | **0.0668** | 0.00518 | 0.00535 | 0.00575 | 0.4872 | 5.26/5.26/6.43 |
+| 26 | 0.01561 | 0.2400 | **0.0611** | 0.00493 | 0.00516 | 0.00553 | 0.4667 | 5.04/5.04/6.16 |
+| 27 | 0.01528 | 0.2531 | **0.0569** | 0.00483 | 0.00508 | 0.00538 | 0.4462 | 4.82/4.82/5.89 |
+| 28 | 0.01503 | 0.2670 | **0.0533** | 0.00476 | 0.00498 | 0.00529 | 0.4256 | 4.60/4.60/5.62 |
+| 29 | 0.01469 | 0.2816 | **0.0496** | 0.00463 | 0.00488 | 0.00518 | 0.4051 | 4.38/4.38/5.35 |
+| **30** | 0.01431 | 0.2971 | **0.0460** | 0.00457 | 0.00472 | 0.00503 | **0.3846** | 4.15/4.15/5.08 |
+| 31 | 0.01394 | 0.3133 | **0.0426** | 0.00453 | 0.00448 | 0.00493 | 0.3641 | 3.93/3.93/4.81 |
+| 32 | 0.01364 | 0.3305 | **0.0396** | 0.00448 | 0.00435 | 0.00481 | 0.3436 | 3.71/3.71/4.54 |
+| 33 | 0.01324 | 0.3486 | **0.0366** | 0.00435 | 0.00422 | 0.00467 | 0.3231 | 3.49/3.49/4.26 |
+| 34 | 0.01288 | 0.3677 | **0.0339** | 0.00426 | 0.00408 | 0.00455 | 0.3026 | 3.27/3.27/3.99 |
+| 35 | 0.01256 | 0.3878 | **0.0314** | 0.00412 | 0.00402 | 0.00443 | 0.2821 | 3.05/3.05/3.72 |
+| 36 | 0.01221 | 0.4090 | **0.0290** | 0.00398 | 0.00395 | 0.00427 | 0.2615 | 2.82/2.82/3.45 |
+| 37 | 0.01192 | 0.4314 | **0.0269** | 0.00388 | 0.00385 | 0.00420 | 0.2410 | 2.60/2.60/3.18 |
+| 38 | 0.01173 | 0.4551 | **0.0251** | 0.00385 | 0.00370 | 0.00418 | 0.2205 | 2.38/2.38/2.91 |
+| **39** | 0.01151 | 0.4800 | **0.0234** | 0.00377 | 0.00362 | 0.00412 | **0.2000** | 2.16/2.16/2.64 |
+
+读法：**p 单调降（0.500 → 0.023，21×）、η 单调降（1.000 → 0.200，5×）、两者互不干扰**
+（p 只看 Σw/C，η 只看 t）。Σw 这 40 iter 只落 5.2×，而 C 涨 8× —— 两者的乘积解释了 p 的 21× 降幅：
+**计数项贡献 ~5×、时间项贡献 ~4×**（即 ε=50 时"计数"仍然是主要机制，不是纯排程）。
+
+### 4.2 同一组参数的自洽模拟（N 由 p 自己产生，更接近真跑）
+
+```
+t= 0 N_j= 0.00 Σw=0.06000 ⇒ p_eff=0.5000   η/η_table=1.0000
+t=10 N_j=39.11 Σw=0.03367 ⇒ p_eff=0.2477   η/η_table=0.7949
+t=20 N_j=59.49 Σw=0.02740 ⇒ p_eff=0.1359   η/η_table=0.5897
+t=30 N_j=70.85 Σw=0.02482 ⇒ p_eff=0.0771   η/η_table=0.3846
+t=39 N_j=76.84 Σw=0.02365 ⇒ p_eff=0.0470   η/η_table=0.2000
+自洽总抽到局数 = 232（E11 实测 40 iter 共 650 局 ⇒ 剂量约 E11 的 36%）
+```
+
+### 4.3 ε 是"计数多快起作用"的时间常数（⚠️ 本轮的**关键结论**）
+
+`--explore-eps` 留在默认 **0.2**、`c0=15`（⇒ 同一个 `p_eff(0)=0.5`）：
+
+| t | **p_eff（E11 真实计数）** | p_eff（自洽） |
+|---|---|---|
+| 0 | 0.5000 | 0.5000 |
+| 1 | **0.0360** | — |
+| 10 | 0.0022 | 0.0149 |
+| 20 | 0.0006 | 0.0076 |
+| 30 | 0.0003 | 0.0042 |
+| 39 | 0.0001 | 0.0025 |
+| 40 iter 总剂量 | 650（照抄 E11 计数）| **29 局** |
+
+⇒ **ε=0.2 时 `1/(N_j+ε)` 在第 1 个 iter 就把 Σw 从 15 砸到 0.59**（一次抽 5 局 ⇒ N_j=5 ⇒
+`3/(5+0.2)=0.577`）⇒ p 立刻塌到 3.6%，之后基本"没有目标局"了。**这不是 bug，是 `1/(N+ε)` 的数学**：
+`p_eff ≈ Σw/C`，而 `Σw ≈ n/(N+ε)`，`N` 随抽签线性涨 ⇒ p 至少按 `1/N` 掉。
+
+三档 ε 的对比（同一个 `p_eff(0)=0.5`，自洽模拟，40 iter）：
+
+| ε | C0（= n/ε·(1/p₀−1)）| p_eff(t)：0 / 10 / 20 / 30 / 39 | 总目标局数 | 评价 |
+|---|---|---|---|---|
+| 0.2（默认）| 15 | 0.500 / 0.0149 / 0.0076 / 0.0042 / 0.0025 | **29** | 剂量几乎全在第 1 个 iter ⇒ 等于"一次性踢一脚" |
+| 20 | 0.15 | 0.500 / 0.1811 / 0.0926 / 0.0510 / 0.0307 | **178** | 可用；前 10 iter 衰减偏快 |
+| **50** | **0.06** | **0.500 / 0.2477 / 0.1359 / 0.0771 / 0.0470** | **232** | **推荐**：40 iter 里都还有 5% 以上的目标局 |
+
+（同一组 ε=20 在 E11 真实计数上：0.500 / 0.1372 / 0.0517 / 0.0220 / 0.0107。）
+
+### 4.4 γ（可用率降权）的影响：**γ>0 会把 SNIPER 直接掐死**
+
+`c0=0.04, grow=8, ε=50, eta_end=0.2`、E11 真实计数：
+
+| γ | p_eff(t)：0 / 10 / 20 / 39 | SNIPER 的 w（t=10）| 自洽总剂量 |
+|---|---|---|---|
+| **0**（推荐）| 0.6000 / 0.3101 / 0.1728 / 0.0604 | 0.00971（≈ 与 5/9 同量级）| 289 |
+| 0.5 | 0.3202 / 0.1559 / 0.0847 / 0.0291 | **0.00025**（比 5/9 小 **37×**）| 146 |
+| 1.0 | 0.1786 / 0.0904 / 0.0497 / 0.0171 | **0.0000034**（小 **2700×**）| 84 |
+
+原因：E11 实测的逐决策可用率约 `QUICK/MORTAR ≈ 0.02~0.22`、`SNIPER ≈ 1e-4~6e-4`（§3.3 那个 2 局冒烟里
+9 是 0.0188/0.0962、8 是 0.0041）。`γ=1` 时 SNIPER 的权重只有 5 的 1/2700 ⇒ 它几乎**永远抽不到**
+⇒ "把它当目标"这条路径彻底消失（而 §8.1 说它**本来就到不了**，所以这未必是坏事，但 E13 阶段
+**不要**同时开 γ，否则"退火"和"杀掉 SNIPER"两件事混在一起无法归因）。**E13 建议 γ=0。**
+
+⚠️ 另外：可用率只用"上一 iter"的值，小样本时**很抖**（上面 2 局冒烟里目标 9 从 0.0188 跳到 0.0962，5×）。
+γ>0 时这会直接传到 w_j 上 ⇒ 若以后要开 γ，先把可用率改成 EMA（本实现**刻意**没加，保持与任务书一致）。
+
+---
+
+## §5 E13 起跑建议
+
+```bash
+bash code/run_logged.sh e13_goal_anneal env AZAI_PPO_V3_POS_MAX_MS=1500 \
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py \
+  --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 \
+  --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 \
+  --seed 0 --device cuda \
+  --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 \
+  --goal-bias-eta-end 0.2 --explore-eps 50 \
+  --goal-bias-seat 0 --goal-bias-pool 5,9,8 \
+  --goal-bias-table code/test_match/goal_bias_table_a1.json \
+  --out-dir training_history/ppo_v3_e13_goal_anneal
+```
+
+| 参数 | 取值 | 为什么 |
+|---|---|---|
+| `--goal-bias-c0` | **0.06** | `n/ε=3/50=0.06` ⇒ **`p_eff(0)=0.5000`，与 E11 完全一样** ⇒ E13 vs E11 只有"退火"一个变量 |
+| `--goal-bias-c-grow` | **8**（默认） | 40 iter 涨 8× ⇒ 时间项贡献 ~4× 衰减；再大就变成"纯排程"（计数项被淹没，违背"自动退火"的初衷）|
+| `--goal-bias-eta-end` | **0.2** | η 从 10.8/13.2 线性收到 2.16/2.64 ⇒ 末期数据"干净"（计划 §5②："容量稀释 ⇒ 末期衰减到 0"）|
+| `--explore-eps` | **50** | ⭐ 关键：ε 是计数项的时间常数。0.2 ⇒ 剂量 ~29 局（太少，等于没做实验）；50 ⇒ ~232 局且 p 一路降 |
+| `--goal-bias-avail-weight` | **0** | 先只测"退火"；γ>0 会把 SNIPER 掐死（§4.4），单独一臂再测 |
+| `--goal-bias-seat` / `--goal-bias-pool` | **0 / 5,9,8** | 与 E11 完全一致（`seat=0` ⇒ 每局天然 A/B）|
+
+**如果想顺手把"退火"与"剂量"分开**（推荐加两条便宜的小臂，各 40 iter）：
+
+| 臂 | 命令差异 | 隔离了什么 |
+|---|---|---|
+| **E13a**（只退 p）| 上条 + `--goal-bias-eta-end 1.0` | p 的效应（η 恒 10.8/13.2）|
+| **E13b**（只退 η）| `--goal-bias-c0 0`（p 固定）+ `--goal-bias-p 0.5` + `--goal-bias-eta-end 0.2` | η 的效应（剂量与 E11 完全相同）|
+
+**读数判据**（都用现成脚本，不用新写）：
+1. `train.jsonl` 的 `goal_bias_p_eff` / `goal_bias_eta_scale` **单调不增**（本来就是构造保证的，
+   但**如果 p_eff 在第 1 个 iter 就 <0.05，说明 ε 又被留在 0.2 了** —— 这是最容易犯的配置错）；
+2. `goal_bias_group_cnt["none"]` 占比**单调升**（目标局越来越少，§3.3 的 `none%`）；
+3. `code/_e11_goal_readout.py --dir ...` 看 `upg_l2` / 因果 Δ / 采纳率（与 E11 同口径）；
+4. `code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a <E13>/iter0040.pt --ckpt-b <E8b>/iter0040.pt`
+   （镜像 16 局，与 E11 同一条命令）。
+
+---
+
+## §6 已知限制 / 风险
+
+1. **ε 与 `--explore-eps` 共用**（任务书要求）。M53 的计数式探索奖励（`--explore-beta`）与变体 B 的
+   `--logit-bonus-eps` 也用这个数 —— 但 A1 那三个 `--logit-bonus-*` 本来就不能与 A1 同开（`main()` 会 raise），
+   `--explore-beta 0`（默认）时 `--explore-eps` 唯一的消费者就是这里的 `w_j`。
+2. **`p_eff == 0` 会让后面的 iter 完全没有目标局**（不再是"少量"）。`draw()` 会打一行警告，
+   但**不会**自动兜底（静默兜底 = 假证据）。γ>0 且某目标可用率实测为 0 时最容易触发。
+3. **可用率只用上一 iter**（不是 EMA）⇒ 小样本抖动大（§4.4 实测 5×）。γ=0 时无影响。
+4. **`T ≤ 1` 时 η 不退火**（进度定义取 0）。做 1-iter 冒烟时 `--goal-bias-eta-end` 不起作用，这是有意的。
+5. **没有在真跑里验证 40 iter 的曲线**（本轮禁训）。§4 的两条曲线一条来自 E11 的真实计数、一条来自
+   同参数的确定性自洽模拟；真跑的第一件事就是看 `goal_bias_p_eff` 与 §4.1/§4.2 是否吻合。
+6. **退火不解决"到不了"**（计划 §8.1）：SNIPER 的可用率 0.136% 是**游戏结构**（要有 QUICK 塔 + 200 币），
+   p 退火只改变"多常拿它当目标"，不改变"它能不能被选"。E12（γ=0.99）在测另一条路径。
+
+---
+
+## §7 复现命令清单（全部不训练）
+
+```bash
+P=D:/anaconda3/envs/pytorch-gpu/python.exe
+
+$P code/_goal_anneal_selftest.py pure          # ④ 纯函数（单调性 / eta_end=1.0 / 边界）
+$P code/_goal_anneal_selftest.py head-vs-new   # ① HEAD vs 新代码的控制器：表/summary/pick 逐位
+$P code/_goal_anneal_selftest.py defaults      # ① 参数默认值 + 默认关不建控制器（真跑 main，0 iter）
+$P code/_goal_anneal_selftest.py columns       # ① 11 列 / policy_state / jsonl 键集合口径
+$P code/_goal_anneal_selftest.py sim --c0 0.06 --grow 8 --eps 50 --eta-end 0.2   # ③/§4 曲线
+
+# ① 端到端（CPU，--collect-only，1 iter × 2 局 × 2 侧）
+git show HEAD:code/my_ai/az_intent/ppo_v3_train.py > code/my_ai/az_intent/_head_probe_ppo_v3_train.py
+$P code/my_ai/az_intent/_head_probe_ppo_v3_train.py <ARGS> --out-dir _tmp/anneal_selftest/cmp_head --save-buffer ...
+$P code/my_ai/az_intent/ppo_v3_train.py              <ARGS> --out-dir _tmp/anneal_selftest/cmp_new  --save-buffer ...
+$P code/my_ai/az_intent/selftest_logit_bonus.py cmp-run --a _tmp/anneal_selftest/cmp_head \
+   --b _tmp/anneal_selftest/cmp_new
+rm code/my_ai/az_intent/_head_probe_ppo_v3_train.py
+
+# ② 开退火的 on-policy（CPU，2 局）
+$P code/my_ai/az_intent/selftest_logit_bonus.py onpolicy --mode goal \
+   --ckpt training_history/_goal_selftest_before/iter0001.pt --p 1.0 --pool 5,9,8 --seat 0 --games 2 \
+   --c0 0.01 --eta-end 0.2 --iters-anneal 40 --iter-t 13
+
+# ③ 逐 iter 日志（CPU，2 iter × 2 局，不 update）
+$P code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep \
+   --aux-lambda 0 --iters 2 --games-per-iter 2 --workers 2 --gamma 0.98 --minibatch 4096 --seed 0 \
+   --device cpu --buffer-mode copy --collect-only \
+   --goal-bias-c0 0.5 --goal-bias-seat 0 --goal-bias-pool 5,9,8 \
+   --goal-bias-table code/test_match/goal_bias_table_a1.json --goal-bias-eta-end 0.3 \
+   --out-dir _tmp/anneal_selftest/run_iter2c
+```

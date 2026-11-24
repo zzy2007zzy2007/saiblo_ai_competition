@@ -1254,6 +1254,111 @@ def goal_key_logits(entry: dict[str, Any]) -> dict[str, float]:
     return out
 
 
+# ══════════════════════════════════════════════════════════════════════════════════════════
+# **A1 的两个退火**（计划 `docs/plan_goal_conditioned_exploration_20261123.md` §8.6②；
+#   设计 + 自检 + 示例曲线见 `docs/goal_bias_annealing_20261123.md`）
+#
+#   ① **p 的退火（自动，不需要排程）**：目标权重 `w_j = 1/(N_j+ε)`，另加一个"不设目标"
+#      选项 `C(t) = C0·grow^(t/(T−1))` ⇒ `p_eff(t) = Σ_j w_j / (Σ_j w_j + C(t))`
+#      ⇒ 计数涨 & C 涨 ⇒ `p_eff → 0`。**`c0 == 0` ⇒ 不启用**（此时 `--goal-bias-p` 生效）。
+#   ② **η 的退火（时间排程，不是计数）**：`η_eff(t) = η_table·[(1−r)(1−t/(T−1)) + r]`，
+#      `r = --goal-bias-eta-end`，**`r == 1.0` ⇒ η_eff ≡ η_table**（逐位不变）。
+#
+# ⚠️ **明令禁止**：不要用 `f(N_j)` 去缩放 η —— 那正是 `inv_cum`，实测 1 个 iter 塌 22× 且随后反向
+#    （`docs/logit_bonus_exploration_result_20261122.md` §4.4 / 计划 §8.6）。
+# ══════════════════════════════════════════════════════════════════════════════════════════
+#: 目标权重里的 ε：`w_j = 1/(N_j+ε)`（复用 `--explore-eps`，默认 0.2）
+GOAL_BIAS_EPS_DEFAULT: float = 0.2
+#: **`--goal-bias-c0`**：`"不设目标"`选项的初始权重 C0。**0 = 不启用**（⇒ `--goal-bias-p` 生效）
+GOAL_BIAS_C0_DEFAULT: float = 0.0
+#: **`--goal-bias-c-grow`**：C 从 C0 涨到 `grow·C0`（指数 `t/(T−1)`）
+GOAL_BIAS_C_GROW_DEFAULT: float = 8.0
+#: **`--goal-bias-eta-end`**：末 iter 的 η 保留比例 r。**1.0 = 不退火**（η_eff ≡ η_table）
+GOAL_BIAS_ETA_END_DEFAULT: float = 1.0
+#: **`--goal-bias-avail-weight`**：γ。>0 时 `w_j ← w_j·(可用率_j)^γ`；**0 = 关**
+GOAL_BIAS_AVAIL_WEIGHT_DEFAULT: float = 0.0
+
+
+def goal_bias_progress(t: int, iters: int) -> float:
+    """时间进度 `u = t/(T−1) ∈ [0,1]`（`T≤1` ⇒ 0；`t` 越界 ⇒ 夹住）。
+
+    唯一的时间自变量：p 的 C(t) 与 η 的排程**都用它** ⇒ 两者的"进度"定义不会漂。
+    """
+    T = max(int(iters), 1)
+    if T <= 1:
+        return 0.0
+    return float(min(max(int(t), 0), T - 1)) / float(T - 1)
+
+
+def goal_bias_c_at(c0: float, c_grow: float, t: int, iters: int) -> float:
+    """**"不设目标"选项的权重** `C(t) = C0·grow^(t/(T−1))`（t=0 ⇒ C0；末 iter ⇒ `grow·C0`）。
+
+    这是 `p` 退火的**保险丝**：目标里若有"结构性不可用"的（如 SNIPER，可用率 0.136%），
+    它的 `N_j` 永远小 ⇒ `Σf` 不落 ⇒ 只靠计数的话 p 永不衰减（计划 §8.6 的失效情形）
+    ⇒ C 自己随时间涨，把 p 按时挤到 0。
+    """
+    c0 = float(c0)
+    if c0 == 0.0:
+        return 0.0
+    return c0 * float(c_grow) ** goal_bias_progress(t, iters)
+
+
+def goal_bias_eta_scale(t: int, iters: int, eta_end: float) -> float:
+    """**η 的时间排程**：`η_eff/η_table = (1−r)(1 − t/(T−1)) + r`；`r=1` ⇒ **恰好 1.0**。
+
+    `r=0.2` ⇒ 末期保留 20%（t=0 时恒为 1.0，与末 iter 的插值端点都对得上）。
+    ⚠️ `T≤1` ⇒ 进度 0 ⇒ 恒 1.0（单 iter 谈不上"退火"）。
+    """
+    r = float(eta_end)
+    if r == 1.0:                      # **精确** 1.0（不做任何浮点运算 ⇒ 逐位不变）
+        return 1.0
+    return float((1.0 - r) * (1.0 - goal_bias_progress(t, iters)) + r)
+
+
+def goal_bias_weights(keys: Sequence[Any], n_draw: dict | None, *, eps: float,
+                      avail_rate: dict | None = None,
+                      avail_gamma: float = 0.0) -> dict[Any, float]:
+    """每个池子目标的采样权重 `w_j = 1/(N_j+ε) · (可用率_j)^γ`（`γ≤0` ⇒ 不乘）。
+
+    `N_j` = **累计抽到目标 j 的局数**（`"CTRL"` 也算一个目标，它有自己的列）；
+    `avail_rate_j` 缺省 1.0（还没观测到 ⇒ 不惩罚）。
+    """
+    out: dict[Any, float] = {}
+    for k in keys:
+        n = float((n_draw or {}).get(k, 0))
+        w = 1.0 / (n + float(eps))
+        if float(avail_gamma) > 0.0:
+            ar = 1.0 if avail_rate is None else float((avail_rate or {}).get(k, 1.0))
+            w *= ar ** float(avail_gamma)
+        out[k] = float(w)
+    return out
+
+
+def goal_bias_p_from_weights(w: dict, c: float) -> float:
+    """`p_eff = Σ_j w_j / (Σ_j w_j + C)`（`C=0` ⇒ 恰 1.0；夹到 [0,1] 只为防极端参数）。"""
+    s = float(sum(float(v) for v in w.values()))
+    c = float(c)
+    if s <= 0.0:
+        return 0.0
+    tot = s + c
+    if tot <= 0.0:
+        return 0.0
+    return float(min(max(s / tot, 0.0), 1.0))
+
+
+def goal_bias_p_eff(keys: Sequence[Any], n_draw: dict | None, *, c0: float, c_grow: float,
+                    t: int, iters: int, eps: float, avail_rate: dict | None = None,
+                    avail_gamma: float = 0.0) -> tuple[float, dict[str, Any]]:
+    """**p 退火的纯函数**（单测/模拟/训练三处共用同一份算术）。
+
+    返回 `(p_eff, {"w": {目标: w}, "w_sum": Σw, "c": C(t)})`。
+    """
+    w = goal_bias_weights(keys, n_draw, eps=eps, avail_rate=avail_rate,
+                          avail_gamma=avail_gamma)
+    c = goal_bias_c_at(c0, c_grow, t, iters)
+    return goal_bias_p_from_weights(w, c), {"w": w, "w_sum": float(sum(w.values())), "c": c}
+
+
 class GoalBiasController:
     """**A1（目标条件探索）**：每局以概率 `p` 抽一个目标类 `j`，该局所有决策
     `class_logits += η_j·v_j/‖v_j‖`（`v_j` = 手工 B 矩阵的第 j 列，**含负权重**）。
@@ -1267,12 +1372,23 @@ class GoalBiasController:
     与变体 C 完全共用 on-policy 机制（见 `ppo_v3_collect.goal_bias_rows`）：
     逐局常量表 ⇒ rollout（worker）与 update（主进程）从**同一张表**取同一行 ⇒ 逐位相同。
 
-    `p == 0` ⇒ `main()` **不建这个对象** ⇒ 整块不执行 ⇒ 逐位不变。
+    `p == 0` 且 `c0 == 0` ⇒ `main()` **不建这个对象** ⇒ 整块不执行 ⇒ 逐位不变。
+
+    **两个退火（2026-11-24 加，默认全关）**：
+      * `c0 > 0` ⇒ **p 退火**：`p_eff(t) = Σ_j w_j /(Σ_j w_j + C(t))`，
+        `w_j = 1/(N_j+ε)·(可用率_j)^γ`、`C(t) = C0·grow^(t/(T−1))`；此时 **忽略 `p`**；
+      * `eta_end != 1.0` ⇒ **η 时间排程**：`η_eff = η_table·[(1−r)(1−u)+r]`，`u = t/(T−1)`。
+        `eta_end == 1.0` ⇒ **不乘任何东西**（`η_eff` 与 `η_table` **逐位相同**）。
     """
 
     def __init__(self, n_macro: int, p: float, pool: Sequence[int | str],
                  table: dict[int, dict[str, Any]], macro: Sequence[int], seed: int, *,
-                 seat: int = 0, ctrl_eta: float = GOAL_CTRL_ETA_DEFAULT):
+                 seat: int = 0, ctrl_eta: float = GOAL_CTRL_ETA_DEFAULT,
+                 c0: float = GOAL_BIAS_C0_DEFAULT,
+                 c_grow: float = GOAL_BIAS_C_GROW_DEFAULT,
+                 eta_end: float = GOAL_BIAS_ETA_END_DEFAULT,
+                 avail_weight: float = GOAL_BIAS_AVAIL_WEIGHT_DEFAULT,
+                 eps: float = GOAL_BIAS_EPS_DEFAULT):
         if not (0.0 <= float(p) <= 1.0):
             raise ValueError(f"--goal-bias-p 必须在 [0,1]，收到 {p!r}")
         if int(seat) not in (-1, 0, 1):
@@ -1294,6 +1410,34 @@ class GoalBiasController:
         self.n_macro = int(n_macro)
         self.p, self.pool, self.seat, self.seed = float(p), pool, int(seat), int(seed)
         self.table = table
+        # ── **两个退火的状态**（`c0==0 且 eta_end==1.0` ⇒ 下面这些字段**一个都不参与算术**）──
+        self.c0 = float(c0)
+        if not np.isfinite(self.c0) or self.c0 < 0.0:
+            raise ValueError(f"--goal-bias-c0 必须 ≥0（收到 {c0!r}；0 = 不启用 p 退火）")
+        self.c_grow = float(c_grow)
+        if not np.isfinite(self.c_grow) or self.c_grow < 1.0:
+            raise ValueError(f"--goal-bias-c-grow 必须 ≥1（收到 {c_grow!r}；C 只许涨）")
+        self.eta_end = float(eta_end)
+        if not np.isfinite(self.eta_end) or not (0.0 < self.eta_end <= 1.0):
+            raise ValueError(f"--goal-bias-eta-end 必须在 (0,1]（收到 {eta_end!r}；1.0 = 不退火）")
+        self.avail_weight = float(avail_weight)
+        if not np.isfinite(self.avail_weight) or self.avail_weight < 0.0:
+            raise ValueError(f"--goal-bias-avail-weight 必须 ≥0（收到 {avail_weight!r}；0 = 关）")
+        self.eps = float(eps)
+        if not np.isfinite(self.eps) or self.eps <= 0.0:
+            raise ValueError(f"目标权重的 ε 必须 >0（收到 {eps!r}；= --explore-eps）")
+        #: **p 退火开关**（`c0>0`）。开 ⇒ `self.p` 只在日志里出现，**不参与抽签**
+        self.anneal = bool(self.c0 > 0.0)
+        #: **η 时间排程开关**（`eta_end<1`）。关 ⇒ `η_eff ≡ η_table`（**不做乘法**）
+        self.eta_anneal = bool(self.eta_end != 1.0)
+        #: 累计抽到的局数 `N_j`（`"CTRL"` 也是池里的一员，有自己的计数）
+        self.n_draw: dict[Any, int] = {k: 0 for k in self.pool}
+        #: 上一 iter 的**逐目标可用率**（"抽到 j 且 j 可用 / 抽到 j"；初值 1.0 = 不惩罚）
+        self.avail_rate: dict[Any, float] = {k: 1.0 for k in self.pool}
+        #: 最近一次 `draw()` 的读数（`p_eff` 的分子分母 + C(t) + η 比值）
+        self.last_p_info: dict[str, Any] = {}
+        self.last_eta_scale: float = 1.0
+        self.last_c: float = 0.0
         # **slot 索引**：buffer 的 `avail_mask`/`macro_id` 都是 macro 槽位（本仓库恒等 0..23，
         # 但按槽位构造才与 collect 里的 `avail_mask[m_id]` 严格一致）。
         macro = [int(c) for c in macro]
@@ -1352,8 +1496,31 @@ class GoalBiasController:
         `pick[game_id]` 是 `None`（干净局）/ 类号（真目标）/ `"CTRL"`（伪目标）。
         ⚠️ **一局只有一个目标**：`seat=-1` 时两座位**共用这一行**（同一个向量）
         ⇒ 两座位目标相同（不是"各抽一个"），这是"同一局面不出现两种行为"的前提。
+
+        **退火**（默认全关 ⇒ 下面两行都不改变任何数值）：
+          * `self.anneal` ⇒ `p_eff` 由 `goal_bias_p_eff()` 现算（**`self.p` 被忽略**），
+            抽完把本 iter 的局数记进 `self.n_draw`（下一 iter 的 `w_j` 用它）；
+          * `self.eta_anneal` ⇒ 表里每一行**乘** `η_scale = goal_bias_eta_scale(t,T,r)`
+            （一次 float32 乘法；`r==1.0` 时**根本不乘** ⇒ 与改动前逐位相同）。
         """
         p_eff = self.p
+        self.last_p_info = {}
+        self.last_c = 0.0
+        if self.anneal:
+            p_eff, self.last_p_info = goal_bias_p_eff(
+                self.pool, self.n_draw, c0=self.c0, c_grow=self.c_grow, t=it, iters=iters,
+                eps=self.eps, avail_rate=self.avail_rate, avail_gamma=self.avail_weight)
+            self.last_c = float(self.last_p_info["c"])
+            # ⚠️ 记下**算 p_eff 用的那份 N_j**（= 本 iter 抽签之前的值）；本 iter 抽到的局数
+            #    在下面按局累加 ⇒ 日志里 "N_j" 与 "w_j" 必须来自同一时刻，否则读数自相矛盾。
+            self.last_p_info["n_draw"] = {k: int(v) for k, v in self.n_draw.items()}
+            if p_eff <= 0.0:
+                print(f"[train] ⚠️ A1 退火的 p_eff={p_eff:.3e}（Σw={self.last_p_info['w_sum']:.3g}"
+                      f", C={self.last_c:.3g}）⇒ 本 iter **一局都不设目标**"
+                      f"（γ>0 时可能是某目标的可用率实测为 0；见 docs/goal_bias_annealing_20261123.md）",
+                      flush=True)
+        eta_scale = goal_bias_eta_scale(it, iters, self.eta_end)
+        self.last_eta_scale = float(eta_scale)
         gids = [int(g) for g in game_ids]
         tab = np.zeros((len(gids), len(self.macro)), dtype=np.float32)
         pick: dict[int, int | str | None] = {}
@@ -1364,9 +1531,15 @@ class GoalBiasController:
                 goal = self.pool[int(rng.integers(len(self.pool)))]   # **均匀**抽一个目标
             pick[gid] = goal
             if goal is not None:
-                tab[i] = (self.ctrl_vec if goal == GOAL_CTRL_TOKEN
-                          else self.bias[self.entries[int(goal)]["slot"]])
+                _row = (self.ctrl_vec if goal == GOAL_CTRL_TOKEN
+                        else self.bias[self.entries[int(goal)]["slot"]])
+                # `eta_scale == 1.0` ⇒ **不乘**（逐位不变）；否则一次 float32 缩放
+                tab[i] = _row if eta_scale == 1.0 else _row * np.float32(eta_scale)
+                if self.anneal:      # 计数只在开退火时维护（默认路径**一个字节都不写**）
+                    self.n_draw[goal] = int(self.n_draw.get(goal, 0)) + 1
         sig = ("goal", round(p_eff, 6), tuple(self.pool), self.seat, self.table_hash)
+        if eta_scale != 1.0:                 # η 退火也进签名（跨进程改 r ⇒ update 时 raise）
+            sig = sig + (round(float(eta_scale), 6),)
         return ({"mode": "goal", "table": tab, "game_id0": gids[0], "seat": self.seat,
                  "sig": sig}, pick, p_eff)
 
@@ -1395,6 +1568,17 @@ class GoalBiasController:
                             for nm, c in GOAL_KEY_CLASSES}},
                 "all": {int(c): float(_e["bias"][self.macro.index(int(c))])
                         for c in _e["weights"]}}
+        if self.anneal or self.eta_anneal:      # **默认（c0=0 且 r=1）⇒ 键集合不变**
+            out["goal_bias_anneal"] = {
+                "p_anneal": bool(self.anneal), "p_arg_ignored": bool(self.anneal),
+                "c0": self.c0, "c_grow": self.c_grow, "eps": self.eps,
+                "avail_weight": self.avail_weight,
+                "eta_anneal": bool(self.eta_anneal), "eta_end": self.eta_end,
+                # 公式（与 `docs/goal_bias_annealing_20261123.md` §1 是同一份）
+                "p_formula": ("p_eff(t) = Σ_j w_j /(Σ_j w_j + C(t))，"
+                              "w_j = 1/(N_j+eps)·avail_rate_j^γ，C(t) = C0·grow^(t/(T-1))"),
+                "eta_formula": "eta_eff(t) = eta_table·[(1−r)(1−t/(T-1)) + r]",
+            }
         return out
 
     # ── 逐 iter 读数 ────────────────────────────────────────────────────────
@@ -1426,6 +1610,63 @@ class GoalBiasController:
             else:
                 group_cnt[str(int(c))] = int(cnt.get(int(c), 0))
         L2 = (2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15)
+        # ── **两个退火的逐 iter 读数**（`c0==0 且 eta_end==1.0` ⇒ 这段一行都不执行）──────
+        #    ① p：`p_eff`（已有 `goal_bias_p_eff` 键）+ C(t) + 逐目标 `w_j`/`N_j`/可用率
+        #    ② η：`η_eff/η_table` 比值 + 逐目标的 η_eff
+        #    ③ 实际目标分布：`group_cnt`（含 `none`）已有 ⇒ 这里再给一个 none 的百分比
+        anneal_rec: dict[str, Any] = {}
+        if self.anneal or self.eta_anneal:
+            gid_col = np.asarray(cols["game_id"].numpy(), dtype=np.int64)
+            seat_col = np.asarray(cols["seat"].numpy(), dtype=np.int64)
+            # `seat=0/1` ⇒ 只看**被偏置座位**的决策（可用率要跟"偏置施加在哪"同口径）
+            use = (np.ones(gid_col.shape[0], dtype=bool) if self.seat < 0
+                   else (seat_col == int(self.seat)))
+            gids_of: dict[Any, list[int]] = {}
+            for _g, _v in pick.items():
+                if _v is not None:
+                    gids_of.setdefault(_v, []).append(int(_g))
+            rate: dict[str, float] = {}
+            drawn: dict[str, int] = {}
+            hit: dict[str, int] = {}
+            for k in self.pool:
+                ks = str(k)
+                if isinstance(k, str):      # CTRL：**没有"目标类可不可用"这回事**（HOLD 恒可表达）
+                    rate[ks], drawn[ks], hit[ks] = 1.0, 0, 0
+                    continue
+                slot = self.entries[int(k)]["slot"]
+                if k not in gids_of:        # 本 iter 没抽到 ⇒ **沿用上一次的值**（不抖动）
+                    rate[ks], drawn[ks], hit[ks] = float(self.avail_rate.get(k, 1.0)), 0, 0
+                    continue
+                _m = use & np.isin(gid_col, np.asarray(gids_of[k], dtype=np.int64))
+                d = int(_m.sum())
+                a = int(av[_m, slot].sum()) if d else 0
+                drawn[ks], hit[ks] = d, a
+                if d > 0:
+                    self.avail_rate[k] = float(a) / float(d)
+                rate[ks] = float(self.avail_rate.get(k, 1.0))
+            pi = self.last_p_info
+            anneal_rec = {
+                "goal_bias_p_anneal": bool(self.anneal),
+                "goal_bias_eta_anneal": bool(self.eta_anneal),
+                "goal_bias_c0": float(self.c0), "goal_bias_c_grow": float(self.c_grow),
+                "goal_bias_avail_weight": float(self.avail_weight),
+                "goal_bias_eps": float(self.eps),
+                "goal_bias_c": float(self.last_c),
+                "goal_bias_w_sum": (float(pi["w_sum"]) if self.anneal else None),
+                "goal_bias_w": ({str(k): float(v) for k, v in pi["w"].items()}
+                                if self.anneal else None),
+                # `N_j` = 本 iter 算 p_eff 时用的值（**不含本 iter 抽到的局**）
+                "goal_bias_n_draw": ({str(k): int(v) for k, v in (pi.get("n_draw") or {}).items()}
+                                     if self.anneal else None),
+                "goal_bias_avail_rate": rate,
+                "goal_bias_avail_drawn": drawn, "goal_bias_avail_hit": hit,
+                "goal_bias_eta_scale": float(self.last_eta_scale),
+                "goal_bias_eta_eff": {**{str(c): float(self.entries[c]["eta"]) * float(
+                    self.last_eta_scale) for c in sorted(self.entries) if c in self.pool},
+                    **({"CTRL": float(self.ctrl_eta) * float(self.last_eta_scale)}
+                       if self.ctrl_entry is not None else {})},
+                "goal_bias_none_pct": 100.0 * group_cnt["none"] / max(len(pick), 1),
+            }
         return {"goal_bias_p_eff": float(p_eff),
                 "goal_bias_n_games": int(len(pick)),
                 "goal_bias_n_biased": n_b,
@@ -1439,7 +1680,8 @@ class GoalBiasController:
                                                 if c in self.macro)),
                 **{f"goal_bias_n_avail_{self.entries[c]['name']}":
                    int(n_avail[self.entries[c]["slot"]]) for c in sorted(self.entries)
-                   if c in self.pool}}
+                   if c in self.pool},
+                **anneal_rec}         # 退火关 ⇒ 空 dict（键集合与改动前**完全相同**）
 
 
 def append_goal_bias_games_csv(out_dir: Path, *, it: int, ctrl: "GoalBiasController",
@@ -1448,6 +1690,8 @@ def append_goal_bias_games_csv(out_dir: Path, *, it: int, ctrl: "GoalBiasControl
     """⭐ A1 的逐局读数（每局一行）：本局目标类 + **实际加到 logits 的 5 个关键值** + 终局 HP。
 
     `lg_*` 就是该局加在 `class_logits` 上的那个向量里的 5 个分量（rollout 与 update 用的同一份）；
+    **开 η 退火时**这里的 `eta` 与 `lg_*` 都是 **η_eff**（= η_table × 该 iter 的比值）
+    ⇒ 三列 `<eta> / <lg_*>` 与 `goal_bias_eta_scale` 自洽；比值恒 1.0（不开退火）时一个数都不变。
     `hp_diff = hp0 − hp1`，`seat=0/1` 时它就是"**偏置座位 − 对手**"⇒ 每局一次天然 A/B。
     ⚠️ **`seat=-1`（E11b）时 `hp_diff` 没有因果含义**（两座位同一目标 ⇒ 对称干预）：
     第二级判据改用 **`hp0+hp1`（双方基地血之和）**，见 `code/_e11b_group_readout.py`。
@@ -1500,10 +1744,15 @@ def append_goal_bias_games_csv(out_dir: Path, *, it: int, ctrl: "GoalBiasControl
                 is_ctrl = (goal == GOAL_CTRL_TOKEN)
                 e = ctrl.ctrl_entry if is_ctrl else ctrl.entries[int(goal)]
                 b = np.asarray(e["bias"], dtype=np.float64)
+                # **η 退火**：`eta` 列与 `lg_*` 列都写**实际用上的** η_eff = η_table × 比值
+                # （比值 1.0 时**不乘** ⇒ 不开退火的行与改动前逐位相同）。
+                es = float(getattr(ctrl, "last_eta_scale", 1.0))
+                if es != 1.0:
+                    b = b * es
                 par = None if is_ctrl else e.get("parent_slot")
                 row[3] = "-1" if is_ctrl else str(int(goal))
                 row[4] = str(e["name"])
-                row[7] = f"{e['eta']:.6g}"
+                row[7] = f"{e['eta'] * es:.6g}"
                 row[8] = f"{e['norm']:.6f}"
                 # CTRL 没有目标项/父类项 ⇒ 这两列**留空**（不是 0！0 会撒谎说"加了 0"）
                 if not is_ctrl:
@@ -1844,6 +2093,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help=f"**CTRL 伪目标**的 η（默认 {GOAL_CTRL_ETA_DEFAULT}，与 L1 目标同 η ⇒ 三项幅值可比）。"
                          f"CTRL 的权重固定为 {dict(GOAL_CTRL_WEIGHTS)}（HOLD↑ / DOWN↓ / 闪电↓），"
                          f"**不含目标项/父类项**")
+    # ── **A1 的两个退火**（计划 §8.6②；默认全关 ⇒ 逐位不变）─────────────────────────────
+    ap.add_argument("--goal-bias-c0", type=float, default=GOAL_BIAS_C0_DEFAULT,
+                    help="**p 退火**的\"不设目标\"选项初始权重 C0（默认 0 = **不启用**）。"
+                         ">0 ⇒ 每 iter 现算 `p_eff(t) = Σ_j w_j/(Σ_j w_j + C(t))`，"
+                         "`w_j = 1/(N_j+eps)`（N_j = 累计抽到 j 的局数，eps 复用 `--explore-eps`）、"
+                         "`C(t) = C0·grow^(t/(T-1))` ⇒ **计数涨 + C 涨 ⇒ p_eff 自动降到 0，不需要排程**。"
+                         "⚠️ 启用后 **`--goal-bias-p` 被忽略**")
+    ap.add_argument("--goal-bias-c-grow", type=float, default=GOAL_BIAS_C_GROW_DEFAULT,
+                    help=f"C 从 C0 涨到 grow·C0（默认 {GOAL_BIAS_C_GROW_DEFAULT}；必须 ≥1）。"
+                         "它是\"结构性不可用目标\"的保险丝：那种目标 N_j 永远小 ⇒ 只靠计数的话 "
+                         "Σf 不落、p 永不衰减（计划 §8.6 的失效情形）")
+    ap.add_argument("--goal-bias-eta-end", type=float, default=GOAL_BIAS_ETA_END_DEFAULT,
+                    help="**η 的退火（时间排程，不是计数）**：末 iter 保留比例 r，"
+                         "`η_eff(t) = η_table·[(1−r)(1−t/(T−1)) + r]`（默认 1.0 = **不退火**；"
+                         "例 0.2 ⇒ 末期保留 20%）。"
+                         "⚠️ 禁止用 f(N_j) 缩放 η —— 那正是 `inv_cum`（1 个 iter 塌 22× 并反向）")
+    ap.add_argument("--goal-bias-avail-weight", type=float, default=GOAL_BIAS_AVAIL_WEIGHT_DEFAULT,
+                    help=f"γ（默认 {GOAL_BIAS_AVAIL_WEIGHT_DEFAULT} = 关）：>0 时 "
+                         "`w_j ← w_j·(可用率_j)^γ`，可用率 = 上一 iter 的"
+                         "\"抽到 j 且 j 可用的次数 / 抽到 j 的次数\"（按 iter 统计、用**上一 iter**的值"
+                         "以免抖动）。⚠️ γ=1 时可用率 0.14% 的目标（如 SNIPER）会被压到 ~0 "
+                         "⇒ 想保留它就用 γ≤0.5")
     # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
@@ -2051,21 +2322,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     # ── **A1（目标条件探索）**：`p == 0`（或表为空）⇒ 不建控制器 ⇒ 整块不执行、逐位不变 ──────
     if not (0.0 <= float(args.goal_bias_p) <= 1.0):
         raise SystemExit(f"--goal-bias-p 必须在 [0,1]（收到 {args.goal_bias_p}）")
+    # **A1 的两个退火**：`c0>0` ⇒ p 退火（**忽略 `--goal-bias-p`**）；`eta_end≠1.0` ⇒ η 时间排程。
+    # 默认（c0=0 且 eta_end=1.0）⇒ 下面两个布尔量都是 False ⇒ **与改动前完全同一条路**。
+    _goal_p_anneal = bool(float(args.goal_bias_c0) > 0.0)
+    _goal_eta_anneal = bool(float(args.goal_bias_eta_end) != GOAL_BIAS_ETA_END_DEFAULT)
     goal_ctrl: GoalBiasController | None = None
-    if float(args.goal_bias_p) > 0.0:
+    if _goal_p_anneal or float(args.goal_bias_p) > 0.0:
         if not str(args.goal_bias_table):
-            raise SystemExit("--goal-bias-p > 0 时必须给 --goal-bias-table"
+            raise SystemExit("--goal-bias-p > 0 或 --goal-bias-c0 > 0 时必须给 --goal-bias-table"
                              "（A1 的手工版：code/test_match/goal_bias_table_a1.json）")
         if float(args.logit_bonus_lambda) > 0.0 or float(args.logit_bonus_subset_p) > 0.0:
-            raise SystemExit("--goal-bias-p 与 --logit-bonus-lambda / --logit-bonus-subset-p "
-                             "**不能同时 >0**（A1 复用同一条 logit 偏置通道；同时开会无法归因）")
+            raise SystemExit("--goal-bias-p（或 --goal-bias-c0）与 --logit-bonus-lambda / "
+                             "--logit-bonus-subset-p **不能同时 >0**"
+                             "（A1 复用同一条 logit 偏置通道；同时开会无法归因）")
         _gpool = parse_goal_bias_pool(args.goal_bias_pool)
         _gtable = load_goal_bias_table(args.goal_bias_table, n_macro=len(policy.macro_classes))
         goal_ctrl = GoalBiasController(len(policy.macro_classes), p=float(args.goal_bias_p),
                                        pool=_gpool, table=_gtable,
                                        macro=list(policy.macro_classes), seed=int(args.seed),
                                        seat=int(args.goal_bias_seat),
-                                       ctrl_eta=float(args.goal_bias_ctrl_eta))
+                                       ctrl_eta=float(args.goal_bias_ctrl_eta),
+                                       c0=float(args.goal_bias_c0),
+                                       c_grow=float(args.goal_bias_c_grow),
+                                       eta_end=float(args.goal_bias_eta_end),
+                                       avail_weight=float(args.goal_bias_avail_weight),
+                                       eps=float(args.explore_eps))
         print(f"[train] **A1：目标条件探索 p={goal_ctrl.p:g} seat={goal_ctrl.seat} "
               f"pool={list(goal_ctrl.pool)}**（每局以概率 p 从 pool **均匀**抽一个目标 j，"
               f"该局所有决策 `class_logits += η_j·v_j/‖v_j‖`；"
@@ -2073,6 +2354,39 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"seat=0/1 ⇒ 只给该座位 ⇒ 同一局天然 A/B；"
               f"表={args.goal_bias_table} hash={goal_ctrl.table_hash} 列数={len(_gtable)}；"
               f"不设目标的局完全干净 ⇒ 天然对照；对照：不加就是 `--goal-bias-p 0`）", flush=True)
+        if goal_ctrl.anneal:                 # ⭐ **p 退火**（`p` 被忽略）
+            _p0, _i0 = goal_bias_p_eff(goal_ctrl.pool, goal_ctrl.n_draw, c0=goal_ctrl.c0,
+                                       c_grow=goal_ctrl.c_grow, t=0, iters=int(args.iters),
+                                       eps=goal_ctrl.eps,
+                                       avail_rate=goal_ctrl.avail_rate,
+                                       avail_gamma=goal_ctrl.avail_weight)
+            print(f"[train] **A1 ① p 退火（自动，无排程）：`--goal-bias-p {goal_ctrl.p:g}` "
+                  f"被忽略**；C0={goal_ctrl.c0:g} grow={goal_ctrl.c_grow:g} "
+                  f"ε={goal_ctrl.eps:g} γ(avail)={goal_ctrl.avail_weight:g} | "
+                  f"t=0: N_j=0 ⇒ w_j=1/ε={1.0 / goal_ctrl.eps:.3f}/目标, "
+                  f"Σw={_i0['w_sum']:.4f}, C={_i0['c']:.4f} ⇒ **p_eff(0)={_p0:.4f}**；"
+                  f"C(末 iter)=C0·grow={goal_ctrl.c0 * goal_ctrl.c_grow:g} ⇒ "
+                  f"计数涨 + C 涨 ⇒ **p_eff→0**（不需要排程）", flush=True)
+        if goal_ctrl.eta_anneal:             # ⭐ **η 时间排程**
+            _T = max(int(args.iters), 1)
+            print(f"[train] **A1 ② η 退火（时间排程，**不是计数**）：eta_end r="
+                  f"{goal_ctrl.eta_end:g} ⇒ η_eff(t)=η_table·[(1−r)(1−t/(T−1))+r]，T={_T}**："
+                  f"t=0 ⇒ ×{goal_bias_eta_scale(0, _T, goal_ctrl.eta_end):.4f}，"
+                  f"t={_T - 1} ⇒ ×{goal_bias_eta_scale(_T - 1, _T, goal_ctrl.eta_end):.4f}"
+                  f"（末期保留 {100.0 * goal_ctrl.eta_end:.0f}%）"
+                  + " | 逐目标 η_table→η_eff(末)："
+                  + " ".join(f"{c}:{CLASS_SHORT[int(c)]} {p['eta']:g}→"
+                             f"{p['eta'] * goal_bias_eta_scale(_T - 1, _T, goal_ctrl.eta_end):.4g}"
+                             for c, p in sorted(goal_ctrl.entries.items())
+                             if c in goal_ctrl.pool)
+                  + " | ⚠️ **不用 f(N_j) 缩放 η**（那是 inv_cum：1 个 iter 塌 22× 并反向）",
+                  flush=True)
+        if goal_ctrl.eta_anneal and not goal_ctrl.anneal and float(args.goal_bias_p) > 0.0:
+            print(f"[train]  （η 退火 + 固定 p={float(args.goal_bias_p):g}：p 不衰减、只缩幅值）",
+                  flush=True)
+    elif _goal_eta_anneal:                   # 静默忽略 = 假证据 ⇒ 直接拒绝
+        raise SystemExit(f"--goal-bias-eta-end={args.goal_bias_eta_end:g} 但 `--goal-bias-p 0` 且 "
+                         f"`--goal-bias-c0 0`（没有任何目标偏置 ⇒ η 退火无处可施加）")
         for _c in sorted(c for c in goal_ctrl.pool if not isinstance(c, str)):
             _e = goal_ctrl.entries[_c]
             _k5 = goal_key_logits({**_e, "target": int(_c)})
@@ -2320,6 +2634,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                       + " ".join(f"g{int(g)}:"
                                  f"{'-' if v is None else (v if isinstance(v, str) else CLASS_SHORT[int(v)])}"
                                  for g, v in sorted(goal_pick.items())), flush=True)
+                # ── **两个退火**的逐 iter 读数（默认关 ⇒ 一行都不打）────────────────────
+                if goal_ctrl.anneal or goal_ctrl.eta_anneal:
+                    _pi = goal_ctrl.last_p_info
+                    _msg = f"[train]   A1 退火 t={it}/{max(int(args.iters) - 1, 1)} |"
+                    if goal_ctrl.anneal:
+                        _nd = _pi.get("n_draw") or {}
+                        _msg += (f" **p_eff={goal_p_eff:.4f}**（C(t)={goal_ctrl.last_c:.4g}"
+                                 + (f" Σw={_pi['w_sum']:.4g} " if _pi else " ")
+                                 + " ".join(f"{k}:N={_nd.get(k, 0)}"
+                                             f",w={_pi['w'].get(k, float('nan')):.4g}"
+                                             f",avail={goal_ctrl.avail_rate.get(k, 1.0):.4f}"
+                                             for k in goal_ctrl.pool) + "）|")
+                    _msg += (f" **η_eff/η_table={goal_ctrl.last_eta_scale:.4f}**"
+                             f"（η_table→η_eff："
+                             + " ".join(f"{c}:{goal_ctrl.entries[c]['eta']:g}→"
+                                        f"{goal_ctrl.entries[c]['eta'] * goal_ctrl.last_eta_scale:.4g}"
+                                        for c in sorted(goal_ctrl.entries)
+                                        if c in goal_ctrl.pool and not isinstance(c, str))
+                             + "）| **实际目标分布** none="
+                             f"{_grec['goal_bias_none_pct']:.1f}% "
+                             + " ".join(f"{k}={100.0 * v / max(_grec['goal_bias_n_games'], 1):.1f}%"
+                                        for k, v in _grec["goal_bias_group_cnt"].items()
+                                        if k != "none")
+                             + f" | n_avail(L2)={_grec['goal_bias_n_avail_l2']}")
+                    print(_msg, flush=True)
             if lb_ctrl is not None:
                 _macro_lb = list(policy.macro_classes)
                 lb_rec = {**lb_ctrl.stats(), **lb_ctrl.adoption(buf, _macro_lb)}
