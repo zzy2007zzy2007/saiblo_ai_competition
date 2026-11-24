@@ -261,6 +261,47 @@ tbody td {
 }
 
 tbody tr:hover td { background: var(--panel2); }
+/* 可点的数字（桶聚合列）：点一下弹出"这个桶里每个类各多少" */
+tbody td.bk {
+  cursor: pointer;
+  text-decoration: underline dotted color-mix(in srgb, var(--dim) 70%, transparent);
+  text-underline-offset: 3px;
+}
+tbody td.bk:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  text-decoration-color: var(--accent);
+}
+/* 桶内明细浮层（挂在 body 上，position:fixed ⇒ 不被 .tablewrap 的 overflow 裁掉） */
+.bpop {
+  position: fixed;
+  z-index: 90;
+  min-width: 300px;
+  max-width: 420px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, .45);
+  padding: 7px 9px 6px;
+  font-size: 11.5px;
+  font-family: var(--mono);
+}
+.bpop-h { color: var(--accent); margin-bottom: 4px; display: flex; gap: 8px; align-items: baseline; }
+.bpop-h b { color: var(--text); font-weight: 600; }
+.bpop-sub { color: var(--dim); font-size: 10.5px; margin-left: auto; }
+.bpop-t { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.bpop-t th {
+  color: var(--dim); font-weight: 500; text-align: right; padding: 1px 5px;
+  border-bottom: 1px solid var(--line); position: static; cursor: default; background: none;
+}
+.bpop-t th:nth-child(1), .bpop-t th:nth-child(2) { text-align: left; }
+.bpop-t td { padding: 1px 5px; border-bottom: none; text-align: right; white-space: nowrap; }
+.bpop-t td.nm { text-align: left; color: var(--text); }
+.bpop-t td.num { text-align: right; }
+.bpop-t tr.z td { color: color-mix(in srgb, var(--dim) 65%, transparent); }
+.bpop-f { color: var(--dim); margin-top: 4px; line-height: 1.5; }
+.bpop-f b { color: var(--text); font-weight: 500; }
+.bpop-f .dim { color: color-mix(in srgb, var(--dim) 70%, transparent); }
 tbody tr.last td {
   color: var(--text);
   background: color-mix(in srgb, var(--accent) 14%, transparent);

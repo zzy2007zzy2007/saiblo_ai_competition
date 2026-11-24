@@ -126,6 +126,7 @@ function debounce(fn, ms) {
 const state = {
   cols: [],
   rows: [],
+  classHist: [],        // 每 iter 的 24 类原始计数（payload.class_hist；给"点数字看桶内明细"用）
   IX: {},
   stats: null,
   total: null,
@@ -798,6 +799,7 @@ function renderTable() {
   if (!rows.length) {
     tbody.innerHTML = "";
     $("#table-note").textContent = "";
+    closeBucketPop();
     return;
   }
 
@@ -809,7 +811,13 @@ function renderTable() {
     const cls = [];
     if (i === rows.length - 1) cls.push("last");
     if (i === sel) cls.push("sel");
-    const cells = TABLE_COLS.map((c) => `<td>${c.f(val(i, c.k))}</td>`).join("");
+    const cells = TABLE_COLS.map((c) => {
+      const txt = c.f(val(i, c.k));
+      const bk = BUCKETS[c.k];
+      return bk
+        ? `<td class="bk" data-i="${i}" data-bk="${esc(c.k)}" title="点一下看「${esc(bk.h)}」桶里每个类各多少">${txt}</td>`
+        : `<td>${txt}</td>`;
+    }).join("");
     html.push(`<tr data-i="${i}"${cls.length ? ` class="${cls.join(" ")}"` : ""}>${cells}</tr>`);
   }
   tbody.innerHTML = html.join("");
@@ -817,8 +825,124 @@ function renderTable() {
   wrap.scrollTop = atBottom ? wrap.scrollHeight : keepTop;
 
   $("#table-note").textContent =
-    `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；图表里有 ${state.cols.length} 个指标可选）`
-    + `；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2`;
+    `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；点**数字**看这个桶里每个类各多少；图表里有 ${state.cols.length} 个指标可选）`
+    + `；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2`
+    + `；HOLD+建+拆+升L1+升L2+类13+闪+其他 = 100%`;
+
+  if (pop.el && pop.key) refreshBucketPop();      // 弹着的时候刷新一下数字（不重建 DOM 骨架）
+}
+
+/* ============ 桶内明细：点数字弹出「这个桶里每个类各多少」 ============ */
+// 类号短名，照 `code/my_ai/az_intent/ppo_v3_pos.py: CLASS_SHORT`（改那边记得同步这里）
+const CLS_NAME = [
+  "BUILD_BASIC", "UP_HEAVY", "UP_HEAVY_PLUS", "UP_ICE", "UP_BEWITCH",
+  "UP_QUICK", "UP_QUICK_PLUS", "UP_DOUBLE", "UP_SNIPER", "UP_MORTAR",
+  "UP_MORTAR_PLUS", "UP_PULSE", "UP_MISSILE", "UP_PRODUCER_FAST",
+  "UP_PRODUCER_SIEGE", "UP_PRODUCER_MEDIC", "DOWNGRADE", "LIGHTNING",
+  "EMP", "DEFLECTOR", "EVASION", "UP_BASE_SPEED", "UP_BASE_ANT", "HOLD",
+];
+//: 哪些列是"类的集合"⇒ 点数字能看桶内明细。集合口径与 `check_progress_web.UPGRADE*_CLASSES` 一致。
+const BUCKETS = {
+  "calc.hold_pct": { h: "HOLD", cls: [23] },
+  "calc.build_pct": { h: "建", cls: [0] },
+  "calc.downgrade_pct": { h: "拆", cls: [16] },
+  "calc.upgrade_l1_pct": { h: "升L1", cls: [1, 5, 9] },
+  "calc.upgrade_l2_pct": { h: "升L2", cls: [2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15] },
+  "calc.upgrade_ambig_pct": { h: "类13", cls: [13] },
+  "calc.lightning_pct": { h: "闪", cls: [17] },
+  "calc.other_pct": { h: "其他", cls: [18, 19, 20, 21, 22] },
+};
+const pop = { el: null, key: null, iter: -1 };   // 当前打开的那个（key = "i|列名"）
+
+function _popEl() {
+  if (!pop.el) {
+    pop.el = document.createElement("div");
+    pop.el.id = "bucketpop";
+    pop.el.className = "bpop";
+    pop.el.style.display = "none";
+    document.body.appendChild(pop.el);
+    document.addEventListener("click", (e) => {          // 点外面就关
+      if (pop.el.style.display === "none") return;
+      if (e.target.closest("#bucketpop") || e.target.closest("td.bk")) return;
+      closeBucketPop();
+    });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeBucketPop(); });
+    // 滚动时**跟随**锚点（而不是关闭）：面板自己也会 `wrap.scrollTop = …`，关掉会让浮层每次刷新就消失
+    document.querySelector(".tablewrap").addEventListener("scroll", () => {
+      if (!pop.el || pop.el.style.display === "none" || !pop.key) return;
+      const [iStr, key] = pop.key.split("|");
+      const td = document.querySelector(`#table tbody td.bk[data-i="${iStr}"][data-bk="${key}"]`);
+      if (!td) { closeBucketPop(); return; }
+      const r = td.getBoundingClientRect();
+      const wr = document.querySelector(".tablewrap").getBoundingClientRect();
+      if (r.bottom < wr.top || r.top > wr.bottom) { closeBucketPop(); return; }   // 锚点滚出视野才关
+      placeBucketPop(td);
+    });
+  }
+  return pop.el;
+}
+
+function bucketPopHtml(i, key) {
+  const b = BUCKETS[key];
+  const h = (state.classHist || [])[i];
+  const d = Math.max(1, Number(val(i, "decisions")) || 0);
+  const itv = val(i, "iter");
+  if (!b || !h) return `<div class="bpop-h">iter ${itv} · ${esc(b ? b.h : key)}</div><div class="bpop-r">没有 class_hist</div>`;
+  const tot = b.cls.reduce((a, c) => a + (h[c] || 0), 0);
+  const all = h.reduce((a, x) => a + x, 0);
+  const rowsHtml = b.cls.map((c) => {
+    const n = h[c] || 0;
+    const pctD = 100 * n / d;
+    const pctB = tot ? 100 * n / tot : 0;
+    return `<tr${n ? "" : ' class="z"'}>` +
+      `<td>${c}</td><td class="nm">${esc(CLS_NAME[c] || "?")}</td>` +
+      `<td class="num">${n.toLocaleString("en-US")}</td>` +
+      `<td class="num">${pctD.toFixed(pctD < 0.01 && pctD > 0 ? 4 : 3)}%</td>` +
+      `<td class="num">${tot ? pctB.toFixed(1) + "%" : "—"}</td></tr>`;
+  }).join("");
+  return `<div class="bpop-h">iter ${Math.round(itv)} · <b>${esc(b.h)}</b> 桶内明细` +
+    `<span class="bpop-sub">类 ${b.cls.join("/")}</span></div>` +
+    `<table class="bpop-t"><thead><tr><th>类</th><th>名称</th><th>次数</th><th>占决策</th><th>占桶</th></tr></thead>` +
+    `<tbody>${rowsHtml}</tbody></table>` +
+    `<div class="bpop-f">合计 <b>${tot.toLocaleString("en-US")}</b> 次 · 占决策 ${(100 * tot / d).toFixed(3)}%` +
+    `<span class="dim">（该 iter 共 ${d.toLocaleString("en-US")} 决策${all && all !== d ? `，24 类合计 ${all.toLocaleString("en-US")} 次` : ""}；灰行 = 0 次）</span></div>`;
+}
+
+function placeBucketPop(td) {
+  const el = _popEl();
+  const r = td.getBoundingClientRect();
+  el.style.display = "block";
+  const w = el.offsetWidth, hh = el.offsetHeight;
+  let left = r.left, top = r.bottom + 6;
+  if (left + w > window.innerWidth - 8) left = Math.max(8, window.innerWidth - w - 8);
+  if (top + hh > window.innerHeight - 8) top = Math.max(8, r.top - hh - 6);   // 下面放不下就翻到上面
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+}
+
+function toggleBucketPop(td, i, key) {
+  if (pop.key === `${i}|${key}` && pop.el && pop.el.style.display !== "none") { closeBucketPop(); return; }
+  pop.key = `${i}|${key}`;
+  pop.iter = i;
+  const el = _popEl();
+  el.innerHTML = bucketPopHtml(i, key);
+  placeBucketPop(td);
+}
+
+function refreshBucketPop() {
+  if (!pop.key) return;
+  const [iStr, key] = pop.key.split("|");
+  const i = parseInt(iStr, 10);
+  if (!BUCKETS[key] || i < 0 || i >= state.rows.length) { closeBucketPop(); return; }
+  const el = _popEl();
+  el.innerHTML = bucketPopHtml(i, key);
+  const td = document.querySelector(`#table tbody td.bk[data-i="${i}"][data-bk="${key}"]`);
+  if (td) placeBucketPop(td);
+}
+
+function closeBucketPop() {
+  if (pop.el) pop.el.style.display = "none";
+  pop.key = null;
 }
 
 /* ============ iter 明细 ============ */
@@ -974,6 +1098,7 @@ function applyData(j) {
   const prevLen = state.rows.length;
   state.cols = j.cols || [];
   state.rows = j.rows || [];
+  state.classHist = j.class_hist || [];
   state.IX = {};
   state.cols.forEach((c, i) => { state.IX[c] = i; });
   state.stats = j.stats || null;
@@ -1067,7 +1192,14 @@ function bindControls() {
   $("#refresh").addEventListener("click", () => refresh(true));
 
   // 点表格行 → 右侧"iter 明细"看这一 iter 的全部指标
+  // 点**数字**（`.bk` 单元格）→ 弹出/收起"桶内每个类"的小表（不冒泡到行，避免顺带切换明细行）
   $("#table tbody").addEventListener("click", (e) => {
+    const bk = e.target.closest("td.bk");
+    if (bk) {
+      e.stopPropagation();
+      toggleBucketPop(bk, parseInt(bk.dataset.i, 10), bk.dataset.bk);
+      return;
+    }
     const tr = e.target.closest("tr");
     if (!tr || !tr.dataset.i) return;
     const i = parseInt(tr.dataset.i, 10);

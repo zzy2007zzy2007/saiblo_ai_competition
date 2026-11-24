@@ -219,6 +219,12 @@ def payload_progress(run: Path) -> dict:
     cks = cp.ckpt_list(run)
     now = time.time()
     cols, mat = build_table(rows)
+    # 每个 iter 的 24 类原始计数（与 `rows` 一一对应）——给前端的"点数字看桶内明细"用。
+    # 单独一个字段而不是 24 个 `calc.*` 列：既不撑宽表格，也不污染"自定义指标"下拉。
+    hist24 = []
+    for r in rows:
+        h = r.get("class_hist") or []
+        hist24.append([int(x) for x in (list(h) + [0] * 24)[:24]])
     return {
         "ok": True,
         "run": {"name": run.name, "rel": _rel(run)},
@@ -231,6 +237,7 @@ def payload_progress(run: Path) -> dict:
                    "mtime": c.stat().st_mtime} for c in cks[-6:]],
         "cols": cols,
         "rows": mat,
+        "class_hist": hist24,
         "server_ts": now,
     }
 

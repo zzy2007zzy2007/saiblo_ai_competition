@@ -102,6 +102,15 @@ HTTP API（全只读）：
 `basic→Producer` 或 L2 的 `Producer→Producer+`），所以单列、不计入 L1/L2；三者之和 = 原来的 `升级%`。
 逐类映射表与依据见 §5.8。`check_progress.py` 的命令行表**没动**（仍显示合并后的升级%）。
 
+**点数字看桶内明细**（v1.6）：数字表里凡是"由多个类聚合出来"的百分比列
+（HOLD% / 建% / 拆% / 升L1% / 升L2% / 类13% / 闪% / 其他%）都是**可点的**（虚下划线 + hover 变蓝），
+点一下就在数字旁边弹一张小表：**该 iter、该桶里每个类各多少次、占决策多少、占这个桶多少**
+（0 次的类显示成灰行）；再点一下 / 点别处 / Esc / 滚动出视野就收起。
+这样"想看细节"和"表格别太宽"两边都满足：列数不变，明细按需弹出。
+实现是 `check_progress_web.payload_progress` 多带一个 `class_hist`（每 iter 的 24 类原始计数，
+和 `rows` 一一对应；**不是** 24 个新列，所以也不会污染"自定义指标"下拉），前端在
+`progress_web/app.js` 的 `BUCKETS` / `toggleBucketPop()` 里渲染。
+
 真实数据举例（2026-11-21 14:31 时）：
 
 * **总览**：`正在跑 0 训练 + 1 批次`；卡片 `批次 · M35_K2_PINK3 / 0/8（0%）/
@@ -253,6 +262,11 @@ class MyThing(BaseSource):
    = **100.000**（其他 = `ch[18..22] = [0,4,5,0,0]` = 9/30442 = 0.030%，即 4 次偏转 + 5 次急避）；
    `e6a` iter79：68.138 + 14.770 + 14.001 + 0.160 + 0 + 0.148 + 2.671 + 0.113 = **100.000**。
    这条恒等式可以当"列没算错"的体检：以后任何人加列/改列，先看这八项加起来是不是 100%。
+
+   **要看桶里每个类各多少**：数字表里这些列都是**可点的**（虚下划线），点一下弹出该 iter 的逐类明细
+   （类号 / 名称 / 次数 / 占决策% / 占桶%），不用加列 —— 见 §3.1 的"点数字看桶内明细"。
+   实测 e3_long iter149 点 `升L1%`：`UP_HEAVY 27（28.7%）/ UP_QUICK 44（46.8%）/ UP_MORTAR 23（24.5%）`，
+   合计 94 次 = 0.309%；点 `其他%`：`DEFLECTOR 4 / EVASION 5`，合计 9 次 = 0.030%。
 
    ### 8.1 **两个数据源的口径不一样，别混**（这次的坑就在这）
 
@@ -411,14 +425,22 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 329 | （v1.2–1.5 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.upgrade_{l1,l2,ambig}_pct` + `calc.other_pct` |
-| `code/progress_web/app.js` | 1030 | （v1.2–1.5 改）原版面板前端：表格 `升L1%/升L2%/类13%/其他%` + 行为构成图 8 条线 |
+| `code/check_progress_web.py` | 334 | （v1.2–1.6 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + 每 iter 的 `class_hist` 数组 |
+| `code/progress_web/app.js` | 1150 | （v1.2–1.6 改）原版面板前端：`升L1%/升L2%/类13%/其他%` 列 + 8 条线 + **点数字弹桶内明细** |
+| `code/progress_web/style.css` | 447 | （v1.6 改）`.bk` 可点单元格 + `#bucketpop` 浮层样式 |
 | `code/my_ai/az_intent/ppo_v3_collect.py` | 1190 | （v1.4 B）升级跳转直方图 `upg_trans_hist` + 三桶计数 + 自检 |
 | `code/my_ai/az_intent/ppo_v3_train.py` | 1377 | （v1.4 B）`--no-upg-hist` + 逐 iter 汇总 `upg_*` 写进 train.jsonl |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 / §11 附录 |
 
 ## 10. 变更记录
 
+* **v1.6（2026-11-21 晚，用户要"点数字看桶内明细"）** 数字表里 8 个聚合百分比列
+  （HOLD/建/拆/升L1/升L2/类13/闪/其他）都变成**可点**：点一下在数字旁边弹出该 iter 的逐类小表
+  （类号 / 名称 / 次数 / 占决策% / 占桶%），0 次的类显示灰行；再点/点别处/Esc/滚出视野就收起。
+  实现：`payload_progress` 多带 `class_hist`（每 iter 的 24 类原始计数，和 `rows` 对齐，**不新增列**
+  也不污染"自定义指标"下拉）；前端 `app.js` 的 `BUCKETS` + `toggleBucketPop/refreshBucketPop`，
+  `style.css` 加 `.bk`/`.bpop` 样式。浮层挂在 `body` 上（`position:fixed`）不被表格 `overflow` 裁掉，
+  面板 3 s 刷新时会**就地重算内容**而不是关掉；滚动时跟随锚点、锚点滚出视野才关。
 * **v1.5（2026-11-21 晚，用户要"再加一列其他动作%"）**
   行为构成那一排现在**铺满 24 类**：新增 `其他% = ch[18..22]/d`（EMP 18 / 偏转 19 / 急避 20 /
   基地产速 21 / 基地产蚁 22 —— 原来没单列的那 5 个类），面板列变成
