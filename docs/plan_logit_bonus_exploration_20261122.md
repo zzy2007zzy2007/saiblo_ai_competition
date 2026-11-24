@@ -36,6 +36,11 @@
 
 ### 变体 A：用户的原始设计（目标条件探索 + **学出来的** v_j + 前置矩阵 B）
 
+> 📄 **详细方案已独立成文：[plan_goal_conditioned_exploration_20261123.md](plan_goal_conditioned_exploration_20261123.md)**
+> （含：手工 B 的完整权重表【只作可行性检验】、A2 学习 B 的标签修法与归一化、风险清单、实现清单）
+> 本文下面只保留摘要。
+
+
 > ⚠️ 上一版本文档把这一段**擅自改写成了固定偏置 b**（不要 v_j、不要 B），与用户原意不符。这里改回原设计。
 
 ```
@@ -339,6 +344,9 @@ B. λ>0 on-policy（单进程、CPU）：
 ```
 
 ### 9.5 与变体 A 的关系
+
+> 📄 A 的详细方案见 [plan_goal_conditioned_exploration_20261123.md](plan_goal_conditioned_exploration_20261123.md)
+
 ```
 C = "**手工定义集合**，把它抬起来"
 A = "**让网络学出集合**"（子集 = 目标类 + 它的前置类，自动包括 HOLD）
