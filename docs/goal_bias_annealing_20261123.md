@@ -109,18 +109,18 @@ E11 = 本实现的**退化情形**（`c0=0`、`eta_end=1.0`、`p=0.5` 固定）�
 
 文件：`code/my_ai/az_intent/ppo_v3_train.py`
 
-| 内容 | 位置 |
+| 内容 | 位置（行号随提交 `b20aad8`）|
 |---|---|
-| 5 个常量（`GOAL_BIAS_EPS_DEFAULT / _C0_ / _C_GROW_ / _ETA_END_ / _AVAIL_WEIGHT_DEFAULT`）| `L1255-1270` 附近（`goal_key_logits` 之后）|
-| **纯函数** `goal_bias_progress / goal_bias_c_at / goal_bias_eta_scale / goal_bias_weights / goal_bias_p_from_weights / goal_bias_p_eff` | 紧随其后（**训练、单测、模拟三处共用同一份算术**）|
-| 退火状态（`c0/c_grow/eta_end/avail_weight/eps`、`anneal/eta_anneal`、`n_draw`、`avail_rate`、`last_p_info/last_eta_scale/last_c`）| `GoalBiasController.__init__`（`--goal-bias-ctrl-eta` 之后）|
-| 现算 `p_eff(t)` + 表行乘 `η_scale` + 累计 `N_j` + 签名加 η 比值 | `GoalBiasController.draw()` |
-| 逐 iter 读数：`C(t)/Σw/w_j/N_j/可用率(drawn,hit,rate)/η 比值/η_eff/none%` | `GoalBiasController.iter_record()` |
-| `summary.json` 的 `goal_bias_anneal{...公式...}` | `GoalBiasController.summary()` |
-| 逐局 CSV 的 `eta`/`lg_*` 写**实际用上的 η_eff** | `append_goal_bias_games_csv()` |
-| 4 个 CLI 参数 | `main()` 的 `--goal-bias-ctrl-eta` 之后 |
-| 门（`c0>0 或 p>0` 才建控制器）+ 启动 banner 两段公式 + "`--goal-bias-p` 被忽略" | `main()`（`if _goal_p_anneal or float(args.goal_bias_p) > 0.0:`）|
-| 每 iter 一行退火日志 | `main()` 训练循环里 `A1 逐局目标` 之后 |
+| 5 个常量（`GOAL_BIAS_EPS_DEFAULT` … `GOAL_BIAS_AVAIL_WEIGHT_DEFAULT`）| `L1264-1280`（`goal_key_logits` 之后）|
+| **纯函数** `goal_bias_progress(1282) / goal_bias_c_at(1293) / goal_bias_eta_scale(1306) / goal_bias_weights(1318) / goal_bias_p_from_weights(1337) / goal_bias_p_eff(1349)` | `L1282-1360`（**训练、单测、模拟三处共用同一份算术**）|
+| 退火状态（`c0/c_grow/eta_end/avail_weight/eps`、`anneal/eta_anneal`、`n_draw`、`avail_rate`、`last_p_info/last_eta_scale/last_c`）| `GoalBiasController.__init__`（`L1386-1440`，`--goal-bias-ctrl-eta` 之后）|
+| 现算 `p_eff(t)` + 表行乘 `η_scale` + 累计 `N_j` + 签名加 η 比值 | `GoalBiasController.draw()`（`L1492-1543`）|
+| 逐 iter 读数：`C(t)/Σw/w_j/N_j/可用率(drawn,hit,rate)/η 比值/η_eff/none%` | `GoalBiasController.iter_record()`（`L1585-1690`）|
+| `summary.json` 的 `goal_bias_anneal{...公式...}` | `GoalBiasController.summary()`（`L1546-1583`）|
+| 逐局 CSV 的 `eta`/`lg_*` 写**实际用上的 η_eff** | `append_goal_bias_games_csv()`（`L1745-1760`）|
+| 4 个 CLI 参数 | `main()` 的 `L2097-2125`（`--goal-bias-ctrl-eta` 之后）|
+| 门（`c0>0 或 p>0` 才建控制器）+ 启动 banner 两段公式 + "`--goal-bias-p` 被忽略" | `main()`（`L2327`：`if _goal_p_anneal or float(args.goal_bias_p) > 0.0:`）|
+| 每 iter 一行退火日志 | `main()`（`L2637-2660`，`A1 逐局目标` 之后）|
 | 自检 / 模拟脚本 | `code/_goal_anneal_selftest.py`（新，`head-vs-new/defaults/columns/pure/sim`）|
 | ② 用的 on-policy 自检 | `code/my_ai/az_intent/selftest_logit_bonus.py`（加 `--c0/--c-grow/--eta-end/--avail-weight/--iters-anneal/--iter-t`；并修了 `cmp-run` 的两个 bug）|
 
