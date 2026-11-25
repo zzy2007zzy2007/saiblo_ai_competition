@@ -1,0 +1,51 @@
+# -*- coding: utf-8 -*-
+"""E18 主判据 ①：**none 组**（`biased==0`，完全无偏置）里 `upg_l2>0` 的局数与 `upg_l2` 次数。
+
+对照：E8b / E16 的 none 组（E16 文档 §4.2 = 0/836）。
+用法：`P -u code/test_match/_e18_none_group.py [--arms E18,E16,E8b] [--late-lo 25]`
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+ARMS = {"E8b": "training_history/ppo_v3_e8b_scratch_control",
+        "E16": "training_history/ppo_v3_e16_hitgate_k50",
+        "E18pre": "training_history/ppo_v3_e18_ban17_goal_pre_gateeta",
+        "E18": "training_history/ppo_v3_e18_ban17_goal"}
+
+
+def main(argv: list | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--arms", default="E18,E16,E8b")
+    ap.add_argument("--late-lo", type=int, default=25)
+    args = ap.parse_args(argv)
+    import pandas as pd
+
+    print("| 臂 | 窗口 | n(none 局) | upg_l2>0 局 | upg_l2 Σ | 单局 max | upg_sniper>0 局 | upg_sniper Σ |")
+    print("|---|---|---|---|---|---|---|---|")
+    for nm in args.arms.split(","):
+        f = REPO / ARMS[nm] / "goal_bias_games.csv"
+        if not f.exists():
+            print("| %s | — | 未测 | — | — | — | — | — |" % nm)
+            continue
+        d = pd.read_csv(f)
+        for lo, hi, tag in ((0, 99, "全 run"), (args.late_lo, 99, "iter %d+" % args.late_lo)):
+            p = d[(d.iter >= lo) & (d.iter <= hi)]
+            n = p[p.biased == 0]
+            n2 = p[p.biased == 1]
+            print("| %s | %s | %d | **%d** | %d | %d | %d | %d |"
+                  % (nm, tag, len(n), int((n.upg_l2 > 0).sum()), int(n.upg_l2.sum()),
+                     int(n.upg_l2.max()) if len(n) else 0,
+                     int((n.upg_sniper > 0).sum()), int(n.upg_sniper.sum())))
+            if tag.startswith("全"):
+                print("| %s | （有偏局对照） | %d | %d | %d | %d | %d | %d |"
+                      % (nm, len(n2), int((n2.upg_l2 > 0).sum()), int(n2.upg_l2.sum()),
+                         int(n2.upg_l2.max()) if len(n2) else 0,
+                         int((n2.upg_sniper > 0).sum()), int(n2.upg_sniper.sum())))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
