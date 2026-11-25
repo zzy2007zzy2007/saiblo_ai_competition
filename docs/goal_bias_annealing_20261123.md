@@ -968,12 +968,133 @@ goal_bias_gate_min_hit / _min_draw                  ← 门控口径 vs 对照�
 | `--explore-eps` | 50 | ε 现在表示"**执行次数**的平滑量"。注意它对新口径的含义变了：QUICK/MORTAR 一个 iter 就产出上百次执行 ⇒ `N_j+50` 里 50 立刻变得可忽略；**只有 SNIPER 长期停在 ε 附近** ⇒ ε 实际上在控制"多快把 SNIPER 当成最欠练的目标" |
 | `--goal-bias-eta-end` | 0.2 | 与 E14 一致（η 不跟门控走，见 §11.9①）|
 
-⚠️ **hit 口径的一个结构性后果（E16 要能预判）**：`w_j = 1/(N_j+ε)` 里 QUICK/MORTAR 的 `N_j` 一上来就是
-上千，而 SNIPER 只有几十 ⇒ `w_8/w_5` ≈ (1941+50)/(32+50) ≈ **24**（E14 t=10 的实测数）
-⇒ **目标局里 ~92% 都会是 SNIPER**。这正是 count-based 探索该做的事（把剂量灌给最欠练的目标），
-但它让"目标分布"从"三类均匀"变成"几乎全是 SNIPER" —— 读判据时必须按这个预期去看
-`goal_bias_group_cnt`，不要以为 `5/9` 的样本还和 E11 一样多。若不想这么极端，
-下一版可以给 `w_j` 加个温度 `w_j^{-1/τ}` 或对 `N_j` 取 `sqrt`（**本版没做**）。
+⚠️ **`w_j` 只进 `p_eff`、不参与"抽谁"**（⚠️ 这一条**修正了本节最早的错误预期**）：
+`w_j = 1/(N_j+ε)` 里 QUICK/MORTAR 的 `N_j` 一上来就是上千、SNIPER 只有几十 ⇒ `w_8/w_5 ≈ 160×`（E16 实测），
+**但** `draw()` 里抽哪一个目标是 `rng.integers(len(pool))` **均匀抽** ⇒ `w_j` 只影响"要不要设目标"的总量
+`p_eff = Σw/(Σw+C)`，不影响"抽到谁"。
+⇒ **"~92% 目标局都会是 SNIPER"没有发生**：E16 实测目标局 5/9/8 = **157/149/138**（≈ 各 1/3）。
+（本节最早写的"~92% 是 SNIPER"是错的；E16 的 log `docs/e16_hitgate_k50_20261123.md` 也点了这条。）
+若以后真想让 `w_j` 去分配"抽谁"（count-based 目标选择），那是一条**独立的**改动（本版没做）。
+
+---
+
+# 13. **η 也跟门控**（`--goal-bias-gate-eta`，默认 1）
+
+> 2026-11-25。修一处**不对称**：p 有门控（练够才降），η 却从 t=0 就线性降到 `eta_end`
+> ⇒ E16 在 `t_open=15` 之前的 15 个 iter 里，"满 p 段"的 η 已经从 1.0 掉到 **0.69**
+> （那一段占 E16 全部 `upg_l2` 的 99/136）⇒ **探索量给足了、剂量却提前打折**。
+
+## 13.1 公式（与 p 的 anchor 同一套语义）
+
+```
+门控关闭期（t_open 还没定，或 t <= t_open）：  η_eff/η_table ≡ **1.0**（完全不退火）
+放行后：u = (t − t_open) / (T−1 − t_open)  ⇒  η_eff/η_table = (1−r)·(1−u) + r      r = --goal-bias-eta-end
+```
+端点：`t = t_open` ⇒ 1.0（与门控期连续）；`t = T−1` ⇒ `r`。
+边界：`T−1 == t_open`（放行就落在最后一个 iter）⇒ 该 iter **直接取 `r`**（不除零）；
+`K=0` 或 `--goal-bias-gate-eta 0` ⇒ **走老排程**（从 t=0 就降）—— 后者是 E16 的行为，逐位不变（§13.4③）。
+
+## 13.2 参数与实现位置
+
+| 参数 | 默认 | 语义 |
+|---|---|---|
+| `--goal-bias-gate-eta` | **1** | 1 ⇒ η 跟门控（门控期恒 1.0，放行后 1.0→`eta_end`）；0 ⇒ 老行为（η 从 t=0 降）。**只在 `K>0` 时有意义** |
+
+| 内容 | 位置（`code/my_ai/az_intent/ppo_v3_train.py`）|
+|---|---|
+| 纯函数 `goal_bias_eta_scale_gated(t, iters, eta_end, *, t_open)` | 紧随 `goal_bias_eta_scale`（`t_open is None` ⇒ **1.0**，语义是"门控开着但没放行"，**不是**"没有门控"）|
+| `self.gate_eta = bool(gate_eta) and self.gate` | `__init__`（`K=0` ⇒ 恒 False ⇒ 老路）|
+| `draw()` 里二选一 | `gate_eta` ⇒ `goal_bias_eta_scale_gated(..., t_open=self.t_open)`；否则 `goal_bias_eta_scale(...)` |
+| CLI `--goal-bias-gate-eta 0|1` | `--goal-bias-gate-fallback-frac` 之后 |
+| 记录 | `jsonl` 的 `goal_bias_gate_eta`（K>0 才出现）+ `summary.goal_bias_gate.gate_eta` + banner/每行日志 |
+| 自检 | `code/_goal_anneal_selftest.py gate`（③-f~③-i）、`sim --gate-eta/--force-t-open` |
+
+## 13.3 自检①：默认（K=0）⇒ **逐位不变**
+
+```
+HEAD（= 加 η 门控之前）vs 新代码，同 seed 同参数，CPU --collect-only（1 iter × 2 局）
+buffer 11 列：11/11 逐位相同（1010 行）
+policy_state：28/28 张量逐位相同
+train.jsonl ：91 个训练数值字段，不同 0 个
+⇒ ✅ 全部逐位相同
+```
+
+## 13.4 自检②③④
+
+**② 纯函数（`gate` 的 ③-f~③-i，rc=0）**
+
+```
+③-f t_open=15, r=0.2：门控关闭期 t<=t_open 的 16 个 t **全 = 1.0** ✓；放行后单调不增 ✓；末期 = 0.2 ✓
+     η 乘子 t=15/16/20/30/39 = 1.0000 / 0.9667 / 0.8333 / 0.5000 / 0.2000
+     （对照 老排程同点        = 0.6923 / 0.6718 / 0.5897 / 0.3846 / 0.2000）
+③-g 门控**还没放行**（t_open=None）⇒ 40 个 t 的 η 乘子全 = 1.0 ✓
+③-h 边界 t_open = T−1 = 39 ⇒ 前 39 个 t 全 = 1.0、t=39 = 0.2（**直接取 eta_end，不除零**）✓
+③-i `--goal-bias-gate-eta 0`（或 K=0）⇒ 与 `t_open=0` 的 gated 版**逐位相同** ✓（= 老排程）
+```
+
+**③ 关键对照：`--goal-bias-gate-eta 0` 与当前 HEAD **逐位相同**（E18/E19 的单变量前提）**
+
+```
+# K>0 的臂（c0=0.5, eta_end=0.3, K=5, 1 iter × 2 局，CPU --collect-only）
+A = HEAD 的代码（没有这个开关）                  → ga_head
+B = 新代码 + `--goal-bias-gate-eta 0`            → ga_new
+cmp-run：buffer 11 列 11/11 逐位相同；policy_state 28/28 张量逐位相同；
+         train.jsonl 共有数值字段 **129 个，不同 0 个**
+         （B 多一个键 `goal_bias_gate_eta`：布尔配置回显，非训练数值）
+⇒ ✅ 行为逐位相同
+```
+
+**④ E16 实测回放（`t_open=15`）**——`sim --source training_history/ppo_v3_e16_hitgate_k50 --min-count 50 --gate-fallback-frac 0 --gate-eta 1`：
+
+先说**校验**：模拟器用 E16 的真实计数重算出的 `p_eff` 与 E16 自己的 `train.jsonl` **逐 iter 相同**
+（t=16 0.4747 / t=20 0.3659 / t=30 0.1832 / t=39 0.0923），`t_open=15`、`anchor=0.1737` 也与 E16 的
+`summary.json` 一致 ⇒ 下面这张表的 p 列不是"新算的"，是 **E16 的实测值**；η 列才是"如果当初 gate-eta=1"。
+
+| t | min_j N_j(hit) | 门控 | **p_eff（E16 实测）** | **η_eff/η_table（新）** | η（E16 实际=老排程） | dose=p·η（新 / 老）|
+|---|---|---|---|---|---|---|
+| 0 | 0 | 关 | 0.5000 | **1.0000** | 1.0000 | 0.5000 / 0.5000 |
+| 5 | 26 | 关 | 0.5000 | **1.0000** | 0.8974 | 0.5000 / 0.4487 |
+| 10 | 34 | 关 | 0.5000 | **1.0000** | 0.7949 | 0.5000 / 0.3974 |
+| **15** | 53 | **开** | 0.5000 | **1.0000** | 0.6923 | 0.5000 / 0.3462 |
+| 16 | 54 | 开 | 0.4747 | 0.9667 | 0.6718 | 0.4589 / 0.3189 |
+| 20 | 64 | 开 | 0.3659 | 0.8333 | 0.5897 | 0.3049 / 0.2158 |
+| 25 | 70 | 开 | 0.2603 | 0.6667 | 0.4872 | 0.1735 / 0.1268 |
+| 30 | 71 | 开 | 0.1832 | 0.5000 | 0.3846 | 0.0916 / 0.0705 |
+| 35 | 71 | 开 | 0.1262 | 0.3333 | 0.2821 | 0.0421 / 0.0356 |
+| **39** | 71 | 开 | 0.0923 | **0.2000** | 0.2000 | 0.0185 / 0.0185 |
+| 合计 | | | | | | **Σp·η = 12.011 / 9.684（+24.0%）** |
+
+读法：**门控关闭的 15 个 iter 里 η 从 0.856（均值）变成 1.000**（满剂量），
+放行后仍按同一套端点收到 0.2；整段"偏置暴露量" `Σ p·η` 从 **9.684 → 12.011（+24%）**，
+而且**增量全部落在 t≤20 的"高 p 段"**（t=20 那一 iter +41%）。p 轨迹**完全不动**
+（门控的 `min_j N_j` 只看 hit，与 η 无关）。
+
+自洽模拟（N 由 p 自己产生、抽签均匀）：K=50 ⇒ t_open=19，p(t=0/10/20/30/39) = 0.500/0.500/0.467/0.208/0.089。
+
+## 13.5 E19 建议（= E16 + 只改一个开关）
+
+```bash
+bash code/run_logged.sh e19_gate_eta env AZAI_PPO_V3_POS_MAX_MS=2000 \
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py \
+  --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 \
+  --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 \
+  --seed 0 --device cuda \
+  --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 \
+  --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 \
+  --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 \
+  --goal-bias-gate-eta 1 \
+  --goal-bias-table code/test_match/goal_bias_table_a1.json \
+  --out-dir training_history/ppo_v3_e19_gate_eta
+```
+与 E16 **只差** `--goal-bias-gate-eta 1`（E16 跑在 `150431c`，那时还没有这个开关
+⇒ 它的行为等价于 `gate-eta 0`）⇒ 干净的单变量：**"η 跟不跟门控"**。
+
+预期（§13.4 的表）：`p_eff`/`min_j N_j`/`goal_bias_group_cnt` **逐 iter 应完全复现 E16**
+（同样的 seed/参数/门控），只有 `goal_bias_eta_scale` 与 `goal_bias_eta_eff` 变。
+⇒ **这条臂的读法**：如果"高剂量期延长"有用，`upg_l2` 应 ≥ E16 的 136（尤其 iter 0-15 那 99 个），
+且 `upg_sniper` / L2 可用率窗口应更宽；镜像 vs E8b 的 Δhp 应不比 E16（−0.69±1.86）更差。
+⚠️ 若 `goal_bias_p_eff` 与 E16 有任何一位不同 ⇒ **说明代码在默认路径上被动过**，先停下查（那是 bug，不是结果）。
+
 
 
 

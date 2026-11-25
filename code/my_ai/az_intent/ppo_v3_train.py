@@ -1321,12 +1321,42 @@ def goal_bias_eta_scale(t: int, iters: int, eta_end: float) -> float:
     return float((1.0 - r) * (1.0 - goal_bias_progress(t, iters)) + r)
 
 
+def goal_bias_eta_scale_gated(t: int, iters: int, eta_end: float, *,
+                              t_open: int | None) -> float:
+    """**门控版 η 时间排程**（`--goal-bias-gate-eta 1` 且 `K>0` 时用这个）。
+
+    ```
+    t_open is None（门控还没放行）        ⇒ **恰 1.0**（完全不退火）
+    t <= t_open                          ⇒ 恰 1.0（放行那一 iter 仍是满剂量）
+    t >  t_open：u=(t−t_open)/(T−1−t_open) ⇒ 1.0 线性降到 eta_end
+    T−1 == t_open（放行落在最后一个 iter）  ⇒ 直接取 eta_end（**不除零**）
+    ```
+
+    ⚠️ `t_open is None` 在这里的语义是"**门控开着但还没放行**"，**不是**"没有门控"：
+    没有门控（`K=0` 或 `--goal-bias-gate-eta 0`）时调用方直接用 `goal_bias_eta_scale()`（老排程）。
+    这样"门控期该是 1.0 还是跟着 t 降"不会因为一个 `None` 的两种含义而搞混。
+    """
+    if t_open is None:
+        return 1.0
+    r = float(eta_end)
+    denom = int(iters) - 1 - int(t_open)
+    if denom <= 0:
+        # 放行就落在**最后一个 iter**：没有窗口可插值 ⇒ 该 iter **直接取 eta_end**（不除零）。
+        # （这是一个刻意的端点：既然只剩最后一 iter，"门控期 1.0" 与"末期 r"在这里重合，
+        #   取 r 的意义是"最后一份数据必须是干净剂量"，与 p 侧 anchor 的意愿一致。）
+        return r if int(t) >= int(t_open) else 1.0
+    if int(t) <= int(t_open):
+        return 1.0
+    u = float(min(int(t) - int(t_open), denom)) / float(denom)
+    return float((1.0 - r) * (1.0 - u) + r)
+
+
 def goal_bias_weights(keys: Sequence[Any], n_draw: dict | None, *, eps: float,
                       avail_rate: dict | None = None,
                       avail_gamma: float = 0.0) -> dict[Any, float]:
     """每个池子目标的采样权重 `w_j = 1/(N_j+ε) · (可用率_j)^γ`（`γ≤0` ⇒ 不乘）。
 
-    `N_j` = **累计抽到目标 j 的局数**（`"CTRL"` 也算一个目标，它有自己的列）；
+    `N_j` = **累计执行次数**（见 `n_hit`；`"CTRL"` 没有"执行"⇒ 调用方传它的 draw 计数）；
     `avail_rate_j` 缺省 1.0（还没观测到 ⇒ 不惩罚）。
     """
     out: dict[Any, float] = {}
@@ -1479,7 +1509,8 @@ class GoalBiasController:
                  avail_weight: float = GOAL_BIAS_AVAIL_WEIGHT_DEFAULT,
                  eps: float = GOAL_BIAS_EPS_DEFAULT,
                  k_min: int = GOAL_BIAS_MIN_COUNT_DEFAULT,
-                 gate_fallback_frac: float = GOAL_BIAS_GATE_FALLBACK_FRAC_DEFAULT):
+                 gate_fallback_frac: float = GOAL_BIAS_GATE_FALLBACK_FRAC_DEFAULT,
+                 gate_eta: bool = True):
         if not (0.0 <= float(p) <= 1.0):
             raise ValueError(f"--goal-bias-p 必须在 [0,1]，收到 {p!r}")
         if int(seat) not in (-1, 0, 1):
@@ -1563,6 +1594,11 @@ class GoalBiasController:
         self.gate_anchor: float = 1.0
         #: 最近一次门控判定（`{"open","covered","fallback","t_fb","min_n","k_min","short"}`）
         self.last_gate: dict[str, Any] = {}
+        #: **η 也跟门控走**（`--goal-bias-gate-eta 1`，默认）：门控关闭期 `η_eff/η_table ≡ 1.0`，
+        #  放行后从 1.0 线性降到 `eta_end`（窗口 = `T−1−t_open`）。
+        #  设 0 ⇒ 保持旧行为（η 从 t=0 就按时间排程降）—— 给 E18/E19 那种单变量对照用。
+        #  ⚠️ 只有 `K>0` 时才有"门控"可跟；`K=0` ⇒ 无论这个开关取什么都走老路（逐位不变）。
+        self.gate_eta = bool(gate_eta) and self.gate
         # **slot 索引**：buffer 的 `avail_mask`/`macro_id` 都是 macro 槽位（本仓库恒等 0..23，
         # 但按槽位构造才与 collect 里的 `avail_mask[m_id]` 严格一致）。
         macro = [int(c) for c in macro]
@@ -1701,7 +1737,14 @@ class GoalBiasController:
                           f"（Σw={self.last_p_info['w_sum']:.3g}, C={self.last_c:.3g}）"
                           f"⇒ 本 iter **一局都不设目标**（γ>0 时可能是某目标的可用率实测为 0；"
                           f"见 docs/goal_bias_annealing_20261123.md）", flush=True)
-        eta_scale = goal_bias_eta_scale(it, iters, self.eta_end)
+        # ── **η 是否也跟门控**（`--goal-bias-gate-eta`，默认 1 = 跟）───────────────────
+        #   `gate_eta=False`（或 K=0）⇒ 老排程（从 t=0 就线性降）⇒ **逐位不变**；
+        #   `gate_eta=True`（且 K>0）⇒ 门控关闭期恒 1.0，放行后从 1.0 降到 eta_end。
+        if self.gate_eta:
+            eta_scale = goal_bias_eta_scale_gated(it, iters, self.eta_end,
+                                                  t_open=self.t_open)
+        else:
+            eta_scale = goal_bias_eta_scale(it, iters, self.eta_end)
         self.last_eta_scale = float(eta_scale)
         gids = [int(g) for g in game_ids]
         tab = np.zeros((len(gids), len(self.macro)), dtype=np.float32)
@@ -1769,10 +1812,13 @@ class GoalBiasController:
                 "w_sum0": float(self.w_sum0),
                 "t_open": (None if self.t_open is None else int(self.t_open)),
                 "fallback_fired": bool(self.gate_fallback_fired),
+                "gate_eta": bool(self.gate_eta),
                 "anchor": (None if self.t_open is None else float(self.gate_anchor)),
-                "formula": ("门控：min_{j∈pool} N_j < K ⇒ p_eff 冻结在 p_high；达标（或到 "
-                            "round(frac·(T−1)) 强制放行）后 C(t)=C0·anchor·grow^u，"
-                            "u=(t−t_open)/(T−1−t_open)、anchor=Σw(t_open)/Σw(0)"),
+                "formula": ("门控：min_{j∈pool} N_j < K ⇒ p_eff 冻结在 p_high"
+                            + ("、η_eff ≡ η_table" if self.gate_eta else "")
+                            + "；达标（或到 round(frac·(T−1)) 强制放行）后 C(t)=C0·anchor·grow^u、"
+                            "u=(t−t_open)/(T−1−t_open)、anchor=Σw(t_open)/Σw(0)"
+                            + ("；η_eff 从 1.0 线性降到 eta_end（同窗口）" if self.gate_eta else "")),
             }
         return out
 
@@ -1896,6 +1942,7 @@ class GoalBiasController:
                     "goal_bias_gate_t_open": (None if self.t_open is None else int(self.t_open)),
                     "goal_bias_gate_fallback": bool(self.gate_fallback_fired),
                     "goal_bias_gate_t_fallback": self.last_gate.get("t_fb"),
+                    "goal_bias_gate_eta": bool(self.gate_eta),
                     "goal_bias_p_high": float(self.p_high),
                     "goal_bias_gate_anchor": (None if self.t_open is None
                                               else float(self.gate_anchor)),
@@ -2362,6 +2409,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "没达标，到 `round(frac·(T−1))` 也**强制开始退火**，并在日志里明确打印"
                          "『门控未达标，按 fallback 强制退火』。`0` = 不要安全阀（条件永不满足 ⇒ "
                          "整个 run 都不退火）；`1` = 等价于关掉门控")
+    ap.add_argument("--goal-bias-gate-eta", type=int, default=1, choices=(0, 1),
+                    help="**η 是否也跟门控**（默认 1 = 跟；只在 `--goal-bias-min-count > 0` 时有意义）。"
+                         "1 ⇒ 门控关闭期 `η_eff/η_table ≡ 1.0`（**完全不退火**），放行后从 1.0 线性降到 "
+                         "`--goal-bias-eta-end`，窗口 = `T−1−t_open`（与 p 的 anchor 同一套语义）；"
+                         "0 ⇒ 旧行为（η 从 t=0 就按时间排程降）—— 给『η 跟不跟门控』的单变量对照用。"
+                         "`K=0` 时本开关无效（没有门控可跟）⇒ 走老路、逐位不变")
     # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
@@ -2600,7 +2653,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                        avail_weight=float(args.goal_bias_avail_weight),
                                        eps=float(args.explore_eps),
                                        k_min=int(args.goal_bias_min_count),
-                                       gate_fallback_frac=float(args.goal_bias_gate_fallback_frac))
+                                       gate_fallback_frac=float(args.goal_bias_gate_fallback_frac),
+                                       gate_eta=bool(int(args.goal_bias_gate_eta)))
         print(f"[train] **A1：目标条件探索 p={goal_ctrl.p:g} seat={goal_ctrl.seat} "
               f"pool={list(goal_ctrl.pool)}**（每局以概率 p 从 pool **均匀**抽一个目标 j，"
               f"该局所有决策 `class_logits += η_j·v_j/‖v_j‖`；"
@@ -2623,18 +2677,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                   f"计数涨 + C 涨 ⇒ **p_eff→0**（不需要排程）", flush=True)
         if goal_ctrl.eta_anneal:             # ⭐ **η 时间排程**
             _T = max(int(args.iters), 1)
-            print(f"[train] **A1 ② η 退火（时间排程，**不是计数**）：eta_end r="
-                  f"{goal_ctrl.eta_end:g} ⇒ η_eff(t)=η_table·[(1−r)(1−t/(T−1))+r]，T={_T}**："
-                  f"t=0 ⇒ ×{goal_bias_eta_scale(0, _T, goal_ctrl.eta_end):.4f}，"
-                  f"t={_T - 1} ⇒ ×{goal_bias_eta_scale(_T - 1, _T, goal_ctrl.eta_end):.4f}"
-                  f"（末期保留 {100.0 * goal_ctrl.eta_end:.0f}%）"
-                  + " | 逐目标 η_table→η_eff(末)："
-                  + " ".join(f"{c}:{CLASS_SHORT[int(c)]} {p['eta']:g}→"
-                             f"{p['eta'] * goal_bias_eta_scale(_T - 1, _T, goal_ctrl.eta_end):.4g}"
-                             for c, p in sorted(goal_ctrl.entries.items())
-                             if c in goal_ctrl.pool)
-                  + " | ⚠️ **不用 f(N_j) 缩放 η**（那是 inv_cum：1 个 iter 塌 22× 并反向）",
-                  flush=True)
+            if goal_ctrl.gate_eta:           # 跟门控（新默认，仅 K>0）
+                print(f"[train] **A1 ② η 退火：**`--goal-bias-gate-eta 1` **⇒ η 也跟门控**"
+                      f"（r={goal_ctrl.eta_end:g}）**：门控关闭期 `η_eff/η_table ≡ 1.0`"
+                      f"（**完全不退火**），放行后（t_open）从 1.0 线性降到 r、窗口 = T−1−t_open；"
+                      f"t_open 落在最后一 iter ⇒ 直接取 r（不除零）", flush=True)
+            else:
+                print(f"[train] **A1 ② η 退火（时间排程，**不是计数**）：eta_end r="
+                      f"{goal_ctrl.eta_end:g} ⇒ η_eff(t)=η_table·[(1−r)(1−t/(T−1))+r]，T={_T}**："
+                      f"t=0 ⇒ ×{goal_bias_eta_scale(0, _T, goal_ctrl.eta_end):.4f}，"
+                      f"t={_T - 1} ⇒ ×{goal_bias_eta_scale(_T - 1, _T, goal_ctrl.eta_end):.4f}"
+                      f"（末期保留 {100.0 * goal_ctrl.eta_end:.0f}%）"
+                      f"{'（K>0 但 `--goal-bias-gate-eta 0` ⇒ 不跟门控）' if goal_ctrl.gate else ''}"
+                      + " | 逐目标 η_table→η_eff(末)："
+                      + " ".join(f"{c}:{CLASS_SHORT[int(c)]} {p['eta']:g}→"
+                                 f"{p['eta'] * goal_bias_eta_scale(_T - 1, _T, goal_ctrl.eta_end):.4g}"
+                                 for c, p in sorted(goal_ctrl.entries.items())
+                                 if c in goal_ctrl.pool)
+                      + " | ⚠️ **不用 f(N_j) 缩放 η**（那是 inv_cum：1 个 iter 塌 22× 并反向）",
+                      flush=True)
         if goal_ctrl.eta_anneal and not goal_ctrl.anneal and float(args.goal_bias_p) > 0.0:
             print(f"[train]  （η 退火 + 固定 p={float(args.goal_bias_p):g}：p 不衰减、只缩幅值）",
                   flush=True)
