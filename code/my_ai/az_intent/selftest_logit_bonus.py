@@ -225,18 +225,24 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
                                     c0=float(args.c0), c_grow=float(args.c_grow),
                                     eta_end=float(args.eta_end),
                                     avail_weight=float(args.avail_weight),
-                                    eps=float(args.eps))
+                                    eps=float(args.eps), k_min=int(args.min_count),
+                                    gate_fallback_frac=float(args.gate_fallback_frac))
         lb, pick, p_eff = ctrl_g.draw(int(args.iter_t), int(args.iters_anneal),
                                       list(range(int(args.games))))
         print(f"[onpolicy] **A1：目标条件探索** p={ctrl_g.p} (p_eff={p_eff}) seat={ctrl_g.seat} "
               f"pool={pool} 表={args.table} hash={ctrl_g.table_hash}")
         if ctrl_g.anneal or ctrl_g.eta_anneal:
+            _wsum = ctrl_g.last_p_info.get("w_sum", float("nan"))
             print(f"[onpolicy] **退火开**：c0={ctrl_g.c0:g} grow={ctrl_g.c_grow:g} "
                   f"eps={ctrl_g.eps:g} γ={ctrl_g.avail_weight:g} | t={args.iter_t}/"
                   f"{int(args.iters_anneal) - 1} ⇒ p_eff={p_eff:.4f}"
-                  f"（Σw={ctrl_g.last_p_info.get('w_sum', float('nan')):.4f}，"
-                  f"C={ctrl_g.last_c:.4g}）| **η_eff/η_table={ctrl_g.last_eta_scale:.4f}**"
+                  f"（{'门控期：冻结在 p_high' if ctrl_g.last_p_info.get('gated') else f'Σw={_wsum:.4f}'}"
+                  f"，C={ctrl_g.last_c:.4g}）| **η_eff/η_table={ctrl_g.last_eta_scale:.4f}**"
                   f" ⇒ 表里的幅值应当 = 原值 × {ctrl_g.last_eta_scale:.4f}")
+        if ctrl_g.gate:
+            print(f"[onpolicy] **门控开**：K={ctrl_g.k_min} p_high={ctrl_g.p_high:.4f} | "
+                  f"{ctrl_g.last_gate} | t_open={ctrl_g.t_open}"
+                  f"（N_j 从 0 起 ⇒ 正常情况这里是 None = 门还没开）")
         print(f"[onpolicy] 逐局目标={pick}")
         for g in sorted(pick):
             gcls = pick[g]
@@ -525,6 +531,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="**A1 的 η 时间排程**（默认 1.0 = 关）：末 iter 保留比例 r")
     p2.add_argument("--avail-weight", type=float, default=0.0,
                     help="A1：`w_j ← w_j·(可用率^γ)` 的 γ（默认 0 = 关）")
+    p2.add_argument("--min-count", type=int, default=0,
+                    help="**A1 的覆盖驱动门控** K（默认 0 = 关；>0 需要 `--c0 > 0`）。"
+                         "这里 N_j 从 0 起 ⇒ 门控**一定是关着的** ⇒ p 冻结在 p_high"
+                         "（正好用来验『开门控时 on-policy 仍然一致』）")
+    p2.add_argument("--gate-fallback-frac", type=float, default=0.75,
+                    help="门控的安全阀：`round(frac·(T−1))` 时强制放行（0 = 不要）")
     p2.add_argument("--iters-anneal", type=int, default=40,
                     help="A1 退火的总 iter 数 T（默认 40，与 E11/E13 一致）")
     p2.add_argument("--iter-t", type=int, default=0,
