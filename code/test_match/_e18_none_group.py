@@ -13,7 +13,9 @@ REPO = Path(__file__).resolve().parents[2]
 ARMS = {"E8b": "training_history/ppo_v3_e8b_scratch_control",
         "E16": "training_history/ppo_v3_e16_hitgate_k50",
         "E18pre": "training_history/ppo_v3_e18_ban17_goal_pre_gateeta",
-        "E18": "training_history/ppo_v3_e18_ban17_goal"}
+        "E18": "training_history/ppo_v3_e18_ban17_goal",
+        "E19": "training_history/ppo_v3_e19_gateeta_noban",
+        "E20": "training_history/ppo_v3_e20_lowfreq_reward"}
 
 
 def main(argv: list | None = None) -> int:

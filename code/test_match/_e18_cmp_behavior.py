@@ -9,7 +9,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 ARMS = (("E8b", "training_history/ppo_v3_e8b_scratch_control"),
         ("E16", "training_history/ppo_v3_e16_hitgate_k50"),
-        ("E18", "training_history/ppo_v3_e18_ban17_goal"))
+        ("E18", "training_history/ppo_v3_e18_ban17_goal"),
+        ("E19", "training_history/ppo_v3_e19_gateeta_noban"),
+        ("E20", "training_history/ppo_v3_e20_lowfreq_reward"))
 KEYS = ("decisions", "rounds_per_game", "build_per_game", "demolish_per_game",
         "lightning_per_game", "tower_life_mean", "tower_born_per_game", "upg_l1", "upg_l2",
         "upg_producer_root", "hold_pct", "downgrade_pct", "coins_p10", "coins_p50",

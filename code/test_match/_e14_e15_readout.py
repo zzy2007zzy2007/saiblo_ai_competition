@@ -32,6 +32,8 @@ ARMS: tuple[tuple[str, str], ...] = (
     ("E15", "training_history/ppo_v3_e15_g098_goal_anneal"),
     ("E16", "training_history/ppo_v3_e16_hitgate_k50"),        # 若还没跑完 ⇒ 自动跳过 / 标未测
     ("E18", "training_history/ppo_v3_e18_ban17_goal"),          # E16 + --ban-classes 17（禁闪电）
+    ("E19", "training_history/ppo_v3_e19_gateeta_noban"),       # E16 + --goal-bias-gate-eta 1（不禁闪电）
+    ("E20", "training_history/ppo_v3_e20_lowfreq_reward"),      # E8b + 低频动作奖励（无 goal-bias）
     ("E11b", "training_history/ppo_v3_e11b_goal_both_sides"),   # 对照：固定 p=0.6、无退火
     ("E12", "training_history/ppo_v3_e12_gamma099_retry"),      # 对照：无偏置 γ0.99
 )

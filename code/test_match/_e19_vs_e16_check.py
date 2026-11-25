@@ -62,18 +62,27 @@ def main() -> int:
                  "✓" if same_d else "**✗**",
                  r.get("goal_bias_eta_scale", 1.0), s.get("goal_bias_eta_scale", 1.0)))
     print()
-    if not hard_bad:
-        print("✅ 前 %d iter：**p_eff / group_cnt / goal_cnt 逐位相同**（= η 没有混进 p 的抽签）；"
-              "η_scale 按设计不同（1.0 vs 老排程）。" % n)
+    # **硬指标的窗口**：只在"**两臂的门控都还关着**"的 iter 上比才有意义 ——
+    # 任一臂一旦放行（`t_open` 更早的那一臂），`p_eff` 就开始按 `anchor` 退火 ⇒ 之后必然不同。
+    gate_end = min([t for t in (t16, t19) if t is not None], default=n - 1)
+    hard_in = [i for i in hard_bad if i <= gate_end]
+    hard_after = [i for i in hard_bad if i > gate_end]
+    if not hard_in:
+        print("✅ **门控期（iter 0-%d，两臂都还没放行）**：`p_eff` / `group_cnt` / `goal_cnt` "
+              "**逐位相同** ⇒ η 没有混进 p 的抽签（这是本条验收的关键）。" % gate_end)
     else:
-        print("❌ **p_eff / group_cnt / goal_cnt 有 %d 个 iter 不同**：%s ⇒ 按要求停下上报。"
-              % (len(hard_bad), hard_bad[:10]))
-        for i in hard_bad[:3]:
+        print("❌ **门控期（iter ≤%d）内有 %d 个 iter 不一致**：%s ⇒ 按要求停下上报。"
+              % (gate_end, len(hard_in), hard_in[:10]))
+        for i in hard_in[:3]:
             r = next(x for x in a if x["iter"] == i)
             s = next(x for x in b if x["iter"] == i)
             print("    iter %d: E16 p=%.6f grp=%s | E19 p=%.6f grp=%s"
                   % (i, r.get("goal_bias_p_eff", -1), r.get("goal_bias_group_cnt"),
                      s.get("goal_bias_p_eff", -1), s.get("goal_bias_group_cnt")))
+    if hard_after:
+        print("ℹ️ 放行后（iter %d-%d，共 %d 个）`p_eff`/`group_cnt` 不同：**预期之内** —— "
+              "E19 的 `t_open=%s` 比 E16 的 `%s` 早 ⇒ 更早开始按 anchor 退火（η 满剂量 ⇒ hit 涨得快）。"
+              % (min(hard_after), max(hard_after), len(hard_after), t19, t16))
     if soft_bad:
         print("ℹ️ `min_hit` 在 %d 个 iter 与 E16 不同（首例 iter %d）：**这不是违约**，"
               "因为 hit 正是 η 的作用对象（η 满剂量 ⇒ 偏置更强 ⇒ 抽中后更容易执行）。"

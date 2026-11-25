@@ -17391,3 +17391,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261125_170042_e18_ban17_goal_gateeta/output.log`
 - **result**: **40/40 iter，5176 s（86 min）**；`exit=1` **只因 5 个 iter 的 `entropy>0.3` 门 FAIL**，不是崩。①**禁令生效且非空转**：`class_hist[17]`=**0**（40/40）、`lightning_per_game`=0；`n_light_avail` 是**结构性 0**（mask 层就剔除 17），所以改用**无 ban 探针**做反事实 —— 同一个 ckpt 在部署口径下 `n_avail[17]`=**60 点（7.5/局）**、`n_chosen[17]`=2（E16 是 207/207，可用就 100% 放）⇒ 禁令确实非空转。②**主判据第一次不是 0**：`none` 组（`biased==0`）**665 局里 1 局**升了 L2（`upg_l2=1` 且 `upg_sniper=1`，即 SNIPER），在 **iter 28 / game 280030**；对照 E16 **0/836**、E11b 0/198、E14/E15 各 0/441 ⇒ **全系列首次非零**，但 Wilson 95% **[0.027%, 0.847%]** 与 E16 的 [0, 0.457%] **统计上分不开**，只能读"出现了、极稀"。③**决策点口径仍到不了**：iter0040 自对弈 16 局 / **9408 个决策点** 里 **L2-可用点 = 0**、**金币≥200 的点 = 0**、"有 L1 塔时金币最大值 = **145** < 200"（E16 同脚本 0/15700）。④**金币方向相反**：`coins_p50/p90` 均值 **37.0 / 75.1**、ge90 **6.44%**（E16 62.9 / 122.2 / 25.76%）；探针 p10/p50/p90 = 8.5/30.1/59.9（E16 32.0/81.0/140.9）⇒ **闪电不是吃掉钱的东西**（E16 每局放 25.9 次 ≈2331 币却更有钱一倍）；钱被**建-拆 churn** 吃掉（探针 churn 267/局）且**局变短**（rounds 276.6 vs 379.0）⇒ 收入腰斩。⑤**偏好侧大幅改善**：`upg_argmax_pct` **35.6%**（末 10 iter 仍 **35.0%**；E16 16.6%/0.95%、E8b 3.2%/0.010%）、`upg_sampled_pct` 49.3% ⇒ **但 `n_upg_avail` 只有 39,978**（E16 120,081、E8b 240,721）⇒ 卡在**供给**不是偏好。⑥`upg_trans_hist`：**`2:23`=56**（E16 71、E8b 0），与 `class_hist[8]`=56、`n_chosen[8]`=56 逐位一致。⑦门控：`min_hit` 0→50 花了 **35 个 iter**（E16 15）⇒ `t_open=35`、`p_eff` 前 36 iter 恒 0.5、`η_scale` 恒 **1.0**（gate-eta 按设计工作），36-39 才降到 0.107/0.2；`p_eff`/`η_scale` 单调不增 ✅。⑧稳定性：`ratio_p99` 1.093-1.237、`clip` ≤3.5%、`kl` ≤0.0036 干净，但 `entropy` **0.2493-0.5640（5 iter FAIL）**、HOLD 到 82%。⑨镜像（32 局 A=E18 B=E8b）：**0/32 = 0.0%**、**Δhp −29.53 ± 0.90**（E16 28.1% / −3.69）⇒ 策略明显变弱。**判定："经济是唯一约束"被否掉**（禁闪电没攒钱、p90 反而 122→75），钱被 churn 烧掉 + 局变短；但无偏置局**第一次**出现了 SNIPER ⇒ 偏好（argmax 35.6%）已经够了，下一个卡点是**供给**。⚠️ 混淆：E18 相对 E16 同时改了 ban 与"η 满剂量到 35"，**ban 的净效果要看 E19**。细节 `docs/e18_ban17_diagnostic_20261123.md`。
+
+## 2026-11-25 18:40:52 — e19_gateeta_noban
+
+- **commit**: `3e60ae9` (dirty: 5 files)
+- **exit**: 0，用时 5628s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e19_gateeta_noban
+  ```
+- **output**: `training_history/runs/20261125_184051_e19_gateeta_noban/output.log`
+- **result**: **40/40 iter，exit 0，5628 s（94 min）**。①**验收（门控期口径）通过**：iter 0-7 两臂的门控都还没放行，`p_eff` 恒 0.5000、`goal_bias_group_cnt` / `goal_bias_goal_cnt` 与 E16 **逐位相同** ⇒ `--goal-bias-gate-eta` 只动了 η、没混进 p 的抽签。**iter 8 起分叉是预期之内**：η 满剂量 ⇒ hit 涨得快 ⇒ **`t_open=7`（E16 是 15）** ⇒ 高剂量窗口从 15 iter 缩到 **8 iter**（与"让剂量留久"的初衷**相反**，见文档 §2）。②**主判据仍全 0**：`none` 组（`biased==0`，n=**932** 局）`upg_l2>0` **0 局**、`upg_sniper>0` 0 局（iter 25+ 的 419 局也全 0；对照 E18 1/665、E16 0/836）⇒ **"η 也跟门控"没有跨过无偏置局**。③剂量：`upg_l2` 合计 **122**（E16 136）、`L2/有偏局` **0.35**（E16 0.38、E18 0.14）；`>0.4` 桶 **0.72**（= E11b 的 0.73）、`0.2-0.3` 桶 0/53 断崖。④金币回到 E16 档：`p50/p90` 均值 **59.2 / 109.3**（E16 62.9/122.2；E18 只有 37.0/75.1）⇒ **禁闪电才是把经济搞差的那一步**。⑤采纳率：`upg_argmax_pct` 9.76%（末 10 iter **0.26%**）、`upg_sampled_pct` 24.2% —— 与 E16 同档，**没有** E18 那种"35% 且不衰减"。⑥稳定性：`ratio_p99` 1.1218-1.2349、`entropy` **0.4500 / 0.6383 / 0.7631**、`clip` ≤3.6%、`kl` ≤0.0044 ⇒ **E18 的熵塌（0.2493）不是 gate-eta 造成的，是禁闪电造成的**。⑦`class_hist[17]` 前两 iter = 8/17 ⇒ 闪电确实在用（本臂不禁）。**判定：`--goal-bias-gate-eta` 是干净但无效的改动（0/932 vs 0/836）；ban 的净效果（E18 vs E19）是有害（剂量效率 0.14 vs 0.35、coins p90 75 vs 109、entropy 0.249 vs 0.450、`n_upg_avail` 4.0 万 vs 18.1 万）⇒ E18 那次"none 组首次非零"只能当噪声**。本臂按用户指示**不跑镜像**。详见 `docs/e19_gateeta_noban_20261123.md`。
+
+## 2026-11-25 20:33:50 — e20_lowfreq_reward
+
+- **commit**: `e6f9081` (dirty: 9 files)
+- **exit**: 1，用时 10s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --explore-beta 4.0 --explore-eps 0.2 --explore-scope available --explore-beta-end 0 --explore-beta-gate-min-count 60 --explore-focus-classes 1,5,9,8,17 --explore-beta-gate-eta-scale 1 --out-dir training_history/ppo_v3_e20_lowfreq_reward
+  ```
+- **output**: `training_history/runs/20261125_203350_e20_lowfreq_reward/output.log`
+- **result**: ❌ **启动即崩（exit 1、10 s，训练 0 iter）**：`--explore-beta-end 0` 通过了前置校验（门控线性路径允许 0），但紧接着那段"**打印几何衰减表**"的代码是**无条件**的 ⇒ 它调 `explore_beta_at(β0, 0, …)` ⇒ `ValueError: --explore-beta-end 必须 > 0（几何插值到 0 会除零）`。**只要 `--explore-beta-end 0` 就一定崩**（与 β、K₂ 无关）。修法：给那段打印加 `not _gated_linear` 守卫（门控线性路径的排程本来就在「M53 覆盖门控」那段打印）。见下一条。 详情 `training_history/runs/20261125_203350_e20_lowfreq_reward/output.log` 末尾 traceback。
+
+## 2026-11-25 20:36:52 — e20_lowfreq_reward
+
+- **commit**: `e6f9081` (dirty: 9 files)
+- **exit**: 1，用时 12s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --explore-beta 4.0 --explore-eps 0.2 --explore-scope available --explore-beta-end 0 --explore-beta-gate-min-count 60 --explore-focus-classes 1,5,9,8,17 --explore-beta-gate-eta-scale 1 --out-dir training_history/ppo_v3_e20_lowfreq_reward
+  ```
+- **output**: `training_history/runs/20261125_203652_e20_lowfreq_reward/output.log`
+- **result**: ❌ **同一处崩溃**（守卫还没落地时又起了一次，12 s，0 iter）。随后在 `ppo_v3_train.py` 加守卫（`_gated_linear` ⇒ 跳过几何衰减表的打印），**正式跑见 20:38:43 那条**。
