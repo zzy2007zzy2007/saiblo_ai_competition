@@ -17335,3 +17335,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261125_103750_e12_mirror_vs_e8b/output.log`
 - **result**: 零和配对 32 局（16 seed × 2 座位），非法 op **0**，engine cpp_native，207 s。**A(E12/iter0040) 13 胜 / B(E8b/iter0040) 19 胜 / 平 0** ⇒ **a_winrate = 40.625%**（Wilson 95% CI **25.5%–57.7%**，含 50%）；**Δhp(A−B) = −3.03 ± 1.64(se)**（hp_A 5.3 / hp_B 8.4；2se=3.29 ⇒ 未过 2se）。配对胜场 A 全胜 1 / 一胜一负 11 / B 全胜 4。分座位：A 坐座位0 4/16=25.0%（Δhp −6.94）、A 坐座位1 9/16=56.2%（Δhp +0.88）——注意座位1 基线胜率本就是 57.9%（E11b none 组实测），故 56.2% ≈ 不吃亏、25.0% 明显低于 42.1% 基线（但每格仅 16 局，只当线索）。⇒ 方向偏负但**统计上不能断言 γ=0.99 显著更弱**；可断言的是**没有改善**。
+
+## 2026-11-25 10:37:52 — e14_g099_goal_anneal
+
+- **commit**: `32a7046` (dirty: 4 files)
+- **exit**: 0，用时 7000s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.99 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e14_g099_goal_anneal
+  ```
+- **output**: `training_history/runs/20261125_103752_e14_g099_goal_anneal/output.log`
+- **result**: **40/40 iter，exit 0，7000 s（116.7 min）**。双退火按设计跑完：`p_eff` 0.5000 → **0.0466**、`eta_scale` 1.0000 → **0.2000**，逐 iter **单调不增**（无一次回升）；`C(t)` 0.06→0.48、`Σw` 0.060→0.0235。六门全过、`decoder 100%`、非法 0（`HOLD%` 门 N/A，同 E12）。①**主判据不成立**：iter 25-39 的 `none` 组（n=**441**，p_eff 0.103→0.047）`upg_l2>0` **0 局**、`upg_sniper>0` **0 局**；全 40 iter `none` 组 n=**1045** 同样全 0（对照 E11b n=198 全 0）。`upg_l2` 合计 70，其中 **69 在 iter 0-16**、iter 17-39 只有 1 ⇒ L2 跟着剂量一起死。剂量-反应（每有偏局拿到的 L2）：p_eff>0.4 **0.86**、0.3-0.4 0.31、0.2-0.3 0.18、0.1-0.2 0.04、<0.1 **0.03**（E11b 全程 0.73）。②金币 `p50/p90` 均值 **59.9 / 106.1**（ge90 20.1%）≈ 无偏置基线 E12 的 60.5/106.1，**远低于 L2 门票 200**（E11b 是 103.1/179.4）。③SNIPER 中心化 logit（`_measure_l2_logits_e14.py`，口径复核 100% 复现 e11b 文档 §②/§①'）：语料 A **+0.9551**（排名 6.0、argmax **0/110**）、语料 B **+0.0448**（排名 9.0）；E11b 是 +9.1773/+4.2214（argmax 16.4%）⇒ Δ(E14−E11b) 逐点 p50 **−9.4083 / −4.1257**，0% 的点为正。④稳定性 `ratio_p99` 1.111-1.223、`entropy` 0.487-0.840（均值 0.728 ≫ E11b 0.388）。⑤**镜像**（32 局，A=E14、B=E8b，`match_results/e14_g099_vs_e8b_mirror.json`）：**A 胜 10/32 = 31.2%**（Wilson 18.0-48.6%）、**Δhp(A−B) = −5.44 ± 1.92**、非法 0 ⇒ 明显弱于 λ=0 基线。⚠️ 事后改写（见文档 §10）：按新语义 `N_j=hit` 复核，SNIPER 抽中 76 局但只执行 **39 次**（0.51 次/局）且**全在 iter 0-13**（draw 累计 iter 13 即达 52 > K=50）⇒ 这里的 0/1045 **不能**读作"学不会"，是剂量在 hit 达标前就撤了。全部细节见 `docs/e14_e15_gamma_contrast_20261123.md`。
+
+## 2026-11-25 12:34:46 — e15_g098_goal_anneal
+
+- **commit**: `646f464` (dirty: 4 files)
+- **exit**: 0，用时 5613s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e15_g098_goal_anneal
+  ```
+- **output**: `training_history/runs/20261125_123446_e15_g098_goal_anneal/output.log`
+- **result**: **40/40 iter，exit 0，5613 s（93.6 min）**，与 E14 **只有 `--gamma` 一个字符不同**（0.98 vs 0.99）。退火曲线与 E14 **逐位相同**（同 seed/pool ⇒ 抽签序列相同）：`p_eff` 0.5000 → 0.0466、`eta_scale` 1.0000 → 0.2000，单调不增；六门全过、非法 0。①主判据同样**不成立**：iter 25-39 `none` 组（n=**441**）`upg_l2>0` **0 局**、`upg_sniper>0` **0 局**；全 40 iter `none` 组 n=1045 全 0。`upg_l2` 合计 **74**（前 17 iter 73、后 23 iter 1）。剂量-反应：>0.4 **0.70**、0.3-0.4 0.31、0.2-0.3 0.36、0.1-0.2 0.08、<0.1 **0.00**。②金币 p50/p90 均值 **61.1 / 110.9**（ge90 23.0%）。③SNIPER 中心化 logit（`_measure_l2_logits_e15.py`，口径复核 100%）：A **+2.3505**（排名 4.0、argmax 0/110）、B **+0.3687**（排名 6.0）⇒ 比 E14 **略高**（+1.40 / +0.32），但相对 E11b 仍是 Δ **−7.9836 / −3.7805**（0% 的点为正）。④稳定性 `ratio_p99` 1.114-1.246、`entropy` 0.492-0.803（均值 0.693）。⑤**镜像**（32 局，A=E15、B=E8b，`match_results/e15_g098_vs_e8b_mirror.json`）：**A 胜 9/32 = 28.1%**（Wilson 15.6-45.4%）、**Δhp = −6.19 ± 1.95** ⇒ 与 E14 的 31.2% 差 3.1pp ≪ 噪声（se≈1.9）⇒ **γ 0.99 vs 0.98 在所有判据上都分不开，没有"改 γ 有收益"的证据**。⚠️ 同 E14：按 hit 复核 SNIPER 只执行 **44 次**/抽中 76 局，且集中在前期（draw 累计 iter 13 达 52、当时 hit 已 40）⇒ 0/1045 不是"学不会"。见 `docs/e14_e15_gamma_contrast_20261123.md`。
+
+## 2026-11-25 14:14:02 — e16_hitgate_k50
+
+- **commit**: `150431c` (dirty: 4 files)
+- **exit**: 0，用时 3692s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e16_hitgate_k50
+  ```
+- **output**: `training_history/runs/20261125_141402_e16_hitgate_k50/output.log`
+- **result**: **40/40 iter，exit 0，3692 s（61.5 min）**（比 E14 7000 s / E15 5613 s 快很多：高剂量期局长更短）。与 E15 的**唯一差别**：`--goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0`（hit 门控、无安全阀，commit `150431c` 的 `N_j` = 执行次数）。①-a **门控按设计工作**：`p_eff` 在 iter 0-14 **冻结在 0.5000**（`gate_open=False`，`min_j hit` 0→48），**iter 15 达标（53 ≥ K=50）放行**（`t_open=15`、`anchor=0.1737`，放行那 iter 仍是 0.5、无跳变），之后 24 个 iter 内压到 **0.0923**；`hit_8` 在 **iter 26 后饱和在 71**（那时 p 还有 0.24）⇒ 用户预言的"hit 到不了 50"负结果**没有发生**，但出现了"到 50 后就不涨"的行为天花板。①-b **剂量收益真实**：`upg_l2` 合计 **136**（E14 70 / E15 74）——高剂量期（iter 0-15）**99**、放行后（16-39）**37**（E14/E15 同期只有 1）⇒ "把剂量留到 hit 达标"确实延长了 L2 窗口。①-c **但仍跨不过无偏置局**：`none` 组全 40 iter **n=836**、`upg_l2>0` **0 局**、`upg_sniper>0` **0 局**（iter 25-39 的 n=390 也全 0；Wilson 95% 上界≈0.46%）⇒ **即使剂量足了 15 iter、SNIPER 执行 71 次，无偏置局一次 L2 都没有**，拐杖结论不变。②金币：`p50/p90` 均值 **62.9 / 122.2**（ge90 25.8%）、`upg_l2`/iter 3.40 —— 比 E14/E15 略高但仍远不到 200 门票（E11b 是 103.1/179.4）。③**镜像**（32 局，A=E16、B=E8b，`match_results/e16_hitgate_vs_e8b_mirror.json`）：**A 胜 9/32 = 28.1%**（Wilson 15.6-45.4%）、**Δhp = −3.69 ± 1.86**（2se=3.72，擦边）⇒ 三臂都不如 λ=0 基线；E16 的 Δhp 是三者里最接近 0 的但**不能**说更强。出招 A 侧 HOLD 70.0% / DOWN 13.2% / BUILD 11.6% / QUICK 0.9% / MORTAR 0.9%。④稳定性 `ratio_p99` 1.114-1.244、`entropy` **0.422-0.640**（介于 E11b 0.39 与 E14/E15 0.69-0.73 之间）、`clip_frac` ≤2.7%、`approx_kl` ≤0.0029，六门全过、非法 0。⚠️ **一条与预期相反的重要实测**：`w_j` **只进 `p_eff`、不参与抽签**（`ppo_v3_train.py:1713` 是 `rng.integers(len(pool))` 均匀）⇒ "~92% 目标局变 SNIPER"没发生，实测 5/9/8 = **157/149/138 局**（≈1/3 均分），尽管 `w_8/w_5` ≈ 160×。所以 E16 只回答了"剂量在**时间**上留够有没有用"，**没有**回答"把剂量**集中灌给** SNIPER 有没有用"。细节见 `docs/e16_hitgate_k50_20261123.md`。
