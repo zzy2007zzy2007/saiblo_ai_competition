@@ -634,9 +634,80 @@ def explore_beta_at(beta0: float, beta_end: float | None, it: int, iters: int) -
     return b0 * (be / b0) ** frac
 
 
+def explore_beta_at_gated(beta0: float, beta_end: float | None, t: int, iters: int, *,
+                          t_open: int | None) -> float:
+    """**门控版 β**（`--explore-beta-gate-min-count K2`，2026-11-25 用户要求）。
+
+    ```
+    t_open is None（门控还没放行）        ⇒ **恰 beta0**（不退火）
+    t <= t_open                          ⇒ 恰 beta0（放行那一 iter 仍是满剂量）
+    t >  t_open：u=(t−t_open)/(T−1−t_open) ⇒ **线性**从 beta0 降到 beta_end
+    T−1 == t_open（放行落在最后一个 iter）  ⇒ 直接取 beta_end（**不除零**）
+    `beta_end is None` 或 `beta_end == beta0` ⇒ 恒 beta0（没有"降"这回事）
+    ```
+
+    ⚠️ 与 `explore_beta_at()`（老路径）的**两处**差别，都是刻意的：
+      1. 门控期不再从 t=0 就降；
+      2. 降的形状是**线性**（老路径是几何 `β0·(β_end/β0)^{t/(T−1)}`）—— 线性才能落到 0。
+    `--explore-beta-gate-eta-scale 0` ⇒ 走老路径（`explore_beta_at`）⇒ 与改动前逐位相同。
+
+    ⚠️ 再强调一次：**β 是"外部衰减"、`f(N_i)` 是"内在衰减"，两件事**。
+    `r_aux = β·(f(N_i) − mean f)` 里 `f=1/(N+ε)` 自己会随计数掉；β 管的是"这条奖励通道整体关灯"。
+    """
+    if t_open is None:
+        return float(beta0)
+    b0 = float(beta0)
+    if beta_end is None or float(beta_end) == b0:
+        return b0
+    be = float(beta_end)
+    denom = int(iters) - 1 - int(t_open)
+    if denom <= 0:
+        return be if int(t) >= int(t_open) else b0
+    if int(t) <= int(t_open):
+        return b0
+    if int(t) >= int(iters) - 1:          # 末期**精确**等于 beta_end（避免 0.001→0.0010000000000000009）
+        return be
+    u = float(min(int(t) - int(t_open), denom)) / float(denom)
+    return float(b0 + (be - b0) * u)
+
+
+def explore_beta_gate_min(counts: Any, slots: Sequence[int]) -> int:
+    """门控的 `min_j N_j`：**被奖励的动作类**在关注集合上的**最小累计执行次数**。
+
+    `counts` = `ExploreCounter.counts`（按槽位索引的累计选择次数 = 类的"执行次数"）；
+    `slots` = 关注集合的**槽位**（`--explore-focus-classes`，空 ⇒ 全部类）。
+    """
+    c = np.asarray(counts, dtype=np.int64).reshape(-1)
+    idx = [int(s) for s in slots] if len(list(slots)) else list(range(c.shape[0]))
+    if not idx:
+        return 0
+    return int(min(int(c[s]) for s in idx))
+
+
+def parse_focus_classes(spec: Any, macro: Sequence[int]) -> tuple[int, ...]:
+    """解析 `--explore-focus-classes`（类号逗号分隔）⇒ **槽位**元组；空串 ⇒ `()`（= 全部类）。
+
+    ⚠️ 类号 → 槽位要走 `macro`（本仓库恒等，但别假定）；越界/重复 ⇒ raise。
+    """
+    slot_of = {int(c): i for i, c in enumerate(macro)}
+    out: list[int] = []
+    for x in str(spec).replace(";", ",").split(","):
+        s = x.strip()
+        if not s:
+            continue
+        if not s.lstrip("-").isdigit():
+            raise ValueError(f"--explore-focus-classes 里的 {s!r} 不是类号")
+        c = int(s)
+        if c not in slot_of:
+            raise ValueError(f"--explore-focus-classes 里的类号 {c} 越界")
+        if slot_of[c] in out:
+            raise ValueError(f"--explore-focus-classes 有重复类号 {c}")
+        out.append(int(slot_of[c]))
+    return tuple(out)
+
+
 class ExploreCounter:
     """跨 worker / 跨 iter 的**全局**选择计数 `N_i` + 逐 step 的计数式探索奖励。
-
     ```
         r_aux(t) = beta · [ f(N_i(t)) − mean_{j ∈ avail(t)} f(N_j(t)) ]，  f(x) = 1/(x + eps)
     ```
@@ -2304,6 +2375,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "动机：计数式奖励**不会自退火到 0**（实测 717%%→395%% 后停住），"
                          "大 β 的偏置会永久留在策略里 ⇒ 用衰减保证'末期 β→0'。"
                          "要等价半衰期 τ 就取 `β_end = β0·0.5^{(T−1)/τ}`（β0=0.02,T=120,τ=30 ⇒ 0.00128）")
+    # ── **M53 的覆盖门控 + 达标后退火**（2026-11-25 用户要求；默认关 ⇒ 逐位不变）──────────
+    ap.add_argument("--explore-beta-gate-min-count", type=int, default=0,
+                    help="**低频动作奖励的覆盖门控** K2（默认 0 = **不启用**；需要 `--explore-beta > 0`）。"
+                         "`min_j N_j` 在 `--explore-focus-classes` 上取（`N_j` = 该类**被执行**的累计次数，"
+                         "与 goal-bias 的 hit 口径同一套），`< K2` 时 **β_eff ≡ β0**（不退火）；"
+                         "达标后才从 β0 降到 `--explore-beta-end`。"
+                         "动机（两阶段分工）：阶段一（goal-bias，K₁=50）解决『能不能放出来』；"
+                         "阶段二（低频奖励，K₂ 更高）解决『能不能学进去』——"
+                         "PG 内化需要多得多的样本，K₂ 之前 β 必须满剂量")
+    ap.add_argument("--explore-focus-classes", default="",
+                    help="门控关注的类集合（逗号分隔类号，如 `1,5,9,8,17`；空 = **全部 24 类**）。"
+                         "⚠️ 空默认下只要有一类结构性不可达（N 恒 0）⇒ 门控**永不达标** ⇒ "
+                         "β 全程不退火；E20 这种臂务必显式给一个可达集合")
+    ap.add_argument("--explore-beta-gate-eta-scale", type=int, default=0, choices=(0, 1),
+                    help="β 跟不跟门控（默认 **0 = 不跟** ⇒ 与改动前逐位相同，即使 K2>0）。"
+                         "1 ⇒ 门控期 β≡β0、放行后**线性**降到 `--explore-beta-end`（窗口 = T−1−t_open，"
+                         "`t_open=T−1` 时直接取 β_end，不除零）")
     ap.add_argument("--explore-scope", default=EXPLORE_SCOPE_DEFAULT, choices=EXPLORE_SCOPES,
                     help="中心化基线 `mean_j f(N_j)` 在哪个集合上取平均："
                          f"`all`（全部 24 类）= 永远选不到的类 N=0、f=1/ε 会把均值抬高 ⇒ "
@@ -2545,6 +2633,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     trainer = PPOTrainer(policy, lr_head=float(args.lr_head), max_grad_norm=float(args.max_grad_norm),
                          device=str(device), seed=int(args.seed) + 1)
     # **M53**：计数式探索奖励的计数器（β==0 ⇒ **不建**：默认路径连一个 24 维向量都不分配）
+    if int(args.explore_beta_gate_min_count) > 0 and float(args.explore_beta) <= 0.0:
+        raise SystemExit(f"--explore-beta-gate-min-count={int(args.explore_beta_gate_min_count)} "
+                         f"但 `--explore-beta 0`：低频奖励没开 ⇒ 没有 β 可门控")
+    # `β_end = 0` 只有**门控线性路径**能做到（老路径是几何插值 ⇒ 除零）⇒ 提前拒绝，别在循环里炸
+    if (args.explore_beta_end is not None and float(args.explore_beta_end) == 0.0
+            and not (int(args.explore_beta_gate_min_count) > 0
+                     and bool(int(args.explore_beta_gate_eta_scale)))):
+        raise SystemExit("--explore-beta-end 0 只能配合门控线性路径："
+                         "`--explore-beta-gate-min-count >0` + `--explore-beta-gate-eta-scale 1`"
+                         "（老的几何插值到 0 会除零）")
     explore_counter = (ExploreCounter(len(policy.macro_classes), fname=str(args.explore_f),
                                       eps=float(args.explore_eps), scope=str(args.explore_scope))
                        if float(args.explore_beta) > 0.0 else None)
@@ -2571,6 +2669,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"[train]   等效半衰期 τ = {_tau:.1f} iter"
                       f"（= β0·0.5^(t/τ)；β=0 时整块代码本来就不执行 ⇒ 默认路径逐位不变）",
                       flush=True)
+    # ── **M53 的覆盖门控**（K2>0 才有；`--explore-beta-gate-eta-scale 0` ⇒ 门控只算不生效）──
+    _ex_gate_k = int(args.explore_beta_gate_min_count)
+    _ex_gate_on = bool(_ex_gate_k > 0 and explore_counter is not None)
+    _ex_focus: tuple[int, ...] = ()
+    if _ex_gate_on:
+        if not bool(int(args.explore_beta_gate_eta_scale)):
+            print(f"[train] ⚠️ `--explore-beta-gate-min-count {_ex_gate_k}` 但 "
+                  f"`--explore-beta-gate-eta-scale 0` ⇒ **β 不跟门控**（老行为：从 t=0 就按 "
+                  f"`--explore-beta-end` 几何降）；门控值仍会逐 iter 记进 jsonl 供对照", flush=True)
+        _ex_focus = parse_focus_classes(args.explore_focus_classes, policy.macro_classes)
+        _focus_txt = ("**全部 %d 类**（空默认 ⇒ 只要有一类结构性不可达就永不达标）"
+                      % len(policy.macro_classes) if not _ex_focus
+                      else f"{list(args.explore_focus_classes.split(','))}")
+        print(f"[train] **M53 覆盖门控：K2={_ex_gate_k}**（`min_j N_j` = 关注集合里该类"
+              f"**被执行**的累计次数，与 goal-bias 的 hit 口径同一套）；关注集合 = {_focus_txt}；"
+              f"`min_j N_j < K2` ⇒ **β_eff ≡ β0**（不退火）；达标后 β 从 β0 **线性**降到 "
+              f"{args.explore_beta_end if args.explore_beta_end is not None else float(args.explore_beta):g}"
+              f"（窗口 = T−1−t_open；`t_open=T−1` ⇒ 直接取末端值，不除零）", flush=True)
+        print("[train]   两阶段分工：阶段一（goal-bias，K₁）解决『**能不能放出来**』；"
+              "阶段二（低频奖励，K₂>K₁）解决『**能不能学进去**』——PG 内化比『出现过』需要多得多的样本 "
+              "⇒ K₂ 之前 β 必须满剂量，否则部署策略在优化『探索奖金』而不是真实回报", flush=True)
     # ── **变体 B（f 偏置）/ C（子集偏置）**：两者都没开 ⇒ 都不建（默认路径逐位不变）─────────
     if float(args.logit_bonus_lambda) < 0.0:
         raise SystemExit(f"--logit-bonus-lambda 必须 ≥ 0（收到 {args.logit_bonus_lambda}）")
@@ -2733,6 +2852,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(f"--goal-bias-eta-end={args.goal_bias_eta_end:g} 但 `--goal-bias-p 0` 且 "
                          f"`--goal-bias-c0 0`（没有任何目标偏置 ⇒ η 退火无处可施加）")
     logs: list[dict[str, Any]] = []
+    _ex_t_open: int | None = None        # ⚠️ M53 覆盖门控的放行 iter（一旦放行就锁死）
     t_start = time.perf_counter()
     try:
         for it in range(int(args.iters)):
@@ -2846,8 +2966,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                 # **M53 时间衰减**（`--explore-beta-end`）：没给 ⇒ `_beta` **恒等于** `--explore-beta`
                 # （⇒ 与改动前逐位相同）；给了就逐 iter 几何插值。记录的 `explore_beta` 是该 iter 的
                 # **有效 β**（不新增 schema 键 ⇒ train.jsonl 的键集合不变）。
-                _beta = explore_beta_at(float(args.explore_beta), args.explore_beta_end,
-                                        it, int(args.iters))
+                # **覆盖门控**（`--explore-beta-gate-min-count K2` + `--explore-beta-gate-eta-scale 1`）：
+                # 门控没达标 ⇒ β_eff ≡ β0（不退火）；达标后线性降到 β_end。默认（两开关都关）⇒ 老路径。
+                _ex_g: dict[str, Any] = {}
+                if _ex_gate_on:
+                    # `N_j` = **类被执行**的累计次数（`explore_counter.counts`，本 iter 之前）
+                    _min_n = explore_beta_gate_min(explore_counter.counts, _ex_focus)
+                    _ex_gate = goal_bias_gate_decision(
+                        it, int(args.iters), _min_n, k_min=_ex_gate_k,
+                        fallback_frac=0.0)          # β 的门控**没有**安全阀（用户未要求）
+                    if _ex_t_open is None and _ex_gate["open"]:
+                        _ex_t_open = int(it)
+                    _ex_g.update({"explore_beta_gate_k": float(_ex_gate_k),
+                                  "explore_beta_gate_min": int(_min_n),
+                                  "explore_beta_gate_open": bool(_ex_t_open is not None),
+                                  "explore_beta_gate_t_open": (None if _ex_t_open is None
+                                                               else int(_ex_t_open)),
+                                  "explore_beta_gate_n_focus": int(len(_ex_focus) or
+                                                                   len(policy.macro_classes))})
+                if _ex_gate_on and bool(int(args.explore_beta_gate_eta_scale)):
+                    _beta = explore_beta_at_gated(float(args.explore_beta),
+                                                  args.explore_beta_end, it, int(args.iters),
+                                                  t_open=_ex_t_open)
+                else:
+                    _beta = explore_beta_at(float(args.explore_beta), args.explore_beta_end,
+                                            it, int(args.iters))
                 _macro = list(policy.macro_classes)
                 _cte = buf.tensors()
                 _r_true = _cte["reward"].double()
@@ -2872,6 +3015,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "explore_top": _top,
                     "explore_counts": [int(x) for x in _ex["counts"]],
                     "explore_avail_counts": [int(x) for x in explore_counter.avail_counts],
+                    **(_ex_g if _ex_gate_on else {}),   # 门控关 ⇒ 键集合不变（逐位不变）
                 })
                 # 护栏①：各类出现次数曲线 + 逐 iter 的 β/ε/量级读数（长跑后直接画图）
                 append_explore_csvs(out_dir, {**explore_rec, "iter": it}, macro=_macro,
@@ -2890,10 +3034,35 @@ def main(argv: Sequence[str] | None = None) -> int:
                       f"min={explore_rec['explore_r_aux_min']:+.4f} HP | "
                       f"Σ|r_aux|/Σ|r_true| = {100.0 * _ratio:.2f}%"
                       f"{'  ⚠️ >5% ⇒ β 太大' if _ratio > 0.05 else ''}", flush=True)
+                if _ex_gate_on:            # **覆盖门控**的逐 iter 读数（K2==0 ⇒ 一行都不打）
+                    _g = _ex_g
+                    _follow = bool(int(args.explore_beta_gate_eta_scale))
+                    if _ex_t_open is None:
+                        _st = (f"门控**未开**（min_j N_j={_g['explore_beta_gate_min']} < "
+                               f"K2={_ex_gate_k}，还差 "
+                               f"{max(_ex_gate_k - _g['explore_beta_gate_min'], 0)}）"
+                               + ("⇒ **β 保持 β0=%.3g**（不退火）" % float(args.explore_beta)
+                                  if _follow else "（仅记录：β 不跟门控）"))
+                    elif int(_ex_t_open) == int(it):
+                        _st = (f"**门控打开 t_open={_ex_t_open}**"
+                               f"（min_j N_j={_g['explore_beta_gate_min']} >= K2={_ex_gate_k}）"
+                               + ("⇒ β 从 β0 开始线性降到 %.3g"
+                                  % (args.explore_beta_end if args.explore_beta_end is not None
+                                     else float(args.explore_beta))
+                                  if _follow else "（仅记录：β 不跟门控）"))
+                    else:
+                        _uu = (float(min(max(it - _ex_t_open, 0),
+                                         max(int(args.iters) - 1 - _ex_t_open, 1)))
+                               / float(max(int(args.iters) - 1 - _ex_t_open, 1)))
+                        _st = (f"门控已开 t_open={_ex_t_open}、u={_uu:.3f}、"
+                               f"min_j N_j={_g['explore_beta_gate_min']}")
+                    _mode = ("**β 跟门控**" if _follow else "β **不**跟门控（gate-eta-scale 0）")
+                    print(f"[train]   explore 门控: K2={_ex_gate_k} 关注 "
+                          f"{_g['explore_beta_gate_n_focus']} 类 | {_st} | {_mode}",
+                          flush=True)
                 print("[train]   最稀有: "
                       + " / ".join(f"{t['cls']}:{class_semantics(t['cls'])}"
-                                   f"N{t['n']}f{t['f']:.3f}" for t in _top["rarest"])
-                      + "   ‖ 最常见: "
+                                   f"N{t['n']}f{t['f']:.3f}" for t in _top["rarest"])                      + "   ‖ 最常见: "
                       + " / ".join(f"{t['cls']}:{class_semantics(t['cls'])}"
                                    f"N{t['n']}f{t['f']:.3f}" for t in _top["commonest"]), flush=True)
 
@@ -3357,6 +3526,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     if args.explore_beta_end is not None:      # 只在开了衰减时出现（β=0/不衰减 ⇒ 键集合不变）
         summary["explore_beta_end"] = float(args.explore_beta_end)
+    if _ex_gate_on:                            # **M53 覆盖门控**（K2==0 ⇒ 键集合不变）
+        summary["explore_beta_gate"] = {
+            "min_count": int(_ex_gate_k),
+            "focus_classes": [int(policy.macro_classes[s]) for s in _ex_focus],
+            "focus_all": bool(not _ex_focus),
+            "gate_eta_scale": bool(int(args.explore_beta_gate_eta_scale)),
+            "beta0": float(args.explore_beta),
+            "beta_end": (None if args.explore_beta_end is None
+                         else float(args.explore_beta_end)),
+            "t_open": (None if _ex_t_open is None else int(_ex_t_open)),
+            "formula": ("min_j N_j(被执行次数) < K2 ⇒ β_eff ≡ β0；达标后 "
+                        "u=(t−t_open)/(T−1−t_open) 线性 β0→β_end"
+                        "（t_open=T−1 ⇒ 直接取 β_end）"),
+        }
     if float(args.logit_bonus_lambda) > 0.0:    # **变体 B**：λ=0 ⇒ 键集合不变（schema 与改动前一致）
         summary["logit_bonus_lambda"] = float(args.logit_bonus_lambda)
         summary["logit_bonus_eps"] = float(args.explore_eps)

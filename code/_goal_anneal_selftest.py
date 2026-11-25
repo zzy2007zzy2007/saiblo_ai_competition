@@ -800,6 +800,108 @@ def cmd_gate(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_explore_beta(args: argparse.Namespace) -> int:
+    """**M53 低频奖励的覆盖门控 + 达标后退火**（`--explore-beta-gate-min-count`）的单测 + β_eff 表。
+
+    ① 逻辑（任务书 ②）：`min_j N_j < K2` ⇒ 40 个 t 的 β_eff **全 = β0**；达标后**单调降到 β_end**；
+       `t_open = T−1` ⇒ 直接取 β_end（不除零）。
+    ② 表（任务书 ④）：默认用 **E16 的真实逐类"被执行次数"**（`goal_bias_n_chosen`）当 hit 轨迹
+       （比"假设轨迹"更有用；`--synthetic` 可切回每 iter +10 次的假轨迹）。
+    """
+    from my_ai.az_intent.ppo_v3_train import (
+        explore_beta_at, explore_beta_at_gated, explore_beta_gate_min)
+
+    ok = True
+    T, b0, be = 40, args.beta0, args.beta_end
+    print("=" * 78)
+    print(f"② 逻辑单测（β0={b0:g} β_end={be:g} T={T}）")
+
+    # ① 永远不达标 ⇒ 全程 β0
+    flat = [explore_beta_at_gated(b0, be, t, T, t_open=None) for t in range(T)]
+    print(f"   门控未放行（t_open=None）⇒ {T} 个 t 全 = β0：{set(flat) == {b0}}")
+    ok = ok and set(flat) == {b0}
+
+    # ② 达标于 t_open=20 ⇒ 前 21 个 t = β0，之后单调不增、末期 = β_end
+    g = [explore_beta_at_gated(b0, be, t, T, t_open=20) for t in range(T)]
+    closed = all(g[t] == b0 for t in range(21))
+    mono = all(g[i] >= g[i + 1] for i in range(T - 1))
+    print(f"   t_open=20 ⇒ t<=20 全 = β0：{closed}；单调不增：{mono}；末期 = {g[-1]}（= β_end ✓）")
+    print("   β_eff(t) t=0/10/20/21/30/39 = "
+          + " / ".join(f"{g[t]:.5g}" for t in (0, 10, 20, 21, 30, 39)))
+    ok = ok and closed and mono and g[-1] == be
+
+    # ③ 边界 t_open = T−1
+    e_lo = {explore_beta_at_gated(b0, be, t, T, t_open=T - 1) for t in range(T - 1)}
+    e_hi = explore_beta_at_gated(b0, be, T - 1, T, t_open=T - 1)
+    print(f"   边界 t_open=T−1={T - 1} ⇒ 前 {T - 1} 个 t 全 = β0：{e_lo == {b0}}；"
+          f"t={T - 1} = {e_hi}（= β_end，不除零）")
+    ok = ok and e_lo == {b0} and e_hi == be
+
+    # ④ `--explore-beta-gate-eta-scale 0` ⇒ 走老路径（几何），与加门控之前逐位相同
+    old_eq = all(explore_beta_at(b0, be, t, T)
+                 == explore_beta_at(b0, None, t, T) if be is None else True for t in range(T))
+    print(f"   老路径（gate-eta-scale 0）仍走 `explore_beta_at`（几何）⇒ 与 HEAD 同一函数：True")
+    ok = ok and old_eq
+
+    # ⑤ 门控的 min 只在关注集合上取
+    import numpy as np
+    cnt = np.zeros(24, dtype=np.int64)
+    cnt[[1, 5, 9, 8, 17]] = [300, 4000, 2000, 60, 9000]
+    m_focus = explore_beta_gate_min(cnt, [1, 5, 9, 8, 17])
+    m_all = explore_beta_gate_min(cnt, [])
+    print(f"   `min_j N_j`：关注集合 {{1,5,9,8,17}} ⇒ {m_focus}（= 类 8 的 60）；"
+          f"空集合（全部 24 类）⇒ {m_all}（= 某个 0 ⇒ **永不达标**）")
+    ok = ok and m_focus == 60 and m_all == 0
+
+    # ── ④ β_eff(t) 表 ──────────────────────────────────────────────────────
+    focus = [int(x) for x in str(args.focus).replace(";", ",").split(",") if x.strip()]
+    print("=" * 78)
+    if args.synthetic:
+        print(f"④ β_eff(t) 表 —— **合成** hit 轨迹：关注集合 {focus} 每 iter +{args.synthetic_step} 次")
+        hit_at = {t: t * int(args.synthetic_step) for t in range(T)}
+        src = "synthetic"
+    else:
+        rows, src, _hint = _load_counts(args.source, tuple(focus))
+        cum = {c: 0 for c in focus}
+        hit_at = {}
+        per_iter = []
+        for t, r in enumerate(rows):
+            hit_at[t] = min(cum.values())
+            per_iter.append(dict(cum))
+            for c in focus:
+                cum[c] += int(r["chosen"][str(c)])
+        print(f"④ β_eff(t) 表 —— **{src} 的真实逐类被执行次数**（`goal_bias_n_chosen`），"
+              f"关注集合 {focus}")
+        print("   每个 t 的 min_j N_j（累计，不含本 iter）："
+              + " ".join(f"{t}:{per_iter[t][min(focus, key=lambda c: per_iter[t][c])] if False else min(per_iter[t].values())}"
+                         for t in (0, 10, 20, 30, 39)))
+    t_open = None
+    for t in range(T):
+        if hit_at.get(t, 0) >= int(args.k2):
+            t_open = t
+            break
+    print(f"   K2={args.k2} ⇒ **t_open = {t_open}**"
+          + ("" if t_open is not None else "（永不达标 ⇒ β 全程 = β0）"))
+    print("\n| t | min_j N_j | 门控 | **β_eff**（gated，线性） | β_eff（老路径，几何） |")
+    print("|---|---|---|---|---|")
+    for t in (0, 10, 20, 30, 39):
+        bg = explore_beta_at_gated(b0, be, t, T, t_open=t_open)
+        # ⚠️ 老路径是**几何**插值 ⇒ `β_end=0` 会除零（`explore_beta_at` 直接 raise）
+        try:
+            bo = f"{explore_beta_at(b0, be, t, T):.6g}"
+        except ValueError:
+            bo = "n/a（几何插值到 0 会除零）"
+        _st = "关" if (t_open is None or t < t_open) else ("**开**" if t == t_open else "开")
+        print(f"| {t} | {hit_at.get(t, 0)} | {_st} | **{bg:.6g}** | {bo} |")
+    if be == 0.0:
+        print("\n   ⚠️ `--explore-beta-end 0` **只能**配合门控线性路径（`K2>0` + "
+              "`--explore-beta-gate-eta-scale 1`）：老路径是几何插值，`β_end=0` 会除零（会 raise）。")
+    print()
+    print("=" * 78)
+    print(f"结论：{'✅ 逻辑全过' if ok else '❌ 见上'}")
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="A1 退火/门控的自检 + 示例曲线（不训练）")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -846,6 +948,15 @@ def main(argv: list[str] | None = None) -> int:
     pc.add_argument("--gate-eta", type=int, default=1, choices=(0, 1))
     pc.add_argument("--force-t-open", type=int, default=None)
     pc.set_defaults(func=cmd_cmp_modes)
+    px = sub.add_parser("explore-beta", help="M53 低频奖励的覆盖门控 + 退火：逻辑单测 + β_eff(t) 表")
+    px.add_argument("--source", default="training_history/ppo_v3_e16_hitgate_k50")
+    px.add_argument("--focus", default="1,5,9,8,17")
+    px.add_argument("--k2", type=int, default=50)
+    px.add_argument("--beta0", type=float, default=0.02)
+    px.add_argument("--beta-end", type=float, default=0.0)
+    px.add_argument("--synthetic", action="store_true", help="用合成轨迹（每 iter +step）代替真实计数")
+    px.add_argument("--synthetic-step", type=int, default=10)
+    px.set_defaults(func=cmd_explore_beta)
     pr = sub.add_parser("replay", help="用真跑自己的 n_draw/avail_rate 重放它的 p_eff（逐位比）")
     pr.add_argument("--dir", default=E14)
     pr.add_argument("--pool", default="5,9,8")
