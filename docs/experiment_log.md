@@ -17279,7 +17279,7 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --goal-bias-p 0.6 --goal-bias-seat -1 --goal-bias-pool 5,9,8,CTRL --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e11b_goal_both_sides
   ```
 - **output**: `training_history/runs/20261124_224058_e11b_goal_both/output.log`
-- **result**: _待填_
+- **result**: **40/40 iter 跑完**（1280 局 / 957472 决策 / 4047 s）。分组读数（n）：none 513 / 5 193 / 9 209 / 8 177 / CTRL 188。`hp_sum`(=hp0+hp1) 均值：none 13.86 / 5 10.83 / 9 9.80 / 8 10.50 / CTRL 11.24 ⇒ **Δ(组)−Δ(CTRL)** = **5 −0.41 ± 1.44（不显著）/ 9 −1.44 ± 1.27（勉强显著）/ 8 −0.74 ± 1.33（不显著）**；整包效应 vs none = −3.03/−4.05/−3.36/−2.62 ⇒ 约 2/3 来自共同三项，不是目标类。**L2 解锁**：`n_avail(L2)` 合计 8001（40/40 iter >0），`upg_l2` 557 次（13.93/iter），`2:23` QUICK→SNIPER 292 次；**但 none 组 513 局 max(upg_l2)=0** ⇒ 可用但从不自发使用，557 次全在偏置局（按组 `upg_sniper`/局：none 0 / 5 0.342 / 9 0.000 / 8 1.232 / CTRL 0.043）。HOLD% 47.12→94.4~96.0（CTRL 最高）⇒ 由 HOLD 项驱动、与目标类无关。稳定性：六门中 entropy 挂 5 个 iter（i22/25/33/34/35，最低 0.1978），其余 5 门 0 越界。⚠️ `meta.txt` 的 `exit_code:1` 是进程收尾返回值，产物完整。读数见 `docs/e11b_goal_both_readout_20261123.md`。
 
 ## 2026-11-24 23:29:14 — e11_selfplay_corpus_24g
 
@@ -17302,3 +17302,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261124_232914_e11_selfplay_corpus_24g/measure.log`
 - **result**: 48/48 局回放**保真**（终局 base_hp 逐位等于流水 `RESULT hp=`）；**L2-可用决策点 = 0 / 46516 = 0.0000%**（M48 我方座位 0.1354%、对手座位 4.0246%）；**SNIPER(类 8) n=0 ⇒ 主口径未测**。普查：金币 ≥ 200 = 456 点（0.98%）、有 QUICK 塔 = 216 点（0.46%）、**两者同时满足 = 0**；机制是「有 L1 塔时金币最大 154 < 200」且「金币 ≥ 200 时场上 L1 塔数最大 0」⇒ 有钱时没塔、有塔时没钱。补充读数（有 QUICK 塔但买不起，**不在任务书口径内**）n=216：SNIPER 原始 logit p50 = +0.9898 / p90 = +1.2443、24 类排名 p50 = 第 11 名、可用集内排名 p50 = 第 3 名。§10.1 已追加进 `docs/e11_goal_bias_20261123.md`（+183 行，纯追加）。
+
+## 2026-11-24 23:52:13 — e12_gamma099
+
+- **commit**: `b20aad8` (dirty: 6 files)
+- **exit**: 1，用时 3354s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.99 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --out-dir training_history/ppo_v3_e12_gamma099
+  ```
+- **output**: `training_history/runs/20261124_235213_e12_gamma099/output.log`
+- **result**: **只有 1 iter 就被打断**（`ppo_v3_e12_gamma099`，无 `iter0010.pt`、无 `summary.json`）。原因是**机器在 00:03 进入 Modern Standby**：`s1hp` 引擎护栏读到 2,873,945 ms 的墙钟差，误判定位超时 ⇒ **不是配置问题**。证据：同一命令从零重跑（`_retry`）的 iter0 `wall_iter_s=125.0` / `update=4.7 s`，与 E8b 的 117.1 / 4.8 同量级，所谓"update=290 s 的慢路径"被证伪。⇒ 本条目作废，读数以 `_retry` 那条为准。
+
+## 2026-11-25 08:41:18 — e12_gamma099
+
+- **commit**: `7c8b128` (dirty: 5 files)
+- **exit**: 0，用时 6976s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.99 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --out-dir training_history/ppo_v3_e12_gamma099_retry
+  ```
+- **output**: `training_history/runs/20261125_084118_e12_gamma099/output.log`
+- **result**: **40/40 iter 跑完，exit 0**，6976 s（116.3 min）/ 1,050,958 决策 / 六门全 PASS、`iters_with_failed_gate=0`。①**二阶升级没解锁**：`upg_l2` 40/40 iter 全 0、二阶直方图空（`upg_l1` 尾10 366.6/iter vs E8b 210.8 = **+73.9%**，结构从 `0:4` 翻到 `0:2/0:3`；`upg_producer_root` −42.8%）。②**行为 churn 化**（尾10 vs E8b）：HOLD 51.50 vs 63.49（**−12.0pp**）、建 211.60 vs 158.16（**+33.8%**）、拆 220.64 vs 161.63（**+36.5%**）、闪 25.48 vs 25.71（不变）、`tower_life_mean` 2.73 回合。③**critic 没崩**：`explained_var` 尾10 **0.2356 vs 0.2718（−0.036）**，而目标尺度被 γ 放大 +35%（`v_target_std` 3.19 vs 2.36）。④尾段局长 488.79（上限 512），按非截断局 357.2 反推 **~85% 的局打到回合上限**（但 E11b γ=0.98 尾10 也 475.06 ⇒ 非 γ 独有）。**镜相对战**（32 局，A=E12）：**A 胜率 40.6%（13/32）**、Wilson [25.5%,57.7%]、**Δhp(A−B) = −3.03 ± 1.64**（2se=3.29，未过）；无任何"变强"证据 ⇒ 建议维持 γ=0.98。见 `docs/e12_gamma099_20261123.md`。
+
+## 2026-11-25 10:37:50 — e12_mirror_vs_e8b
+
+- **commit**: `32a7046` (dirty: 4 files)
+- **exit**: 0，用时 210s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_v3_e12_gamma099_retry/iter0040.pt --ckpt-b training_history/ppo_v3_e8b_scratch_control/iter0040.pt --games 16 --workers 8 --pos-source s1hp --json match_results/e12_gamma099_vs_e8b_mirror.json --tag e12_vs_e8b
+  ```
+- **output**: `training_history/runs/20261125_103750_e12_mirror_vs_e8b/output.log`
+- **result**: 零和配对 32 局（16 seed × 2 座位），非法 op **0**，engine cpp_native，207 s。**A(E12/iter0040) 13 胜 / B(E8b/iter0040) 19 胜 / 平 0** ⇒ **a_winrate = 40.625%**（Wilson 95% CI **25.5%–57.7%**，含 50%）；**Δhp(A−B) = −3.03 ± 1.64(se)**（hp_A 5.3 / hp_B 8.4；2se=3.29 ⇒ 未过 2se）。配对胜场 A 全胜 1 / 一胜一负 11 / B 全胜 4。分座位：A 坐座位0 4/16=25.0%（Δhp −6.94）、A 坐座位1 9/16=56.2%（Δhp +0.88）——注意座位1 基线胜率本就是 57.9%（E11b none 组实测），故 56.2% ≈ 不吃亏、25.0% 明显低于 42.1% 基线（但每格仅 16 局，只当线索）。⇒ 方向偏负但**统计上不能断言 γ=0.99 显著更弱**；可断言的是**没有改善**。
