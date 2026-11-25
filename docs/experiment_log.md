@@ -17424,3 +17424,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261125_203652_e20_lowfreq_reward/output.log`
 - **result**: ❌ **同一处崩溃**（守卫还没落地时又起了一次，12 s，0 iter）。随后在 `ppo_v3_train.py` 加守卫（`_gated_linear` ⇒ 跳过几何衰减表的打印），**正式跑见 20:38:43 那条**。
+
+## 2026-11-25 20:38:43 — e20_lowfreq_reward
+
+- **commit**: `e6f9081` (dirty: 10 files)
+- **exit**: 0，用时 6945s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 10 --seed 0 --device cuda --explore-beta 4.0 --explore-eps 0.2 --explore-scope available --explore-beta-end 0 --explore-beta-gate-min-count 60 --explore-focus-classes 1,5,9,8,17 --explore-beta-gate-eta-scale 1 --out-dir training_history/ppo_v3_e20_lowfreq_reward
+  ```
+- **output**: `training_history/runs/20261125_203843_e20_lowfreq_reward/output.log`
+- **result**: **40/40 iter，22:34:29 结束，exit 0，6945 s（116 min）**。①**奖励版确实动得了行为**：`HOLD%` **44.4%**（E8b 49.6%）、`build/拆` **188/201 每局**（E8b 174/185）、`entropy` **0.742-0.892（mean 0.815，全系列最高**；E8b 0.39-0.55、E16 0.42-0.64）、`tower_life_mean` **2.90**（最极端 churn，E18 是 22.43）。②**采纳率双口径**：`upg_argmax_pct` **2.49%**（末 10 iter 0.63%）**低于** E8b 的 3.17%（0.01%），但 `upg_sampled_pct` **20.7%**（末 10 **11.1%**）**高于** E8b 15.6%（5.4%）⇒ "采样更分散"而不是"偏好更强"的指纹，与熵最高一致。③**`upg_l2` 全 run = 0**、`class_hist[8]`（SNIPER）= **0**、`upg_trans_hist` 无 `2:23`；`upg_l1` **16,902**（422/iter，比 E8b 380 多 11%）⇒ 一级升得更多、二级一个没有。④**金币不是变多而是变晚**：`coins_p50/p90` 均值 **56.3/100.3**（E8b 62.6/109.2、E16 62.9/122.2），但**逐 iter 上升**（iter0-4：34/62 → iter23-26：69/123），峰值 **133.3@iter26**（E8b 137.7@iter33、E16 168.1@iter1、E19 178.5@iter1）。⑤稳定性干净：`ratio_p99` 1.117-1.242、`entropy` ≥0.742、`clip` ≤4.1%、`kl` ≤0.006、非法 0。⑥**两个致命混杂（写进判定）**：(a) **β 门控永不达标** —— 关注集合含类 8，而无 goal-bias 时类 8 **结构性 0 次执行**（E8b 40 iter=0、E20 40 iter=0）⇒ `min_j N_j ≡ 0` ⇒ β 恒 4.0、`--explore-beta-end 0` 一次都没触发；(b) **剂量 2 个 iter 就塌** —— `r_aux_std/adv_std` 从 iter 0 的 **15.7%**（= 标定值）掉到 0.4%/1.1%/0.1%…（`f(N)=1/(N+ε)` 的差值 ~O(1/N̄)，跨 iter 累计计数一涨就自退火）⇒ **38/40 个 iter 的剂量 ≈ 0**。⑦β 标定（`training_history/_e20_calib/beta_table.md`）：用户给的 {0.02,0.05,0.1,0.3,1.0} **全部欠剂量**（最大 5.41%；0.1 那档 2.4e-3 正是历史那条"欠剂量"读数），追加 2.0/4.0 后 **β=4.0 命中 15.73%**（`Σ|r_aux|/Σ|r_true| = 9.6e-2`）⇒ E20 用 β0=4.0。**判定：E20 不能回答"PG 内化不了"**（剂量塌 + 阶段一没开 ⇒ 奖励发不到 SNIPER），它证明的是"**光有奖励、没有样本、没有剂量，行为会变（HOLD −5pp、熵 +0.33、采样口径升级率 ×1.3）却变不出 L2**"。→ 真正的检验是 E21（两阶段同时开 + `--explore-beta-eps 0.2` + 160 iter）。详见 `docs/e20_lowfreq_reward_20261123.md`。⚠️ 本臂起跑前两次 exit 1（10 s / 12 s、0 iter）是 `--explore-beta-end 0` 撞上"几何衰减表打印"的代码 bug（已修，commit `b3dffb0`）。

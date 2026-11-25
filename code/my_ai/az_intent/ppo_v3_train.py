@@ -869,7 +869,11 @@ def append_explore_csvs(out_dir: Path, rec: dict[str, Any], *, macro: Sequence[i
             return "|".join(f"{t['cls']}:N{t['n']}:f{t['f']:.3f}" for t in (rows or []))
         top = rec.get("explore_top") or {}
         g = lambda k: (0.0 if rec.get(k) is None else float(rec[k]))   # noqa: E731
-        fh.write(f"{it},{beta},{eps},{rec.get('explore_scope')},{rec['explore_f']},"
+        # ⚠️ CSV 的 `eps` 列写**奖励 f 真正用的那个 ε**：`--explore-beta-eps` 设了就用它，
+        #    没设就是 `--explore-eps`（⇒ 旧行为逐位不变）。此前这里恒写 `--explore-eps`，
+        #    E21 这种"两阶段 ε 分家（50 vs 0.2）"的臂会把 50 写进奖励表 ⇒ 读数误导。
+        eps_eff = rec.get("explore_beta_eps", eps)
+        fh.write(f"{it},{beta},{eps_eff},{rec.get('explore_scope')},{rec['explore_f']},"
                  f"{g('explore_aux_abs_sum'):.6f},"
                  f"{g('explore_r_true_abs_sum'):.6f},{rec['explore_over_r']:.6f},"
                  f"{g('explore_r_aux_mean'):.6f},{g('explore_r_aux_abs_mean'):.6f},"
@@ -2369,6 +2373,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                          f"[{EXPLORE_EPS_RANGE[0]}, {EXPLORE_EPS_RANGE[1]}]）。ε 越小 ⇒ **从没被选过的类**"
                          f"（N=0）的推力越大（f(0)=1/ε：ε=1 → 1.00、ε=0.2 → 5.00、ε=0.1 → 10.00），"
                          f"但 r_aux 的绝对量级也按 ≈1/ε 放大 ⇒ **β/ε 才是强度旋钮**，改 ε 必须同比改 β")
+    # **2026-11-25 用户要求**：`--explore-eps` 被**两个机制共用**，但两边要的 ε 差两个数量级
+    #   · 阶段一 goal-bias：`w_j = 1/(N_j+ε)` ⇒ 要 **ε≈50**（否则 Σw 一个 iter 就塌，p_eff 0.5→0.036）
+    #   · 阶段二低频奖励：`f(N) = 1/(N+ε)` ⇒ 要 **ε≈0.2**（否则 N~10³-10⁵ 时差值≈0，奖励失效）
+    # ⇒ 加这个**只给奖励的 f 用**的 ε；默认 None = 沿用 `--explore-eps`（旧行为逐位不变）。
+    ap.add_argument("--explore-beta-eps", type=float, default=None,
+                    help="**只给低频奖励的 `f` 用**的 ε（默认 None = 沿用 `--explore-eps` ⇒ 逐位不变）。"
+                         "两阶段同时开时**必须**分开给：goal-bias 的 `w_j=1/(N_j+ε)` 要 ε≈50，"
+                         "奖励的 `f(N)=1/(N+ε)` 要 ε≈0.2。⚠️ `β/ε` 才是奖励的强度旋钮 ⇒ "
+                         "**改 ε 必须同比改 β**（标定表见 docs/e20_lowfreq_reward_*.md）")
     ap.add_argument("--explore-beta-end", type=float, default=None,
                     help="**时间衰减的终点 β**（默认 None = 不衰减 ⇒ 逐位不变）。给了就按"
                          "`β_t = β0·(β_end/β0)^{t/(T−1)}` 逐 iter 几何插值（T=--iters）。"
@@ -2643,16 +2656,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("--explore-beta-end 0 只能配合门控线性路径："
                          "`--explore-beta-gate-min-count >0` + `--explore-beta-gate-eta-scale 1`"
                          "（老的几何插值到 0 会除零）")
+    # **ε 分家**（`--explore-beta-eps`，默认 None ⇒ 沿用 `--explore-eps`，旧行为逐位不变）
+    _ex_eps = (float(args.explore_beta_eps) if args.explore_beta_eps is not None
+               else float(args.explore_eps))
     explore_counter = (ExploreCounter(len(policy.macro_classes), fname=str(args.explore_f),
-                                      eps=float(args.explore_eps), scope=str(args.explore_scope))
+                                      eps=_ex_eps, scope=str(args.explore_scope))
                        if float(args.explore_beta) > 0.0 else None)
     if explore_counter is not None:
-        eps = float(args.explore_eps)
+        eps = _ex_eps
         print(f"[train] **M53 计数式探索奖励 β={float(args.explore_beta):g} ε={eps:g} "
               f"scope={args.explore_scope}**（f(x)=1/(x+ε)，f(0)={1.0 / eps:.2f}："
               f"r_aux = β·[f(N_i) − mean_{{j∈{args.explore_scope}}} f(N_j)]，"
               f"N_i 是**跨 worker/跨 iter** 的全局累计选择次数；"
               f"对照：不加就是 `--explore-beta 0`）", flush=True)
+        if args.explore_beta_eps is not None and abs(_ex_eps - float(args.explore_eps)) > 1e-12:
+            print(f"[train]   ⚠️ **ε 分家**：奖励的 f 用 ε=**{_ex_eps:g}**"
+                  f"（`--explore-beta-eps`），goal-bias 的 `w_j` 仍用 ε=**{float(args.explore_eps):g}**"
+                  f"（`--explore-eps`）—— 两者差 {float(args.explore_eps) / _ex_eps:.0f}×", flush=True)
         # ⚠️ 这张几何衰减表**只在老路径**下打：`--explore-beta-end 0` 是合法的，但只配合
         #    门控线性路径（K2>0 + eta-scale 1）；`explore_beta_at()` 遇到 β_end=0 会 raise
         #    （几何插值到 0 除零）⇒ 不守卫的话，E20 的正式命令会在**打印阶段**直接崩
@@ -3010,6 +3030,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _a_aux, _a_true = float(_r_aux.abs().sum()), float(_r_true.abs().sum())
                 _ratio = _a_aux / max(_a_true, 1e-9)
                 _top = explore_counter.extremes(3, macro=_macro)
+                if args.explore_beta_eps is not None:   # ε 分家时才多一个键（默认 ⇒ 键集合不变）
+                    explore_rec["explore_beta_eps"] = float(args.explore_beta_eps)
                 explore_rec.update({
                     "explore_beta": float(_beta),
                     "explore_aux_abs_sum": _a_aux, "explore_r_true_abs_sum": _a_true,
@@ -3533,6 +3555,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     if args.explore_beta_end is not None:      # 只在开了衰减时出现（β=0/不衰减 ⇒ 键集合不变）
         summary["explore_beta_end"] = float(args.explore_beta_end)
+    if args.explore_beta_eps is not None:      # 只在 ε 分家时出现（默认 None ⇒ 键集合不变）
+        summary["explore_beta_eps"] = float(args.explore_beta_eps)
     if _ex_gate_on:                            # **M53 覆盖门控**（K2==0 ⇒ 键集合不变）
         summary["explore_beta_gate"] = {
             "min_count": int(_ex_gate_k),
