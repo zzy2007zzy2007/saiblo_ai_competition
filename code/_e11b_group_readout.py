@@ -172,7 +172,7 @@ def sec_level1(out: list[str], rows: list[dict[str, Any]], vs: list[dict[str, An
     out.append("- `upg_trans_hist` 合计（TowerType 对）：" +
                " ".join(f"`{k}`={v}" for k, v in sorted(hist.items(), key=lambda kv: -kv[1])))
     snip = hist.get("2:23", 0)
-    out.append(f"- **`2:23` QUICK→SNIPER = {snip} 次**（第一级判据①的"真解锁"读数，"
+    out.append(f"- **`2:23` QUICK→SNIPER = {snip} 次**（第一级判据①的『真解锁』读数，"
                f"类号 23=SNIPER；`0:5`/`0:9` 在 TowerType 里不存在）")
     tail = rows[-10:]
     for name, key in (("coins_p50", "coins_p50"), ("coins_p90", "coins_p90")):
@@ -239,11 +239,27 @@ def sec_level2(out: list[str], games: list[dict[str, Any]]) -> dict[str, dict[st
     if "none" not in stat:
         out.append("⚠️ 没有 `none` 组（p=1？）⇒ 只能用组间直接差。\n")
     out.append("**组间 Δ（ΔX = X − none；`Δ(X) − Δ(CTRL)` = X − CTRL ← 目标类本身的效应）**\n")
-    out.append("| 组 | n | Δhp_sum vs none（±se） | Δloss vs none | "
-               "**Δ(组) − Δ(CTRL)** = 组 − CTRL（±se） | 显著（|Δ|>2se） |")
-    out.append("|---|---|---|---|---|---|")
+    out.append("| 组 | n(全) | Δhp_sum vs none（±2se） | Δloss vs none | "
+               "**Δ(组)−Δ(CTRL)** 全窗口（±2se） | 显著 | "
+               "尾 20 iter：组−CTRL（±2se） | n(尾20) |")
+    out.append("|---|---|---|---|---|---|---|---|")
     none_hs = [r["hp_sum"] for r in games if r["group"] == "none"]
     ctrl_hs = [r["hp_sum"] for r in games if r["group"] == "CTRL"]
+    # 尾 20 iter 子窗口（早期策略弱，混窗口会放大方差）+ **逐 iter 分层**（同 iter 内的差）
+    _iters = sorted({int(r.get("iter") or 0) for r in games})
+    _it0 = _iters[-20] if len(_iters) > 20 else _iters[0]
+    late = [r for r in games if int(r.get("iter") or 0) >= _it0]
+    late_ctrl = [r["hp_sum"] for r in late if r["group"] == "CTRL"]
+    stratified: dict[str, list[float]] = {}
+    for _it in _iters:
+        _g_it = [r for r in games if int(r.get("iter") or 0) == _it]
+        _c = [r["hp_sum"] for r in _g_it if r["group"] == "CTRL"]
+        if not _c:
+            continue
+        for _g in {r["group"] for r in _g_it}:
+            _v = [r["hp_sum"] for r in _g_it if r["group"] == _g]
+            if _v and _g != "CTRL":
+                stratified.setdefault(_g, []).append(float(np.mean(_v) - np.mean(_c)))
     for g in present:
         rs = [r for r in games if r["group"] == g]
         hs = [r["hp_sum"] for r in rs]
@@ -263,14 +279,136 @@ def sec_level2(out: list[str], games: list[dict[str, Any]]) -> dict[str, dict[st
             sig = ("✅" if abs(dc) > 2 * sec else "❌") if sec == sec else "—"
         else:
             dc, sec, cellc, sig = float("nan"), float("nan"), "—", "—"
+        _lh = [r["hp_sum"] for r in late if r["group"] == g]
+        if late_ctrl and _lh and g != "CTRL":
+            _dl = float(np.mean(_lh) - np.mean(late_ctrl))
+            _sl = welch_se(_lh, late_ctrl)
+            celll = f"{fmt(_dl, 2, True)} ± {fmt(2 * _sl, 2) if _sl == _sl else '—'}"
+            _str = stratified.get(g) or []
+            if _str:
+                celll += f"（**逐 iter 分层** {fmt(float(np.mean(_str)), 2, True)}，n_iter={len(_str)}）"
+        else:
+            celll, _lh = "—", ([r["hp_sum"] for r in late if r["group"] == g]
+                               if g == "CTRL" else [])
         stat[g].update({"d_vs_none": d, "d_vs_ctrl": dc})
-        out.append(f"| **{g}** | {len(hs)} | {cell} | {dl} | **{cellc}** | {sig} |")
+        out.append(f"| **{g}** | {len(hs)} | {cell} | {dl} | **{cellc}** | {sig} | "
+                   f"{celll} | {len(_lh)} |")
     out.append("")
     out.append("> 读法：`hp_sum` 越低 ⇒ 这一组局打出的总伤害越多。"
                "`Δ(组) − Δ(CTRL)` < 0 表示**该目标类本身**（去掉 HOLD↑/DOWN↓/闪电↓ 这包共同干预后）"
                "让局面更快见血；它 = `hp_sum(组) − hp_sum(CTRL)`，"
                "与 `Δ(X)−Δ(none)` 的差是恒等的（Δ 都相对 none）。\n")
     return stat
+
+
+def sec_level2b(out: list[str], games: list[dict[str, Any]]) -> None:
+    """**稳健性 2b：局长（`rounds`）的混杂**。
+
+    为什么必须做：`hp_sum` 在 1280 局里有 1141 局是"败方基地归零"⇒ `hp_sum` 就等于
+    **胜方剩余基地血**；局长越长，双方互相磨掉的伤害越多 ⇒ `hp_sum` 天然更低。
+    而各组的 `rounds` 并不一样（CTRL 明显更长）⇒ 直接把 `hp_sum` 拿去做组间差
+    会把"**局长效应**"混进"**目标类效应**"。这里给两个不依赖线性的读数 + 一个线性调整：
+
+    1. **伤害率** `dmg_rate = loss / rounds * 100`（每 100 回合打掉多少基地血）——把局长除回去；
+    2. **只取"基地被打爆"局**（`min(hp0,hp1)==0`）的子样本 —— 去掉 512 回合截断局的干扰；
+    3. **OLS**：`hp_sum ~ 1 + rounds + 组哑变量`，读**组系数**（控制了局长后的组间差）。
+    """
+    out.append("### 2b. 稳健性：局长（`rounds`）混杂\n")
+    if not games:
+        return
+    destroyed = [r for r in games if min(r["hp0i"], r["hp1i"]) == 0]
+    out.append(f"- 基地被打爆局 = **{len(destroyed)}/{len(games)}**；"
+               f"截断局（双方都 >0，`rounds=512`）= {len(games) - len(destroyed)}")
+    present = [g for g in GROUP_ORDER if any(r["group"] == g for r in games)]
+    out.append("")
+    out.append("| 组 | n | rounds 均值 | **dmg_rate**（loss/rounds×100） | "
+               "打爆局 n | 打爆局 hp_sum | 打爆局 dmg_rate |")
+    out.append("|---|---|---|---|---|---|---|")
+    for g in present:
+        rs = [r for r in games if r["group"] == g]
+        dr = [r["loss"] / r["rounds_i"] * 100.0 for r in rs if r["rounds_i"] > 0]
+        ds = [r for r in rs if min(r["hp0i"], r["hp1i"]) == 0]
+        ddr = [r["loss"] / r["rounds_i"] * 100.0 for r in ds if r["rounds_i"] > 0]
+        out.append(
+            f"| **{g}** | {len(rs)} | {fmt(np.mean([r['rounds_i'] for r in rs]))} | "
+            f"**{fmt(np.mean(dr), 3)}** | {len(ds)} | "
+            f"{fmt(np.mean([r['hp_sum'] for r in ds]))} | {fmt(np.mean(ddr), 3)} |")
+    out.append("")
+
+    # ── OLS：hp_sum ~ 1 + rounds + 组哑变量（none 为基准）───────────────────
+    gs = [g for g in present if g != "none"]
+    if "none" in present and gs and len(games) > len(gs) + 3:
+        y = np.asarray([r["hp_sum"] for r in games], dtype=np.float64)
+        X = [np.ones(len(games)), np.asarray([r["rounds_i"] for r in games], dtype=np.float64)]
+        for g in gs:
+            X.append(np.asarray([1.0 if r["group"] == g else 0.0 for r in games]))
+        Xm = np.column_stack(X)
+        beta, *_ = np.linalg.lstsq(Xm, y, rcond=None)
+        resid = y - Xm @ beta
+        dof = len(y) - Xm.shape[1]
+        s2 = float(resid @ resid) / max(dof, 1)
+        try:
+            cov = s2 * np.linalg.inv(Xm.T @ Xm)
+            se = np.sqrt(np.clip(np.diag(cov), 0.0, None))
+        except np.linalg.LinAlgError:
+            se = np.full(Xm.shape[1], np.nan)
+        out.append(f"**OLS 调整**（`hp_sum ~ 1 + rounds + 组哑变量`，基准 = `none`；"
+                   f"n={len(y)}，R² = {1 - float(resid @ resid) / float(((y - y.mean()) ** 2).sum()):.4f}）\n")
+        out.append(f"- `rounds` 系数 = **{fmt(float(beta[1]), 4, True)}** hp/回合"
+                   f"（±{fmt(2 * float(se[1]), 4)}）⇒ 局长每多 100 回合，`hp_sum` 低 "
+                   f"{fmt(-100 * float(beta[1]), 2)}")
+        out.append("")
+        out.append("| 组 | 原始 Δ vs none | **调整后组系数（控 rounds）** | ±2se | 与原始同号？ |")
+        out.append("|---|---|---|---|---|")
+        for i, g in enumerate(gs, start=2):
+            raw = float(np.mean([r["hp_sum"] for r in games if r["group"] == g])
+                        - np.mean([r["hp_sum"] for r in games if r["group"] == "none"]))
+            b = float(beta[i])
+            out.append(f"| **{g}** | {fmt(raw, 2, True)} | **{fmt(b, 2, True)}** | "
+                       f"{fmt(2 * float(se[i]), 2)} | "
+                       f"{'✅' if (raw < 0) == (b < 0) else '❌ 被局长翻转'} |")
+        # 目标类本身（相对 CTRL）的调整后效应：系数之差
+        if "CTRL" in gs:
+            j = gs.index("CTRL") + 2
+            out.append("")
+            out.append(f"- **调整后 `Δ(组) − Δ(CTRL)`**（= 组系数 − CTRL 系数）：" + "；".join(
+                f"`{g}` = **{fmt(float(beta[i]) - float(beta[j]), 2, True)}**"
+                for i, g in enumerate(gs, start=2) if g != "CTRL"))
+        out.append("")
+
+
+def sec_level2c(out: list[str], games: list[dict[str, Any]]) -> None:
+    """**2c. 按组的行为读数** —— 只用 `goal_bias_games.csv` 里**真的有**的每局列。
+
+    ⚠️ 口径限制（必须写明，别让读者以为漏了）：`append_goal_bias_games_csv` 的每局列只有
+    `upg_l2 / upg_sniper / hold_pct` 三个机制读数 + `rounds / decisions`；
+    **建塔 / 拆塔 / 闪电 / 升 L1 / coins 分位数在每局粒度上没有落盘**
+    （它们只存在于 `train.jsonl` 的**整个 iter 聚合**里，跨组混在一起）
+    ⇒ 这四项只能在 §0 的逐 iter 表里做**全程趋势**读，无法按组归因。
+    """
+    out.append("### 2c. 按组的行为读数（只用每局真有的列）\n")
+    if not games:
+        return
+    present = [g for g in GROUP_ORDER if any(r["group"] == g for r in games)]
+    out.append("| 组 | n | HOLD% | 决策/局 | 回合/局 | **upg_l2/局** | **upg_sniper/局** "
+               "| upg_l2 局占比% | 有 sniper 局占比% |")
+    out.append("|---|---|---|---|---|---|---|---|---|")
+    for g in present:
+        rs = [r for r in games if r["group"] == g]
+        n = len(rs)
+        out.append(
+            f"| **{g}** | {n} | {fmt(np.mean([r['hold_pct_f'] for r in rs]))} | "
+            f"{fmt(np.mean([r['decisions_i'] for r in rs]))} | "
+            f"{fmt(np.mean([r['rounds_i'] for r in rs]))} | "
+            f"**{fmt(np.mean([r['upg_l2_i'] for r in rs]), 3)}** | "
+            f"**{fmt(np.mean([r['upg_sniper_i'] for r in rs]), 3)}** | "
+            f"{fmt(100.0 * sum(1 for r in rs if r['upg_l2_i'] > 0) / max(n, 1), 1)} | "
+            f"{fmt(100.0 * sum(1 for r in rs if r['upg_sniper_i'] > 0) / max(n, 1), 1)} |")
+    out.append("")
+    out.append("> `upg_sniper` = `2:23` QUICK→SNIPER（**唯一真实存在的二级升级**：SNIPER=23）。"
+               "`upg_l2` 是更宽的\"二级升级\"计数。\n"
+               "> 建/拆/闪电/升L1/coins_p50/p90 **没有每局记录** ⇒ 只在 §0 逐 iter 表里读，"
+               "不能按组归因（这是日志口径的限制，不是分析漏项）。\n")
 
 
 def sec_level3(out: list[str], rows: list[dict[str, Any]]) -> None:
@@ -283,14 +421,28 @@ def sec_level3(out: list[str], rows: list[dict[str, Any]]) -> None:
              ("ratio_dev_max_epoch0", "ratio_dev_max_epoch0", "< 1e-5", "max"))
     out.append("| 量 | 尾 10 均值 | 全窗口 min | 全窗口 max | 阈值 |")
     out.append("|---|---|---|---|---|")
+
+    def _g(x: float, sci: bool) -> str:
+        return "—" if x != x else (f"{x:.3e}" if sci else f"{x:.4f}")
+
     for nm, key, thr, _how in specs:
+        sci = "dev" in key
         vals = [_f(r.get(key)) for r in rows]
         m, _se, _n = mse([_f(r.get(key)) for r in tail])
-        out.append(f"| `{nm}` | {fmt(m, 6 if 'dev' in key else 4)} | "
-                   f"{fmt(np.nanmin(vals), 6 if 'dev' in key else 4)} | "
-                   f"{fmt(np.nanmax(vals), 6 if 'dev' in key else 4)} | {thr} |")
-    gp = [bool(r.get("gates_pass")) for r in rows if "gates_pass" in r]
-    out.append(f"\n- `gates_pass` 全 True 的 iter = {sum(gp)}/{len(gp)}")
+        out.append(f"| `{nm}` | {_g(m, sci)} | {_g(float(np.nanmin(vals)), sci)} | "
+                   f"{_g(float(np.nanmax(vals)), sci)} | {thr} |")
+    gp = [r.get("gates_pass") for r in rows if "gates_pass" in r]
+    n_full = sum(1 for v in gp if v == max(gp)) if gp else 0
+    out.append(f"\n- `gates_pass` **是『通过条数』（int，满值 {max(gp) if gp else '—'}），不是布尔** ⇒ "
+               f"满值 iter = **{n_full}/{len(gp)}**；取值分布 = "
+               + " ".join(f"{v}×{gp.count(v)}" for v in sorted(set(gp), reverse=True)))
+    for nm, key, thr, how in specs:
+        bad = [(int(r.get("iter", -1)), _f(r.get(key))) for r in rows
+               if _f(r.get(key)) == _f(r.get(key))
+               and ((how == "max" and _f(r.get(key)) >= float(thr.split()[-1]))
+                    or (how == "min" and _f(r.get(key)) <= float(thr.split()[-1])))]
+        out.append(f"  - `{nm}` 越界 iter = {len(bad)}"
+                   + (f"：{', '.join(f'i{i}={v:.4g}' for i, v in bad)}" if bad else "（无）"))
     out.append("")
 
 
@@ -319,13 +471,23 @@ def main(argv: list[str] | None = None) -> int:
         out.append(f"- `p_eff`：{fmt(min(pe), 4)}–{fmt(max(pe), 4)}；"
                    f"目标局占比 = "
                    f"{fmt(100.0 * sum(int(r.get('goal_bias_n_biased') or 0) for r in rows) / max(sum(int(r.get('goal_bias_n_games') or 0) for r in rows), 1), 2)}%")
-        out.append(f"- seat_mode = {sorted({int(r.get('goal_bias_seat', -99)) for r in rows})}"
-                   f"（-1 ⇒ 两座位同一目标 ⇒ **不用 hp_diff**）")
+        # `seat` 只在 summary.json 里（train.jsonl 的每 iter 行不含它）
+        _sum = d / "summary.json"
+        _seat = None
+        if _sum.exists():
+            try:
+                _seat = json.loads(_sum.read_text(encoding="utf-8")).get("goal_bias_seat")
+            except (OSError, ValueError):
+                _seat = None
+        out.append(f"- seat_mode = {_seat if _seat is not None else '?'}"
+                   f"（-1 ⇒ 两座位同一目标 ⇒ **不用 hp_diff**；0/1 ⇒ 同一局天然 A/B）")
     out.append("")
     groups = ["none", "5", "9", "8", "CTRL"]
     sec_iter_table(out, rows, groups)
     sec_level1(out, rows, vs, str(args.vs))
     stat = sec_level2(out, games)
+    sec_level2b(out, games)
+    sec_level2c(out, games)
     sec_level3(out, rows)
 
     txt = "\n".join(out) + "\n"
