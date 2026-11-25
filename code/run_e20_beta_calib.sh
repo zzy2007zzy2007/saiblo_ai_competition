@@ -2,6 +2,10 @@
 # E20 的 **β 标定探针**：每个 β 跑 1 iter（32 局），只为读 `r_aux_std / adv_std` 与
 # `Σ|r_aux|/Σ|r_true|`，**不训练出结论**。目标区间：r_aux_std/adv_std ∈ [10%, 25%]。
 # 其余参数 = E20 正式臂（无 ban、无 goal-bias）。
+#
+# 为什么标定里**不带** `--explore-beta-end 0 / --explore-beta-gate-*`：
+# 门控在打开前把 β 钉在 β0 ⇒ **iter 0 的剂量与正式臂逐位相同**；而 `--beta-end 0`
+# 要求门控线性路径（K2>0 + eta-scale 1），1-iter 的 T=1 是退化情形，没必要在这里跑。
 set -u
 cd /d/2026智能体大赛_新2_distill || exit 1
 P=D:/anaconda3/envs/pytorch-gpu/python.exe

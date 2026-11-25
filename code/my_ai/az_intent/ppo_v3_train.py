@@ -2653,7 +2653,14 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"r_aux = β·[f(N_i) − mean_{{j∈{args.explore_scope}}} f(N_j)]，"
               f"N_i 是**跨 worker/跨 iter** 的全局累计选择次数；"
               f"对照：不加就是 `--explore-beta 0`）", flush=True)
-        if args.explore_beta_end is not None:
+        # ⚠️ 这张几何衰减表**只在老路径**下打：`--explore-beta-end 0` 是合法的，但只配合
+        #    门控线性路径（K2>0 + eta-scale 1）；`explore_beta_at()` 遇到 β_end=0 会 raise
+        #    （几何插值到 0 除零）⇒ 不守卫的话，E20 的正式命令会在**打印阶段**直接崩
+        #    （2026-11-25 实测：exit 1、10 s，训练一次都没开始）。门控线性路径的排程
+        #    由下面「M53 覆盖门控」那段打印（含末端值）。
+        _gated_linear = (int(args.explore_beta_gate_min_count) > 0
+                         and bool(int(args.explore_beta_gate_eta_scale)))
+        if args.explore_beta_end is not None and not _gated_linear:
             _T = int(args.iters)
             _b0, _be = float(args.explore_beta), float(args.explore_beta_end)
             # 端点 + 1/4 点 + 中点，一眼能看出"末期是不是真的关掉了"
