@@ -1,6 +1,7 @@
 # A1 的两个退火：**p 用计数采样（+ C 增长）、η 用时间排程**
 
-> 2026-11-24（**2026-11-25 追加 §11：覆盖驱动门控 `--goal-bias-min-count`**）。
+> 2026-11-24（**2026-11-25 追加 §11：覆盖驱动门控 `--goal-bias-min-count`；
+> §12：`N_j` 语义修正 —— draw → **hit（执行次数）**，§11 的 draw 口径作废**）。
 > 上游：`docs/plan_goal_conditioned_exploration_20261123.md` **§8.6②**（设计 + 为什么 η 不能用计数衰减）、
 > `docs/e11_goal_bias_20261123.md`（E11 实测）、`docs/logit_bonus_exploration_result_20261122.md` §4.4（`inv_cum` 的 22× 塌）。
 > 本文 = **实现 + 四条自检 + 用 E11 真实计数模拟出来的曲线**。
@@ -781,5 +782,199 @@ E14 实测：t=13 时 p_eff 已降到 0.2029，而 min_j N_j 只有 44
 --explore-eps 50 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0.75 \
 --goal-bias-seat 0 --goal-bias-pool 5,9,8 --goal-bias-table code/test_match/goal_bias_table_a1.json
 ```
+
+---
+
+# 12. **语义修正：`N_j` = 执行次数（hit），不是被抽中的次数（draw）**
+
+> 2026-11-25（用户确认）。**§11 里 `N_j` 用的是 draw 口径，是错的**；§12 改成 hit 口径并重跑全部自检。
+> §11 的公式（`p_eff = Σw/(Σw+C)`、`C0·anchor·grow^u`、门控与安全阀的语义）**一个字都没变** ——
+> 变的只是 `N_j` 这个量的定义。
+
+## 12.1 两个口径的区别（为什么这不是小事）
+
+```
+draw（旧/错）：N_j = 目标 j **被抽中**的局数（`goal_bias_n_draw`）
+              ⇒ 只要"抽到了"就 +1，哪怕那一局里目标类一次都没被执行
+hit （新/对）：N_j = 目标 j **真的被执行**的次数 = 该 iter 里目标类被**选中**的次数
+              （`goal_bias_n_hit`，`class_hist`/`n_chosen` 同一口径、两座位合计、全局；
+               与变体 B 的 `N_j` 同源。不可用时它自然不涨 ⇒ SNIPER 这种目标 N 几乎不动）
+```
+实测的差距有多大（E14 全 40 iter、E11 全 40 iter 的"执行次数 / 抽中局数"）：
+
+| 目标 | E14 hits/draw | E11 hits/draw | E14 累计 hit（40 iter）| E11 累计 hit |
+|---|---|---|---|---|
+| 5 UP_QUICK | **124.7** | 30.4 | 10166 | 6680 |
+| 9 UP_MORTAR | **106.7** | 24.5 | 7960 | 5575 |
+| 8 UP_SNIPER | **0.51** | 0.43 | **39** | **85** |
+
+⇒ 同一局里"抽到 SNIPER"只换来 **0.5 次**执行；"抽到 QUICK"换来 **125 次**。
+所以两个口径在 `Σw = Σ 1/(N_j+ε)` 上会给出**完全不同的相对权重**，而且门控的 `min_j N_j` 在 hit 口径下
+基本就是**"SNIPER 被执行了多少次"**（它永远是最小的那个）。
+
+## 12.2 改了什么（`w_j` 与门控一起改，draw 计数保留）
+
+| 用途 | 旧 | 新 |
+|---|---|---|
+| 采样权重 `w_j = 1/(N_j+ε)` | `n_draw[j]` | **`n_hit[j]`** |
+| 门控 `min_j N_j >= K` | `min_j n_draw[j]`（含 CTRL）| **`min_{真目标} n_hit[j]`**（CTRL 不参与）|
+| `anchor = Σw(t_open)/Σw(0)` | 用 draw 的 w | 同口径改成 hit 的 w |
+| 日志 `goal_bias_n_draw` | 计算用 | **只做诊断**（+ `goal_bias_hit_rate = hit/draw` 转化率）|
+
+两个边界（用户点名要求）：
+1. **结构性不可用的目标**（SNIPER）`N_j` 永远不涨 ⇒ `w_j` 恒高（它成了"最该被抽"的目标，这正是
+   count-based 探索的语义）⇒ 门控可能永远不达标 ⇒ **靠两条保险丝兜底**：`C(t)` 随时间增长 +
+   `--goal-bias-gate-fallback-frac 0.75` 强制放行（日志里**分开打** `覆盖率达标` vs `门控未达标，按 fallback 强制退火`，
+   并同时打印 `min_j N_j(执行)` 与对照的 `min_j N_j(抽中)`、以及每个目标的 `(N, d, hit/draw)`）。
+2. **汇总窗口**：仍是"到本 iter 为止的**累计**执行次数"（与原来 draw 的累计口径一致；本 iter 的
+   `n_hit` 在该 iter 结束、`iter_record()` 里才累加 ⇒ `draw()` 读到的是"上一 iter 为止"的值，
+   与 `w_j` 同一时刻，日志/`jsonl` 里两者永远对得上）。
+
+`CTRL`（伪目标，没有目标类）：它没有"执行"这回事 ⇒ **用它的 draw 计数顶上**参与 `w`
+（否则它的 w 恒为 1/ε、会抢走大半抽签），且**不参与门控的 min**。池子里全是 CTRL 时才退化到对全部键取 min。
+
+## 12.3 实现位置（`code/my_ai/az_intent/ppo_v3_train.py`）
+
+| 内容 | 位置 |
+|---|---|
+| `self.n_hit`（新增）+ `self.n_draw` 降级成诊断 | `GoalBiasController.__init__` |
+| `_w_counts()`：`w/anchor` 的计数表（真目标用 hit、CTRL 用 draw）| 同上（`draw()` 之前）|
+| `_gate_min()`：门控的 `min_j N_j`（**只在真目标上取 min**）| 同上 |
+| `draw()`：`_wc = self._w_counts()`、门控用 `_gate_min()`、额外记 `min_draw` 做对照 | `draw()` |
+| `iter_record()`：`n_hit[k] += n_chosen[slot]`（本 iter 结束才累加）+ 新键 `goal_bias_n_hit / goal_bias_hit_rate / goal_bias_gate_min_hit / goal_bias_gate_min_draw` | `iter_record()` |
+| 启动 banner 与每 iter 一行（打印 `N`(执行)、`d`(抽中)、`w`、`hit/draw`）| `main()` |
+| 自检：`gate`（hit 口径）、`cmp-modes`（draw vs hit 对照）、`sim`（两种口径各一张表）| `code/_goal_anneal_selftest.py` |
+
+`jsonl` 里 `goal_bias_n_draw` 的**含义没变**（累计抽中局数），只是不再参与算术；新键
+`goal_bias_n_hit` 才是"算 `p_eff` / 判门控用的那个 N"。E11/E14 这两个老臂的 jsonl **没有**
+`goal_bias_n_hit`（它们跑的是旧口径）⇒ 拿它们做对照时用 `goal_bias_n_chosen` 自己累加（§12.4 就是这么做的）。
+
+## 12.4 自检
+
+### ① 默认关（K=0 且 c0=0）⇒ **逐位不变**（HEAD vs 新代码，同 seed 同参数，CPU `--collect-only`）
+
+```
+buffer 11 列：11/11 逐位相同（1010 行）
+policy_state：28/28 张量逐位相同（A/B 独有键都是 []）
+train.jsonl ：91 个训练数值字段，不同 0 个
+⇒ ✅ 全部逐位相同        （默认参数下 GoalBiasController 构造 0 次；--goal-bias-c0 15 正对照 1 次）
+```
+⚠️ **注意口径**：`c0>0` 的臂（E14 那类）**不可能**逐位不变 —— 语义修正就是来改它的。① 只承诺
+"两个默认都关"这一条路。
+
+### ② on-policy（门控开着）⇒ `max|Δlogp| = 0.000e+00`
+
+```
+--min-count 50 --c0 0.01 --eta-end 0.2 --iter-t 13（2 局 CPU，974 决策）
+[onpolicy] 门控开：K=50 p_high=0.9993 | {'open': False, 'covered': False, 'fallback': False,
+           't_fb': 29, 'min_n': 0, 'k_min': 50, 'short': 50, 'min_draw': 0} | t_open=None
+b. 逐行 batch=1 + 同一份逐局偏置重算 vs logp_old：**max|Δlogp| = 0.000e+00**
+（a 整块 vs 逐行 array_equal=True；c 去偏置 5.978；d batch=N 2.384e-07）
+```
+
+### ③ 纯函数（`gate`，rc=0）
+
+```
+③-a 安全阀 t_fb = round(0.75·(T−1)) = 29；frac=0 ⇒ None
+③-b N_j 单调增 ⇒ w_sum 单调减 ⇒ p_eff 单调不增：
+     N=0/1/2/5/10/20/50/100/200/500/1000 ⇒ w_sum 0.06→0.0588→…→0.00286、p 0.500→0.495→…→0.0455 ✓
+③-c 执行速率极低（每 iter 只 +1 次执行，K=50）⇒ 前 29 个 iter **p 恒等于 p_high=0.5**，
+     fallback 在 t=29 起降（0.5000 → 0.0999）✓
+③-d 执行速率够（每 iter +5 次执行）⇒ **门控在 t=10 打开**（min hit=50），t_open 那 iter 仍 = p_high，
+     之后单调不增、末期 0.048544 ✓
+③-e K=0 ⇒ 与加门控之前的公式**逐位相同** ✓
+```
+
+### ④ **用 E14 实测数据回放：draw 口径 vs hit 口径**（`cmp-modes`，E14 全 40 iter）
+
+E14 已完成 40 iter（`p_eff` 0.500→0.203 是它**旧口径**的实测）。用它的 `goal_bias_n_chosen` 累加出
+hit 口径的 `N_j`，两种口径各跑一遍同一条曲线（`c0=0.06 eps=50 grow=8 η_end=0.2`）：
+
+| t | N_j(hit) 5/9/8 | N_j(draw) 5/9/8 | p_hit(K=50) | p_draw(K=50) |
+|---|---|---|---|---|
+| 0 | 0 0 0 | 0 0 0 | 0.5000 | 0.5000 |
+| 1 | 107 104 4 | 5 6 4 | 0.5000 | 0.5000 |
+| 5 | 811 569 29 | 25 20 26 | 0.5000 | 0.5000 |
+| 10 | 1941 1670 **32** | 43 39 39 | 0.5000 | 0.5000 |
+| 15 | 3643 3051 **39** | 58 47 54 | 0.5000 | 0.5000 |
+| 17 | 4274 3636 39 | 65 51 57 | 0.5000 | 0.4729 ← draw 口径门控在此打开 |
+| 20 | 5220 4601 39 | 66 56 61 | 0.5000 | 0.3985 |
+| 30 | 7910 6656 39 | 76 68 67 | 0.4480 | 0.1983 |
+| 39 | 10166 7960 **39** | 83 75 76 | **0.1106** | 0.0934 |
+| | | | t_open=**29 (fb)** | t_open=**16** |
+
+**读法（正是用户预期的那件事）**：
+```
+hit 口径下 SNIPER 的执行次数从 t≈5 起就**卡在 39 不动**（E14 的策略根本升不出 SNIPER）
+⇒ min_j N_j 永远 < 50 ⇒ **门控靠 fallback 在 t=29 才放行** ⇒ p 一直保持 0.5000 到 t=29
+⇒ "练够再收"：前 3/4 全程满剂量，最后 10 iter 才收（p → 0.11）
+draw 口径下 SNIPER 的 draw 计数涨到 76 ⇒ 门控 t=16 就开了 ⇒ p 在 t≈17 就开始掉（t=39 → 0.093）
+⇒ **draw 口径会让 p 过早衰减**，正是这次要修的病。
+```
+（左半张表是 E14 自己的计数；`p_hit` 那列是"如果 E14 当初就用 hit 口径会怎样"的**反事实**，
+不是 E14 的实测值 —— E14 的实测 p_eff 是 0.500→0.203，见 §4/E14 文档。）
+
+**自洽模拟**（N 由 p 自己产生；hit 口径下按 `w_j` 分配抽签 ⇒ SNIPER 的 w 恒高、它被抽得最多）：
+
+| 口径 | K=0 | K=50 | K=100 | K=200 |
+|---|---|---|---|---|
+| hit（E11 计数） | p(39)=0.0275 | **t_open=11**、p(39)=0.0686 | t_open=20、0.0845 | t_open=29(fb)、0.0977 |
+| hit（E14 计数） | p(39)=0.0227 | **t_open=8**、p(39)=0.0606 | t_open=15、0.0749 | t_open=29(fb)、0.0972 |
+| draw（E11 计数） | p(39)=0.0470 | t_open=10、0.0690 | t_open=19、0.0842 | t_open=29(fb)、0.0982 |
+
+⇒ 关键结论：**在 hit 口径下 SNIPER 的 `w` 恒高 ⇒ 它会被优先抽到** ⇒ 一旦它在某局真的可用，
+它的执行次数会**涨得比 draw 口径快**。所以门控是否打开取决于"SNIPER 到底能不能升出来"：
+能 ⇒ t≈8-11 自然打开；不能 ⇒ fallback 在 t=29 兜底。两种情况都有定义良好的行为。
+
+### ⑤ 真跑日志（CPU `--collect-only` 2 iter × 2 局，不 update）
+
+```
+[train] **A1 ③ 覆盖驱动门控：K=5（min_j N_j < K 时 p 冻结在 p_high=0.9677）**；N_j = 目标 j
+        **被真正执行的累计次数**（= jsonl 的 `goal_bias_n_hit`，即该 iter 里目标类被选中的次数、
+        两座位合计；不含本 iter）——⚠️ 不是『被抽中』的次数（那个记在 `goal_bias_n_draw`，
+        只做诊断/转化率）；安全阀 = round(0.75·(T−1)) = t=1
+[train]   A1 退火 t=0/1 | p_eff=0.9677（门控期：冻结在 p_high，不衰减）（C=C0=0.5；
+          5:N=0,d=0,w=—,av=1.0000  9:N=0,d=0,w=—,av=0.0188  8:N=0,d=0,w=—,av=0.0041）
+          | 门控**未开**（min_j N_j(执行)=0 < K=5，还差 5；对照 min_j N_j(抽中)=0）
+[train]   A1 退火 t=1/1 | p_eff=0.9677（C(t)=0.03978 Σw=1.193
+          5:N=4,d=0,w=0.2381,av=1.0000  9:N=8,d=1,w=0.122,av=0.0859  8:N=1,d=1,w=0.8333,av=0.0041）
+          | **门控打开 t_open=1**（**门控未达标，按 fallback 强制退火**）⇒ anchor=0.0796
+```
+两行就能看出新口径在干活：**t=1 时 QUICK 被执行了 4 次、但一次也没被抽成目标**（`N=4, d=0`）；
+而 SNIPER 只被执行 1 次 ⇒ 它的 `w=0.833` 是三者里最高的（**最该被"补课"的就是它**）。
+
+`jsonl` 新增/改名的键（只在退火/门控开时出现）：
+
+```
+goal_bias_n_hit     {"5": 4, "9": 8, "8": 1}        ← **真正算 w/门控的 N**
+goal_bias_n_draw    {"5": 0, "9": 1, "8": 1}        ← 只做诊断
+goal_bias_hit_rate  {"5": null, "9": 8.0, "8": 1.0} ← 执行/抽中（draw=0 时 null）
+goal_bias_gate_min_hit / _min_draw                  ← 门控口径 vs 对照口径（旧 `_gate_min_n` 已删）
+```
+
+## 12.5 E16 起跑建议（hit 口径；**取代 §11.9 那一版**）
+
+```
+--goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2
+--explore-eps 50 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0.75
+--goal-bias-seat 0 --goal-bias-pool 5,9,8 --goal-bias-table code/test_match/goal_bias_table_a1.json
+```
+
+| 参数 | 取值 | 为什么 |
+|---|---|---|
+| `--goal-bias-min-count` | **50** | 两种世界都成立：SNIPER 能被执行 ⇒ 自洽模拟 t_open=8(E14)/11(E11)；不能 ⇒ fallback t=29 兜底，行为仍是"前 3/4 满剂量、最后 1/4 收"。K=100 会推到 t=15-20（更接近"半程才收"）；K≥200 只能靠 fallback，等于放弃门控信息 |
+| `--goal-bias-gate-fallback-frac` | 0.75 | 必须留（hit 口径下 SNIPER 极可能永远不达标）|
+| `--goal-bias-c0` | 0.06 | `p_eff(0)=0.5`（与 E11/E14 同起点；`n/ε = 3/50`）|
+| `--explore-eps` | 50 | ε 现在表示"**执行次数**的平滑量"。注意它对新口径的含义变了：QUICK/MORTAR 一个 iter 就产出上百次执行 ⇒ `N_j+50` 里 50 立刻变得可忽略；**只有 SNIPER 长期停在 ε 附近** ⇒ ε 实际上在控制"多快把 SNIPER 当成最欠练的目标" |
+| `--goal-bias-eta-end` | 0.2 | 与 E14 一致（η 不跟门控走，见 §11.9①）|
+
+⚠️ **hit 口径的一个结构性后果（E16 要能预判）**：`w_j = 1/(N_j+ε)` 里 QUICK/MORTAR 的 `N_j` 一上来就是
+上千，而 SNIPER 只有几十 ⇒ `w_8/w_5` ≈ (1941+50)/(32+50) ≈ **24**（E14 t=10 的实测数）
+⇒ **目标局里 ~92% 都会是 SNIPER**。这正是 count-based 探索该做的事（把剂量灌给最欠练的目标），
+但它让"目标分布"从"三类均匀"变成"几乎全是 SNIPER" —— 读判据时必须按这个预期去看
+`goal_bias_group_cnt`，不要以为 `5/9` 的样本还和 E11 一样多。若不想这么极端，
+下一版可以给 `w_j` 加个温度 `w_j^{-1/τ}` 或对 `N_j` 取 `sqrt`（**本版没做**）。
+
+
 
 

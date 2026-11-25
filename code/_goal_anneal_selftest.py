@@ -272,24 +272,23 @@ def cmd_pure(args: argparse.Namespace) -> int:
 # ────────────────────────────────────────────────────────────────────────────
 # ③ 示例曲线：用 **E11 的真实计数** 模拟 p_eff(t) / η_eff(t)
 # ────────────────────────────────────────────────────────────────────────────
-def _e11_counts() -> list[dict[str, Any]]:
-    jl = [json.loads(l) for l in (_REPO / E11 / "train.jsonl").read_text(
-        encoding="utf-8").splitlines() if l.strip()]
-    out = []
-    for r in jl:
-        cnt = r["goal_bias_goal_cnt"]
-        nav = r["goal_bias_n_avail"]
-        out.append({"iter": int(r["iter"]), "games": int(r["goal_bias_n_games"]),
-                    "biased": int(r["goal_bias_n_biased"]),
-                    "decisions": int(r["decisions"]),
-                    "cnt": {"5": int(cnt[5]), "9": int(cnt[9]), "8": int(cnt[8])},
-                    "nav": {"5": int(nav[5]), "9": int(nav[9]), "8": int(nav[8])}})
-    return out
+TRAIN_REL = "code/my_ai/az_intent/ppo_v3_train.py"
+TABLE = "code/test_match/goal_bias_table_a1.json"
+E11 = "training_history/ppo_v3_e11_goal_bias_p50"
+E14 = "training_history/ppo_v3_e14_g099_goal_anneal"
+#: `N_j` 的两种口径（2026-11-25 语义修正：**训练用的是 hit**，draw 只做诊断/对照）
+COUNT_MODES = ("hit", "draw")
 
 
+# ────────────────────────────────────────────────────────────────────────────
+# 真实计数：读某个 out-dir 的 train.jsonl（只读）
+# ────────────────────────────────────────────────────────────────────────────
 def _load_counts(src: str, pool: tuple) -> tuple[list[dict[str, Any]], str]:
-    """读某个 out-dir 的 `train.jsonl` ⇒ 逐 iter 的**真实计数**（`cnt` / `nav` / `decisions`）。
+    """读某个 out-dir 的 `train.jsonl` ⇒ 逐 iter 的**真实计数**。
 
+    要的是两样东西（都在现有 jsonl 里，不需要新跑）：
+      * `cnt[j]`  = 本 iter **抽到**目标 j 的局数（`goal_bias_goal_cnt`）⇒ draw 口径
+      * `chosen[j]` = 本 iter 目标类 j **真的被选中**的次数（`goal_bias_n_chosen`）⇒ hit 口径
     `src` 可以是短名（`e11` / `e14`）或一个目录。**只读**，不改任何产物。
     """
     d = {"e11": E11, "e14": E14}.get(str(src), str(src))
@@ -302,11 +301,13 @@ def _load_counts(src: str, pool: tuple) -> tuple[list[dict[str, Any]], str]:
     raw = [json.loads(l) for l in jl.read_text(encoding="utf-8").splitlines() if l.strip()]
     out: list[dict[str, Any]] = []
     for r in raw:
-        cnt, nav = r["goal_bias_goal_cnt"], r["goal_bias_n_avail"]
+        cnt, nav, ch = r["goal_bias_goal_cnt"], r["goal_bias_n_avail"], r["goal_bias_n_chosen"]
         out.append({
             "iter": int(r["iter"]), "games": int(r["goal_bias_n_games"]),
             "biased": int(r["goal_bias_n_biased"]), "decisions": int(r["decisions"]),
             "cnt": {str(k): (int(cnt[int(k)]) if not isinstance(k, str) else 0) for k in pool},
+            "chosen": {str(k): (int(ch[int(k)]) if not isinstance(k, str) else 0)
+                       for k in pool},
             "nav": {str(k): (int(nav[int(k)]) if not isinstance(k, str) else 0) for k in pool},
             "n_draw": r.get("goal_bias_n_draw"), "avail_rate": r.get("goal_bias_avail_rate"),
             "avail_weight": r.get("goal_bias_avail_weight"),
@@ -320,12 +321,27 @@ def _load_counts(src: str, pool: tuple) -> tuple[list[dict[str, Any]], str]:
     return out, name
 
 
+def _step_counts(r: dict[str, Any], keys: tuple, mode: str) -> dict[Any, int]:
+    """本 iter 每个目标要累加的计数：`hit` ⇒ 目标类被选中的次数；`draw` ⇒ 抽到的局数。"""
+    if mode == "hit":
+        return {k: (int(r["chosen"][str(k)]) if not isinstance(k, str) else 0) for k in keys}
+    return {k: int(r["cnt"][str(k)]) for k in keys}
+
+
+def _gate_real_min(n: dict, keys: tuple) -> int:
+    """门控的 `min_j N_j`：只在**真目标**上取 min（`CTRL` 没有"执行"⇒ 不参与）。"""
+    real = [k for k in keys if not isinstance(k, str)]
+    ks = real or list(keys)
+    return int(min(int(n.get(k, 0)) for k in ks)) if ks else 0
+
+
 def _traj(rows: list[dict[str, Any]], keys: tuple, *, c0: float, c_grow: float, eps: float,
-          eta_end: float, k_min: int, frac: float, avail_weight: float, T: int
-          ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+          eta_end: float, k_min: int, frac: float, avail_weight: float, T: int,
+          mode: str = "hit") -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """在**真实计数**上算整条 `p_eff(t)` 轨迹（含覆盖驱动门控）。
 
-    `N_j(t)` = Σ_{s<t} 真实抽到的局数（不含本 iter，与训练里的 `goal_bias_n_draw` 同口径）。
+    `N_j(t)` = Σ_{s<t}（`mode=="hit"` ⇒ 目标类被选中的次数 / `mode=="draw"` ⇒ 抽到的局数），
+    **不含本 iter**，与训练里 `goal_bias_n_hit` / `goal_bias_n_draw` 同口径。
     `T` = **这个臂的 `--iters`**（不是行数：还在跑的臂只有前 k 行，但 C(t) 是按 T 算的）。
     """
     from my_ai.az_intent.ppo_v3_train import (
@@ -341,7 +357,7 @@ def _traj(rows: list[dict[str, Any]], keys: tuple, *, c0: float, c_grow: float, 
     anchor, fb = 1.0, False
     tab: list[dict[str, Any]] = []
     for t, r in enumerate(rows):
-        min_n = int(min(n.values())) if n else 0
+        min_n = _gate_real_min(n, keys)
         dec: dict[str, Any] = {}
         if k_min > 0:
             dec = goal_bias_gate_decision(t, T, min_n, k_min=k_min, fallback_frac=frac)
@@ -360,8 +376,9 @@ def _traj(rows: list[dict[str, Any]], keys: tuple, *, c0: float, c_grow: float, 
                     "w_sum": info["w_sum"], "n": dict(n), "min_n": min_n,
                     "t_open": t_open, "fallback": fb, "gated": (k_min > 0 and t_open is None),
                     "eta_scale": goal_bias_eta_scale(t, T, eta_end)})
-        for k in keys:                       # 累加**真实**计数（下一 iter 的 N_j）
-            n[k] = int(n[k]) + int(r["cnt"][str(k)])
+        _st = _step_counts(r, keys, mode)
+        for k in keys:
+            n[k] = int(n[k]) + int(_st[k])
             if not isinstance(k, str):
                 _d, _a = int(r["decisions"]), int(r["nav"][str(k)])
                 if _d > 0 and _a > 0:
@@ -372,13 +389,31 @@ def _traj(rows: list[dict[str, Any]], keys: tuple, *, c0: float, c_grow: float, 
     return tab, meta
 
 
+def _hits_per_draw(rows: list[dict[str, Any]], keys: tuple) -> dict[Any, float]:
+    """参考 run 的 `执行次数 / 抽中局数`（自洽模拟用它把"抽到的局"换算成"执行次数"）。"""
+    out: dict[Any, float] = {}
+    for k in keys:
+        if isinstance(k, str):
+            continue
+        h = sum(int(r["chosen"][str(k)]) for r in rows)
+        d = sum(int(r["cnt"][str(k)]) for r in rows)
+        out[k] = (float(h) / float(d)) if d else 0.0
+    return out
+
+
 def _self_consistent(keys: tuple, *, c0: float, c_grow: float, eps: float, eta_end: float,
                      k_min: int, frac: float, avail_weight: float, T: int, games: int,
-                     avail: dict) -> dict[str, Any]:
-    """**自洽**模拟（N 由 `p_eff` 自己产生）：门控打开的 iter 与末期 p 都更接近真跑。"""
+                     avail: dict, mode: str = "hit",
+                     hpd: dict | None = None) -> dict[str, Any]:
+    """**自洽**模拟（N 由 `p_eff` 自己产生）：门控打开的 iter 与末期 p 更接近真跑。
+
+    `mode=="hit"` 时要一个 `hpd`（hits per draw，来自参考 run）：一个目标局里目标类大约被选
+    多少次 —— 因为"抽到一次"≠"执行一次"（SNIPER 抽到 5 局可能一次也没升成）。
+    """
     from my_ai.az_intent.ppo_v3_train import (
         goal_bias_gate_decision, goal_bias_p_eff, goal_bias_p_high, goal_bias_weights)
 
+    hpd = hpd or {}
     n = {k: 0.0 for k in keys}
     p_high = goal_bias_p_high(keys, c0=c0, eps=eps, avail_gamma=avail_weight)
     w_sum0 = float(sum(goal_bias_weights(keys, None, eps=eps,
@@ -387,7 +422,8 @@ def _self_consistent(keys: tuple, *, c0: float, c_grow: float, eps: float, eta_e
     anchor, fb = 1.0, False
     marks: dict[int, float] = {}
     for t in range(T):
-        min_n = int(min(n.values())) if n else 0
+        min_n = _gate_real_min(n, keys) if mode == "hit" else int(
+            min(n.values())) if n else 0
         if k_min > 0:
             dec = goal_bias_gate_decision(t, T, min_n, k_min=k_min, fallback_frac=frac)
             if t_open is None and dec["open"]:
@@ -402,13 +438,22 @@ def _self_consistent(keys: tuple, *, c0: float, c_grow: float, eps: float, eta_e
                                    avail_rate=avail, avail_gamma=avail_weight,
                                    t_open=(t_open if k_min > 0 else None), anchor=anchor)
         marks[t] = p
+        # 本 iter "抽到 j 的局数"：`hit` 口径下**按 w_j 分配**（w_j 越大越常被抽到 —— SNIPER 的
+        # w 恒高 ⇒ 它被抽得最多，这是新口径最关键的差别）；`draw` 口径下才是均匀。
+        _ww = goal_bias_weights(keys, n, eps=eps, avail_rate=avail, avail_gamma=avail_weight)
+        _tot = float(sum(_ww.values())) or 1.0
         for k in keys:
-            n[k] = n[k] + float(games) * p / len(keys)
-    return {"t_open": t_open, "fallback": fb, "total": float(sum(n.values())), "p": marks}
+            if mode == "hit":
+                _dk = float(games) * p * (float(_ww[k]) / _tot)
+                n[k] = n[k] + (_dk * float(hpd.get(k, 0.0)) if not isinstance(k, str) else _dk)
+            else:
+                n[k] = n[k] + float(games) * p / len(keys)
+    return {"t_open": t_open, "fallback": fb, "total": float(sum(n.values())), "p": marks,
+            "n": dict(n)}
 
 
 def cmd_sim(args: argparse.Namespace) -> int:
-    from my_ai.az_intent.ppo_v3_train import goal_bias_eta_scale, parse_goal_bias_pool
+    from my_ai.az_intent.ppo_v3_train import goal_bias_p_eff, parse_goal_bias_pool
 
     pool = parse_goal_bias_pool(args.pool)
     keys = tuple(pool)
@@ -421,77 +466,129 @@ def cmd_sim(args: argparse.Namespace) -> int:
           f"{sum(r['biased'] for r in rows)} 局）上模拟退火 + 覆盖驱动门控：")
     print(f"   c0={args.c0:g} grow={args.grow:g} eps={args.eps:g} γ(avail)={args.avail_weight:g} "
           f"eta_end={args.eta_end:g} pool={list(keys)} fallback_frac={args.gate_fallback_frac:g}")
-    print("   N_j(t) = Σ_{s<t} **真实**抽到 j 的局数（不含本 iter，与 `goal_bias_n_draw` 同口径）")
+    print("   两种 N_j 口径：**hit** = 目标类被选中的次数（训练现在用的）；"
+          "draw = 抽到的局数（旧口径/诊断）")
     res: dict[Any, dict[str, Any]] = {}
-    for k in ks:
-        res[k] = dict(zip(("tab", "meta"), _traj(
-            rows, keys, c0=args.c0, c_grow=args.grow, eps=args.eps, eta_end=args.eta_end,
-            k_min=k, frac=args.gate_fallback_frac, avail_weight=args.avail_weight, T=T_eff)))
-    ref = res[ks[0]]["meta"]
-    if 0 not in res:
-        res[0] = dict(zip(("tab", "meta"), _traj(
-            rows, keys, c0=args.c0, c_grow=args.grow, eps=args.eps, eta_end=args.eta_end,
-            k_min=0, frac=args.gate_fallback_frac, avail_weight=args.avail_weight, T=T_eff)))
+    for mode in COUNT_MODES:
+        for k in ks + [0]:
+            res[(mode, k)] = dict(zip(("tab", "meta"), _traj(
+                rows, keys, c0=args.c0, c_grow=args.grow, eps=args.eps,
+                eta_end=args.eta_end, k_min=k, frac=args.gate_fallback_frac,
+                avail_weight=args.avail_weight, T=T_eff, mode=mode)))
     print(f"   p_high（曲线起点兼门控期的冻结值）= Σw(0)/(Σw(0)+C0) = "
-          f"{ref['p_high']:.4f}\n")
-    hdr = ("| t | min_j N_j | 门控 | " + " | ".join(f"**p_eff(K={k})**" for k in ks)
-           + " | p_eff(K=0) | η_eff/η_table |")
-    print(hdr)
-    print("|---|---|---|" + "---|" * len(ks) + "---|---|")
-    for i in range(T):
-        gates = []
+          f"{res[('hit', 0)]['meta']['p_high']:.4f}\n")
+    for mode in COUNT_MODES:
+        nam = ("**hit（执行次数，训练口径）**" if mode == "hit"
+               else "draw（抽中局数，旧口径）")
+        print(f"--- N_j = {nam} ---")
+        print("| t | min_j N_j | 门控(" + "/".join(f"K={k}" for k in ks) + ") | "
+              + " | ".join(f"**p(K={k})**" for k in ks) + " | p(K=0) | η_eff/η_table |")
+        print("|---|---|---|" + "---|" * len(ks) + "---|---|")
+        for i in range(T):
+            gates = []
+            for k in ks:
+                x = res[(mode, k)]["tab"][i]
+                if x["t_open"] is None:
+                    gates.append("关" if k > 0 else "—")
+                elif x["t"] == x["t_open"]:
+                    gates.append("**开**" + ("(fb)" if x["fallback"] else ""))
+                else:
+                    gates.append("开" + ("(fb)" if x["fallback"] else ""))
+            print(f"| {i:>2} | {res[(mode, ks[0])]['tab'][i]['min_n']:>5} | "
+                  + " ".join(gates) + " | "
+                  + " | ".join(f"{res[(mode, k)]['tab'][i]['p']:.4f}" for k in ks)
+                  + f" | {res[(mode, 0)]['tab'][i]['p']:.4f} | "
+                  f"{res[(mode, ks[0])]['tab'][i]['eta_scale']:.4f} |")
         for k in ks:
-            x = res[k]["tab"][i]
-            if x["t_open"] is None:
-                gates.append("关" if k > 0 else "—")
-            elif x["t"] == x["t_open"]:
-                gates.append("**开**" + ("(fb)" if x["fallback"] else ""))
+            m = res[(mode, k)]["meta"]
+            if m["t_open"] is None:
+                _mn = max(x["min_n"] for x in res[(mode, k)]["tab"])
+                print(f"   K={k:<4} ⇒ **在已有数据的 {m['n_rows']} 个 iter 里没打开**"
+                      f"（min_j N_j 最大 {_mn} < K={k}）⇒ p 冻结在 {m['p_high']:.4f}；"
+                      f"安全阀 t={m['t_fb']}（继续跑到那里会**强制放行**）")
             else:
-                gates.append("开" + ("(fb)" if x["fallback"] else ""))
-        print(f"| {i:>2} | {res[ks[0]]['tab'][i]['min_n']:>4} | " + " ".join(gates) + " | "
-              + " | ".join(f"{res[k]['tab'][i]['p']:.4f}" for k in ks)
-              + f" | {res[0]['tab'][i]['p']:.4f} | {res[ks[0]]['tab'][i]['eta_scale']:.4f} |")
-    print()
-    for k in ks:
-        m = res[k]["meta"]
-        if m["t_open"] is None:
-            _mn = max(x["min_n"] for x in res[k]["tab"])
-            print(f"   K={k:<4} ⇒ **在已有数据的 {m['n_rows']} 个 iter 里没打开**"
-                  f"（min_j N_j 最大 {_mn} < K={k}）⇒ p 冻结在 {m['p_high']:.4f}；"
-                  f"安全阀 t={m['t_fb']} 在数据范围之外（继续跑到那里会**强制放行**）")
-        else:
-            _why = "**fallback 强制**" if m["fallback"] else "覆盖达标"
-            print(f"   K={k:<4} ⇒ **门控在 t={m['t_open']} 打开**（{_why}），"
-                  f"anchor=S(t_open)/S(0)={m['anchor']:.4f}、剩余窗口 "
-                  f"{max(T_eff - 1 - m['t_open'], 1)} iter")
-    print(f"   K=0  ⇒ 无门控（= 现在的行为）：p {res[0]['tab'][0]['p']:.4f} → "
-          f"{res[0]['tab'][-1]['p']:.4f}")
-    # ── 自洽模拟（N 由 p 自己产生）─────────────────────────────────────────────
-    print(f"\n   对照：**自洽模拟**（每 iter {rows[0]['games']} 局，N 由 p_eff 自己产生）：")
-    avail = {k: 1.0 for k in keys}
-    for r in rows:
-        for k in keys:
-            if not isinstance(k, str) and int(r["decisions"]) > 0 and int(r["nav"][str(k)]) > 0:
-                avail[k] = int(r["nav"][str(k)]) / int(r["decisions"])
-    for k in [0] + ks:
-        sc = _self_consistent(keys, c0=args.c0, c_grow=args.grow, eps=args.eps,
-                              eta_end=args.eta_end, k_min=k, frac=args.gate_fallback_frac,
-                              avail_weight=args.avail_weight, T=T_eff, games=rows[0]["games"],
-                              avail=avail)
-        _to = sc["t_open"]
-        print(f"   K={k:<4} t_open={_to}"
-              + ("(fb)" if sc["fallback"] else "")
-              + " | p(t=0/10/20/30/39) = "
-              + " / ".join(f"{sc['p'].get(t, float('nan')):.4f}"
-                           for t in (0, 10, 20, 30, 39) if t < T_eff)
-              + f" | 总被偏置局 ≈ {sc['total']:.0f}")
-    if ks and args.json:
+                _why = "**fallback 强制**" if m["fallback"] else "覆盖达标"
+                print(f"   K={k:<4} ⇒ **门控在 t={m['t_open']} 打开**（{_why}），"
+                      f"anchor={m['anchor']:.4f}、剩余窗口 "
+                      f"{max(T_eff - 1 - m['t_open'], 1)} iter")
+        print(f"   K=0   ⇒ 无门控：p {res[(mode, 0)]['tab'][0]['p']:.4f} → "
+              f"{res[(mode, 0)]['tab'][-1]['p']:.4f}")
+        # 自洽模拟（N 由 p 自己产生）
+        hpd = _hits_per_draw(rows, keys)
+        avail = {k: 1.0 for k in keys}
+        for r in rows:
+            for k in keys:
+                if (not isinstance(k, str) and int(r["decisions"]) > 0
+                        and int(r["nav"][str(k)]) > 0):
+                    avail[k] = int(r["nav"][str(k)]) / int(r["decisions"])
+        print("   自洽模拟（N 由 p 自己产生；hit 口径用实测 hits/draw = "
+              + " ".join(f"{k}:{hpd.get(k, 0):.2f}" for k in keys if not isinstance(k, str))
+              + "）：")
+        for k in [0] + ks:
+            sc = _self_consistent(keys, c0=args.c0, c_grow=args.grow, eps=args.eps,
+                                  eta_end=args.eta_end, k_min=k,
+                                  frac=args.gate_fallback_frac,
+                                  avail_weight=args.avail_weight, T=T_eff,
+                                  games=rows[0]["games"], avail=avail, mode=mode, hpd=hpd)
+            print(f"   K={k:<4} t_open={sc['t_open']}"
+                  + ("(fb)" if sc["fallback"] else "")
+                  + " | p(t=0/10/20/30/39) = "
+                  + " / ".join(f"{sc['p'].get(t, float('nan')):.4f}"
+                               for t in (0, 10, 20, 30, 39) if t < T_eff)
+                  + f" | ΣN(t=末) ≈ {sc['total']:.0f}")
+        print()
+    if args.json:
         Path(args.json).write_text(json.dumps(
             {"args": {k: v for k, v in vars(args).items() if k != "func"},
-             "meta": {str(k): res[k]["meta"] for k in ks},
-             "rows": {str(k): res[k]["tab"] for k in ks}}, ensure_ascii=False, indent=1),
-            encoding="utf-8")
+             "meta": {f"{m}:{k}": res[(m, k)]["meta"] for m in COUNT_MODES for k in ks + [0]},
+             "rows": {f"{m}:{k}": res[(m, k)]["tab"] for m in COUNT_MODES
+                      for k in ks + [0]}}, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"   → {args.json}")
+    print("=" * 78)
+    return 0
+
+
+def cmd_cmp_modes(args: argparse.Namespace) -> int:
+    """**draw 口径 vs hit 口径**的两条 `p_eff(t)` 曲线对照（任务书要的那张表）。"""
+    from my_ai.az_intent.ppo_v3_train import parse_goal_bias_pool
+
+    pool = parse_goal_bias_pool(args.pool)
+    keys = tuple(pool)
+    rows, src = _load_counts(args.dir, keys)
+    T = len(rows)
+    T_eff = int(args.iters) if int(args.iters) > 0 else _infer_T(rows)
+    ks = [int(x) for x in str(args.min_count).replace(";", ",").split(",") if x.strip()]
+    out: dict[tuple, dict] = {}
+    for mode in COUNT_MODES:
+        for k in ks:
+            out[(mode, k)] = dict(zip(("tab", "meta"), _traj(
+                rows, keys, c0=args.c0, c_grow=args.grow, eps=args.eps,
+                eta_end=args.eta_end, k_min=k, frac=args.gate_fallback_frac,
+                avail_weight=args.avail_weight, T=T_eff, mode=mode)))
+    hpd = _hits_per_draw(rows, keys)
+    print("=" * 78)
+    print(f"④ **draw vs hit 口径对照**（{src}，前 {T} 行，该臂 T={T_eff}；"
+          f"c0={args.c0:g} eps={args.eps:g} grow={args.grow:g} η_end={args.eta_end:g}）")
+    print("   实测 hits/draw：" + " ".join(f"{k}:{hpd.get(k, 0):.2f}"
+                                            for k in keys if not isinstance(k, str)))
+    n_cum = {k: 0 for k in keys}
+    print("\n| t | N_j(hit) 5/9/8 | N_j(draw) 5/9/8 | "
+          + " | ".join(f"p_{m}(K={k})" for k in ks for m in COUNT_MODES) + " |")
+    print("|---|---|---|" + "---|" * (len(ks) * len(COUNT_MODES)))
+    for i in range(T):
+        h = res = " ".join(str(out[("hit", ks[0])]["tab"][i]["n"][k]) for k in keys)
+        d = " ".join(str(out[("draw", ks[0])]["tab"][i]["n"][k]) for k in keys)
+        print(f"| {i:>2} | {h} | {d} | "
+              + " | ".join(f"{out[(m, k)]['tab'][i]['p']:.4f}"
+                           for k in ks for m in COUNT_MODES) + " |")
+    print()
+    for k in ks:
+        for m in COUNT_MODES:
+            mt = out[(m, k)]["meta"]
+            _to = mt["t_open"]
+            print(f"   K={k:<4} {m:<4} t_open={_to}"
+                  + ("(fb)" if mt["fallback"] else "")
+                  + f" | p(末)={out[(m, k)]['tab'][-1]['p']:.4f}")
     print("=" * 78)
     return 0
 
@@ -523,8 +620,8 @@ def _infer_T(rows: list[dict[str, Any]]) -> int:
 def cmd_replay(args: argparse.Namespace) -> int:
     """**用某个真跑自己的 `n_draw`/`avail_rate` 重放它的 `p_eff`** ⇒ 必须**逐位相同**。
 
-    这是"模拟器忠于训练"的直接证据：同代码、同输入 ⇒ 同输出（不是"量级差不多"）。
-    用 E14（`c0=0.06/eps=50/grow=8`，正在跑的退火臂）的前若干 iter 做这件事。
+    注意：E11/E14 这两个臂是在 **draw 口径**下跑的（它们启动时 `w_j` 用的是 `n_draw`），
+    所以这里重放的也是 draw 口径 —— 它证明的是**公式/模拟器**忠实，不是口径。
     """
     from my_ai.az_intent.ppo_v3_train import goal_bias_p_eff, parse_goal_bias_pool
 
@@ -558,7 +655,7 @@ def cmd_replay(args: argparse.Namespace) -> int:
 
 
 def cmd_gate(args: argparse.Namespace) -> int:
-    """**覆盖驱动门控的纯函数单测**（任务书 ③）。"""
+    """**覆盖驱动门控的纯函数单测**（任务书 ③；`N_j` 按 **hit 口径**）。"""
     from my_ai.az_intent.ppo_v3_train import (
         goal_bias_gate_decision, goal_bias_gate_fallback_t, goal_bias_p_eff,
         goal_bias_p_high, goal_bias_weights)
@@ -572,10 +669,25 @@ def cmd_gate(args: argparse.Namespace) -> int:
     print("=" * 78)
     print(f"③-a 安全阀时刻（T={T}, frac={frac}）⇒ t_fb = {goal_bias_gate_fallback_t(T, frac)}"
           f"（= round({frac}·(T−1))）；frac=0 ⇒ {goal_bias_gate_fallback_t(T, 0.0)}（无阀）")
-    ok = ok and goal_bias_gate_fallback_t(T, frac) == 29 and goal_bias_gate_fallback_t(T, 0.0) is None
+    ok = ok and goal_bias_gate_fallback_t(T, frac) == 29
+    ok = ok and goal_bias_gate_fallback_t(T, 0.0) is None
 
-    def _run(n_traj, k_min, frac_):
-        """给定逐 iter 的 (N_5,N_9,N_8) 轨迹 ⇒ 整条 p_eff。"""
+    print("③-b 单调性：`N_j` 单调增 ⇒ `w_j` 单调减 ⇒ `p_eff` 单调不增（C 也在涨，不可能反）")
+    seq_p, seq_w = [], []
+    for step in (0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000):
+        n = {c: step for c in keys}
+        p, info = goal_bias_p_eff(keys, n, c0=c0, c_grow=grow, t=0, iters=T, eps=eps)
+        seq_p.append(p)
+        seq_w.append(float(info["w_sum"]))
+    mono_w = all(seq_w[i] >= seq_w[i + 1] for i in range(len(seq_w) - 1))
+    mono_p = all(seq_p[i] >= seq_p[i + 1] for i in range(len(seq_p) - 1))
+    print("   N_j = 0/1/2/5/10/20/50/100/200/500/1000 ⇒ w_sum = "
+          + " ".join(f"{x:.4g}" for x in seq_w))
+    print("   ⇒ p_eff = " + " ".join(f"{x:.4f}" for x in seq_p)
+          + f"；w 单调减={mono_w}、p 单调不增={mono_p}")
+    ok = ok and mono_w and mono_p
+
+    def _run(step_fn, k_min, frac_):
         n = {c: 0 for c in keys}
         t_open, anchor, out = None, 1.0, []
         for t in range(T):
@@ -592,39 +704,37 @@ def cmd_gate(args: argparse.Namespace) -> int:
                                        t_open=(t_open if k_min > 0 else None), anchor=anchor)
                 out.append((t, p, t_open))
             for c in keys:
-                n[c] += n_traj(t)
-        return out, p_high
+                n[c] += step_fn(t)
+        return out
 
-    # ① 覆盖率**永远不够**（每 iter 只 +1 局）⇒ 在安全阀之前必须**恒等于 p_high**
-    traj1, _ = _run(lambda t: 1, k, frac)
+    traj1 = _run(lambda t: 1, k, frac)          # 执行次数涨得极慢（每 iter +1）
     flat = [x for x in traj1 if x[2] is None]
     all_high = all(x[1] == p_high for x in flat)
-    print(f"③-b 覆盖永不达标（每 iter +1 局，K={k}）⇒ 前 {len(flat)} 个 iter（t<29）"
+    print(f"③-c 执行速率极低（每 iter 只 +1 次执行，K={k}）⇒ 前 {len(flat)} 个 iter（t<29）"
           f"p_eff **恒等于 p_high={p_high:.6f}** = {all_high}；"
           f"t=29 起 {traj1[29][1]:.4f} → t=39 {traj1[39][1]:.4f}（**fallback 在 0.75T 开始降**）")
-    ok = ok and all_high and traj1[29][2] == 29 and traj1[29][1] == p_high and traj1[39][1] < p_high
+    ok = ok and all_high and traj1[29][2] == 29 and traj1[29][1] == p_high
+    ok = ok and traj1[39][1] < p_high
     fd = goal_bias_gate_decision(29, T, 1, k_min=k, fallback_frac=frac)
     print(f"   fallback 判定：{fd} ⇒ open={fd['open']}、fallback={fd['fallback']}")
     ok = ok and fd["open"] and fd["fallback"]
 
-    # ② 覆盖达标（每 iter +5 局 ⇒ t=10 时 min=50）⇒ 门控在 t=10 打开、之后单调不增
-    traj2, _ = _run(lambda t: 5, k, frac)
+    traj2 = _run(lambda t: 5, k, frac)          # 每 iter +5 次执行 ⇒ t=10 时 min=50
     t_open = next((x[2] for x in traj2 if x[2] is not None), None)
     seq = [x[1] for x in traj2]
     mono = all(seq[i] >= seq[i + 1] - 0.0 for i in range(len(seq) - 1))
-    print(f"③-c 覆盖达标（每 iter +5 局）⇒ **门控在 t={t_open} 打开**（t_open 那一 iter "
-          f"p={traj2[t_open][1]:.6f} 仍 = p_high）")
+    print(f"③-d 执行速率够（每 iter +5 次执行）⇒ **门控在 t={t_open} 打开**"
+          f"（t_open 那一 iter p={traj2[t_open][1]:.6f} 仍 = p_high）")
     print(f"   p(t=0/10/20/30/39) = " + " / ".join(f"{seq[t]:.4f}" for t in (0, 10, 20, 30, 39))
           + f"；**单调不增 = {mono}**；末期 p_end = {seq[-1]:.6f}")
     ok = ok and t_open == 10 and mono and traj2[t_open][1] == p_high and seq[-1] < seq[t_open]
 
-    # ③ K=0 ⇒ 与"没有门控"逐位相同
-    same = all(goal_bias_p_eff(keys, {c: 7 * t for c in keys}, c0=c0, c_grow=grow, t=t, iters=T,
-                               eps=eps)[0]
+    same = all(goal_bias_p_eff(keys, {c: 7 * t for c in keys}, c0=c0, c_grow=grow, t=t,
+                               iters=T, eps=eps)[0]
                == goal_bias_p_eff(keys, {c: 7 * t for c in keys}, c0=c0, c_grow=grow, t=t,
                                   iters=T, eps=eps, t_open=None, anchor=1.0)[0]
                for t in range(T))
-    print(f"③-d K=0（t_open=None）⇒ 与加门控之前的公式**逐位相同** = {same}")
+    print(f"③-e K=0（t_open=None）⇒ 与加门控之前的公式**逐位相同** = {same}")
     ok = ok and same
     print("=" * 78)
     print(f"结论：{'✅ 门控的纯函数全过' if ok else '❌ 见上'}")
@@ -632,33 +742,45 @@ def cmd_gate(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="A1 两个退火的自检 + 示例曲线（不训练）")
+    ap = argparse.ArgumentParser(description="A1 退火/门控的自检 + 示例曲线（不训练）")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name, fn, h in (("head-vs-new", cmd_head_vs_new, "HEAD vs 新代码：逐位同构"),
                         ("defaults", cmd_defaults, "默认值 + 默认关不建控制器（main，0 iter）"),
                         ("columns", cmd_columns, "buffer 列 / policy_state / jsonl 键集合口径"),
                         ("pure", cmd_pure, "纯函数单测（单调性 / eta_end=1.0）"),
-                        ("gate", cmd_gate, "覆盖驱动门控的纯函数单测")):
+                        ("gate", cmd_gate, "覆盖驱动门控的纯函数单测（hit 口径）")):
         p = sub.add_parser(name, help=h)
         p.set_defaults(func=fn)
-    ps = sub.add_parser("sim", help="用真实计数（E11/E14）模拟 p_eff(t)/η_eff(t) + 门控")
+    ps = sub.add_parser("sim", help="用真实计数（E11/E14）模拟 p_eff(t)/η_eff(t) + 门控（hit & draw）")
     ps.add_argument("--source", default="e11", help="e11 / e14 / 某个 out-dir（只读它的 train.jsonl）")
     ps.add_argument("--min-count", default="50,100,200",
-                    help="要模拟的 K 列表（逗号分隔；默认 50,100,200；0 = 无门控会额外自动带上）")
+                    help="要模拟的 K 列表（逗号分隔；0 = 无门控会自动带上）")
     ps.add_argument("--iters", type=int, default=0,
                     help="该臂的 `--iters`（T）。默认 0 = 从 C(t) 反解；"
-                         "⚠️ 还在跑的臂只有前 k 行，T 仍应按 `--iters`（否则 fallback 时刻会被算小）")
+                         "⚠️ 还在跑的臂只有前 k 行，T 仍应按 `--iters`")
     ps.add_argument("--gate-fallback-frac", type=float, default=0.75)
     ps.add_argument("--c0", type=float, default=0.06,
-                    help="默认 = §5 的 E13/E14 实际值（配 eps=50 ⇒ p_eff(0)=0.5）")
+                    help="默认 = E13/E14 实际值（配 eps=50 ⇒ p_eff(0)=0.5）")
     ps.add_argument("--grow", type=float, default=8.0)
     ps.add_argument("--eta-end", type=float, default=0.2)
     ps.add_argument("--eps", type=float, default=50.0,
-                    help="默认 50（= §5 的建议）。⚠️ 训练侧默认 0.2 ⇒ 那个值下 p 第 1 个 iter 就塌到 3.6%%")
+                    help="默认 50（= §5 的建议）。⚠️ 训练侧默认 0.2 ⇒ 那个值下 p 第 1 个 iter 就塌")
     ps.add_argument("--avail-weight", type=float, default=0.0)
     ps.add_argument("--pool", default="5,9,8")
     ps.add_argument("--json", default="")
     ps.set_defaults(func=cmd_sim)
+    pc = sub.add_parser("cmp-modes", help="draw 口径 vs hit 口径的两条 p_eff(t) 曲线对照")
+    pc.add_argument("--dir", default=E14)
+    pc.add_argument("--pool", default="5,9,8")
+    pc.add_argument("--min-count", default="50")
+    pc.add_argument("--iters", type=int, default=0)
+    pc.add_argument("--gate-fallback-frac", type=float, default=0.75)
+    pc.add_argument("--c0", type=float, default=0.06)
+    pc.add_argument("--grow", type=float, default=8.0)
+    pc.add_argument("--eta-end", type=float, default=0.2)
+    pc.add_argument("--eps", type=float, default=50.0)
+    pc.add_argument("--avail-weight", type=float, default=0.0)
+    pc.set_defaults(func=cmd_cmp_modes)
     pr = sub.add_parser("replay", help="用真跑自己的 n_draw/avail_rate 重放它的 p_eff（逐位比）")
     pr.add_argument("--dir", default=E14)
     pr.add_argument("--pool", default="5,9,8")

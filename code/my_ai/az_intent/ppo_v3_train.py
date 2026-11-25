@@ -1521,8 +1521,15 @@ class GoalBiasController:
         self.anneal = bool(self.c0 > 0.0)
         #: **η 时间排程开关**（`eta_end<1`）。关 ⇒ `η_eff ≡ η_table`（**不做乘法**）
         self.eta_anneal = bool(self.eta_end != 1.0)
-        #: 累计抽到的局数 `N_j`（`"CTRL"` 也是池里的一员，有自己的计数）
+        #: 累计抽到的局数（`"CTRL"` 也算一员）—— **只做日志/诊断**。
+        #: ⚠️ 2026-11-25 语义修正（用户确认）：`w_j` 与门控用的**不是这个**，而是下面的 `n_hit`
+        #: （"被抽中" ≠ "真的被执行"）；draw 计数保留 ⇒ 可以算"抽中→成功"的转化率。
         self.n_draw: dict[Any, int] = {k: 0 for k in self.pool}
+        #: 累计**执行**次数 `N_j` = 目标类**真的被选中**的次数（`class_hist`/`n_chosen` 同口径、
+        #: 两座位合计、全局；与变体 B 的 `N_j` 同源）⇒ `w_j = 1/(N_j+ε)` 与门控 `min_j N_j ≥ K`
+        #: **都改用它**。`CTRL` 没有"执行"这回事 ⇒ 它的 `n_hit` 恒 0，在 `_w_counts()` 里用
+        #: 它的 **draw 计数顶上**，且**不参与门控的 min**（见 `_gate_min()`）。
+        self.n_hit: dict[Any, int] = {k: 0 for k in self.pool}
         #: 上一 iter 的**逐目标可用率**（"抽到 j 且 j 可用 / 抽到 j"；初值 1.0 = 不惩罚）
         self.avail_rate: dict[Any, float] = {k: 1.0 for k in self.pool}
         #: 最近一次 `draw()` 的读数（`p_eff` 的分子分母 + C(t) + η 比值）
@@ -1606,6 +1613,27 @@ class GoalBiasController:
             h.update(np.ascontiguousarray(self.ctrl_vec).tobytes())
         self.table_hash = h.hexdigest()[:12]
 
+    # ── 计数口径（`w_j` 与门控的 `N_j`）──────────────────────────────────────
+    def _w_counts(self) -> dict[Any, int]:
+        """`w_j = 1/(N_j+ε)` 与 `anchor` 用的**计数表**：`N_j` = **累计执行次数**（`n_hit`）。
+
+        `CTRL`（伪目标，没有目标类、也没有"执行"这件事）⇒ 用它的 **draw 计数**顶上，
+        这样它在池子里仍按"被抽过多少次"参与采样（否则它的 w 恒为 1/ε、会抢走大部分抽签）。
+        """
+        return {k: (int(self.n_draw.get(k, 0)) if isinstance(k, str)
+                    else int(self.n_hit.get(k, 0))) for k in self.pool}
+
+    def _gate_min(self) -> int:
+        """门控的 `min_j N_j`（**hit 口径**）。
+
+        ⚠️ 只在**真目标**上取 min：`CTRL` 不是"目标动作"，它的 hit 恒 0
+        ⇒ 若把它算进来，门控会**永远**打不开（那不是我们想表达的意思）。
+        池子里没有真目标（只有 CTRL）时才退化到对全部键取 min。
+        """
+        real = [k for k in self.pool if not isinstance(k, str)]
+        ks = real or list(self.pool)
+        return int(min(int(self.n_hit.get(k, 0)) for k in ks)) if ks else 0
+
     # ── 每 iter 抽表 ────────────────────────────────────────────────────────
     def draw(self, it: int, iters: int, game_ids: Sequence[int]
              ) -> tuple[dict[str, Any], dict[int, int | str | None], float]:
@@ -1615,13 +1643,15 @@ class GoalBiasController:
         ⚠️ **一局只有一个目标**：`seat=-1` 时两座位**共用这一行**（同一个向量）
         ⇒ 两座位目标相同（不是"各抽一个"），这是"同一局面不出现两种行为"的前提。
 
-        **退火**（默认全关 ⇒ 下面两行都不改变任何数值）：
+        **退火**（默认全关 ⇒ 下面几行都不改变任何数值）：
           * `self.anneal` ⇒ `p_eff` 由 `goal_bias_p_eff()` 现算（**`self.p` 被忽略**），
-            抽完把本 iter 的局数记进 `self.n_draw`（下一 iter 的 `w_j` 用它）；
+            抽完把本 iter 的局数记进 `self.n_draw`（**日志/诊断**，见 `_w_counts`）；
+          * **`w_j` 与门控的 `N_j` 用"执行次数"** `self.n_hit`（本 iter 结束才更新 ⇒ 这里读到
+            的是"到上一 iter 为止的累计执行次数"，与用户定义的汇总窗口一致）；
           * `self.eta_anneal` ⇒ 表里每一行**乘** `η_scale = goal_bias_eta_scale(t,T,r)`
             （一次 float32 乘法；`r==1.0` 时**根本不乘** ⇒ 与改动前逐位相同）；
-          * `self.gate`（`K>0`）⇒ 先判门控：`min_j N_j < K` 且未到安全阀 ⇒ `p_eff` **冻结在
-            p_high**（对 t 平坦）；一旦放行 ⇒ 记 `t_open` 与 `anchor`，之后按压缩到
+          * `self.gate`（`K>0`）⇒ 先判门控：`min_j N_j(hit) < K` 且未到安全阀 ⇒ `p_eff` 冻结在
+            p_high（对 t 平坦）；一旦放行 ⇒ 记 `t_open` 与 `anchor`，之后按压缩到
             `[t_open, T−1]` 的曲线衰减（**放行那一 iter 的值仍是 p_high，没有跳变**）。
         """
         p_eff = self.p
@@ -1629,32 +1659,35 @@ class GoalBiasController:
         self.last_c = 0.0
         self.last_gate = {}
         if self.anneal:
+            _wc = self._w_counts()        # **hit 口径**（CTRL 用 draw 顶上）
             if self.gate:
-                # ① **门控**（`K>0`）：`N_j` = **累计"抽到 j 的局数"**（= 已加过偏置的局数，
-                #    `n_draw`，且用的是**本 iter 抽签之前**的那份 ⇒ 与 `w_j` 同一时刻）
+                # ① **门控**（`K>0`）：`N_j` = **累计执行次数**（`n_hit`，真目标上取 min；
+                #    CTRL 没有"执行"⇒ 不参与），用的是**本 iter 抽签之前**的那份 ⇒ 与 `w_j` 同一时刻
                 self.last_gate = goal_bias_gate_decision(
-                    it, iters, min(self.n_draw.values()), k_min=self.k_min,
+                    it, iters, self._gate_min(), k_min=self.k_min,
                     fallback_frac=self.gate_fallback_frac)
+                self.last_gate["min_draw"] = int(min(self.n_draw.values())) if self.n_draw else 0
                 if self.t_open is None and self.last_gate["open"]:
                     self.t_open = int(it)          # 一旦放行就锁死
                     self.gate_fallback_fired = bool(self.last_gate["fallback"])
                     # `anchor = Σw(t_open)/Σw(0)` ⇒ `p_eff(t_open) = p_high` 精确成立
-                    _w = goal_bias_weights(self.pool, self.n_draw, eps=self.eps,
+                    _w = goal_bias_weights(self.pool, _wc, eps=self.eps,
                                            avail_rate=self.avail_rate,
                                            avail_gamma=self.avail_weight)
                     self.gate_anchor = (float(sum(_w.values())) / self.w_sum0
                                         if self.w_sum0 > 0.0 else 1.0)
                     self.last_gate = {**self.last_gate, "opened_now": True}
             if self.gate and self.t_open is None:
-                # ② **门控期**：冻结在起点（**不做任何衰减**）—— 这就是"还没覆盖够先别降"
+                # ② **门控期**：冻结在起点（**不做任何衰减**）—— 这就是"还没练够先别降"
                 p_eff = float(self.p_high)
                 self.last_c = float(self.c0)
                 self.last_p_info = {"w": {}, "w_sum": float("nan"), "c": float(self.c0),
                                     "gated": True,
-                                    "n_draw": {k: int(v) for k, v in self.n_draw.items()}}
+                                    "n_draw": {k: int(v) for k, v in self.n_draw.items()},
+                                    "n_hit": {k: int(v) for k, v in self.n_hit.items()}}
             else:
                 p_eff, self.last_p_info = goal_bias_p_eff(
-                    self.pool, self.n_draw, c0=self.c0, c_grow=self.c_grow, t=it, iters=iters,
+                    self.pool, _wc, c0=self.c0, c_grow=self.c_grow, t=it, iters=iters,
                     eps=self.eps, avail_rate=self.avail_rate, avail_gamma=self.avail_weight,
                     t_open=(self.t_open if self.gate else None),
                     anchor=(self.gate_anchor if self.gate else 1.0))
@@ -1662,6 +1695,7 @@ class GoalBiasController:
                 # ⚠️ 记下**算 p_eff 用的那份 N_j**（= 本 iter 抽签之前的值）；本 iter 抽到的局数
                 #    在下面按局累加 ⇒ 日志里 "N_j" 与 "w_j" 必须来自同一时刻，否则读数自相矛盾。
                 self.last_p_info["n_draw"] = {k: int(v) for k, v in self.n_draw.items()}
+                self.last_p_info["n_hit"] = {k: int(v) for k, v in self.n_hit.items()}
                 if p_eff <= 0.0:
                     print(f"[train] ⚠️ A1 退火的 p_eff={p_eff:.3e}"
                           f"（Σw={self.last_p_info['w_sum']:.3g}, C={self.last_c:.3g}）"
@@ -1805,6 +1839,15 @@ class GoalBiasController:
                 if d > 0:
                     self.avail_rate[k] = float(a) / float(d)
                 rate[ks] = float(self.avail_rate.get(k, 1.0))
+            # ── **执行次数** `N_j`（2026-11-25 语义修正）：本 iter 里目标类**真的被选中**的次数
+            #    = `n_chosen[slot]`（与 `class_hist` 同一口径、**两座位合计**、全局）
+            #    ⇒ 累加进 `self.n_hit`，**下一次 `draw()`** 的 `w_j` 与门控用它。
+            #    ⚠️ 与上面那个 `hit`（"抽到 j 且 j 可用"的可用率分子）**不是一回事**，别混。
+            for k in self.pool:
+                if isinstance(k, str):          # CTRL 没有目标类 ⇒ 没有"执行次数"
+                    continue
+                self.n_hit[int(k)] = (int(self.n_hit.get(int(k), 0))
+                                      + int(n_chosen[self.entries[int(k)]["slot"]]))
             pi = self.last_p_info
             _gated = bool(pi.get("gated"))       # 门控期：p 冻结在 p_high ⇒ Σw 不参与算术
             anneal_rec = {
@@ -1818,9 +1861,19 @@ class GoalBiasController:
                                     else float(pi["w_sum"])),
                 "goal_bias_w": (None if (not self.anneal or _gated)
                                 else {str(k): float(v) for k, v in pi["w"].items()}),
-                # `N_j` = 本 iter 算 p_eff 时用的值（**不含本 iter 抽到的局**）
+                # `n_draw` = 累计**抽中**的局数（**只做诊断**，不再参与 `w_j`/门控）
                 "goal_bias_n_draw": ({str(k): int(v) for k, v in (pi.get("n_draw") or {}).items()}
                                      if self.anneal else None),
+                # `n_hit` = 累计**执行**次数 = **真正算 `w_j` 与门控的那个 N_j**
+                #   （到上一 iter 为止；不含本 iter，与本 iter 的 `w_j` 同一时刻）
+                "goal_bias_n_hit": ({str(k): int(v) for k, v in (pi.get("n_hit") or {}).items()}
+                                    if self.anneal else None),
+                # 转化率 = 执行次数 / 抽中局数（诊断：目标抽到了却没能执行 ⇒ 结构性不可用）
+                "goal_bias_hit_rate": ({str(k): (
+                    (float((pi.get("n_hit") or {}).get(k, 0))
+                     / float((pi.get("n_draw") or {}).get(k, 0)))
+                    if (pi.get("n_draw") or {}).get(k, 0) else None) for k in self.pool}
+                    if self.anneal else None),
                 "goal_bias_avail_rate": rate,
                 "goal_bias_avail_drawn": drawn, "goal_bias_avail_hit": hit,
                 "goal_bias_eta_scale": float(self.last_eta_scale),
@@ -1834,7 +1887,9 @@ class GoalBiasController:
                 anneal_rec.update({
                     "goal_bias_gate_k": float(self.k_min),
                     "goal_bias_gate_fallback_frac": float(self.gate_fallback_frac),
-                    "goal_bias_gate_min_n": int(self.last_gate.get("min_n", 0)),
+                    # ⚠️ 两个口径都记：`min_hit` 是**门控真正用的那个**，`min_draw` 只做对照
+                    "goal_bias_gate_min_hit": int(self.last_gate.get("min_n", 0)),
+                    "goal_bias_gate_min_draw": int(self.last_gate.get("min_draw", 0)),
                     "goal_bias_gate_short": int(self.last_gate.get("short", 0)),
                     "goal_bias_gate_open": bool(self.t_open is not None),
                     "goal_bias_gate_opened_now": bool(self.last_gate.get("opened_now", False)),
@@ -2587,9 +2642,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             _T = max(int(args.iters), 1)
             _tfb = goal_bias_gate_fallback_t(_T, goal_ctrl.gate_fallback_frac)
             print(f"[train] **A1 ③ 覆盖驱动门控：K={goal_ctrl.k_min}（min_j N_j < K 时 p 冻结在 "
-                  f"p_high={goal_ctrl.p_high:.4f}）**；N_j = 目标 j **被抽中并加了偏置的累计局数**"
-                  f"（= jsonl 的 `goal_bias_n_draw`，不含本 iter）；安全阀 = "
-                  f"round({goal_ctrl.gate_fallback_frac:g}·(T−1)) = **t={_tfb}**"
+                  f"p_high={goal_ctrl.p_high:.4f}）**；"
+                  f"N_j = 目标 j **被真正执行的累计次数**（= jsonl 的 `goal_bias_n_hit`，"
+                  f"即该 iter 里目标类被选中的次数、两座位合计；**不含本 iter**）——"
+                  f"⚠️ 不是『被抽中』的次数（那个记在 `goal_bias_n_draw`，只做诊断/转化率）；"
+                  f"安全阀 = round({goal_ctrl.gate_fallback_frac:g}·(T−1)) = **t={_tfb}**"
                   f"（到那时即使没达标也强制放行并打印『门控未达标』）；"
                   f"放行后 C(t)=C0·anchor·grow^u、u=(t−t_open)/(T−1−t_open)、"
                   f"anchor=Σw(t_open)/Σw(0)（⇒ **放行那一 iter 仍是 p_high，无跳变**）", flush=True)
@@ -2849,29 +2906,34 @@ def main(argv: Sequence[str] | None = None) -> int:
                     _pi = goal_ctrl.last_p_info
                     _msg = f"[train]   A1 退火 t={it}/{max(int(args.iters) - 1, 1)} |"
                     if goal_ctrl.anneal:
+                        # `N_j` = **累计执行次数**（hit，真正参与 w/门控）；`d` = 累计抽中局数（诊断）
+                        _nh = _pi.get("n_hit") or {}
                         _nd = _pi.get("n_draw") or {}
+                        _tok = " ".join(
+                            f"{k}:N={_nh.get(k, 0)},d={_nd.get(k, 0)},"
+                            + ("w=—" if _pi.get("gated") else
+                               f"w={_pi['w'].get(k, float('nan')):.4g}")
+                            + f",av={goal_ctrl.avail_rate.get(k, 1.0):.4f}"
+                            for k in goal_ctrl.pool)
                         if _pi.get("gated"):        # 门控期：p 冻结在起点（Σw 不参与算术）
                             _msg += (f" **p_eff={goal_p_eff:.4f}（门控期：冻结在 p_high，"
-                                     f"不衰减）**（C=C0={goal_ctrl.last_c:.4g}；N_j="
-                                     + " ".join(f"{k}:{_nd.get(k, 0)}"
-                                                for k in goal_ctrl.pool) + "）|")
+                                     f"不衰减）**（C=C0={goal_ctrl.last_c:.4g}；{_tok}）|")
                         else:
                             _msg += (f" **p_eff={goal_p_eff:.4f}**（C(t)={goal_ctrl.last_c:.4g}"
                                      + (f" Σw={_pi['w_sum']:.4g} " if _pi else " ")
-                                     + " ".join(f"{k}:N={_nd.get(k, 0)}"
-                                                 f",w={_pi['w'].get(k, float('nan')):.4g}"
-                                                 f",avail={goal_ctrl.avail_rate.get(k, 1.0):.4f}"
-                                                 for k in goal_ctrl.pool) + "）|")
+                                     + _tok + "）|")
                     if goal_ctrl.gate:
                         _g = goal_ctrl.last_gate or {}
                         if goal_ctrl.t_open is None:
-                            _msg += (f" 门控**未开**（min_j N_j={_g.get('min_n')} < "
-                                     f"K={goal_ctrl.k_min}，还差 {_g.get('short')}）"
+                            _msg += (f" 门控**未开**（min_j N_j(执行)={_g.get('min_n')} < "
+                                     f"K={goal_ctrl.k_min}，还差 {_g.get('short')}；对照 min_j "
+                                     f"N_j(抽中)={_g.get('min_draw')}）"
                                      f"⇒ p 冻结；安全阀 t={_g.get('t_fb')} |")
                         elif _g.get("opened_now"):
                             _why = ("**门控未达标，按 fallback 强制退火**"
                                     if goal_ctrl.gate_fallback_fired
-                                    else f"覆盖率达标 min_j N_j={_g.get('min_n')} >= K={goal_ctrl.k_min}")
+                                    else f"覆盖率达标 min_j N_j(执行)={_g.get('min_n')} >= "
+                                         f"K={goal_ctrl.k_min}")
                             _msg += (f" **门控打开 t_open={goal_ctrl.t_open}**（{_why}）"
                                      f"⇒ anchor={goal_ctrl.gate_anchor:.4f}、剩余窗口 "
                                      f"{max(int(args.iters) - 1 - goal_ctrl.t_open, 1)} iter |")
@@ -2881,7 +2943,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    / float(max(int(args.iters) - 1 - goal_ctrl.t_open, 1)))
                             _msg += (f" 门控已开 t_open={goal_ctrl.t_open}"
                                      + ("（**fallback 强制**）" if goal_ctrl.gate_fallback_fired else "")
-                                     + f"、u={_uu:.3f}、min_j N_j={_g.get('min_n')} |")
+                                     + f"、u={_uu:.3f}、min_j N_j(执行)={_g.get('min_n')} |")
                     _msg += (f" **η_eff/η_table={goal_ctrl.last_eta_scale:.4f}**"
                              f"（η_table→η_eff："
                              + " ".join(f"{c}:{goal_ctrl.entries[c]['eta']:g}→"
