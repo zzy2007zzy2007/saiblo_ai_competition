@@ -21,6 +21,7 @@ ARMS = {"E8b": "training_history/ppo_v3_e8b_scratch_control",
         "E22b_prime": "training_history/ppo_v3_e22b_prime_fshare",
         "E22c": "training_history/ppo_v3_e22c_gauss500_k150",
         "E25a": "training_history/ppo_v3_e25a_g995",
+        "E25d": "training_history/ppo_v3_e25d_g995_k300",
         "E25b": "training_history/ppo_v3_e25b_g999"}
 
 
