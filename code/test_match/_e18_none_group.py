@@ -24,7 +24,10 @@ ARMS = {"E8b": "training_history/ppo_v3_e8b_scratch_control",
         "E25d": "training_history/ppo_v3_e25d_g995_k300",
         "E25e": "training_history/ppo_v3_e25e_g995_k150",
         "E25g": "training_history/ppo_v3_e25g_g995_k150_gaussanneal",
-        "E25b": "training_history/ppo_v3_e25b_g999"}
+        "E25b": "training_history/ppo_v3_e25b_g999",
+        "E25f": "training_history/ppo_v3_e25f_g995_k150_120it",
+        "E28": "training_history/ppo_v3_e28_raw_probe30",
+        "E27": "training_history/ppo_v3_e27_m1_300_m2_60_100it"}
 
 
 def main(argv: list | None = None) -> int:

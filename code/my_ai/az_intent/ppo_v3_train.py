@@ -2891,6 +2891,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "存在理由：闭环 β 有**一拍延迟**（β_t 用 dose_{t−1}）⇒ 前 2-3 个 iter "
                          "dose 会短暂落到带外（E22c′ 实测 iter1=6.4%）⇒ 给回路收敛时间。"
                          "⚠️ 只豁免前 N 个 iter，之后照查（不是放宽带）。")
+    ap.add_argument("--explore-beta-loop-clamp-max", type=float, default=8.0,
+                    help="闭环 mode 2 的 **β 上限倍数**（默认 **8.0** ⇒ 逐位不变）："
+                         "`β ≤ clamp_max·β0`。为什么需要它：`r_aux_std` 会随策略塌，β 追不上时"
+                         "剂量就会掉出带外（E22c′/E27/E28 都是 β 撞 8×β0 后仍掉到 8% 而死的）。"
+                         "⚠️ 放到 64 会让 β 很大（`r_aux` 幅度大）⇒ 只在**明确要看「剂量能不能被钉住」**时用")
     ap.add_argument("--explore-beta-loop-target", type=float, default=17.5,
                     help="闭环 mode 2 的目标剂量（百分数，默认 17.5）。给了 `--explore-dose-band-pct` 时"
                          "用带的中点覆盖它")
@@ -3695,10 +3700,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                                                            and _dose_prev > 1e-9):
                     # **剂量跟踪**：用**上一 iter 实测的 dose** 直接修正 β（`dose ∝ β`）
                     _target = _loop_target
-                    _loop_scale = float(min(max(_target / float(_dose_prev), 0.25), 8.0))
+                    _clamp_hi = float(args.explore_beta_loop_clamp_max)   # 默认 8.0 ⇒ 逐位不变
+                    _loop_scale = float(min(max(_target / float(_dose_prev), 0.25), _clamp_hi))
                     _beta = float(_beta_prev) * float(_loop_scale)
                     _beta = float(min(max(_beta, 0.25 * float(args.explore_beta)),
-                                      8.0 * float(args.explore_beta)))
+                                      _clamp_hi * float(args.explore_beta)))
                 _macro = list(policy.macro_classes)
                 _cte = buf.tensors()
                 _r_true = _cte["reward"].double()
