@@ -16,7 +16,9 @@ ARMS = {"E8b": "training_history/ppo_v3_e8b_scratch_control",
         "E18": "training_history/ppo_v3_e18_ban17_goal",
         "E19": "training_history/ppo_v3_e19_gateeta_noban",
         "E20": "training_history/ppo_v3_e20_lowfreq_reward",
-        "E21": "training_history/ppo_v3_e21_both_long"}
+        "E21": "training_history/ppo_v3_e21_both_long_stopped",
+        "E22b": "training_history/ppo_v3_e22b_fshare",
+        "E22c": "training_history/ppo_v3_e22c_gauss500_k150"}
 
 
 def main(argv: list | None = None) -> int:
