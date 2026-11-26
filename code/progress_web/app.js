@@ -240,6 +240,29 @@ const PANELS = [
     ],
   },
   { id: "gate", title: "闸门 gates_pass (0-7)", series: [{ k: "gates_pass", l: "通过项数" }] },
+  // ── 机制状态（v1.9）：只有开了对应开关的 run 才有这些列 —— 没有就整块隐藏（见 hideEmptyPanels）
+  {
+    id: "goal", title: "目标条件探索 goal-bias（p_eff / η）",
+    series: [
+      { k: "goal_bias_p_eff", l: "p_eff" },
+      { k: "goal_bias_eta_scale", l: "η_scale" },
+    ],
+  },
+  {
+    id: "explore", title: "低频动作奖励 explore（β_eff）",
+    series: [
+      { k: "explore_beta", l: "β_eff" },
+      { k: "explore_beta_eps_used", l: "ε_used" },
+    ],
+  },
+  {
+    // 剂量：两张线量级差很大（dose_ratio ~90% vs dose_std ~10%），同轴还看得清，就跟 β 分开放两个图
+    id: "dose", title: "探索剂量 dose（%，目标带 10–25）", band: [10, 25],
+    series: [
+      { k: "explore_dose_ratio_agg_pct", l: "dose_ratio" },
+      { k: "explore_dose_std_env_pct", l: "dose_std" },
+    ],
+  },
   {
     id: "mem", title: "内存 (MB)",
     series: [
@@ -396,7 +419,19 @@ function syncTheme() {
 }
 
 function drawAll() {
+  hideEmptyPanels();
   for (const p of panels) drawPanel(p);
+}
+
+/** 某个 run 根本没有这张图需要的列（例：早期臂没有 goal_bias_* / explore_*）⇒ 整块隐藏，
+ *  省得右下一排"这些列没有数据"的空框。`自定义指标` 那块永远留着（它有下拉框）。 */
+function hideEmptyPanels() {
+  const noData = !state.rows.length;
+  for (const p of panels) {
+    if (p.def.custom) { p.sec.style.display = ""; continue; }
+    const has = noData || seriesOf(p).some((s) => state.IX[s.k] !== undefined);
+    p.sec.style.display = has ? "" : "none";
+  }
 }
 
 function drawPanel(p) {
@@ -519,6 +554,26 @@ function drawPanel(p) {
     const lab = String(itv === null ? i : Math.round(itv));
     const x = X(i);
     ctx.fillText(lab, Math.min(Math.max(x, padL + 14), padL + pw - 14), padT + ph + 6);
+  }
+
+  // 目标带（如探索剂量的 [10,25]）：两条虚线 + 右上角标数值
+  if (def.band) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(224,179,65,.75)";
+    ctx.fillStyle = "rgba(224,179,65,.9)";
+    ctx.setLineDash([3, 3]);
+    ctx.textAlign = "right";
+    ctx.textBaseline = "bottom";
+    for (const v of def.band) {
+      if (v < lo || v > hi) continue;
+      const y = Math.round(Y(v)) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + pw, y);
+      ctx.stroke();
+      ctx.fillText(String(v), padL + pw - 2, y - 2);
+    }
+    ctx.restore();
   }
 
   // 折线

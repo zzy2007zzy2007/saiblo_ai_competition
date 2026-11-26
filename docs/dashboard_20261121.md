@@ -151,6 +151,24 @@ HTTP API（全只读）：
 **和"点数字看桶内明细"不会打架**：可点数字那 8 列的 `click` 会 `stopPropagation()` 并 `return`，
 所以点数字只弹桶内明细、**不弹**行详情；点行内其它位置才弹行详情。
 
+### 3.3 **右下角图表里新增两张机制图**（v1.9）
+
+原来右下那排 canvas 图（耗时 / 吞吐 / 策略熵 / PPO 诊断 / 行为构成 / 局长度 / 奖励 / loss / 闸门 / 内存）
+后面多挂了 **3 张**机制状态图，和它们一样的操作（hover 看逐 iter、图例显示最新值、跟"行数/时间窗"联动）：
+
+| 面板 | 画什么 | 用到的列 |
+|---|---|---|
+| **目标条件探索 goal-bias（p_eff / η）** | `p_eff` 与 `η_scale` 随 iter 的退火曲线 | `goal_bias_p_eff`、`goal_bias_eta_scale` |
+| **低频动作奖励 explore（β_eff）** | 实际 `β_eff` 与 `ε_used` | `explore_beta`、`explore_beta_eps_used` |
+| **探索剂量 dose（%，目标带 10–25）** | `dose_ratio` 与 `dose_std` 两条线 + **目标带 10 / 25 两条虚线**（面板 def 里的 `band: [10,25]`，画完网格后叠上去） | `explore_dose_ratio_agg_pct`、`explore_dose_std_env_pct` |
+
+![右下新增的三张图（`ppo_v3_e22b_prime_fshare`，滚到图表区底部）](dashboard_panels_20261126.png)
+
+**没有这些列的 run 会自动隐藏这几块**（`hideEmptyPanels()`：某张图的列在 `state.IX` 里一个都没有
+⇒ 整块 `display:none`），所以早期臂不会多出三个"这些列没有数据"的空框 —— 实测
+`ppo_v3_e3_long` 只显示原来那 11 张，`ppo_v3_e22b_prime_fshare` 显示全部 14 张。
+`自定义指标` 那块永远留着（它有下拉框）。
+
 真实数据举例（2026-11-21 14:31 时）：
 
 * **总览**：`正在跑 0 训练 + 1 批次`；卡片 `批次 · M35_K2_PINK3 / 0/8（0%）/
@@ -466,7 +484,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 388 | （v1.2–1.7 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `goal_games` / `meta_rows` |
-| `code/progress_web/app.js` | 1484 | （v1.2–1.7 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** |
+| `code/progress_web/app.js` | 1537 | （v1.2–1.9 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 |
 | `code/progress_web/style.css` | 495 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
 | `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
@@ -474,6 +492,12 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.9（2026-11-21 晚，用户要"goal-bias / explore 也画到右下那排图里"）** 右下 canvas 图区新增 3 张：
+  **目标条件探索 goal-bias（p_eff / η_scale）**、**低频动作奖励 explore（β_eff / ε_used）**、
+  **探索剂量 dose（%，dose_ratio / dose_std + 目标带 10–25 两条虚线）**；见 §3.3。
+  面板定义仍是一个数组（`PANELS`），新增可选字段 `band: [lo, hi]`（`drawPanel` 里画完网格后叠虚线 + 标数值）。
+  另加 `hideEmptyPanels()`：某张图要的列在这个 run 里一个都没有 ⇒ 整块隐藏（早期臂不再多三个空框；
+  实测 e3_long 显示 11 张、e22b 显示 14 张），`自定义指标` 那块永远留着。
 * **v1.8（2026-11-21 晚，用户要求"详情窗也点外面就关"）** iter 详情窗补上**点窗口外面自动关闭**
   （和"点数字"的小窗一致）：图表区 / 卡片 / 侧栏… 任意非窗口区域一点就收；点窗内（看内容、拖滚动条）
   不关；点行内可点数字 ⇒ 先关详情窗、只留桶内明细。实现用**事件对象本身**（`DET.skipEvt`）放行
