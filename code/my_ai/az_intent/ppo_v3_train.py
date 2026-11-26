@@ -334,7 +334,7 @@ def explore_state_snapshot(explore_counter: Any = None, goal_ctrl: Any = None, *
         st["explore_dose_mode"] = str(getattr(explore_counter, "mode", "cum"))
         st["explore_window"] = int(getattr(explore_counter, "window", 0) or 0)
         st["explore_f_shift"] = int(getattr(explore_counter, "f_shift", 0) or 0)
-        st["explore_f_m"] = float(getattr(explore_counter, "f_m", 0.0) or 0.0)
+        st["explore_f_M1"] = float(getattr(explore_counter, "f_m", 0.0) or 0.0)
         st["explore_eps_f"] = float(getattr(explore_counter, "eps", 0.0) or 0.0)
     if goal_ctrl is not None:
         st["gb_n_draw"] = {str(k): int(v) for k, v in dict(goal_ctrl.n_draw).items()}
@@ -1218,7 +1218,8 @@ def append_explore_csvs(out_dir: Path, rec: dict[str, Any], *, macro: Sequence[i
             # 槽位在 `counts` 里、`f_cum` 也按槽位算（`macro` 恒等时两套等价；见 f 的定义）
             f_cum = explore_f(int(counts[slot]), rec.get("explore_f", "inv"), eps_f, f_shift,
                               float(cnt_cls.sum()),
-                              float(rec.get("explore_f_m", EXPLORE_F_M_DEFAULT)))
+                              float(rec.get("explore_f_M1", rec.get("explore_f_m",
+                                                                     EXPLORE_F_M_DEFAULT))))
             fh.write(f"{it},{beta},{eps_f},{rec.get('explore_scope')},{slot},{c},"
                      f"{class_semantics(c)},"
                      f"{int(hist_iter[c])},{int(counts[slot])},"
@@ -1774,7 +1775,8 @@ def goal_bias_eta_scale(t: int, iters: int, eta_end: float) -> float:
 
 
 def goal_bias_eta_scale_gated(t: int, iters: int, eta_end: float, *,
-                              t_open: int | None) -> float:
+                              t_open: int | None,
+                              shape: str = "linear", m_t: float | None = None) -> float:
     """**门控版 η 时间排程**（`--goal-bias-gate-eta 1` 且 `K>0` 时用这个）。
 
     ```
@@ -1783,6 +1785,11 @@ def goal_bias_eta_scale_gated(t: int, iters: int, eta_end: float, *,
     t >  t_open：u=(t−t_open)/(T−1−t_open) ⇒ 1.0 线性降到 eta_end
     T−1 == t_open（放行落在最后一个 iter）  ⇒ 直接取 eta_end（**不除零**）
     ```
+
+    **退火形状**（`shape`，2026-11-26 新增；默认 `"linear"` ⇒ **逐位不变**）：
+    * `"linear"`：上式（老行为）；
+    * `"gauss"`：`η_eff/η_table = r + (1−r)·exp(−(tis/M_t)²)`，`tis = t − t_open`、`M_t` = `m_t`
+      （默认 `(T−1−t_open)/4`）⇒ **"练够之前几乎不动、之后快速撤"**，与奖励侧的 gauss 形式自洽。
 
     ⚠️ `t_open is None` 在这里的语义是"**门控开着但还没放行**"，**不是**"没有门控"：
     没有门控（`K=0` 或 `--goal-bias-gate-eta 0`）时调用方直接用 `goal_bias_eta_scale()`（老排程）。
@@ -1799,6 +1806,12 @@ def goal_bias_eta_scale_gated(t: int, iters: int, eta_end: float, *,
         return r if int(t) >= int(t_open) else 1.0
     if int(t) <= int(t_open):
         return 1.0
+    tis = float(int(t) - int(t_open))
+    if str(shape) == "gauss":
+        m = float(m_t) if (m_t is not None and float(m_t) > 0.0) else float(denom) / 4.0
+        if m <= 0.0:                       # 保险（denom>0 ⇒ m>0，这条不会走到）
+            return 1.0
+        return float(r + (1.0 - r) * math.exp(-((tis / m) ** 2)))
     u = float(min(int(t) - int(t_open), denom)) / float(denom)
     return float((1.0 - r) * (1.0 - u) + r)
 
@@ -1962,7 +1975,8 @@ class GoalBiasController:
                  eps: float = GOAL_BIAS_EPS_DEFAULT,
                  k_min: int = GOAL_BIAS_MIN_COUNT_DEFAULT,
                  gate_fallback_frac: float = GOAL_BIAS_GATE_FALLBACK_FRAC_DEFAULT,
-                 gate_eta: bool = True):
+                 gate_eta: bool = True,
+                 anneal_shape: str = "linear", anneal_m: float | None = None):
         if not (0.0 <= float(p) <= 1.0):
             raise ValueError(f"--goal-bias-p 必须在 [0,1]，收到 {p!r}")
         if int(seat) not in (-1, 0, 1):
@@ -2002,6 +2016,15 @@ class GoalBiasController:
             raise ValueError(f"目标权重的 ε 必须 >0（收到 {eps!r}；= --explore-eps）")
         #: **p 退火开关**（`c0>0`）。开 ⇒ `self.p` 只在日志里出现，**不参与抽签**
         self.anneal = bool(self.c0 > 0.0)
+        #: **η 退火形状**（`--goal-bias-anneal-shape`；默认 `linear` ⇒ **逐位不变**）
+        #: `gauss`：`η_eff/η_table = r + (1−r)·exp(−(tis/M_t)²)`，`tis = t − t_open`
+        #: ⇒ "练够之前几乎不动、之后快速撤"（与奖励侧的 gauss 形式自洽）。
+        self.anneal_shape = str(anneal_shape)
+        if self.anneal_shape not in ("linear", "gauss"):
+            raise ValueError(f"--goal-bias-anneal-shape 只能是 linear/gauss（收到 {anneal_shape!r}）")
+        self.anneal_m = (None if anneal_m is None else float(anneal_m))
+        if self.anneal_m is not None and not (self.anneal_m > 0.0):
+            raise ValueError(f"--goal-bias-anneal-M 必须 > 0（收到 {anneal_m!r}）")
         #: **η 时间排程开关**（`eta_end<1`）。关 ⇒ `η_eff ≡ η_table`（**不做乘法**）
         self.eta_anneal = bool(self.eta_end != 1.0)
         #: 累计抽到的局数（`"CTRL"` 也算一员）—— **只做日志/诊断**。
@@ -2194,7 +2217,9 @@ class GoalBiasController:
         #   `gate_eta=True`（且 K>0）⇒ 门控关闭期恒 1.0，放行后从 1.0 降到 eta_end。
         if self.gate_eta:
             eta_scale = goal_bias_eta_scale_gated(it, iters, self.eta_end,
-                                                  t_open=self.t_open)
+                                                  t_open=self.t_open,
+                                                  shape=str(self.anneal_shape),
+                                                  m_t=self.anneal_m)
         else:
             eta_scale = goal_bias_eta_scale(it, iters, self.eta_end)
         self.last_eta_scale = float(eta_scale)
@@ -2756,10 +2781,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "`inv` = `1/(x+ε)`（随 N 缩 3 个数量级 ⇒ 剂量必塌）；"
                          "`share` = `−N_i/ΣN`（有界、尺度无关，但不表达「多大算练够」）；"
                          "`gauss` = `exp(−(N_i/M)²)`（**有界 (0,1] + 显式软阈值 M**）")
-    ap.add_argument("--explore-f-M", type=float, default=EXPLORE_F_M_DEFAULT,
-                    help=f"**`gauss` 的软阈值 M**（默认 {EXPLORE_F_M_DEFAULT:g}）：`N_i=M` ⇒ `f=1/e≈0.368`、"
-                         "`N_i≪M` ⇒ `f≈1`（力度不变）、`N_i≫M` ⇒ 快速到 0。"
-                         "⚠️ 只在 `--explore-f gauss` 时被读；其余口径忽略它（默认路径逐位不变）")
+    ap.add_argument("--explore-f-M1", type=float, default=None, dest="explore_f_M1",
+                    help=f"**`gauss` 的软阈值 `M1`（量纲 = 次数，`N` 的单位；默认 "
+                         f"{EXPLORE_F_M_DEFAULT:g}）**：`N_i=M1` ⇒ `f=1/e≈0.368`、`N_i≪M1` ⇒ `f≈1`、"
+                         "`N_i≫M1` ⇒ 快速到 0。**管「形状」（谁该被奖励）**。"
+                         "⚠️ 只在 `--explore-f gauss` 时被读；其余口径忽略（默认路径逐位不变）。"
+                         "⚠️ 不要与 `--goal-bias-anneal-M2`（量纲 = **iter**、管「何时撤拐杖」）混用")
+    ap.add_argument("--explore-f-M", type=float, default=None, dest="explore_f_M_old",
+                    help="**旧名（别名）** = `--explore-f-M1`（保留向后兼容；日志一律打印新名）")
     ap.add_argument("--explore-eps", type=float, default=EXPLORE_EPS_DEFAULT,
                     help=f"f(x)=1/(x+ε) 的 ε（默认 {EXPLORE_EPS_DEFAULT}，允许 "
                          f"[{EXPLORE_EPS_RANGE[0]}, {EXPLORE_EPS_RANGE[1]}]）。ε 越小 ⇒ **从没被选过的类**"
@@ -2952,6 +2981,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "`--goal-bias-eta-end`，窗口 = `T−1−t_open`（与 p 的 anchor 同一套语义）；"
                          "0 ⇒ 旧行为（η 从 t=0 就按时间排程降）—— 给『η 跟不跟门控』的单变量对照用。"
                          "`K=0` 时本开关无效（没有门控可跟）⇒ 走老路、逐位不变")
+    ap.add_argument("--goal-bias-anneal-shape", default="linear", choices=("linear", "gauss"),
+                    help="**η 退火的形状**（默认 `linear` ⇒ 逐位不变）。`gauss` = "
+                         "`η_eff/η_table = r + (1−r)·exp(−(tis/M_t)²)`，`tis = t − t_open`、`r` = "
+                         "`--goal-bias-eta-end` ⇒ **练够之前几乎不动、之后快速撤**（与奖励侧的 gauss 自洽）")
+    ap.add_argument("--goal-bias-anneal-M2", type=float, default=None, dest="goal_bias_anneal_M2",
+                    help="`gauss` 的时间尺度 **`M2`（量纲 = iter；默认 = 用 `(T−1−t_open)/4`）**："
+                         "`t−t_open = M2` ⇒ `η = r+0.368(1−r)`。**管「时机」（多少 iter 后开始撤拐杖）**。"
+                         "⚠️ 不要与 `--explore-f-M1`（量纲 = **次数**、管「谁该被奖励」）混用")
+    ap.add_argument("--goal-bias-anneal-M", type=float, default=None, dest="goal_bias_anneal_M_old",
+                    help="**旧名（别名）** = `--goal-bias-anneal-M2`（保留向后兼容）")
     # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
@@ -2962,6 +3001,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="不记 `upg_trans_hist / upg_l1 / upg_l2 / upg_producer_root`"
                          "（默认记：只统计、不改训练行为、不动动作空间）")
     args = ap.parse_args(argv)
+
+    # ── **两个 M 的旧名/新名归一**（2026-11-26 用户要求改名避免歧义）────────────────
+    #   `--explore-f-M1`  量纲 = **次数**（`N`）  ⇒ 管"形状"（谁该被奖励）
+    #   `--goal-bias-anneal-M2` 量纲 = **iter**  ⇒ 管"时机"（何时撤拐杖）
+    #   旧名（`--explore-f-M` / `--goal-bias-anneal-M`）**保留为别名**；两者同时给且不等 ⇒ 报错。
+    def _resolve_alias(new_v: Any, old_v: Any, default: float, new_name: str,
+                       old_name: str) -> float:
+        if new_v is not None and old_v is not None and abs(float(new_v) - float(old_v)) > 1e-12:
+            raise SystemExit(f"❌ `{new_name}={new_v}` 与旧名 `{old_name}={old_v}` 同时给出且**值不同**"
+                             f"⇒ 拒绝（防止静默取错）。只给一个，或让两者相等。")
+        v = new_v if new_v is not None else old_v
+        return float(default) if v is None else float(v)
+
+    args.explore_f_M = _resolve_alias(args.explore_f_M1, args.explore_f_M_old,
+                                      EXPLORE_F_M_DEFAULT, "--explore-f-M1", "--explore-f-M")
+    args.goal_bias_anneal_M = _resolve_alias(args.goal_bias_anneal_M2,
+                                             args.goal_bias_anneal_M_old, 0.0,
+                                             "--goal-bias-anneal-M2", "--goal-bias-anneal-M")
 
     # `--no-upg-hist` ⇒ 写 env（worker 由 spawn 继承，必须在建池之前设）
     os.environ[C.UPG_HIST_ENV] = "0" if bool(args.no_upg_hist) else "1"
@@ -3146,10 +3203,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                       "`r_aux = β·(mean_j s_j − s_i) ∈ [−β, +β]` ⇒ **与 N 的量级无关**"
                       "（β 直接就是剂量旋钮；不需要 ε）；`N` = 该类累计执行次数", flush=True)
             else:
-                print(f"[train]   **`--explore-f gauss --explore-f-M {float(args.explore_f_M):g}`**："
-                      f"`f_i = exp(−(N_i/M)²)` ⇒ `N_i ≪ M` 时 `f≈1`（力度不变）、`N_i = M` 时 "
-                      f"`f=1/e≈0.368`、`N_i ≫ M` 时快速到 0 ⇒ **有界 (0,1] + 显式软阈值**"
-                      f"（`M` 要按**类 5/9 的累计量级**选，别按 HOLD 选）", flush=True)
+                print(f"[train]   **`--explore-f gauss --explore-f-M1 {float(args.explore_f_M):g}`**"
+                      f"（量纲 = **次数**，管「形状」）："
+                      f"`f_i = exp(−(N_i/M1)²)` ⇒ `N_i ≪ M1` 时 `f≈1`（力度不变）、`N_i = M1` 时 "
+                      f"`f=1/e≈0.368`、`N_i ≫ M1` 时快速到 0 ⇒ **有界 (0,1] + 显式软阈值**"
+                      f"（`M1` 要按**类 5/9 的累计量级**选，别按 HOLD 选）", flush=True)
         if _ex_f_shift != 0:          # 主方案（K=0 ⇒ 这段一个字都不打）
             print(f"[train]   **`--explore-f-shift K={_ex_f_shift}`**：`f(N)=1/(max(0,N−K)+ε)` ⇒ "
                   f"`N ≤ K` 时 `f≡1/ε={1.0 / eps:.2f}`（恒定最大 ⇒ **阈值前力度不变、剂量不塌**），"
@@ -3302,7 +3360,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                                        eps=float(args.explore_eps),
                                        k_min=int(args.goal_bias_min_count),
                                        gate_fallback_frac=float(args.goal_bias_gate_fallback_frac),
-                                       gate_eta=bool(int(args.goal_bias_gate_eta)))
+                                       gate_eta=bool(int(args.goal_bias_gate_eta)),
+                                       anneal_shape=str(args.goal_bias_anneal_shape),
+                                       anneal_m=(None if float(args.goal_bias_anneal_M) <= 0.0
+                                                 else float(args.goal_bias_anneal_M)))
         # ── **续训：把探索/偏置状态接上**（审计 Y5）──────────────────────────────────
         #    顺序很重要：必须在第一次 `draw()` 之前恢复 `n_hit`/`t_open`（否则门控/退火从 0 重来）。
         if _resume_explore_state:
@@ -4229,6 +4290,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "iters_with_failed_gate": n_fail,
         "device": dev_name, "train_scope": args.train_scope, "lambda": args.aux_lambda,
         "explore_beta": float(args.explore_beta), "explore_f": str(args.explore_f),
+        # **两个 M 分开记**（2026-11-26 改名）：M1 量纲 = 次数（管形状）、M2 量纲 = iter（管时机）
+        "explore_f_M1": float(args.explore_f_M),
+        "goal_bias_anneal_shape": str(args.goal_bias_anneal_shape),
+        "goal_bias_anneal_M2": float(args.goal_bias_anneal_M),
         # ⚠️ 2026-11-26（审计 R2②的兄弟 / G5）：这里原来也是 goal-bias 的 ε；改成**奖励真正用的**
         #    （`explore_beta_eps_used` 单一真源）。没分家时值不变 ⇒ 旧产物口径不变。
         "explore_eps": float(_ex_eps), "explore_scope": str(args.explore_scope),
