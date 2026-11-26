@@ -812,7 +812,8 @@ class PPOTrainer:
                engine: str = "unspecified", critic: str | None = None,
                vf_coef: float = 0.5, clip_vloss: float | None = None,
                ret_norm: bool = False, vf_detach: bool = False,
-               logit_bonus: dict | None = None) -> dict[str, Any]:
+               logit_bonus: dict | None = None,
+               reward_env: Any = None) -> dict[str, Any]:
         """跑 `epochs` 个 epoch 返回日志 dict（字段见 `REQUIRED_LOG_FIELDS`）；`apply=False` 不 step。
 
         **aux 默认开启**（§5.4）：`r' = r + λ·(Q(s,a) − mean_{合法类}Q)`，进 return。
@@ -889,7 +890,19 @@ class PPOTrainer:
             bias_all = torch.from_numpy(np.ascontiguousarray(bias_np, dtype=np.float32)).to(self.device)
 
         # ① aux 加到**环境奖励**上（进 return，不是 V-shaping）；同时保留 r_env 做座位诊断
+        # ⚠️🔴 2026-11-26 修正（**重大 bug**）：`reward_env`（可选，= **注入 r_aux 之前**的那一列）
+        #    **只能用于诊断** `adv_std_env`，**绝不能**替换训练用的 `r_env` ——
+        #    因为 `r_eff = r_env + picked`（本函数下面就是用 `r_env` 组 `r_eff`）⇒
+        #    一旦把"纯环境奖励"塞进 `r_env`，**r_aux 就完全不进梯度**了。
+        #    实测后果：E22b（share、β=1.5）的 40 iter 与 E19（完全无奖励版）**逐位相同**
+        #    （`goal_bias_games.csv` MD5 一致、120/120 个字段一致）⇒ 那一臂等于没开奖励。
+        #    现在：`r_env` 永远是 `cols["reward"]`（含 r_aux，与改动前一致）；
+        #    `reward_env` 只喂给下面的 `g_env_pure` 算 `adv_std_env`。
         r_env = cols["reward"].double()
+        _r_env_pure = (None if reward_env is None
+                       else torch.as_tensor(reward_env).double().reshape(-1))
+        if _r_env_pure is not None and _r_env_pure.numel() != r_env.numel():
+            raise ValueError(f"reward_env 长度 {_r_env_pure.numel()} ≠ reward {r_env.numel()}")
         lam_ = float(aux_lambda() if aux_lam is None else aux_lam)
         if bool(torch.any(cols["q_center"] != 0.0)):        # ← D-M2-2：aux 只算一次
             picked = lam_ * cols["q_center"].double()
@@ -929,6 +942,12 @@ class PPOTrainer:
             g_eff = compute_gae({**cols, "reward": r_eff / sigma}, v_all, gamma=gamma, lam=lam)
             g_env = compute_gae({**cols, "reward": r_env / sigma}, v_all, gamma=gamma, lam=lam)
             g_env = g_env * sigma                                      # 诊断口径还原成 HP 单位
+            #: **纯环境奖励**（不含 r_aux）算出来的 adv std —— 剂量带护栏的分母。
+            #: 只有传了 `reward_env` 才算这一份（默认 None ⇒ 用 `g_env`，与改动前一致）。
+            _adv_std_env = (
+                float((compute_gae({**cols, "reward": _r_env_pure / sigma}, v_all,
+                                   gamma=gamma, lam=lam) * sigma).std(unbiased=False))
+                if _r_env_pure is not None else None)
             r_target = g_eff + v_all                                   # R^λ（归一化单位）
             v_stat = {"critic": critic_, "gae_lam": float(lam), "loss_v": None,
                       "explained_var": explained_var(v_all, r_target),
@@ -954,6 +973,11 @@ class PPOTrainer:
             "board_dtype": str(getattr(buf, "board_dtype", "fp32")),
             "adv_mean": float(g_eff_raw.mean()),
             "adv_std": float(g_eff_raw.std(unbiased=False)),
+            #: **只用 `r_env`（不含 r_aux）算的 adv std**（HP 单位）。用途：剂量带护栏
+            #: `100·r_aux_std / adv_std_env`。为什么不能拿 `adv_std` 当分母：r_aux 进了 return ⇒
+            #: 它自己会把 `adv_std` 抬高 ⇒ 比值被自己的剂量"稀释"（E22 实测 β=4/8/12/20 全是 ~5%）。
+            "adv_std_env": (_adv_std_env if _adv_std_env is not None
+                            else float(g_env.std(unbiased=False))),
             "adv_mean_scaled": float(g_eff.mean()),
             "adv_std_scaled": float(g_eff.std(unbiased=False)),
             "adv_mean_seat0": float(g_env[m0].mean()) if n0 else float("nan"),
