@@ -135,6 +135,13 @@ TIMEOUT_SECONDS = float(os.environ.get("MVS_TIMEOUT_SECONDS", "300"))
 #  "timed out reading ai_cpp_lure_v4 (need 50B, have 12B)"，整局作废）。
 # 它只是"卡死检测"的门限，不影响正常对局的结果。
 TRACE_OPS = "--trace-ops" in sys.argv
+# 2026-11-26（E26b，**默认关**）：`MVS_DEC_LAT=1` ⇒ 量**每个 AI 每次决策的墙钟**（秒级上限 3s 那条规则）。
+#   量法：本驱动 `send_line(io_i, 局面/对手操作)` → `io_i.read_packet()` 的间隔 = 该 AI 这一手的思考时间
+#   （协议里 AI 收到局面/对手操作后才算）。收尾多打一行 `[lat] seed=N p0=... p1=...`，
+#   **不改 RESULT 行、不改任何决策**；不设该 env ⇒ 一个字节都不变（只多一次 `os.environ.get`）。
+DEC_LAT = os.environ.get("MVS_DEC_LAT", "") == "1"
+_LAT: dict = {"0": [], "1": []}      # 各侧逐决策毫秒
+_LAT_T: dict = {"0": 0.0, "1": 0.0}  # 上一次给该侧发局面/操作的时刻
 # 2026-10-23：逐回合进度 trace（code/test_match/progress.py）
 _TRACE = None
 _SEED_TOKEN = None   # 2026-10-23：原始 seed token（如 "7r"），进度文件名用它
@@ -750,20 +757,27 @@ def run_match(seed: int, keep_dir: Path, max_rounds: int = MAX_ROUND,
     # DUMP_ROUND==0 时快照初始状态（整局重放用），否则等待对局推进到该回合
     saved_snapshot = copy.deepcopy(state) if DUMP_ROUND == 0 else None
     rounds = 0
+    _LAT_T["0"] = _LAT_T["1"] = time.monotonic()      # E26b：首次给该侧发局面的时刻（下面用）
     try:
         while not state.terminal and rounds < max_rounds:
             if raw_fh is not None:
                 _dump_raw_state(raw_fh, state, seed, rounds, ents_fh)
             # ===== 回合开始：player0（先手）先操作 =====
+            _lt0 = _LAT_T["0"]                        # E26b：该侧上一次被喂局面/操作的时刻
             payload0 = io0.read_packet()
+            if DEC_LAT and rounds > 0:                # round 0 的计时基准在循环外 ⇒ 跳过
+                _LAT["0"].append((time.monotonic() - _lt0) * 1000.0)
             text0 = payload0.decode("utf-8", errors="replace")
             if not p0_magica:
                 # \r 规范化只作用于 **payload 解码后的文本**（原来在读取层删字节 ⇒ 会破坏
                 # 二进制的长度前缀，见 ProcIO._reader 的注释与 2026-09-23 的实证）。
                 text0 = normalize_lines(text0)
             # player1 收到 player0 的操作（magica只接受\n结尾，归一化\r）
+            _lt1 = time.monotonic()                   # E26b：p1 从这一刻开始思考
             send_line(io1, normalize_lines(text0) if p1_magica else text0)
             payload1 = io1.read_packet()
+            if DEC_LAT and rounds > 0:
+                _LAT["1"].append((time.monotonic() - _lt1) * 1000.0)
             text1 = payload1.decode("utf-8", errors="replace")
             if not p1_magica:
                 text1 = normalize_lines(text1)
@@ -838,6 +852,7 @@ def run_match(seed: int, keep_dir: Path, max_rounds: int = MAX_ROUND,
             if TRACE_OPS and state.ants:
                 print(f"  [round {rounds}] ants={[(a.ant_id, a.player, a.x, a.y, a.hp, a.level, int(a.kind)) for a in state.ants][:40]}", flush=True)
             send_line(io0, round_text)
+            _LAT_T["0"] = time.monotonic()            # E26b：p0 拿到新局面 ⇒ 从这一刻开始思考
             send_line(io1, round_text)
 
         # 延迟 dump：对局结束后写出快照 + 完整操作历史（对拍用）
@@ -1100,6 +1115,20 @@ def main() -> int:
               f"base_hp={hp[0]},{hp[1]} "
               f"coins={(r.get('coins') or [0, 0])[0]},{(r.get('coins') or [0, 0])[1]} "
               f"illegal={int(r.get('illegal_total') or 0)}", flush=True)
+        # 2026-11-26（E26b，仅 `MVS_DEC_LAT=1`）：逐决策墙钟分位 = 3s/手 那条规则的实测读数。
+        #   量的是"我方/AI 收到局面或对手操作 → 交回操作"的间隔（含它自己的全部搜索时间）。
+        if DEC_LAT:
+            _parts = []
+            for _k in ("0", "1"):
+                _v = sorted(_LAT[_k])
+                if _v:
+                    _n = len(_v)
+                    _q = lambda q, _v=_v, _n=_n: _v[min(_n - 1, int(q * (_n - 1)))]  # noqa: E731
+                    _parts.append(f"p{_k} n={_n} p50={_q(0.50):.0f} p95={_q(0.95):.0f} "
+                                  f"p99={_q(0.99):.0f} max={_v[-1]:.0f}")
+            _LAT["0"], _LAT["1"] = [], []
+            if _parts:
+                print(f"  [lat] seed={seed} " + " | ".join(_parts), flush=True)
 
     print(f"\n{'='*70}\n汇总: {json.dumps(wins, ensure_ascii=False)}\n{'='*70}")
     return 0

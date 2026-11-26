@@ -17446,3 +17446,207 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261125_224917_e21_both_long/output.log`
 - **result**: ⚠️ **未跑完：36/160 iter（exit 1）**，且**不是训练动力学问题** —— **2026-11-26 00:15:07 机器休眠**，位置层硬守卫按设计炸掉：`RuntimeError: 建塔 s1hp 单次耗时 510133 ms > 2000 ms`（一次 s1hp 用了 **510 秒**）。父 agent 随后确认按 PID 停掉并留档 `training_history/ppo_v3_e21_both_long_stopped/`（含 `iter0020.pt`）。**启动配置确认生效**：`M53 计数式探索奖励 β=4 ε=0.2` + `⚠️ ε 分家：奖励 f 用 ε=0.2、goal-bias 的 w_j 用 ε=50（差 250×）` + `M53 覆盖门控：K2=150`/关注集合 `['1','5','9','8','17']` + `A1 ② η 也跟门控` + 无 ban。①**`upg_l2` 逐 iter 不是 0，而且系统性上升**：iter 0-7 = **9**、iter 8-24 = **69**、**iter 25-35 = 76（6.91/iter）**；36 iter 里 **28 个 >0**、中位数 **3.5**、峰值 **11**（iter 21/31/33）⇒ 用户"iter 7 后 L2 重新出现且有上升趋势"的观察**成立**。②**`none` 组仍然全 0**：**0/564 局**（Wilson 95% 上界 **0.677%**），有偏局 **140/588 局**（Σ**154**、0.262 次/局）；目标=UP_SNIPER 的 184 局里 50 局拿到 60 次 L2（其中 `upg_sniper` 只 26 次）。③**一个有信息量的副产品**：有偏局 `HOLD%` **94.2** vs none 组 **39.4** ⇒ 目标偏置把局推成"HOLD 等机会"，所以有偏局更像在攒钱（这解释了它为什么能拿到 L2，而不只是"偏好"）。④**供给纹丝不动**：`n_avail(类 8)` 合计 **156（4.33/iter）**、相对 ~3.5 万决策点/iter 只 **0.012%**；即便 `coins_p90` 从 110 涨到 **158**、`ge90%` 到 **59%**（全系列最高经济水平），`QUICK 塔 ∧ 200 币` 仍是近乎空集 ⇒ 这是 none 组 0 的直接机制。⑤**金币分组口径做不了**（`goal_bias_games.csv` 没有 coins 列，只有 hp/rounds/decisions/upg_*/hold_pct；`train.jsonl` 的 coins 是全体决策点口径），只能给"逐 iter 全体金币 + `n_avail(cls8)`"替代读数（见文档 §5）。⑥**剂量（审计 R1 的实测证据）**：`r_aux_std/adv_std` **iter 0 = 5.00%（标定值）**、**iter ≥1 中位 0.39%**（0.4/1.1/0.1/3.7/0.1/0.6/0.1/4.5%）⇒ `--explore-beta-gate-min-count` 只钉住 β、钉不住 `Δf ~ O(1/N̄)` ⇒ **有效剂量自塌**；另有 `Σ|r_aux|/Σ|r_true|` 在 iter 1 就已只有 4.68%（= 代码护栏上限）。**判定：本臂不能作为"PG 内化"的证据（剂量中位 0.39% + 只跑 36/160 iter）**；它能给的两条干净边界是：**有偏局能稳定拿到 L2 且越跑越多（6.91/iter），而一撤掉拐杖仍然 0/564**，且**供给（`n_avail(cls8)` = 4.33/iter）没有任何改善**。详见 `docs/e21_both_long_20261123.md`。
+
+## 2026-11-26 08:27:14 — e22_fshift50
+
+- **commit**: `270790d` (dirty: 3 files)
+- **exit**: 1，用时 922s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 160 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --explore-beta 2.0 --explore-beta-eps 0.2 --explore-scope available --explore-beta-end 0 --explore-beta-gate-min-count 150 --explore-focus-classes 1,5,9,8,17 --explore-beta-gate-eta-scale 1 --explore-f-shift 50 --explore-dose-min-pct 2.0 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e22_fshift50
+  ```
+- **output**: `training_history/runs/20261126_082714_e22_fshift50/output.log`
+- **result**: ❌ **被自己的剂量护栏击毙**：`RuntimeError: --explore-dose-min-pct=2：iter 7 的剂量 Σ|r_aux|/Σ|r_true| = 1.6864% < 2%（β=2、mode=cum、f_shift=50、ε=0.2）⇒ 剂量已静默归零，不再继续跑`。**7/160 iter，922 s，exit 1** —— 护栏**按设计工作**（省了 5.5 小时无效跑）。**配置生效性（冒烟验收全过）**：类 1 `f_cum=5.000000`（N≤50 ⇒ 1/ε）、类 0 `f_cum=0.000677`=1/(1527−50+0.2)、`explore_beta_eps_used=0.2`、`explore_f_shift=50`、`explore_dose_min_pct=2.0`。**⚠️ β 用了 2.0 而不是父 agent 指定的 4.0**：冒烟实测 β=4 时 `Σ|r_aux|/Σ|r_true|` 的 iter0 = **811%**，触发"">50% ⇒ 停、β 减半"的规则 ⇒ 起跑用 2.0。**剂量曲线（β=2、f-shift=50、mode=cum）**：`Σ|r_aux|/Σ|r_true|` = **360% → 123% → 24.2% → 15.5% → 12.3% → 3.15% → 3.15% → 1.69%（护栏）**；`r_aux_std/adv_std` = 3.5% → 4.0% → 9.0% → 10.9% → 11.4% → 7.8% → 7.1%；`upg_l2` = 8/1/0/0/0/0/0；`coins_p90` = 128→93→64→58→56→56→56。**根因（可比 E20/E21 定位得更准）**：`--explore-f-shift K` 的 `K` 是**累计计数**上的阈值，而 `N` 是跨 worker/跨 iter 的全局累计（每 iter ~1.7 万决策）⇒ **K=50 只给每个类 50 次执行的"满剂量额度"**，任何类一过 50 次就进入 `1/(N−K)` 衰减；而 HOLD/BUILD/DOWN 的 N 从一开始就是几千 ⇒ 它们的 `f≈0`，`r_aux` 的绝对值随训练推进一路缩水。⇒ **f-shift 只解决了"早期额度"，没解决"长期尺度"。** 另跑了两个**剂量口径探针**（各 4 iter，`--explore-dose-mode window --explore-window 2 / 10`，护栏关）：**剂量曲线与 cum 几乎逐位相同**（iter3 = 15.53% / 15.48% vs cum 15.48%）⇒ **`window` 也救不了**（窗口内 N 仍是几千量级）。⇒ 结论：**任何 `1/(N−K+ε)` 形式在 N 到千级后都会让"常见类"的 `f→0`，而 `Σ|r_aux|/Σ|r_true|` 这个聚合指标被常见类主导 ⇒ 它必然塌**；要么换成**尺度无关的 f**（份额型 `f_j=−N_j/ΣN`，logit-bonus 路径已有同款）、要么把奖励的均值/发放限制在**关注集合**、要么把护栏换成**类 8 的 per-class 奖励幅度**而不是聚合比。详见 `docs/e22_fshift50_20261123.md`。
+
+## 2026-11-26 09:18:18 — e22b_fshare
+
+- **commit**: `270790d` (dirty: 6 files)
+- **exit**: 127，用时 185s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 160 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --explore-beta 1.5 --explore-beta-eps 0.2 --explore-scope available --explore-beta-end 0 --explore-beta-gate-min-count 150 --explore-focus-classes 1,5,9,8,17 --explore-beta-gate-eta-scale 1 --explore-f share --explore-dose-band-pct 10,25 --explore-dose-min-pct 0 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e22b_fshare
+  ```
+- **output**: `training_history/runs/20261126_091818_e22b_fshare/output.log`
+- **result**: _待填_
+
+## 2026-11-26 09:26:53 — e22b_fshare
+
+- **commit**: `270790d` (dirty: 6 files)
+- **exit**: 0，用时 5848s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --explore-beta 1.5 --explore-beta-eps 0.2 --explore-scope available --explore-beta-end 0 --explore-beta-gate-min-count 150 --explore-focus-classes 1,5,9,8,17 --explore-beta-gate-eta-scale 1 --explore-f share --explore-dose-band-pct 10,25 --explore-dose-min-pct 0 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e22b_fshare
+  ```
+- **output**: `training_history/runs/20261126_092653_e22b_fshare/output.log`
+- **result**: _待填_
+
+## 2026-11-26 11:04:41 — e22c_gauss500_k150
+
+- **commit**: `f2be999` (dirty: 6 files)
+- **exit**: 127，用时 130s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 150 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --explore-beta 1.8 --explore-beta-eps 0.2 --explore-scope available --explore-beta-end 0 --explore-beta-gate-min-count 150 --explore-focus-classes 1,5,9,8,17 --explore-beta-gate-eta-scale 1 --explore-f gauss --explore-f-M 500 --explore-dose-band-pct 10,25 --explore-dose-min-pct 0 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e22c_gauss500_k150
+  ```
+- **output**: `training_history/runs/20261126_110441_e22c_gauss500_k150/output.log`
+- **result**: _待填_
+
+## 2026-11-26 11:14:49 — e22b_prime_fshare
+
+- **commit**: `f2be999` (dirty: 7 files)
+- **exit**: 1，用时 1190s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --explore-beta 1.5 --explore-beta-eps 0.2 --explore-scope available --explore-beta-end 0 --explore-beta-gate-min-count 150 --explore-focus-classes 1,5,9,8,17 --explore-beta-gate-eta-scale 1 --explore-f share --explore-dose-band-pct 10,25 --explore-dose-min-pct 0 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e22b_prime_fshare
+  ```
+- **output**: `training_history/runs/20261126_111449_e22b_prime_fshare/output.log`
+- **result**: _待填_
+
+## 2026-11-26 11:50:31 — e22c_gauss500_k150
+
+- **commit**: `442b5b1` (dirty: 9 files)
+- **exit**: 1，用时 258s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 150 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --explore-beta 1.8 --explore-beta-eps 0.2 --explore-scope available --explore-beta-end 0 --explore-beta-gate-min-count 150 --explore-focus-classes 1,5,9,8,17 --explore-beta-gate-eta-scale 1 --explore-f gauss --explore-f-M 500 --explore-dose-band-pct 10,25 --explore-dose-min-pct 0 --explore-beta-loop 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e22c_gauss500_k150
+  ```
+- **output**: `training_history/runs/20261126_115031_e22c_gauss500_k150/output.log`
+- **result**: _待填_
+
+## 2026-11-26 12:00:59 — e22c_gauss500_k150
+
+- **commit**: `f5b86cc` (dirty: 6 files)
+- **exit**: 1，用时 1786s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.98 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 150 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --explore-beta 1.8 --explore-beta-eps 0.2 --explore-scope available --explore-beta-end 0 --explore-beta-gate-min-count 150 --explore-focus-classes 1,5,9,8,17 --explore-beta-gate-eta-scale 1 --explore-f gauss --explore-f-M 500 --explore-dose-band-pct 10,25 --explore-dose-min-pct 0 --explore-beta-loop 2 --explore-dose-band-skip-iters 3 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e22c_gauss500_k150
+  ```
+- **output**: `training_history/runs/20261126_120059_e22c_gauss500_k150/output.log`
+- **result**: _待填_
+
+## 2026-11-26 12:49:15 — e25a_g995
+
+- **commit**: `f5b86cc` (dirty: 6 files)
+- **exit**: 0，用时 5078s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.995 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e25a_g995
+  ```
+- **output**: `training_history/runs/20261126_124915_e25a_g995/output.log`
+- **result**: _待填_
+
+## 2026-11-26 14:14:44 — E26_tiebreak_random
+
+- **commit**: `c074800` (dirty: 11 files)
+- **exit**: 127，用时 403s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 AZAI_S1HP_TIE_REC=1 AZAI_S1HP_TIE_REC_DIR=training_history/_e26_tiebreak_random/_tie_rec AZAI_S1HP_TIEBREAK=random AZAI_PPO_V3_CATALOG_TIEBREAK=random D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 5 --games-per-iter 32 --workers 8 --gamma 0.995 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/_e26_tiebreak_random
+  ```
+- **output**: `training_history/runs/20261126_141444_E26_tiebreak_random/output.log`
+- **result**: ⚠️ **撞车被叫停**（起臂后 42 s E25d 被拉起；按用户裁决停臂）。exit=127，A 臂 3 iter 半成品已改名 `training_history/_e26_tiebreak_random_aborted_20261126_1422`，**不参与任何统计**。
+
+## 2026-11-26 14:21:28 — E26_tiebreak_x
+
+- **commit**: `41e5597` (dirty: 11 files)
+- **exit**: 127，用时 47s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 AZAI_S1HP_TIE_REC=1 AZAI_S1HP_TIE_REC_DIR=training_history/_e26_tiebreak_x/_tie_rec D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 5 --games-per-iter 32 --workers 8 --gamma 0.995 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/_e26_tiebreak_x
+  ```
+- **output**: `training_history/runs/20261126_142128_E26_tiebreak_x/output.log`
+- **result**: ⚠️ 同上（跟随被叫停，exit=127，0 iter）。
+
+## 2026-11-26 14:15:26 — e25d_g995_k300
+
+- **commit**: `c074800` (dirty: 11 files)
+- **exit**: 0，用时 7137s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.995 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 300 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e25d_g995_k300
+  ```
+- **output**: `training_history/runs/20261126_141526_e25d_g995_k300/output.log`
+- **result**: _待填_
+
+## 2026-11-26 16:21:42 — E26_tiebreak_random
+
+- **commit**: `4295c7b` (dirty: 10 files)
+- **exit**: 0，用时 669s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 AZAI_S1HP_TIE_REC=1 AZAI_S1HP_TIE_REC_DIR=training_history/_e26_tiebreak_random/_tie_rec AZAI_S1HP_TIEBREAK=random AZAI_PPO_V3_CATALOG_TIEBREAK=random D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 5 --games-per-iter 32 --workers 8 --gamma 0.995 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/_e26_tiebreak_random
+  ```
+- **output**: `training_history/runs/20261126_162142_E26_tiebreak_random/output.log`
+- **result**: A 臂（`random`）5 iter 跑完，gates 6/6 全过：`upg_l1` **1433**、`upg_l2` 59、`entropy` 0.4980、`hold_pct` 65.58、`coins_p50` 67.08 / `coins_p90` 136.1、`clip_frac` 0.00904、`ratio_p99` 1.2153；**建塔 `dx=0` 14.21%、有效落点数 `exp(H)` 46.04、最热单格 2.50%** ⇒ `docs/pos_tiebreak_random_20261126.md` §3–§4。
+
+## 2026-11-26 16:32:53 — E26_tiebreak_x
+
+- **commit**: `4295c7b` (dirty: 10 files)
+- **exit**: 0，用时 963s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 AZAI_S1HP_TIE_REC=1 AZAI_S1HP_TIE_REC_DIR=training_history/_e26_tiebreak_x/_tie_rec D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 5 --games-per-iter 32 --workers 8 --gamma 0.995 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/_e26_tiebreak_x
+  ```
+- **output**: `training_history/runs/20261126_163253_E26_tiebreak_x/output.log`
+- **result**: B 臂（`x` / `first`，现状）5 iter 跑完，gates 6/6 全过：`upg_l1` **1364**、`upg_l2` 81、`entropy` 0.4959、`hold_pct` 66.56、`coins_p50` 69.16 / `coins_p90` 145.5、`clip_frac` 0.01053、`ratio_p99` 1.2140；**建塔 `dx=0` 43.94%、有效落点数 `exp(H)` 29.57、最热单格 11.09%** ⇒ random 把采集分布摊平了（−29.7pp），训练读数同量级。
+
+## 2026-11-26 16:48:57 — E26_repro_a
+
+- **commit**: `1aafb28` (dirty: 8 files)
+- **exit**: 0，用时 223s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 AZAI_S1HP_TIE_REC=1 AZAI_S1HP_TIE_REC_DIR=training_history/_e26_repro_a/_tie_rec AZAI_S1HP_TIEBREAK=random AZAI_PPO_V3_CATALOG_TIEBREAK=random D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 1 --games-per-iter 32 --workers 8 --gamma 0.995 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/_e26_repro_a
+  ```
+- **output**: `training_history/runs/20261126_164857_E26_repro_a/output.log`
+- **result**: 复现自检（A 口径 1 iter，与 `20261126_165241` 配对）：`train.jsonl` 除计时/吞吐字段**逐位相同**、**2654/2654** 条逐决策落点记录相同、csv sha256 相同、ckpt 的**权重 + Adam 动量张量全同** ⇒ ✅ 同 seed 逐位可复现（§5）。
+
+## 2026-11-26 16:52:41 — E26_repro_b
+
+- **commit**: `1aafb28` (dirty: 8 files)
+- **exit**: 0，用时 229s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 AZAI_S1HP_TIE_REC=1 AZAI_S1HP_TIE_REC_DIR=training_history/_e26_repro_b/_tie_rec AZAI_S1HP_TIEBREAK=random AZAI_PPO_V3_CATALOG_TIEBREAK=random D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 1 --games-per-iter 32 --workers 8 --gamma 0.995 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 50 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/_e26_repro_b
+  ```
+- **output**: `training_history/runs/20261126_165241_E26_repro_b/output.log`
+- **result**: 同上：与 `20261126_164857` 逐位相同 ⇒ ✅ `random` 按 seed 可复现，不需要修种子。
+
+## 2026-11-26 16:35:50 — e25e_g995_k150
+
+- **commit**: `1aafb28` (dirty: 8 files)
+- **exit**: 0，用时 5342s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.995 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 150 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e25e_g995_k150
+  ```
+- **output**: `training_history/runs/20261126_163549_e25e_g995_k150/output.log`
+- **result**: _待填_
+
+## 2026-11-26 18:05:43 — E26B_DEPLOY_TIEBREAK_MIRROR
+
+- **commit**: `5285fde` (dirty: 7 files)
+- **exit**: 127，用时 1038s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/_e26b_deploy_tiebreak.py mirror --jobs 8
+  ```
+- **output**: `training_history/runs/20261126_180543_E26B_DEPLOY_TIEBREAK_MIRROR/output.log`
+- **result**: **作废（被用户叫停）**：32 局镜像（16 seed × 2 座位、`--jobs 8`）起跑 9.7 min 后，
+  8 局在 `round≈307/512` 处被**按 PID 人工停止**（用户看到 26 个 python 占 ~10 GB 内存后要求停），
+  全部 `rc=4294967295` / 无 `RESULT` ⇒ `verdict=no_result`，**没有任何可用的胜负/Δhp**。
+  这条实验（部署侧 `AZAI_S1HP_TIEBREAK=random` 的强度验证）**整体取消、不再跑**；
+  记录见 `docs/deploy_tiebreak_random_20261126.md`（半场产物已删，证据留在本目录 `output.log`）。
+  起跑前的 env 单变量 AST 复核 / 冒烟 / 汇总脚本都已验证通过，工具链留在
+  `code/test_match/_e26b_deploy_tiebreak.py` 与 `_e26b_summary.py`。
+
+## 2026-11-26 18:07:34 — e25g_g995_k150_gaussanneal
+
+- **commit**: `5285fde` (dirty: 7 files)
+- **exit**: 127，用时 1726s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=2000 D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0 --iters 40 --games-per-iter 32 --workers 8 --gamma 0.995 --minibatch 4096 --ckpt-every 20 --seed 0 --device cuda --goal-bias-c0 0.06 --goal-bias-c-grow 8 --goal-bias-avail-weight 0 --goal-bias-eta-end 0.2 --explore-eps 50 --goal-bias-seat -1 --goal-bias-pool 5,9,8 --goal-bias-min-count 150 --goal-bias-gate-fallback-frac 0 --goal-bias-gate-eta 1 --goal-bias-anneal-shape gauss --goal-bias-anneal-M 20 --goal-bias-table code/test_match/goal_bias_table_a1.json --out-dir training_history/ppo_v3_e25g_g995_k150_gaussanneal
+  ```
+- **output**: `training_history/runs/20261126_180734_e25g_g995_k150_gaussanneal/output.log`
+- **result**: _待填_
