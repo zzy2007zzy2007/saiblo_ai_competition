@@ -97,6 +97,8 @@ def _policy_tensors(ck: dict) -> dict:
 def cmd_cmp_run(args: argparse.Namespace) -> int:
     a_dir, b_dir = Path(args.a), Path(args.b)
     ok = True
+    allow = tuple(k.strip() for k in str(getattr(args, "allow_new_keys", "") or "").split(",")
+                  if k.strip())
     print("=" * 78)
     print(f"① buffer 11 列逐位比较：\n   A={a_dir/'buf.pt'}\n   B={b_dir/'buf.pt'}")
     buf_a = C.load_buffer(a_dir / "buf.pt")
@@ -107,12 +109,18 @@ def cmd_cmp_run(args: argparse.Namespace) -> int:
           f"board_dtype = {buf_a.board_dtype} vs {buf_b.board_dtype}")
     if len(buf_a) != len(buf_b):
         print("   ✗ 行数不同"); ok = False
+    n_col_cmp = 0
     for k in (RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS):
         x, y = np.asarray(ca[k]), np.asarray(cb[k])
         same = bool(x.dtype == y.dtype and x.shape == y.shape and np.array_equal(x, y))
+        n_col_cmp += 1
         print(f"   {'✓' if same else '✗'} {k:<12} dtype={x.dtype} shape={x.shape} "
               f"逐位{'相同' if same else '不同'}")
         ok = ok and same
+    print(f"   比较的列数 = {n_col_cmp}（必须 = {n_cols}）")
+    if n_col_cmp == 0:                    # ← 空转闸门
+        print("   ✗ 一列都没比较（`n_col_cmp == 0`）⇒ 这个自检什么都没证明")
+        ok = False
 
     print("=" * 78)
     print(f"② policy_state 逐位比较：\n   A={a_dir/'iter0001.pt'}\n   B={b_dir/'iter0001.pt'}")
@@ -132,6 +140,12 @@ def cmd_cmp_run(args: argparse.Namespace) -> int:
     print(f"   A 独有键 {sorted(set(ta) - set(tb))}；B 独有键 {sorted(set(tb) - set(ta))}")
     print(f"   policy_state 张量 {len(keys)} 个，逐位不同 {n_bad} 个（0 = 逐位相同）")
     ok = ok and n_bad == 0 and set(ta) == set(tb)
+    # 🔴 **空转闸门**（审计 R3 / Y10）：旧版在"两侧都取不到策略张量"时 `keys=[]` ⇒ 循环空转 ⇒
+    #    `n_bad=0` ⇒ **PASS**。那正是历史上 `cmp-run` 找错键名那次事故的同一形状。
+    if len(keys) == 0:
+        print("   ✗ **`len(keys) == 0`** ⇒ 一个张量都没比较（ckpt 里没有 `policy_state`/`policy`/"
+              "`state_dict`/`model`，也没有顶层张量）⇒ 这里**不能**判定为逐位相同")
+        ok = False
 
     print("=" * 78)
     print("③ train.jsonl **共有**数值字段逐位比较（排除计时/内存字段）")
@@ -140,12 +154,24 @@ def cmd_cmp_run(args: argparse.Namespace) -> int:
     rb = [json.loads(l) for l in (b_dir / "train.jsonl").read_text(encoding="utf-8").splitlines()
           if l.strip()]
     print(f"   行数 {len(ra)} vs {len(rb)}")
+    if not ra or not rb:
+        print("   ✗ 有一侧 jsonl 是空的 ⇒ 无可比较的对象")
+        return 1
     only_a = sorted(set(ra[0]) - set(rb[0]))
     only_b = sorted(set(rb[0]) - set(ra[0]))
     if only_a:
         print(f"   A 独有键：{only_a}")
     if only_b:
         print(f"   B 独有键（改后新增）：{only_b}")
+    # 🔴 **空转闸门**（审计 R3 / Y10）：`only_a/only_b` 之前**只打印不判定** ⇒
+    #    "键集合不变"这条承诺没有任何自动判定。现在走**显式白名单**（`--allow-new-keys`）。
+    if only_b and not set(only_b) <= set(allow):
+        print(f"   ✗ B 侧新增键不在白名单里：{sorted(set(only_b) - set(allow))}"
+              f"（白名单 = {list(allow) or '空'}；要允许就传 `--allow-new-keys k1,k2`）")
+        ok = False
+    if only_a:
+        print(f"   ✗ A 侧出现新键：{only_a}（A 是改前产物 ⇒ 不该有改后才加的键）")
+        ok = False
     n_cmp, n_diff = 0, 0
     cfg_diff: list[str] = []
     for i, (x, y) in enumerate(zip(ra, rb)):
@@ -166,8 +192,175 @@ def cmd_cmp_run(args: argparse.Namespace) -> int:
     if cfg_diff:
         print(f"   配置类字段（字符串，非训练数值）的差异 {len(cfg_diff)} 处：{cfg_diff}")
     ok = ok and n_diff == 0
+    if n_cmp == 0:
+        print("   ✗ **`n_cmp == 0`** ⇒ 一个训练数值字段都没比较（全被跳过 / 只有字符串）⇒ "
+              "这里**不能**判定为逐位相同")
+        ok = False
     print("=" * 78)
     print(f"结论：{'✅ 全部逐位相同' if ok else '❌ 有不一致（见上）'}")
+    return 0 if ok else 1
+
+
+def _tiny_cols(n: int = 4, m: int = 3) -> dict:
+    """一份最小的 11 列 buffer 张量（只给自检用：`from_tensors` 需要全部列）。"""
+    return {"board": torch.zeros(n, 2, 2, 2), "stats": torch.zeros(n, 42),
+            "player": torch.zeros(n, dtype=torch.int64), "seat": torch.tensor([0, 1, 0, 1]),
+            "macro_id": torch.tensor([0, 0, 1, 1]), "avail_mask": torch.ones(n, m, dtype=torch.bool),
+            "logp_old": torch.zeros(n), "reward": torch.ones(n, dtype=torch.float64),
+            "round": torch.tensor([1, 1, 2, 2]), "game_id": torch.zeros(n, dtype=torch.int64),
+            "q_center": torch.zeros(n, dtype=torch.float64)}
+
+
+def cmd_sig_guard(args: argparse.Namespace) -> int:
+    """**变体 B 的偏置签名守卫**（审计 R3：旧版是 `()` vs `()` ⇒ 永远通过）。
+
+    这条自检直接调 **`update()` 用的那个函数**（`ppo_v3.check_logit_bonus_guard`），
+    不是复制一份逻辑 ⇒ "自检测的不是 update 那一份"这种形状被堵掉。
+    """
+    from my_ai.az_intent.ppo_v3 import RolloutBuffer, check_logit_bonus_guard
+    from my_ai.az_intent.ppo_v3_train import LogitBonusController, subsample_buffer
+
+    ok = True
+    n_macro = 24
+    ctrl = LogitBonusController(n_macro, lam=5.0, eps=0.2, scope="available", fname="share")
+    ctrl.counts[:] = np.arange(n_macro) * 100        # 造一份非均匀的 N（f 才有内容）
+    lb = ctrl.freeze()
+    print("=" * 78)
+    print("① `freeze()` 真的返回签名（旧版**没有** `sig` 键 ⇒ 守卫比的是 `()` vs `()`）")
+    print(f"   freeze() 的键 = {sorted(lb)}")
+    print(f"   sig = {lb.get('sig')}")
+    ok = ok and "sig" in lb and len(tuple(lb["sig"])) == 6
+    print(f"   {'✓' if 'sig' in lb else '✗'} `'sig' in freeze()` = {'sig' in lb}")
+
+    print("=" * 78)
+    print("② buffer 打标（与 `train.py` 主循环里那一行同一写法）+ **子样本搬运**")
+    buf = RolloutBuffer.from_tensors(_tiny_cols())
+    buf.logit_bonus_active = True
+    buf.logit_bonus_sig = tuple(lb.get("sig") or ())
+    sub = subsample_buffer(buf, 2, seed=0)
+    print(f"   buf.logit_bonus_sig = {buf.logit_bonus_sig}")
+    print(f"   subsample_buffer(k=2) 的 sig = {getattr(sub, 'logit_bonus_sig', None)}"
+          f" ⇒ 与父 buffer 相同 = "
+          f"{getattr(sub, 'logit_bonus_sig', None) == buf.logit_bonus_sig}")
+    ok = ok and getattr(sub, "logit_bonus_sig", None) == buf.logit_bonus_sig
+    check_logit_bonus_guard(buf, lb)
+    check_logit_bonus_guard(sub, lb)
+    print("   ✓ 正例：`check_logit_bonus_guard(buf, lb)` 与 `(sub, lb)` 都不 raise")
+
+    def _raises(b, d) -> bool:
+        try:
+            check_logit_bonus_guard(b, d)
+            return False
+        except AssertionError:
+            return True
+
+    print("=" * 78)
+    print("③ **反向验证**（每一条在旧代码下都是「不 raise」，现在必须 raise）")
+    c2 = LogitBonusController(n_macro, lam=5.000001, eps=0.2, scope="available", fname="share")
+    c2.counts[:] = np.arange(n_macro) * 100
+    lb_lam = c2.freeze()
+    r1 = _raises(buf, lb_lam)
+    print(f"   λ 5 → 5.000001（同 scope/one_sided/f）⇒ raise = {r1}（要求 True）")
+    ok = ok and r1
+    c3 = LogitBonusController(n_macro, lam=5.0, eps=0.2, scope="all", fname="share")
+    c3.counts[:] = np.arange(n_macro) * 100
+    r2 = _raises(buf, c3.freeze())
+    print(f"   scope available → all ⇒ raise = {r2}（要求 True）")
+    ok = ok and r2
+    c4 = LogitBonusController(n_macro, lam=5.0, eps=0.2, scope="available", fname="share",
+                              one_sided=True)
+    c4.counts[:] = np.arange(n_macro) * 100
+    r3 = _raises(buf, c4.freeze())
+    print(f"   one_sided 0 → 1 ⇒ raise = {r3}（要求 True）")
+    ok = ok and r3
+    c5 = LogitBonusController(n_macro, lam=5.0, eps=0.2, scope="available", fname="share")
+    c5.counts[:] = np.arange(n_macro) * 100 + 1      # **同一 iter 却换了 f**（f 变了）
+    r4 = _raises(buf, c5.freeze())
+    print(f"   同一 λ/scope 但 f 不同（N 差 1）⇒ raise = {r4}（要求 True；f 的字节指纹在签名里）")
+    ok = ok and r4
+    r5 = _raises(buf, {k: v for k, v in lb.items() if k != "sig"})
+    print(f"   update 侧缺 `sig`（旧版的形状：`tuple(d.get('sig') or ()) == ()`）⇒ raise = {r5}"
+          f"（要求 True ⇒ 旧版那种「空签名」不再被当成通过）")
+    ok = ok and r5
+    r6 = _raises(buf, None)
+    print(f"   buffer 带偏置标记但 update 给 `None` ⇒ raise = {r6}（要求 True；这一层旧版就有）")
+    ok = ok and r6
+    buf2 = RolloutBuffer.from_tensors(_tiny_cols())         # 完全没带偏置的 buffer
+    r7 = _raises(buf2, lb)
+    print(f"   buffer 没标记但 update 给了偏置 ⇒ raise = {r7}（要求 True）")
+    ok = ok and r7
+    print("=" * 78)
+    print(f"结论：{'✅ 签名守卫真的会 raise（正例仍然通过）' if ok else '❌ 见上'}")
+    return 0 if ok else 1
+
+
+def cmd_gates(args: argparse.Namespace) -> int:
+    """**反向验证 `cmp-run` 的两道空转闸门**（不训练；造合成 out-dir）。
+
+    旧代码的形状是"比较 0 个对象也报 ✅" ⇒ 只有**故意造一个退化输入**才能证明闸门真的生效。
+    这里造 4 组：
+      1. 两侧都取不到策略张量（`len(keys)==0`）+ jsonl 只有被跳过的键（`n_cmp==0`）⇒ **必须 rc=1**；
+      2. 健康输入（张量逐位相同 + 一个共有数值字段相同）⇒ **rc=0**（证明闸门不是"永远 FAIL"）；
+      3. B 侧多一个白名单外的键 ⇒ **rc=1**；白名单允许时 ⇒ rc=0；
+      4. 两侧该数值字段都是 NaN ⇒ rc=0（NaN==NaN 算相同；旧版 `a[k] != b[k]` 会误报）。
+    """
+    import tempfile
+
+    ok = True
+    tmp = Path(tempfile.mkdtemp(prefix="cmp_run_gates_"))
+
+    def make(name: str, *, tensors: bool, jl: dict) -> Path:
+        d = tmp / name
+        d.mkdir(parents=True, exist_ok=True)
+        buf = RolloutBuffer.from_tensors(_tiny_cols())
+        C.save_buffer(buf, d / "buf.pt")
+        ck = {"format": "ppo_v3", "iter": 1}
+        if tensors:                        # 真的 `policy_state`（28 个张量这里只放 2 个，够用）
+            ck["policy_state"] = {"w": torch.arange(4, dtype=torch.float32),
+                                  "b": torch.zeros(2, dtype=torch.float32)}
+        torch.save(ck, str(d / "iter0001.pt"))
+        (d / "train.jsonl").write_text(json.dumps(jl, ensure_ascii=False) + "\n", encoding="utf-8")
+        return d
+
+    def run(a_dir: Path, b_dir: Path, allow: str = "") -> int:
+        return int(cmd_cmp_run(argparse.Namespace(a=str(a_dir), b=str(b_dir),
+                                                  allow_new_keys=allow)))
+
+    print("=" * 78)
+    print("① 退化输入：两侧都没有策略张量 + jsonl 只有被跳过的键 ⇒ **必须 rc=1**")
+    dz = {"iter": 0, "wall_iter_s": 1.0, "rss_mb_after": 2.0}
+    rc1 = run(make("degA", tensors=False, jl=dz), make("degB", tensors=False, jl=dz))
+    print(f"   rc = {rc1}（要求 1）")
+    ok = ok and rc1 == 1
+
+    print("=" * 78)
+    print("② 健康输入：张量逐位相同 + 共有数值字段相同 ⇒ **rc=0**（闸门不是永远 FAIL）")
+    hl = {"iter": 0, "reward_mean": 1.5, "explore_beta": 0.0}
+    rc2 = run(make("okA", tensors=True, jl=hl), make("okB", tensors=True, jl=hl))
+    print(f"   rc = {rc2}（要求 0）")
+    ok = ok and rc2 == 0
+
+    print("=" * 78)
+    print("③ B 侧多一个**白名单外**的键 ⇒ **rc=1**；白名单允许时 ⇒ rc=0")
+    hl_b = dict(hl, brand_new_key_xyz=1.0)
+    rc3 = run(make("newA", tensors=True, jl=hl), make("newB", tensors=True, jl=hl_b))
+    print(f"   rc = {rc3}（要求 1）")
+    ok = ok and rc3 == 1
+    rc3b = run(make("newA", tensors=True, jl=hl), make("newB", tensors=True, jl=hl_b),
+               allow="brand_new_key_xyz")
+    print(f"   允许白名单后 rc = {rc3b}（要求 0）")
+    ok = ok and rc3b == 0
+
+    print("=" * 78)
+    print("④ 两侧该字段**都是 NaN** ⇒ rc=0（NaN==NaN；旧版 `a[k] != b[k]` 会误报成不同）")
+    nanl = {"iter": 0, "reward_mean": float("nan"), "explore_beta": 0.0}
+    rc4 = run(make("nanA", tensors=True, jl=nanl), make("nanB", tensors=True, jl=nanl))
+    print(f"   rc = {rc4}（要求 0）")
+    ok = ok and rc4 == 0
+
+    print("=" * 78)
+    print(f"结论：{'✅ 四组反向验证全过（闸门真的会 FAIL、健康输入仍然 PASS）' if ok else '❌ 见上'}")
+    print(f"（临时目录 {tmp}，可删）")
     return 0 if ok else 1
 
 
@@ -395,9 +588,20 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
     print(f"   max|Δlogp| = {d0.max():.3e}；mean = {d0.mean():.3e}；"
           f"Δlogp 的 p99 = {np.percentile(d0, 99):.3e}")
     print(f"   （非零 ⇒ `logp_old` 里确实含有偏置 ⇒ update 侧必须补同一份）")
+    # 🔴 **断言化**（审计 R3 / Y11）：这一段以前只 print，λ 小到 float32 没变化（或偏置被静默
+    #    丢掉）时脚本仍然 ✅。现在计入 `ok`：去掉偏置后 Δ 必须**真的非零**。
+    ok_c = bool(np.isfinite(d0).all() and d0.max() > 0.0)
+    print(f"   {'✓' if ok_c else '✗'} **计入判定**：`d0.max() > 0` = {ok_c}"
+          f"（阈值 0：只要偏置**有任何**影响就必须有差异；实测 {d0.max():.3e}）")
+    ok = ok and ok_c
+    n_bias_rows = int((d0 > 1e-6).sum())
+    print(f"`d0 > 1e-6` 的行 = {n_bias_rows}/{n} ⇒ "
+          f"{'偏置在多数行上都被用上' if n_bias_rows > n // 2 else '⚠️ 偏置只影响少数行'}")
+    ok = ok and n_bias_rows > 0
 
     print("=" * 78)
     print("d. batch=N 重算（update 的真实形状）+ 同一份 f：Δ 应 ≈ 1 ulp（**改动前就有**）")
+    dn = None
     with torch.no_grad():
         for dev in ("cpu",):
             b_all = torch.from_numpy(np.stack([np.asarray(r["board"], np.float32) for r in rows]))
@@ -409,6 +613,13 @@ def cmd_onpolicy(args: argparse.Namespace) -> int:
             dn = np.abs(taken - old)
             print(f"   device={dev}：max|Δlogp| = {dn.max():.3e}（ref: 本次 1-iter 冒烟的 "
                   f"ratio_dev_max_epoch0 ≈ 7.15e-07 ⇒ 同量级）")
+    # 🔴 **断言化**（审计 R3 / Y11）：d 段是**唯一**能抓"rollout(batch=1) vs update(batch=N) 漂移"
+    #    的那一条（b 段同形状 ⇒ 必然通过），以前只 print ⇒ 退出码实际只由 a/b/e 决定。
+    ok_d = bool(dn is not None and np.isfinite(dn).all() and dn.max() < 1e-5)
+    print(f"   {'✓' if ok_d else '✗'} **计入判定**：`batch=N` 的 max|Δlogp| < 1e-5 = {ok_d}"
+          f"（实测 {0.0 if dn is None else dn.max():.3e}；"
+          f"训练循环里同一条闸门是 `ratio@epoch0 < 1e-5`）")
+    ok = ok and ok_d
     print("=" * 78)
     print(f"结论：{'✅ on-policy 一致（a/b 逐位；c 证明偏置生效；d 只有既有的 1-ulp）' if ok else '❌ 见上'}")
     return 0 if ok else 1
@@ -495,7 +706,16 @@ def main(argv: list[str] | None = None) -> int:
     p1 = sub.add_parser("cmp-run", help="λ=0 逐位不变（buffer/ckpt/jsonl）")
     p1.add_argument("--a", required=True, help="改前的 out-dir（含 buf.pt/iter0001.pt/train.jsonl）")
     p1.add_argument("--b", required=True, help="改后的 out-dir")
+    p1.add_argument("--allow-new-keys", default="",
+                    help="B 侧**允许**新增的 jsonl 键（逗号分隔，**显式白名单**）。"
+                         "不给 ⇒ 任何新增键都 FAIL（审计 R3：旧版只打印不判定）")
     p1.set_defaults(func=cmd_cmp_run)
+
+    p3 = sub.add_parser("gates", help="**反向验证 cmp-run 的两道空转闸门**（造合成 out-dir，秒级）")
+    p3.set_defaults(func=cmd_gates)
+
+    p4 = sub.add_parser("sig-guard", help="**变体 B 的偏置签名守卫**（正例 + 6 条反向验证）")
+    p4.set_defaults(func=cmd_sig_guard)
 
     p2 = sub.add_parser("onpolicy", help="λ>0 的 on-policy 一致性")
     p2.add_argument("--ckpt", required=True)

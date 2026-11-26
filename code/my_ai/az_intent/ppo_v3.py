@@ -734,6 +734,43 @@ def compute_gae(buf: "RolloutBuffer | dict[str, Any]", values: torch.Tensor,
     return out
 
 # ─── 6. PPO 更新（B1 的正解写法） ──────────────────────────────────────────
+def check_logit_bonus_guard(buf: Any, logit_bonus: dict | None) -> None:
+    """**变体 B / C / A1 的 on-policy 守卫**（`update()` 与自检**共用这一份实现**）。
+
+    两层，缺一不可（`docs/plan_logit_bonus_exploration_20261122.md` §9.3）：
+
+    1. `logit_bonus_active`（on/off）：rollout 带偏置 ⇒ `logp_old` 是带偏置的；这里若**不给同一份**，
+       重算的 logp 必然对不上（ratio@epoch0 从 1 变成 e^{偏置}）⇒ **当场 raise**，绝不静默退化。
+    2. **签名**：`buf.logit_bonus_sig` 必须与本次 `logit_bonus["sig"]` **逐项相等**。
+       变体 B: `("f", λ, scope, one_sided, fname, crc32(f))`；
+       变体 C: `("subset", b, k, p_eff, pool, seat)`；A1: `("goal", p_eff, pool, seat, table_hash, …)`。
+
+    ⚠️ 2026-11-26 审计 R3：第 2 层**曾经是空比较** —— `LogitBonusController.freeze()` 根本不返回
+    `sig`，`buf.logit_bonus_sig` 恒 `()`、这里比的也是 `()` ⇒ 永不 raise。现在 `freeze()` 真的
+    产 `sig`，`subsample_buffer()` 会把它搬到 epoch0 的子 buffer 上，且本函数把"buf 有签名但
+    update 没给签名"也当成错误（**不再静默跳过**）。
+    `buf.logit_bonus_sig is None`（= 老 buffer / 变体 C 的旧产物）⇒ 第 2 层无信息 ⇒ 只跑第 1 层。
+    """
+    _lb_active = bool(getattr(buf, "logit_bonus_active", False))
+    if _lb_active != (logit_bonus is not None):
+        raise AssertionError(
+            f"buffer.logit_bonus_active={_lb_active} 与 update(logit_bonus="
+            f"{'None' if logit_bonus is None else 'dict'}) 不一致 ⇒ `logp_old` 与重算的 logp "
+            f"用的不是同一份冻结偏置（会静默破坏 on-policy）。"
+            f"两边的 `--logit-bonus-lambda` 必须一致，且同一 iter 的 f 必须冻结一次后共用。")
+    _lb_sig = getattr(buf, "logit_bonus_sig", None)
+    if _lb_sig is not None:
+        _now = tuple(logit_bonus.get("sig") or ())
+        if not _now:
+            raise AssertionError(
+                "buffer 采集时带了偏置签名，但 update 侧的 `logit_bonus` 里没有 `sig` ⇒ "
+                "无法确认两侧同源（变体 B 的 logit_bonus 必须由 `LogitBonusController.freeze()` 产出）")
+        if tuple(_lb_sig) != _now:
+            raise AssertionError(
+                f"logit 偏置的签名不一致：buffer 采集时 {tuple(_lb_sig)} vs update 时 {_now}"
+                f"（λ/scope/one_sided/f 任一项变了都会让 `logp_old` 与重算的 logp 不同源）")
+
+
 class PPOTrainer:
     """`A = G`（`b≡0`，**默认**）或 `A = GAE(γ,λ)`（M14 `critic=vsmall`）→ batch 级归一化 →
     每 epoch 打乱一次 → 同下标取 `logp_old`。**归一化这一步两条路完全一样**（唯一的变量是 critic）。"""
@@ -796,24 +833,9 @@ class PPOTrainer:
         是这条通路的读数；`ret_norm=False` 时 `σ≡1.0`，除法是**精确恒等** ⇒ 与改动前逐位相同（T24(i)）。
         """
         # ── **变体 B（logit 偏置）的 on-policy 守卫**（`docs/plan_logit_bonus_exploration_20261122.md` §9.3）──
-        #   rollout 带偏置 ⇒ `logp_old` 是带偏置的；这里若**不给同一份 f**，重算的 logp 必然对不上
-        #   （ratio@epoch0 会从 1 变成 e^{偏置}）⇒ 必须**当场 raise**，绝不静默退化。
-        _lb_active = bool(getattr(buf, "logit_bonus_active", False))
-        if _lb_active != (logit_bonus is not None):
-            raise AssertionError(
-                f"buffer.logit_bonus_active={_lb_active} 与 update(logit_bonus="
-                f"{'None' if logit_bonus is None else 'dict'}) 不一致 ⇒ `logp_old` 与重算的 logp "
-                f"用的不是同一份冻结偏置（会静默破坏 on-policy）。"
-                f"两边的 `--logit-bonus-lambda` 必须一致，且同一 iter 的 f 必须冻结一次后共用。")
-        # 更强的守卫：rollout 侧把偏置的**签名**写进 buffer，这里必须逐项相等
-        #   变体 B: ("f", λ, scope, one_sided)    变体 C: ("subset", b, k, p_eff, pool, seat)
-        _lb_sig = getattr(buf, "logit_bonus_sig", None)
-        if _lb_sig is not None:
-            _now = tuple(logit_bonus.get("sig") or ())
-            if tuple(_lb_sig) != _now:
-                raise AssertionError(
-                    f"logit 偏置的签名不一致：buffer 采集时 {tuple(_lb_sig)} vs update 时 {_now}"
-                    f"（λ/scope/one_sided/子集参数任一项变了都会让 `logp_old` 与重算的 logp 不同源）")
+        #   实现抽到模块级 `check_logit_bonus_guard()`：**update 与自检共用同一份**（否则"自检其实
+        #   没测到 update 那一份"就会重演 —— 这正是审计 R3/Y11 的形状）。
+        check_logit_bonus_guard(buf, logit_bonus)
         for group in self.opt.param_groups:
             group["lr"] = float(lr_head)
         p_critic = str(getattr(self.policy, "critic", "none")).lower()

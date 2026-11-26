@@ -254,9 +254,19 @@ ent = masked_entropy(logp, cols["avail_mask"][mb]).mean()       # ppo_v3.py:1001
 目标 +7.06/+7.22、HOLD +4.24/+4.33、DOWN/闪 −4.94/−5.06（E21 启动日志实测）⇒ **同样一份策略**，
 带偏置的局里测出来的熵**必然更低**。
 
-**影响**：`docs/e20_lowfreq_reward_20261123.md` §0.1/§4 用"`entropy` 0.742-0.892 **全系列最高**
-（E8b 0.39-0.55、E16 0.42-0.64）"作为"奖励版确实在鼓励多样性"的证据。
-* E20 vs **E8b** 那半句是**干净的**（两臂都没有 logit 偏置）；
+**影响**：`docs/e20_lowfreq_reward_20261123.md` §0.1/§4 用"`entropy` 0.742-0.892 **全系列最高**"
+作为"奖励版确实在鼓励多样性"的证据。
+
+> 🔧 **2026-11-26 更正（另一个 agent 复核出的实测值，逐臂 min/mean/max）**：
+> E8b **0.6706 / 0.7910 / 0.9168**、E11b 0.1978 / 0.3881 / 0.5522、E16 0.4220 / 0.5401 / 0.6403、
+> E18 0.2493 / 0.3930 / 0.5640、E19 0.4500 / 0.6383 / 0.7631、**E20 0.7419 / 0.8150 / 0.8918**、
+> E21 0.2858 / 0.4462 / 0.5845。
+> —— 原文引的"E8b 0.39-0.55"是 **E11b** 的数。**E20 的均值 0.815 只比 E8b 的 0.791 高 0.024**
+> ⇒ "奖励版明显鼓励多样性"必须降级成"**略高（+0.024），不足以下结论**"。
+> （Y3 那条"entropy 是**带偏置**分布的熵"仍然成立：跨**有偏置**臂的对比不公平；跨 E20↔E8b
+> 公平，但差距很小 —— 两件事不冲突。）
+
+* E20 vs **E8b** 那半句是**干净的**（两臂都没有 logit 偏置），但**差距只有 +0.024（均值）**；
 * E20 vs **E16/E19/E14/E15** 那半句**不干净**：那些臂有 p≈0.5 的 +7 logits 干预。
   E19 §⑤ 里"E18 的熵塌是禁闪电造成的"这种**同偏置配置内部**的比较不受影响。
 
@@ -471,6 +481,9 @@ print(f"   老路径（gate-eta-scale 0）仍走 `explore_beta_at`（几何）�
 
 ## §5 如果只能修 3 件事
 
+> 🔧 **2026-11-26 已按本节修完，逐条记录见 §8（含每项 `file:line` + 自检证据 + 端到端 A/B）。**
+> 修的是本节的三条；§3/§4 的其余 Y/G 项**没有动**（§8.6 列了清单）。
+
 **① 让剂量变成"可测且不会静默归零"的量（R1 / Y8）**
 这是唯一一条**已经在烧实验时间**的问题。最小改法：把 iter 级的
 `explore_r_aux_std/adv_std`（已有）提升为**闸门级读数**，并且标定协议改成"跨 iter 的最低值"
@@ -552,3 +565,239 @@ print(f"   老路径（gate-eta-scale 0）仍走 `explore_beta_at`（几何）�
   `:1871`、`:1882` 都是"开了才加键"）、没有新增 buffer 列（`RolloutBuffer.COLUMNS` 仍是 11 列）、
   没有新增 RNG 消耗。**唯一**的隐式变化是 `--save-buffer` 的落盘时机（Y4）与 `--resume` 的状态（Y5），
   两者都只在开了对应机制时才相关。
+
+---
+
+## §8 修复记录（2026-11-26）
+
+> **只修 §5 的 3 件**，**没有跑训练**（E21 已停在 `training_history/ppo_v3_e21_both_long_stopped/`，
+> 36/160 iter；本次只读它的 `train.jsonl`）。所有开关**默认关 ⇒ 逐位不变**，端到端证据见 §8.4。
+> 计划文档：`docs/plan_ppo_fix_r1r2r3_20261126.md`。
+
+### 8.0 一页纸
+
+| # | 修了什么 | 新开关（**默认值**） | 自检 / 证据 |
+|---|---|---|---|
+| **R1** | 剂量**可控**（`f` 换形状，不再随 `N̄` 自塌）+ **可测**（两个只读 jsonl 键）+ **不会静默归零**（闸门 raise）+ 标定改**中位数** | `--explore-f-shift`（**0**）、`--explore-dose-mode`（**cum**）、`--explore-window`（10）、`--explore-dose-min-pct`（**0**） | `code/test_match/_dose_mode_selftest.py` 全过；`_dose_mode_table.py` 的 E21 真实计数表（§8.5） |
+| **R2** | ε 分家的三处（per-iter 打印 / jsonl `explore_eps` / CSV 的 `eps`+`f_cum`）一律用**奖励真正用的 ε**；两个 ε 在 jsonl 里**改名区分** | 无（旧键保留，值改正确） | `f(8, N=4, ε=0.2) = 0.238095` 断言；CSV 实测 `eps=0.2 / f_cum=0.238095`；不分家时 CSV **逐字相同** |
+| **R3** | 自检加"空转闸门"：`len(keys)==0` / `n_cmp==0` / `only_b` 白名单 / onpolicy c·d 断言化 / `_e21_smoke_diff` 误报 / `explore-beta ④` 恒真表达式 / `head-vs-new` 必填旧 commit / **变体 B 的 sig 守卫真的生效** | `cmp-run --allow-new-keys` | `selftest_logit_bonus.py gates`（4 组反向验证）、`sig-guard`（6 条反向验证）、`_e21_smoke_diff.py`（rc 0，真比 126 个字段）、`_goal_anneal_selftest.py explore-beta`（200 个值逐位 + 反向控制 38/40） |
+
+**K=50 是本次给 E22 的建议值**（中位剂量命中 10–25%，见 §8.5 与 §8.7）。
+
+### 8.1 R1：剂量可控且可测
+
+#### (a) 主方案：`f(N) = 1/(max(0, N−K) + ε)`（`--explore-f-shift K`，默认 0）
+
+* 常量/语义：`ppo_v3_train.py:628`（`EXPLORE_F_SHIFT_DEFAULT = 0` 与整段注释）。
+* 实现：`ppo_v3_train.py:726` 的 `explore_f()` ⇒ `:743` 的 `max(0.0, float(x) - float(shift))`。
+  **`K=0` 时 `max(0,x) ≡ x`（float64 精确恒等）⇒ 与改动前逐位相同**。
+* `ExploreCounter`：`:909` 收 `f_shift`，`:960` 的 `apply()` 里 `cnt`（喂 `f` 的计数）与
+  `cum`（`self.counts`，门控/CSV/`adapt` 都读它）**分开维护**。
+* 语义（写进了代码注释，防被实现成共享计数）：
+  - `N_i` = **类 i 自己**被执行（被选中）的**累计次数**（`counts[i]`，每类各自累加）；
+  - `f_i = 1/(max(0, N_i − K) + ε)`，`K` 是**一个标量阈值但对每类各自比较**；
+  - `r_aux(i) = β·(f_i − mean_{j∈SCOPE} f_j)`，均值是**对各类 `f` 取值**取平均（不是对计数取平均）。
+  ⇒ "**某类**还没练够 ⇒ 它的 `f_i` 恒为 `1/ε`" ，**不是**"所有类都过 K 才一起衰减"。
+  自检 `_dose_mode_selftest.py:203`（①-e）：8 类里只有 A 的 `N_A=3 ≤ K=100` ⇒ 断言
+  `f_A` **精确等于** `1/ε=5.0`、其余 7 类逐位等于 `1/(N_i−K+ε)`、`r_aux(A)=4.375>0`；
+  反向控制：若误用共享计数 `N̄=98000` 则 `f_A` 会算成 `1.02e-05`（差 5.0）⇒ 这条能抓住"共享"实现。
+* CLI：`ppo_v3_train.py:2634`；启动横幅 `:2927`（默认 0 ⇒ 一个字都不打）。
+* 与 `--explore-beta-gate-min-count` **正交**（门控挡 β、shift 挡 `f` 的有效计数），可同时开。
+
+#### (b) 后备方案：`window` / `adapt`（保留，不是默认）
+
+* `--explore-dose-mode {cum,window,adapt}`（`ppo_v3_train.py:604` / `:2641`）：
+  - `window`：`N_win` = 最近 `W` 个 iter 的**逐类**频次之和（`explore_window_counts()`，
+    `:642`；`ExploreCounter.n_window()`，`:952`）⇒ `Δf` 与"训练跑了多久"无关；
+  - `adapt`：`β_eff = β_gated · clamp(max(N̄,N̄0)/N̄0, 0.1, 10)`（`explore_beta_adapt()`，`:658`；
+    逐 iter 用在 `:3303`，`N̄0` 在 iter0 结束后定，`:3354`）⇒ **只兜得住前 ~10 个 iter**
+    （钳位 10×），之后仍塌。
+* 两者都**不改** `self.counts` 的累计语义（门控 / CSV / `adapt` 口径不变）。
+
+#### (c) 只读 jsonl 键 + 剂量闸门
+
+* `explore_dose_keys()`（`ppo_v3_train.py:703`）：
+  `explore_dose_mode` / `explore_f_shift` / `explore_window` / `explore_beta_adapt_scale` /
+  `explore_dose_min_pct` / **`explore_dose_ratio_pct`**（= 100·Σ|r_aux|/Σ|r_true|，复用已有 `_ratio`）/
+  **`explore_dose_std_pct`**（= 100·r_aux_std/adv_std，update 之后在 `:3780` 补，`collect-only` ⇒ None）。
+  🔴 **默认参数（cum + min_pct=0 + K=0）返回 `{}`** ⇒ train.jsonl **键集合一个都不多**（有断言）。
+* `--explore-dose-min-pct P`（`ppo_v3_train.py:2650`）：本 iter 的
+  `100·Σ|r_aux|/Σ|r_true| < P` ⇒ **`RuntimeError`**，由 `explore_dose_check()`（`:681`）
+  在 `:3319` 调用，**在就地改 reward 之前**判（宁可浪费 1 个 iter，不要"静默归零跑完 160 iter"）。
+  做成独立函数是刻意的：`main()` 与自检**共用同一实现**。
+
+#### (d) 标定改"跨 iter 中位数"（不许再用 iter0 单行）
+
+* `code/test_match/_e21_dose_table.py:52`：读**全部** iter，报 **中位 / 最小 / 均值**，判定只用**中位数**，
+  iter0 单独列出来做对照；文件尾 `:78` 明确写"**不要**再用它标定"。
+* `code/test_match/_e20_beta_table.py:43`：同样改成全部 iter + 中位数，并修掉 `eps` 读错（R2 的 G6）。
+* 实测（`_e20_beta_table.py`，E20 calib 复现）：β=4 ⇒ 中位 std **15.73%**、中位 Σ 比 **9.62%**
+  （与 E20 文档的 15.73% / 9.6e-2 一致）。
+
+#### (e) ⚠️ 一条改变标定方法论的实测：`r_aux_std/adv_std` 会**饱和**
+
+`training_history/_e21_calib` 里 β=8/12/20（1 iter 各一次）的实测：
+
+| β | iter0 std% | 中位 Σ\|r\|/Σ\|r_true\| |
+|---|---|---|
+| 8 | 4.94% | 170.5% |
+| 12 | 4.95% | 255.8% |
+| 20 | 4.96% | 426.4% |
+
+β 从 8 涨到 20，`Σ|r_aux|/Σ|r_true|` 涨了 2.5×，而 `r_aux_std/adv_std` **几乎不动** ——
+因为 `r_aux` 已经主导 `adv_std`（分母跟着涨）。⇒ **大 β 时必须以 Σ 口径为准**，
+`std/adv` 只在"r_aux 是 adv 的小扰动"（Σ 比 ≲ 20%）时才是个好剂量尺。这条已写进
+`_e20_beta_table.py` 的输出脚注。
+
+### 8.2 R2：ε 分家的三处 + 两个名字
+
+| 位置 | 修前 | 修后 |
+|---|---|---|
+| `ppo_v3_train.py:3366`（每 iter 打印） | `ε={args.explore_eps}` ⇒ E21 日志打 **ε=50** | `ε={_ex_eps}` ⇒ **0.2**，分家时标 `(奖励)` |
+| `ppo_v3_train.py:3259`（jsonl `explore_eps`） | 值 = 50 | 值 = **奖励真正用的 ε**（0.2） |
+| `ppo_v3_train.py:1044/1061`（`explore_counts.csv` 的 `eps` / `f_cum`） | 50 / `1/(N+50)` | **0.2** / `1/(max(0,N−K)+0.2)` |
+| `ppo_v3_train.py:3872`（summary.json `explore_eps`，G5） | 值 = 50 | 值 = 奖励 ε |
+
+* **单一真源**：`explore_beta_eps_used(explore_eps, explore_beta_eps)`（`ppo_v3_train.py:631`），
+  四处（+`ExploreCounter` 构造）都调它。
+* **改名区分**（只在 ε 分家时出现，`:3328-3329` / `:3884-3885`）：
+  `goal_bias_eps`（= `--explore-eps`，E21 是 50）、`explore_beta_eps_used`（= 奖励的 0.2）；
+  旧键 `explore_beta_eps` 保留（兼容），旧键 `explore_eps` **保留但值改正确**。
+  ⇒ **不分家时（默认）一个键都不多、值也不变**（`explore_eps == 奖励 ε` 恒成立）。
+* 单测（`_dose_mode_selftest.py` ②）：
+  `f(8, N=4, ε=0.2) = 0.23809523809523808` ⇒ `round(·,6) == 0.238095` ✅；
+  `append_explore_csvs()` 的 `eps` 列 = **0.2**、`f_cum` 列 = **0.238095** ✅；
+  **反向控制**：不分家（`explore_eps=0.2`、无 `explore_beta_eps`）时产出的 CSV 与"同一配置的旧行为"
+  **逐字相同** ✅。
+* 端到端（1 iter collect-only，`--explore-eps 50 --explore-beta-eps 0.2 --explore-f-shift 50`）：
+  `explore_counts.csv` 的 `eps` 列 = `0.2`、类 0（`n_cum=121 > K`）`f_cum=0.014045=1/(71+0.2)`、
+  类 1（`n_cum=1 ≤ K`）`f_cum=5.000000` ⇒ **R2 与 f-shift 同时被这一行 CSV 验证**。
+
+### 8.3 R3：自检的"空转闸门"
+
+| 修的点 | file:line | 修法 | 反向验证（证明闸门**真的**会 FAIL） |
+|---|---|---|---|
+| `cmp-run` ② `len(keys)==0` | `selftest_logit_bonus.py:145` | 计入 `ok` | `gates` ①：造"两侧都没有 `policy_state`"的 ckpt ⇒ **rc=1** |
+| `cmp-run` ③ `n_cmp==0` | `:195` | 计入 `ok` | `gates` ①：jsonl 只有 `iter`/`wall_*` ⇒ **rc=1** |
+| `only_a/only_b` 只打印 | `:180` | `--allow-new-keys` **显式白名单**，否则 FAIL | `gates` ③：多一个键 ⇒ **rc=1**；加白名单 ⇒ rc=0 |
+| buffer 列数 | `:121` | `n_col_cmp==0` 也 FAIL | 同上（正常跑是 11 列） |
+| NaN 判等 | `:66` 的 `_eq_num`（原有）+ `gates` ④ | 两侧 NaN 算相同 | `gates` ④：两侧都 NaN ⇒ rc=0（旧版会误报） |
+| `onpolicy` c 段不断言 | `:594` | `ok &= d0.max() > 0` 且 "受影响行数 > 0" | 实测 `d0.max()=2.464e-01`、1961/2030 行受影响 |
+| `onpolicy` d 段不断言 | `:619` | `ok &= dn.max() < 1e-5`（= 训练循环里 `ratio@epoch0` 的闸门） | 实测 `1.073e-06 < 1e-5` |
+| `_e21_smoke_diff` 误报 | `_e21_smoke_diff.py:35`（`IGNORE_SUFFIX` 加 `_per_s`/`*_mb*`/`*_s`） | **rc 从 1 变 0**；`ALLOW_ONLY_B`（`:40`）白名单断言；`:86` 打印**真正比较的字段数**并在 `:88` 断言 `>0` | 实测：`B 多出来的键 ['explore_beta_eps']`（白名单内）、**真比 126 个字段、0 个不同** ⇒ 原来那 2 个差异确实是 `decisions_per_s`/`update_decisions_per_s` 两个**速度**字段 |
+| `explore-beta ④` 恒真 | `_goal_anneal_selftest.py:877` | 拿 `--old-commit`（默认 `0606316`）那一份模块的 `explore_beta_at` 逐 t 逐参数比 | **200 个值 / 0 个不同**；反向控制：门控版 `t_open=20` 与老路径 **38/40** 个 t 不同 ⇒ 比较非空转 |
+| `head-vs-new` 默认 HEAD | `:56` `_load_head_module(tmp, commit)`、`:93` 必填检查、`:82` `_same_source()` | `--old-commit` **必填**；且若"两侧同一个文件"⇒ 直接 rc=1 "自己比自己，信息量为 0" | 不带参数 ⇒ rc=2 + 明确提示；带 `0606316` ⇒ 跑通并打印"两侧同一个文件吗：False"（判定函数自检 `_same_source(cur,cur)=True`） |
+| 变体 B `sig` 是 `()` vs `()` | `ppo_v3_train.py:1191`（`freeze()` 真的产 `sig`）、`:381`（`subsample_buffer` 搬 `sig`）、`ppo_v3.py:737` `check_logit_bonus_guard()`（update 与自检**共用**，`:838` 调用） | `sig = ("f", round(λ,9), scope, one_sided, fname, crc32(f))` | `selftest_logit_bonus.py sig-guard`：正例不 raise；**6 条反向**（λ 5→5.000001 / scope all / one_sided / 同一 λ 但 f 不同 / update 侧缺 sig / on-off 不一致）全部 raise ✅ |
+
+`sig` 里为什么带 `f` 的 crc32：审计 R3 只要求 `("f", λ, scope, one_sided)`，但"同一 iter 的 `f` 必须
+冻结一次后共用"是这条守卫的真正目的 ⇒ 把 `f` 的字节指纹也放进去（同一 dict 的同一个数组 ⇒ 无假阳性）。
+`save_buffer()` 仍然**不落盘** `logit_bonus_active/sig`（Y4/R3 的第三个洞）——本次**没有**改
+`collect.py` 的存取格式，如实记在 §8.6。
+
+### 8.4 "默认 ⇒ 逐位不变"的完整证据
+
+#### (a) 单元级 A/B：`ExploreCounter` vs 旧 commit 的模块
+
+`P code/test_match/_dose_mode_selftest.py` ⇒ `--old-commit 0606316` 落地并 import，同一合成序列
+（**分布 = E21 的真实指纹**：逐类决策占比 + 逐类可用率，40 iter × 8006 步）：
+
+```
+比较了 40 个 iter × 8006 步 = 320240 个 r_aux 值；逐位不同的 iter = 0；dtype=float64
+末 iter 的 counts 逐位相同 = True（ΣN=320240）、avail_counts 逐位相同 = True
+（反向控制）K=200 与 K=0 有 40/40 个 iter 的 r_aux 不同 ⇒ A/B 真的在比
+```
+
+#### (b) **端到端** A/B：旧代码 vs 新代码（全默认参数，1 iter `--collect-only`）
+
+用 `git show 0606316:…` 落地**旧 trainer**（放到 `_tmp/ab/old/...`，`PYTHONPATH` 指向仓库 ⇒
+`my_ai.*` 用当前包，只有 `ppo_v3_train.py` 是旧的），A = 旧、B/C = 新，同 seed、同 ckpt、
+`--workers 1 --games-per-iter 1 --device cpu`：
+
+```
+$P code/my_ai/az_intent/selftest_logit_bonus.py cmp-run --a _tmp/ab/A --b _tmp/ab/C
+① buffer 11 列：11/11 逐位相同（n=504，board/stats/player/seat/macro_id/avail_mask/logp_old/
+   reward/round/game_id/q_center 全 ✓，dtype/shape 也相同）
+② policy_state 张量 96 个，逐位不同 0 个
+③ train.jsonl：共比较 91 个训练数值字段值，不同 0 个；A/B 两侧**都没有新增键**（白名单空也 PASS）
+结论：✅ 全部逐位相同   rc=0
+```
+
+同一条 1-iter 冒烟跑三次（旧 A、新 B、新 C）的决策数都是 **504** ⇒ 这个 A/B 不是"两边巧合相同"。
+**默认（`β=0` 或 `β>0`+`K=0`+`cum`）⇒ buffer 11 列 / policy_state / jsonl 数值字段逐位不变。**
+
+#### (c) 键集合
+
+* 默认 1-iter 冒烟的 train.jsonl：**163 键**，与旧代码逐键相同（上表 ③）；
+* `--explore-beta 4 --explore-beta-eps 0.2 --explore-eps 50 --explore-f-shift 50
+  --explore-dose-min-pct 1e-4` 的同一冒烟：**171 键**，新增的 8 个键**全部**是
+  `explore_beta_eps`/`explore_beta_eps_used`/`goal_bias_eps`/`explore_f_shift`/
+  `explore_dose_mode`/`explore_dose_ratio_pct`/`explore_dose_std_pct`/`explore_dose_min_pct`，
+  **缺失键 0 个**；`explore_eps=0.2`（修对）、`explore_dose_ratio_pct=919.58=100×explore_over_r`、
+  `explore_dose_std_pct=None`（`collect-only` 没有 `adv_std`）。
+* buffer 仍是 11 列、ckpt 的 `policy_state` 仍 28 个张量（`_goal_anneal_selftest.py columns` 实测）。
+
+### 8.5 E21 真实计数下的剂量表（**模拟**，不是新跑的训练）
+
+工具：`P code/test_match/_dose_mode_table.py`。做法：**决策多重集 = E21 每个 iter 的真实
+`class_hist`**；**可用集 = 真实的逐 iter 逐类可用率**（`explore_avail_counts` 差分）；β/ε/scope/f
+全取自 jsonl 真值（β=4.0、ε=0.2、`available`）；跑**真的 `ExploreCounter.apply()`**；
+**分母用 E21 的真实 `explore_r_true_abs_sum` / `adv_std`**。
+
+**模拟器自检**（cum 口径 vs 真跑）：`Σ|r_aux|` 的 模拟/真实 = 中位 **1.43×**（范围 1.02–3.61，
+对数相关 **0.964**）、`r_aux_std` = 中位 **1.21×**（0.54–5.50，相关 **0.946**）⇒ 形状与量级可信；
+**iter 0 偏高 ~3.6×**（模拟器把同一 iter 内的决策打乱、可用集按类独立抽样，而真实的 iter 0 有
+"开局只有少数类可用"的时间结构）⇒ 读表时 **t=0 的数只能看趋势，别当绝对值**。
+
+| 口径 | t=0 ratio/std | t=10 | t=20 | t=30 | **中位 ratio（t≥1）** | **中位 std（t≥1）** | 判定 |
+|---|---|---|---|---|---|---|---|
+| `cum`（现行） | 235% / 10.5% | 0.84% / 1.42% | 1.71% / 3.10% | 0.79% / 0.27% | **0.94%** | 0.58% | ⬇ 欠剂量（= E21 实测 0.39%/0.88% 同一个东西） |
+| `window W=10` | 235% / 10.5% | 0.84% / 1.42% | 3.34% / 3.12% | 12.7% / 0.71% | **3.24%** | 0.97% | ⬇ 欠剂量（= cum 的 t≈10 水平，**不塌但不涨**） |
+| `adapt` | 235% / 10.5% | 8.39% / 14.2% | 17.1% / 31.0% | 7.87% / 2.70% | **7.88%** | 3.91% | ⬇ 欠剂量（钳位 10× 到期后继续塌） |
+| **`f-shift K=50`** | 1149% / 25.8% | 21.2% / 16.3% | 8.26% / 10.3% | 5.53% / 13.5% | **10.80%** | **15.23%** | ✅ **命中 10–25%** |
+| `f-shift K=100` | 1487% / 30.3% | 21.4% / 16.3% | 121% / 40.3% | 134% / 44.3% | **95.8%** | 36.9% | ⬆ 过剂量 |
+| `f-shift K=200` | 1969% / 34.6% | 130% / 41.1% | 128% / 42.4% | 148% / 47.2% | **131%** | 42.7% | ⬆ 过剂量 |
+| `f-shift K=500` | 2226% / 38.4% | 225% / 57.8% | 129% / 42.4% | 162% / 49.7% | **220%** | 52.7% | ⬆ 过剂量 |
+
+* 判定按**中位数**（不是 iter0）：K 扫描里**只有 K=50 落在 10–25%**（中位 std 15.23%、
+  中位 Σ 比 10.80%）；K=100/200/500 的中位 Σ 比是 96%/131%/220% ⇒ `r_aux` 已经和环境奖励同量级
+  （Y1 的顾虑）⇒ **不建议**。
+* `cum` 要做到中位 15% 需要 β ≈ **×25.8**（≈103）；`window W=10` 需要 ×15.5；
+  但§8.1(e) 的饱和效应说明这会把 `Σ|r_aux|` 推到环境奖励的 **20 倍以上** ⇒ 靠加 β 不行，**要换形状**。
+* 合成自检（不和真实数据混）：`_dose_mode_selftest.py ①-b` 用同一形状的合成序列给出
+  "cum 塌到 0.43%、window 不塌（3.8× cum）、adapt 在 t=10 乘子实测 10.0× 之后仍塌、
+  K=50 是 cum 的 77×、K=200 是 103×"。
+
+### 8.6 本次**没有**做的（如实记录）
+
+1. **Y1–Y15 的其余项**（`r_aux` 进价值目标、`g_abs_mean` 的 γ 口径、`entropy` 带偏置、
+   `--save-buffer` 早于 r_aux、`--resume` 不恢复计数、`ret_norm` 的 σ、`N_j` 口径、
+   `adv_by_third` 不是 PPO 吃的那一份、`columns` 用改前产物）——**除 §8.2/§8.3 之外的都没动**。
+2. `save_buffer()` **仍不落盘** `logit_bonus_active/sig`（R3 的"第三个洞"）：没改 `collect.py`
+   的存取格式，因为那会动 buffer 的落盘 schema。⇒ "存 buffer → 事后 replay"那条路**仍会漏守卫**，
+   正常训练路径不受影响（update 用的是内存里那个 buf）。
+3. `_goal_anneal_selftest.py columns`（Y14 后半）**仍然是弱证据**（读的是 E11 改前产物）；
+   本次只修了 `head-vs-new` 那一半。要真验"默认关 ⇒ 键集合不变"请看 §8.4(c)（那是真跑出来的）。
+4. `window`/`adapt` 只做了"可选后备"，**没有**在真实训练里跑过（本次不跑训练）。
+
+### 8.7 给 E22 的建议（依据 §8.5）
+
+```bash
+# 在 E21 的命令上只改两处：加 --explore-f-shift 50、加剂量闸门；其余（goal-bias 两阶段）保持不变
+... --explore-beta 4.0 --explore-beta-eps 0.2 --explore-scope available \
+    --explore-f-shift 50 --explore-dose-min-pct 2.0 ...
+```
+
+* **mode 用默认 `cum`**（`window`/`adapt` 都不需要：它们要额外改 `N` 或 β，而 `f-shift` 只改 `f` 的形状，
+  语义最干净、也最容易和 E20/E21 对比）。
+* **`--explore-f-shift 50`**：唯一让"中位剂量"落进 10–25% 的档（15.2%），且中位 `Σ|r_aux|/Σ|r_true|`
+  = 10.8% ≈ E20 标定时的 9.6% ⇒ **绝对量级不变、只是不再塌**。
+* **`--explore-dose-min-pct 2`**：低于 2% 当场炸 —— 正好卡在"欠剂量"与"命中"之间；
+  E21 那种 0.39% 中位数会在第 1–3 个 iter 就被拦下（不用等 160 iter）。
+* **β 保持 4.0**（K=50 下 iter0 的绝对量级会比 E21 略高：模拟 1149% vs 真实 65% 是模拟器 t=0 的偏差，
+  但方向上"K=50 的 iter0 > cum 的 iter0"是机制决定的：`f≡1/ε` 的那批类在 iter0 更多）。
+  若首 2 个 iter 的 `Σ|r_aux|/Σ|r_true|` 超过 ~50%，把 β 降到 2.0 再看（β 与剂量线性）。
+* **β 门控可以留着记录**（`--explore-beta-gate-min-count 150 --explore-beta-gate-eta-scale 1
+  --explore-beta-end 0`），但要知道它**不会开**（类 8 到 36 iter 只有 4 次）；真正起退火作用的是
+  `f-shift` 本身：**某类自己练够 K 次就停止拿奖励**，没练够的一直满额 —— 这正是设计意图。
+* 别再用 `explore_counts.csv` 的旧 `f_cum` 复算剂量（E21 那份是错的，250×）；用新产物或
+  jsonl 的 `explore_dose_*`。

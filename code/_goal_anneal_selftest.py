@@ -53,35 +53,64 @@ E14 = "training_history/ppo_v3_e14_g099_goal_anneal"
 # ────────────────────────────────────────────────────────────────────────────
 # ① HEAD 的 GoalBiasController vs 新代码：**逐位**比（默认关时两者必须完全同构）
 # ────────────────────────────────────────────────────────────────────────────
-def _load_head_module(tmp_dir: Path):
-    """把 `HEAD:code/my_ai/az_intent/ppo_v3_train.py` 落到临时文件并 import（不改工作区）。"""
+def _load_head_module(tmp_dir: Path, commit: str = "HEAD"):
+    """把 `commit:code/my_ai/az_intent/ppo_v3_train.py` 落到临时文件并 import（不改工作区）。
+
+    ⚠️ 2026-11-26（审计 Y14 / R3）：`commit` 必须**显式**给（`--old-commit <hash>`），
+    不再默认 `HEAD` —— 改动提交之后 "HEAD:…" 就是**新代码自己**，那种 A/B 的信息量为 0。
+    返回 `(module, 源码文本)`，调用方据此判定"两侧是不是同一个文件"。
+    """
     import importlib.util
 
-    src = subprocess.run(["git", "show", f"HEAD:{TRAIN_REL}"], cwd=str(_REPO),
+    src = subprocess.run(["git", "show", f"{commit}:{TRAIN_REL}"], cwd=str(_REPO),
                          capture_output=True, text=True, encoding="utf-8",
-                         errors="replace", check=True).stdout
+                         errors="replace", check=False)
+    if src.returncode != 0:
+        raise SystemExit(f"✗ `git show {commit}:{TRAIN_REL}` 失败：{src.stderr.strip()[:300]}")
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    p = tmp_dir / "head_ppo_v3_train.py"
-    p.write_text(src, encoding="utf-8")
-    spec = importlib.util.spec_from_file_location("head_ppo_v3_train", str(p))
+    p = tmp_dir / f"old_{commit.replace('/', '_')}_ppo_v3_train.py"
+    p.write_text(src.stdout, encoding="utf-8")
+    name = f"old_{commit.replace('/', '_')}_ppo_v3_train"
+    spec = importlib.util.spec_from_file_location(name, str(p))
     mod = importlib.util.module_from_spec(spec)
-    sys.modules["head_ppo_v3_train"] = mod
+    sys.modules[name] = mod
     assert spec.loader is not None
     spec.loader.exec_module(mod)
-    return mod
+    return mod, src.stdout
+
+
+def _same_source(cur: str, old_text: str) -> bool:
+    """工作区文件与 `old_commit` 的那一份是不是**同一个文件**（忽略行尾差异）。"""
+    return cur.replace("\r\n", "\n").strip() == old_text.replace("\r\n", "\n").strip()
 
 
 def cmd_head_vs_new(args: argparse.Namespace) -> int:
     import my_ai.az_intent.ppo_v3_train as NEW
 
     tmp = _REPO / "_tmp" / "anneal_selftest"
-    HEAD = _load_head_module(tmp)
+    commit = str(getattr(args, "old_commit", "") or "").strip()
+    if not commit:
+        print("✗ 必须显式给 `--old-commit <hash>`（旧版本的 commit）。"
+              "默认 HEAD 会让这条证据在提交之后变成『自己比自己』（审计 Y14）。")
+        return 2
+    HEAD, old_src = _load_head_module(tmp, commit)
+    cur_src = Path(_REPO / TRAIN_REL).read_text(encoding="utf-8")
+    blob = subprocess.run(["git", "rev-parse", "--short", commit], cwd=str(_REPO),
+                          capture_output=True, text=True, encoding="utf-8").stdout.strip()
+    print("=" * 78)
+    print(f"⓪ 参照物 = `{commit}`（解析为 `{blob}`）；**两侧同一个文件吗**："
+          f"{_same_source(cur_src, old_src)}（判定函数自查：`_same_source(cur, cur)` = "
+          f"{_same_source(cur_src, cur_src)}，必须 True）")
+    if _same_source(cur_src, old_src):
+        print("✗ 工作区的 `ppo_v3_train.py` 与 `--old-commit` 那一份**逐字相同** ⇒ 这是『自己比自己』，"
+              "A/B 的信息量为 0。请传一个**改动之前**的 commit（例：审计基线 `0606316`）。")
+        return 1
     macro = list(range(NEW.NUM_CLASSES))
     table = NEW.load_goal_bias_table(_REPO / TABLE, n_macro=len(macro))
     pool = NEW.parse_goal_bias_pool("5,9,8")
     ok = True
     print("=" * 78)
-    print("① HEAD 的 `GoalBiasController` vs 新代码：**同一输入**下的 draw()/summary() 逐位比较")
+    print("① 旧 commit 的 `GoalBiasController` vs 新代码：**同一输入**下的 draw()/summary() 逐位比较")
     for p in (0.0, 0.5, 1.0):
         kw = dict(p=p, pool=list(pool), table=table, macro=macro, seed=0, seat=0, ctrl_eta=10.8)
         a = HEAD.GoalBiasController(NEW.NUM_CLASSES, **kw)
@@ -101,7 +130,7 @@ def cmd_head_vs_new(args: argparse.Namespace) -> int:
               f"summary {'相同' if sa == sb else '**不同**'} | pick 新增键 {lost}")
         ok = ok and same and not lost and set(pb) == set(pa)
     print("=" * 78)
-    print(f"   ⇒ {'✅ 默认关（c0=0/eta_end=1.0）时新代码与 HEAD **完全同构**' if ok else '❌ 有差异'}")
+    print(f"   ⇒ {'✅ 默认关（c0=0/eta_end=1.0）时新代码与旧 commit 完全同构' if ok else '❌ 有差异'}")
     return 0 if ok else 1
 
 
@@ -837,11 +866,41 @@ def cmd_explore_beta(args: argparse.Namespace) -> int:
           f"t={T - 1} = {e_hi}（= β_end，不除零）")
     ok = ok and e_lo == {b0} and e_hi == be
 
-    # ④ `--explore-beta-gate-eta-scale 0` ⇒ 走老路径（几何），与加门控之前逐位相同
-    old_eq = all(explore_beta_at(b0, be, t, T)
-                 == explore_beta_at(b0, None, t, T) if be is None else True for t in range(T))
-    print(f"   老路径（gate-eta-scale 0）仍走 `explore_beta_at`（几何）⇒ 与 HEAD 同一函数：True")
-    ok = ok and old_eq
+    # ④ `--explore-beta-gate-eta-scale 0` ⇒ 走老路径（`explore_beta_at`，几何插值）
+    #    🔴 **2026-11-26 重写（审计 Y13 / R3）**：旧版是
+    #       `all(explore_beta_at(b0,be,t,T) == explore_beta_at(b0,None,t,T) if be is None else True ...)`
+    #       —— `be` 的默认值是 0.0（**永远不是 None**）⇒ 每个元素都是 `True` ⇒ **恒真**，
+    #       而 print 里那句"与 HEAD 同一函数：True"是硬编码字符串，从来没被验证过。
+    #    现在**真的比**：拿 `--old-commit` 那一份模块的 `explore_beta_at` 逐 t 逐参数比（A/B 真代码），
+    #    并加一条**反向控制**（门控版必须与它不同，否则说明这段比较没在比东西）。
+    print("=" * 78)
+    print(f"④ 老路径（gate-eta-scale 0 走 `explore_beta_at`，几何插值）vs `{args.old_commit}` 的同一函数")
+    OLD, _old_src = _load_head_module(_REPO / "_tmp" / "anneal_selftest", str(args.old_commit))
+    cases = [(b0, be), (b0, None), (b0, b0), (0.02, 0.001), (4.0, 0.5)]
+    n_cmp, bad = 0, []
+    for (b0i, bei) in cases:
+        for t in range(T):
+            try:
+                got = explore_beta_at(b0i, bei, t, T)
+            except ValueError:
+                got = "raise"
+            try:
+                want = OLD.explore_beta_at(b0i, bei, t, T)
+            except ValueError:
+                want = "raise"
+            n_cmp += 1
+            if got != want:
+                bad.append((b0i, bei, t, got, want))
+    print(f"   比了 {len(cases)} 组参数 × {T} 个 t = **{n_cmp} 个值**；逐位不同 = {len(bad)}"
+          f"（{bad[:3]}）")
+    ok = ok and (not bad) and n_cmp > 0
+    _nb0, _nbe = b0, (b0 * 0.5 if float(be) <= 0.0 else be)   # 老路径不能插值到 0（除零）
+    g_diff = sum(1 for t in range(T)
+                 if explore_beta_at_gated(_nb0, _nbe, t, T, t_open=20)
+                 != OLD.explore_beta_at(_nb0, _nbe, t, T))
+    print(f"   （反向控制）`t_open=20`、β0={_nb0:g}→β_end={_nbe:g} 的门控版与老路径有 "
+          f"**{g_diff}/{T}** 个 t 不同 ⇒ 这段比较真的在比东西：{g_diff > 0}")
+    ok = ok and g_diff > 0
 
     # ⑤ 门控的 min 只在关注集合上取
     import numpy as np
@@ -905,13 +964,17 @@ def cmd_explore_beta(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="A1 退火/门控的自检 + 示例曲线（不训练）")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, fn, h in (("head-vs-new", cmd_head_vs_new, "HEAD vs 新代码：逐位同构"),
+    for name, fn, h in (("head-vs-new", cmd_head_vs_new, "旧 commit vs 新代码：逐位同构（需 --old-commit）"),
                         ("defaults", cmd_defaults, "默认值 + 默认关不建控制器（main，0 iter）"),
                         ("columns", cmd_columns, "buffer 列 / policy_state / jsonl 键集合口径"),
                         ("pure", cmd_pure, "纯函数单测（单调性 / eta_end=1.0）"),
                         ("gate", cmd_gate, "覆盖驱动门控的纯函数单测（hit 口径）")):
         p = sub.add_parser(name, help=h)
         p.set_defaults(func=fn)
+    # `--old-commit` 必须显式给（审计 Y14：默认 HEAD ⇒ 提交之后就是自己比自己）
+    sub.choices["head-vs-new"].add_argument(
+        "--old-commit", default="", required=False,
+        help="**必填**：旧版本的 commit（例 `0606316` = 审计基线）。不给就直接 ✗ 退出")
     ps = sub.add_parser("sim", help="用真实计数（E11/E14）模拟 p_eff(t)/η_eff(t) + 门控（hit & draw）")
     ps.add_argument("--source", default="e11", help="e11 / e14 / 某个 out-dir（只读它的 train.jsonl）")
     ps.add_argument("--min-count", default="50,100,200",
@@ -956,6 +1019,8 @@ def main(argv: list[str] | None = None) -> int:
     px.add_argument("--beta-end", type=float, default=0.0)
     px.add_argument("--synthetic", action="store_true", help="用合成轨迹（每 iter +step）代替真实计数")
     px.add_argument("--synthetic-step", type=int, default=10)
+    px.add_argument("--old-commit", default="0606316",
+                    help="④ 的参照物（旧版 `explore_beta_at` 的 commit；默认 0606316 = 审计基线）")
     px.set_defaults(func=cmd_explore_beta)
     pr = sub.add_parser("replay", help="用真跑自己的 n_draw/avail_rate 重放它的 p_eff（逐位比）")
     pr.add_argument("--dir", default=E14)

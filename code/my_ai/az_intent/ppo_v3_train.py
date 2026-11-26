@@ -34,6 +34,7 @@ import math
 import os
 import sys
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -362,6 +363,9 @@ def subsample_buffer(buf: RolloutBuffer, k: int, *, seed: int = 0) -> RolloutBuf
 
     **变体 B**：`logit_bonus_active` 标记跟着复制过去 —— 否则子 buffer 会被 `update()` 的
     守卫当成"采集时没加偏置"，而 `logp_old` 明明是带偏置的 ⇒ 守卫会（正确地）拒绝。
+    🔴 **2026-11-26（审计 R3）**：`logit_bonus_sig` 也一起搬 —— 旧版只搬 `active`，
+    epoch0 的子 buffer 拿不到签名 ⇒ 第二层守卫（λ/scope/one_sided 变了要 raise）在这条路上
+    又被绕过了（`getattr(...) is None` ⇒ 整段跳过）。
     """
     cols = buf.tensors()
     n = int(cols["reward"].shape[0])
@@ -372,6 +376,9 @@ def subsample_buffer(buf: RolloutBuffer, k: int, *, seed: int = 0) -> RolloutBuf
     sub = RolloutBuffer.from_arrays({k2: v[idx] for k2, v in cols.items()})
     if bool(getattr(buf, "logit_bonus_active", False)):
         sub.logit_bonus_active = True
+    _sig = getattr(buf, "logit_bonus_sig", None)
+    if _sig is not None:
+        sub.logit_bonus_sig = tuple(_sig)
     return sub
 
 
@@ -586,17 +593,154 @@ EXPLORE_EPS_DEFAULT = 0.2
 EXPLORE_SCOPES = ("all", "available")
 EXPLORE_SCOPE_DEFAULT = "available"
 
+# ─── 3b-2. **剂量的三个口径**（`--explore-dose-mode`，2026-11-25 审计后加；默认 cum 逐位不变）──
+#: `cum`（**默认**）= `f=1/(N_cum+ε)`，即**现行**实现：`N` 跨 iter 累计 ⇒ `Δf ~ O(1/N̄)` 会自己塌
+#:   （E20/E21 实测：iter0 的 15.7%/5.0% 剂量到 iter1 就掉到 0.4%）。
+#: `window` = `N` 换成**最近 W 个 iter 的类频次之和**（`--explore-window`，默认 10）⇒ `Δf ~ O(1/W)`
+#:   与训练跑了多久无关 ⇒ **剂量不塌**；代价：`ε` 相对 `N~W·每iter决策数` 已可忽略 ⇒ 剂量由 `W` 决定。
+#: `adapt` = 保持 `f=1/(N_cum+ε)`，但把 β 补偿成 `β_eff = β0·clamp(max(N̄,N̄0)/N̄0, 0.1, 10)`
+#:   （`N̄` = `counts.mean()`，`N̄0` = **iter0 结束时**的 `N̄`）⇒ `β·Δf` 在一段时间内恒定。
+#:   ⚠️ 补偿被 **10×** 的钳位限制住：`N̄` 涨过 10×（E20/E21 是 **1 个 iter** 就 >20×）之后剂量仍会塌。
+EXPLORE_DOSE_MODES = ("cum", "window", "adapt")
+EXPLORE_DOSE_MODE_DEFAULT = "cum"
+#: `window` 模式的窗口长度（iter 数）
+EXPLORE_WINDOW_DEFAULT = 10
+#: `adapt` 的补偿钳位 `[lo, hi]`（乘在 β0 上）
+EXPLORE_ADAPT_CLAMP = (0.1, 10.0)
+#: `--explore-dose-min-pct`：本 iter 的 `100·Σ|r_aux|/Σ|r_true|` 低于它就 **raise**（0 = 不检查）
+EXPLORE_DOSE_MIN_PCT_DEFAULT = 0.0
+#: ─── **主方案（2026-11-26 用户定，比 window/adapt 更简单）** ──────────────────
+#: `--explore-f-shift K` ⇒ **`f(N) = 1/(max(0, N−K) + ε)`**，`N` 用**累计**计数（与现行同一套 `N_cum`）。
+#: * `N ≤ K` ⇒ `f ≡ 1/ε`（**恒定最大**）⇒ 阈值前力度**不变** ⇒ 只要还有类没到 K（如类 8 的 N 只有
+#:   几十），它的 f 就还是满的 ⇒ `Δf` 巨大 ⇒ **剂量不塌**；
+#: * `N > K` ⇒ 才开始 `1/(N−K)` 衰减 ⇒ **练够了自然退火**（"阈值后自退火"）。
+#: * `K=0`（**默认**）⇒ `max(0, N−0) = N` ⇒ **与现行公式逐位相同**（硬承诺，有 A/B 自检）。
+#: * 与 `--explore-beta-gate-min-count` **正交**：门控挡的是 β（"整体关灯"），shift 挡的是 `f` 的
+#:   有效计数（"这类已经练够了没"），两者可同时开。
+#: * `window` / `adapt` 保留作**可选后备**（见上面的 `EXPLORE_DOSE_MODES`），不是默认。
+#: * 🔴 **`N_i` 与 `f_i` 都是"按类独立"的，不是共享一个计数器**（2026-11-26 用户强调，别实现成
+#:   共享）：`N_i` = **类 i 自己被真正执行（被选中）的累计次数**（`ExploreCounter.counts[i]`，
+#:   每类各自累加）；`f_i = 1/(max(0, N_i − K) + ε)` 每类**各自**一条衰减曲线；
+#:   选到类 `i` 时 `r_aux(i) = β·(f_i − mean_{j∈SCOPE} f_j)`，其中均值是**对 scope 内各类的
+#:   `f_j` 取值**取平均（**不是**对计数取平均）。⇒ 语义是"**某类**还没练够 ⇒ **它的**
+#:   `f_i` 恒为 `1/ε`（最大）⇒ 它与热门类的差一直很大"，**不是**"所有类都过 K 才一起衰减"。
+#:   自检里有一条专防这个（8 类里只有 A 的 `N_A ≤ K` ⇒ `f_A` 必须恰为 `1/ε`）。
+EXPLORE_F_SHIFT_DEFAULT = 0
 
-def explore_f(x: Any, name: str = "inv", eps: float = EXPLORE_EPS_DEFAULT) -> float:
-    """`f(x) = 1/(x + eps)`：`x` = 该类在**本步之前**的累计选择次数。
+
+def explore_beta_eps_used(explore_eps: float, explore_beta_eps: float | None) -> float:
+    """**奖励的 `f` 真正用的 ε** —— 全流程唯一真源（`--explore-beta-eps` 优先）。
+
+    ⚠️ 2026-11-25 审计（`docs/ppo_pipeline_audit_20261123.md` R2）：这个值原来只在
+    `ExploreCounter` 构造处算对，**打印 / jsonl 的 `explore_eps` / `explore_counts.csv` 的
+    eps+f_cum 三处仍在用 `--explore-eps`（= goal-bias 的 ε，E21 是 50，实际用的是 0.2）** ⇒
+    日志自相矛盾、CSV 的 f 偏小 250×。现在四处都调这一个函数。
+    """
+    return float(explore_eps if explore_beta_eps is None else explore_beta_eps)
+
+
+def explore_window_counts(hist: Sequence[np.ndarray], window: int) -> np.ndarray:
+    """`window` 模式的 `N`：**最近 `window` 个 iter** 的逐类执行次数之和（槽位索引）。
+
+    `hist` = `ExploreCounter.hist`（每项是本 iter 的 24 维逐类计数，末尾是最新的一 iter）。
+    `Δf ~ O(1/(W·每iter次数))` 与"训练跑了多久"无关 ⇒ **剂量不塌**；代价：`ε` 相对
+    `N~W·每iter次数` 已可忽略 ⇒ 剂量由 `W` 决定（`W` 越小剂量越大）。
+    """
+    w = int(window)
+    if w < 1:
+        raise ValueError(f"--explore-window 必须 ≥ 1，收到 {w}")
+    h = list(hist)[-w:]
+    if not h:
+        return np.zeros(0, dtype=np.int64)
+    return np.sum(np.stack([np.asarray(x, dtype=np.int64) for x in h]), axis=0)
+
+
+def explore_beta_adapt(beta: float, counts: Any, n_bar0: float | None, *,
+                       clamp: tuple[float, float] = EXPLORE_ADAPT_CLAMP) -> tuple[float, float]:
+    """`adapt` 模式的**β 补偿** ⇒ `(β_eff, 乘子)`：`β0·clamp(max(N̄,N̄0)/N̄0, lo, hi)`。
+
+    * `N̄ = counts.mean()`（`counts` 是**累计**执行次数、本 iter 开始之前的值）；
+    * `N̄0` = **第一次 `apply()` 之后**的 `N̄`（= iter0 结束）。`N̄0 is None`（= iter0）⇒
+      乘子恰 **1.0** ⇒ iter0 与 `cum` **逐位相同**（这条是刻意的，不是巧合）；
+    * `max(N̄, N̄0)` ⇒ 乘子**下界是 1.0**（`lo` 只是防御性常量，`max` 之后用得着它的场合是
+      `N̄0` 异常大/小时）；`hi=10` ⇒ 补偿最多 10×，`N̄` 涨过 10× 之后剂量**仍会塌**（E20/E21 是
+      1 个 iter 就 >20× ⇒ **`adapt` 只兜得住前 ~10 个 iter**，这是它不如 `f-shift` 的地方）。
+
+    为什么能补偿：剂量 ≈ `β·Δf`，而 `Δf ≈ O(1/N̄)` ⇒ `β·N̄ = const` 就把"内在自退火"抵掉了。
+    """
+    b = float(beta)
+    naive = np.asarray(counts, dtype=np.float64).reshape(-1)
+    n_bar = float(naive.mean()) if naive.size else 0.0
+    if n_bar0 is None or float(n_bar0) <= 0.0:
+        return b, 1.0
+    lo, hi = (float(clamp[0]), float(clamp[1]))
+    scale = min(max(max(n_bar, float(n_bar0)) / float(n_bar0), lo), hi)
+    return b * scale, scale
+
+
+def explore_dose_check(ratio: float, min_pct: float, *, it: int = 0, beta: float = 0.0,
+                       mode: str = EXPLORE_DOSE_MODE_DEFAULT, f_shift: int = 0,
+                       eps: float = EXPLORE_EPS_DEFAULT) -> float:
+    """**剂量闸门**：`100·Σ|r_aux|/Σ|r_true| < min_pct` ⇒ raise；否则返回百分数。
+
+    为什么需要它（审计 R1）：`f=1/(N+ε)` 的 `Δf ~ O(1/N̄)` ⇒ 剂量会在 1–2 个 iter 内**静默**
+    掉到 0.4%（E20/E21 实测），然后照常跑完 160 iter 并产出一个"足剂量学不会"的假结论。
+    `min_pct <= 0`（默认）⇒ **不检查**（返回百分数，一个字节都不多做）。
+
+    ⚠️ 做成独立函数是刻意的：`main()` 与自检**共用同一实现**（否则"自检测的不是 main 那一份"，
+    正是审计 R3 的形状）。
+    """
+    pct = 100.0 * float(ratio)
+    mp = float(min_pct)
+    if mp > 0.0 and pct < mp:
+        raise RuntimeError(
+            f"--explore-dose-min-pct={mp:g}：iter {it} 的剂量 Σ|r_aux|/Σ|r_true| = {pct:.4f}% "
+            f"< {mp:g}%（β={float(beta):.6g}、mode={mode}、f_shift={int(f_shift)}、ε={float(eps):g}）"
+            f"⇒ 剂量已静默归零，不再继续跑（要跑完就把 `--explore-dose-min-pct 0` 或不给）")
+    return pct
+
+
+def explore_dose_keys(mode: str, window: int, min_pct: float, f_shift: int) -> dict[str, Any]:
+    """**剂量读数的 jsonl 键**（只读；`{}` = 一个键都不加）。
+
+    ⚠️ **默认参数（`cum` + `min_pct=0` + `f_shift=0`）必须返回 `{}`** —— 这是
+    "默认关 ⇒ train.jsonl 键集合不变 / 数值字段逐位不变"的硬保证（有单测断言）。
+    """
+    m, mp, ks = str(mode), float(min_pct), int(f_shift)
+    if m == EXPLORE_DOSE_MODE_DEFAULT and mp <= 0.0 and ks == 0:
+        return {}
+    d: dict[str, Any] = {"explore_dose_mode": m}
+    if ks != 0:
+        d["explore_f_shift"] = int(ks)
+    if m == "window":
+        d["explore_window"] = int(window)
+    if m == "adapt":
+        d["explore_beta_adapt_scale"] = None      # 逐 iter 填
+    if mp > 0.0:
+        d["explore_dose_min_pct"] = mp
+    d["explore_dose_ratio_pct"] = None            # 逐 iter 填（= 100·Σ|r_aux|/Σ|r_true|）
+    d["explore_dose_std_pct"] = None              # 逐 iter 填（= 100·r_aux_std/adv_std，update 后）
+    return d
+
+
+def explore_f(x: Any, name: str = "inv", eps: float = EXPLORE_EPS_DEFAULT,
+              shift: int = EXPLORE_F_SHIFT_DEFAULT) -> float:
+    """`f(x) = 1/(max(0, x − K) + eps)`：`x` = 该类在**本步之前**的累计选择次数。
 
     `eps` 决定"从来没被选过的类（x=0）"的推力：`f(0) = 1/eps`
     ⇒ `eps=1.0` 时 1.00（软）、`eps=0.2`（默认）时 **5.00**、`eps=0.1` 时 10.00（硬）。
     同时 `f(0) − f(1) = 1/(eps(1+eps))` ⇒ **`r_aux` 的绝对量级 ≈ β/eps**（见 `docs/e5a_critic_noq_*.md`
     的实测表）⇒ **真正该调的是 `β/ε` 这个组合**，单看 β 会误判 5 倍。
+
+    **`shift=K`（`--explore-f-shift`，主方案，2026-11-26）**：`x ≤ K` ⇒ `f ≡ 1/eps`（最大、**恒定**）
+    ⇒ 阈值前**力度不变、剂量不塌**；`x > K` ⇒ 才 `1/(x−K)` 衰减 ⇒ 阈值后自然退火。
+    ⚠️ **`K=0` ⇒ `max(0, x−0) ≡ x`（float64 上精确恒等）⇒ 与改动前逐位相同**。
+
+    🔴 `K` 是**一个标量阈值，但对每个类各自比较**：调用方传进来的 `x` 必须是**这一类自己的**
+    执行次数 `N_i`（不是全局总和、不是平均）。`f_i` 因此每类一条独立的衰减曲线。
     """
     if name == "inv":
-        return 1.0 / (float(x) + float(eps))
+        return 1.0 / (max(0.0, float(x) - float(shift)) + float(eps))
     raise ValueError(f"--explore-f 只支持 {sorted(EXPLORE_F)}，收到 {name!r}")
 
 
@@ -709,8 +853,17 @@ def parse_focus_classes(spec: Any, macro: Sequence[int]) -> tuple[int, ...]:
 class ExploreCounter:
     """跨 worker / 跨 iter 的**全局**选择计数 `N_i` + 逐 step 的计数式探索奖励。
     ```
-        r_aux(t) = beta · [ f(N_i(t)) − mean_{j ∈ avail(t)} f(N_j(t)) ]，  f(x) = 1/(x + eps)
+        r_aux(t) = beta · [ f(N_i(t)) − mean_{j ∈ avail(t)} f(N_j(t)) ]，
+        f(x)     = 1/(max(0, x − K) + eps)        ← `K = --explore-f-shift`（默认 0）
     ```
+
+    🔴 **"全局"指"跨 worker/跨 iter 汇总"，不是"所有类共享一个计数器"**（2026-11-26 用户强调）：
+    对每个类 `i` 各有自己的 `N_i`（= 类 `i` **自己被选中**的累计次数，`self.counts[i]`），
+    各有自己的 `f_i`（`K` 是同一个标量阈值，但 `N_i ≤ K` 是**逐类各自**判定的）；
+    `mean_{j∈SCOPE} f_j` 是**对 scope 内各类的 `f` 取值取平均**，不是对计数取平均。
+    ⇒ `K` 的语义：**某类自己**还没练够（`N_i ≤ K`）⇒ 它的 `f_i` 恒为 `1/eps`（最大）⇒
+    它与热门类的差一直很大；**不是**"所有类都过 `K` 才一起开始衰减"。
+    `window` 口径同理（窗口计数也是**逐类**的）。
 
     * `N_i` = 类 i 在**本步之前**的累计选择次数（**不含本步**）。这一条必须写清：若用"含本步"的
       口径，**首次选中一个罕见类会拿到负奖**（它的 f 从 `1/eps` 掉到 `1/(1+eps)`，而其它没被选过的类
@@ -754,7 +907,9 @@ class ExploreCounter:
     """
 
     def __init__(self, n_macro: int, fname: str = "inv", eps: float = EXPLORE_EPS_DEFAULT,
-                 scope: str = EXPLORE_SCOPE_DEFAULT):
+                 scope: str = EXPLORE_SCOPE_DEFAULT,
+                 mode: str = EXPLORE_DOSE_MODE_DEFAULT, window: int = EXPLORE_WINDOW_DEFAULT,
+                 f_shift: int = EXPLORE_F_SHIFT_DEFAULT):
         if str(fname) not in EXPLORE_F:
             raise ValueError(f"--explore-f 只支持 {sorted(EXPLORE_F)}，收到 {fname!r}")
         lo, hi = EXPLORE_EPS_RANGE
@@ -762,16 +917,45 @@ class ExploreCounter:
             raise ValueError(f"--explore-eps 必须在 [{lo}, {hi}]，收到 {eps!r}")
         if str(scope) not in EXPLORE_SCOPES:
             raise ValueError(f"--explore-scope 只能是 {EXPLORE_SCOPES}，收到 {scope!r}")
+        if str(mode) not in EXPLORE_DOSE_MODES:
+            raise ValueError(f"--explore-dose-mode 只能是 {EXPLORE_DOSE_MODES}，收到 {mode!r}")
+        if int(window) < 1:
+            raise ValueError(f"--explore-window 必须 ≥ 1，收到 {window!r}")
+        if int(f_shift) < 0:
+            raise ValueError(f"--explore-f-shift 必须 ≥ 0，收到 {f_shift!r}")
         self.n_macro = int(n_macro)
         self.fname = str(fname)
         self.eps = float(eps)
         self.scope = str(scope)
-        #: `N_i`（按**槽位**索引；跨 iter / 跨局累积）
+        #: **剂量的口径**（`cum` 默认 = 现行；`window` / `adapt` 是可选后备）
+        self.mode = str(mode)
+        #: `window` 模式的窗口长度（iter 数）
+        self.window = int(window)
+        #: **主方案**：`f(N)=1/(max(0,N−K)+ε)` 的 K（默认 0 ⇒ 逐位不变）
+        self.f_shift = int(f_shift)
+        #: `N_i`（按**槽位**索引；跨 iter / 跨局累积）——**门控 / CSV / adapt 都读这一份**
         self.counts = np.zeros(self.n_macro, dtype=np.int64)
         #: 类 i 出现在 `available_classes` 里的**决策数**（跨 iter 累积）——
         #: 用来解释"某类 N 恒为 0"到底是"没人选"还是"根本没得选"（结构性不可用）
         self.avail_counts = np.zeros(self.n_macro, dtype=np.int64)
+        #: 最近 `window` 个 iter 的逐类执行次数（`window` 模式算 `N_win` 用；其它模式只留档）
+        self.hist: list[np.ndarray] = []
+        #: `adapt` 模式的补偿基准 `N̄0`（**iter0 结束时**的 `counts.mean()`；None = 还没定）
+        self.n_bar0: float | None = None
         self.iters = 0
+
+    def set_n_bar0(self) -> float:
+        """`adapt` 模式的基准 `N̄0`：**第一次 `apply()` 之后**调一次（之后不再改）。"""
+        self.n_bar0 = float(np.asarray(self.counts, dtype=np.float64).mean())
+        return self.n_bar0
+
+    def n_window(self) -> np.ndarray:
+        """`window` 模式真正喂给 `f` 的那个 `N`（`cum`/`adapt` 模式下 = 累计 `counts`）。"""
+        if self.mode != "window":
+            return self.counts
+        if not self.hist:
+            return np.zeros(self.n_macro, dtype=np.int64)
+        return explore_window_counts(self.hist, self.window)
 
     def apply(self, macro_ids: Any, avail_mask: Any, beta: float) -> dict[str, Any] | None:
         """按**行序**逐 step 累加计数并算 `r_aux`（float64，长度 = 行数）。`beta==0` ⇒ `None`。"""
@@ -782,8 +966,17 @@ class ExploreCounter:
         n = int(m.shape[0])
         if av.shape != (n, self.n_macro):
             raise ValueError(f"avail_mask 形状 {av.shape} ≠ ({n}, {self.n_macro})")
-        cnt = [int(x) for x in self.counts]
-        fv = np.array([explore_f(c, self.fname, self.eps) for c in cnt], dtype=np.float64)
+        # `cnt` = **喂给 `f` 的计数**（`cum`/`adapt` 模式 = 累计；`window` 模式 = 最近 W 个 iter 之和）；
+        # `cum` = **累计计数**（`self.counts`，门控 / CSV / `adapt` 都读它 ⇒ 永远维护）。
+        if self.mode == "window":
+            cnt = [int(x) for x in np.asarray(self.n_window(), dtype=np.int64).reshape(-1)]
+        else:
+            cnt = [int(x) for x in self.counts]
+        cum = [int(x) for x in self.counts]
+        #: 本 iter 第一个决策看到的 `N`（= 真正喂 f 的基线；`window` 模式下就是 `N_win`）
+        base = np.asarray(cnt, dtype=np.int64)
+        fv = np.array([explore_f(c, self.fname, self.eps, self.f_shift) for c in cnt],
+                      dtype=np.float64)
         scope_all = self.scope == "all"
         r = np.zeros(n, dtype=np.float64)
         for t in range(n):
@@ -801,17 +994,23 @@ class ExploreCounter:
             # ⚠️ 用**本步之前**的 `N_i`（见类文档：含本步会让"首次选罕见类"拿负奖 ⇒ 方向反了）
             r[t] = float(beta) * (fv[i] - f_sum / n_av)
             cnt[i] += 1
-            fv[i] = explore_f(cnt[i], self.fname, self.eps)
-        self.counts = np.asarray(cnt, dtype=np.int64)
+            fv[i] = explore_f(cnt[i], self.fname, self.eps, self.f_shift)
+            cum[i] += 1
+        self.counts = np.asarray(cum, dtype=np.int64)
+        self.hist.append(np.bincount(m, minlength=self.n_macro).astype(np.int64))
+        if len(self.hist) > self.window:        # 只留最近 `window` 个 iter（有界内存）
+            self.hist = self.hist[-self.window:]
         self.avail_counts += av.sum(axis=0).astype(np.int64)
         self.iters += 1
         return {"r_aux": r, "counts": self.counts.copy(),
                 "avail_counts": av.sum(axis=0).astype(np.int64),
-                "n": n}
+                "n": n, "n_window": (None if self.mode != "window" else base)}
 
     def extremes(self, k: int = 3, macro: Sequence[int] | None = None) -> dict[str, list[dict]]:
         """`k` 个最稀有 / 最常见的槽位（按累计 `N_i`），带 `f(N_i)` —— 护栏日志用。"""
         order = np.argsort(self.counts, kind="stable")
+        _fw = self.n_window()                  # `window` 模式下 f 的读物按**窗口计数**算（与实际一致）
+
         def _rows(idx: Any) -> list[dict[str, Any]]:
             out = []
             for i in idx:
@@ -819,7 +1018,8 @@ class ExploreCounter:
                 out.append({"slot": slot,
                             "cls": int(macro[slot]) if macro is not None else slot,
                             "n": int(self.counts[slot]),
-                            "f": float(explore_f(int(self.counts[slot]), self.fname, self.eps))})
+                            "f": float(explore_f(int(_fw[slot]), self.fname, self.eps,
+                                                 self.f_shift))})
             return out
         k = max(int(k), 0)
         return {"rarest": _rows(order[:k]), "commonest": _rows(order[::-1][:k])}
@@ -838,6 +1038,12 @@ def append_explore_csvs(out_dir: Path, rec: dict[str, Any], *, macro: Sequence[i
     it = int(rec["iter"])
     beta = float(rec["explore_beta"])
     eps = float(rec["explore_eps"])
+    # ⚠️ 2026-11-26 修（审计 R2③）：`eps` / `f_cum` 两列都只认**奖励 `f` 真正用的那个 ε**
+    #    （`explore_beta_eps` 设了就用它，否则沿用 `explore_eps`）。此前这里恒用 `--explore-eps`
+    #    （= goal-bias 的 ε，E21 是 50，实际 0.2）⇒ `f_cum` 偏小 250×。
+    eps_f = float(rec.get("explore_beta_eps", eps))
+    # `--explore-f-shift`（默认 0 ⇒ 与改前逐位相同）：f_cum 必须用**实际施加的 f** 复算
+    f_shift = int(rec.get("explore_f_shift", 0) or 0)
     cnt_cls = np.zeros(NUM_CLASSES, dtype=np.int64)      # 槽位 → 类号（macro 可能不是恒等映射）
     for slot, cls in enumerate(macro):
         cnt_cls[int(cls)] += int(counts[slot])
@@ -851,13 +1057,15 @@ def append_explore_csvs(out_dir: Path, rec: dict[str, Any], *, macro: Sequence[i
         tot_cum = max(int(cnt_cls.sum()), 1)
         for slot, cls in enumerate(macro):
             c = int(cls)
-            fh.write(f"{it},{beta},{eps},{rec.get('explore_scope')},{slot},{c},"
+            # 槽位在 `counts` 里、`f_cum` 也按槽位算（`macro` 恒等时两套等价；见 f 的定义）
+            f_cum = explore_f(int(counts[slot]), rec.get("explore_f", "inv"), eps_f, f_shift)
+            fh.write(f"{it},{beta},{eps_f},{rec.get('explore_scope')},{slot},{c},"
                      f"{class_semantics(c)},"
                      f"{int(hist_iter[c])},{int(counts[slot])},"
                      f"{int(avail_iter[slot])},{int(avail_cum[slot])},"
                      f"{100.0 * int(hist_iter[c]) / tot_iter:.6f},"
                      f"{100.0 * int(counts[slot]) / tot_cum:.6f},"
-                     f"{explore_f(int(counts[slot]), rec['explore_f'], eps):.6f}\n")
+                     f"{f_cum:.6f}\n")
     p2 = out_dir / "explore_bonus.csv"
     new2 = not p2.exists()
     with open(p2, "a", encoding="utf-8") as fh:
@@ -974,8 +1182,17 @@ class LogitBonusController:
             raise ValueError(f"--logit-bonus-f 只能是 {LOGIT_BONUS_F}，收到 {self.fname!r}")
         self.f_frozen = f
         self.iters += 1
+        # 🔴 **2026-11-26 修（审计 R3）**：这里原来**根本不返回 `sig`** ⇒ `train.py` 的
+        #    `buf.logit_bonus_sig = tuple(lb_frozen.get("sig") or ())` 恒为 `()`、
+        #    `ppo_v3.update()` 侧比的也是 `()` ⇒ 那层"λ/scope/one_sided 变了会 raise"的守卫
+        #    **从来没生效过**（唯一真生效的是 `logit_bonus_active` 这个 on/off）。
+        #    现在真的构造签名：λ 取 9 位小数（5 vs 5.000001 能抓住）、scope/one_sided/fname
+        #    与 `f` 的字节指纹（同一 iter 的 f 必须被冻结一次后共用 ⇒ f 变了也要抓）。
+        sig = ("f", round(float(self.lam), 9), str(self.scope), bool(self.one_sided),
+               str(self.fname),
+               int(zlib.crc32(np.ascontiguousarray(f, dtype=np.float64).tobytes()) & 0xFFFFFFFF))
         return {"f": f, "lam": self.lam, "scope": self.scope,
-                "one_sided": self.one_sided}
+                "one_sided": self.one_sided, "sig": sig}
 
     def add_hist(self, hist: Any) -> None:
         """把本 iter 的 `class_hist`（24 维，按**类号**索引）累加进 N。"""
@@ -2413,6 +2630,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                          f"差异稀释掉）= 只在本步 `available_classes` 里取平均（只比可比的类）。"
                          "⚠️ 两种口径都**不会**奖励「拿不到的动作」（不可用类永远不会被选中）。"
                          "⚠️ 奖励版（`--explore-beta`）原先默认 all，E6b 是**显式**传 available ⇒ 复现不受影响")
+    # **主方案（2026-11-26 用户定）**：`f(N)=1/(max(0,N−K)+ε)`（默认 K=0 ⇒ 逐位不变）
+    ap.add_argument("--explore-f-shift", type=int, default=EXPLORE_F_SHIFT_DEFAULT,
+                    help="**`f` 的计数平移 K**（默认 **0 = 逐位不变**）："
+                         "`f(N)=1/(max(0, N−K)+ε)`。`N ≤ K` ⇒ `f≡1/ε`（恒定最大）⇒**阈值前力度不变**"
+                         "（只要还有类没到 K，它的 f 就是满的 ⇒ Δf 巨大 ⇒ **剂量不塌**）；"
+                         "`N > K` ⇒ 才开始 `1/(N−K)` 衰减 ⇒ **练够了自然退火**。"
+                         "`N` 用**累计**执行次数（与 `--explore-beta-gate-min-count` 同一口径）；"
+                         "与门控**正交**（门控挡 β、这个挡 f 的有效计数），可同时开")
+    ap.add_argument("--explore-dose-mode", default=EXPLORE_DOSE_MODE_DEFAULT,
+                    choices=EXPLORE_DOSE_MODES,
+                    help="剂量的口径（默认 **cum = 现行 f=1/(N_cum+ε)，逐位不变**）。"
+                         "`window` = `N` 换成最近 `--explore-window` 个 iter 的频次之和 "
+                         "⇒ Δf 与训练跑了多久无关；`adapt` = 保持累计计数、把 β 补偿成 "
+                         "`β·clamp(max(N̄,N̄0)/N̄0, 0.1, 10)`。**两者都是后备方案**："
+                         "`--explore-f-shift`（主方案）不需要它们，也不改变 β")
+    ap.add_argument("--explore-window", type=int, default=EXPLORE_WINDOW_DEFAULT,
+                    help=f"`window` 模式的窗口长度（iter 数，默认 {EXPLORE_WINDOW_DEFAULT}）")
+    ap.add_argument("--explore-dose-min-pct", type=float, default=EXPLORE_DOSE_MIN_PCT_DEFAULT,
+                    help="**剂量的闸门**（默认 0 = 不检查）：本 iter 的 "
+                         "`100·Σ|r_aux|/Σ|r_true|` 低于它就 **raise**（防止"
+                         "『静默归零跑完 160 iter』）。单位是百分数，例如 `--explore-dose-min-pct 1` "
+                         "= 低于 1% 就炸")
     # **变体 B（2026-11-23）**：把 f(N) 从**奖励**搬到 **class_logits**（默认关 ⇒ 逐位不变）
     ap.add_argument("--logit-bonus-lambda", type=float, default=0.0,
                     help="**变体 B**：`class_logits += λ·[f(N_j) − mean_{j∈scope} f(N_j)]`，"
@@ -2657,10 +2896,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "`--explore-beta-gate-min-count >0` + `--explore-beta-gate-eta-scale 1`"
                          "（老的几何插值到 0 会除零）")
     # **ε 分家**（`--explore-beta-eps`，默认 None ⇒ 沿用 `--explore-eps`，旧行为逐位不变）
-    _ex_eps = (float(args.explore_beta_eps) if args.explore_beta_eps is not None
-               else float(args.explore_eps))
+    _ex_eps = explore_beta_eps_used(args.explore_eps, args.explore_beta_eps)
+    # `f` 的口径（2026-11-26）：`--explore-f-shift K`（主方案，默认 0 ⇒ 逐位不变） +
+    #   `--explore-dose-mode`（cum 默认；window/adapt 是后备）
+    _ex_f_shift = int(args.explore_f_shift)
+    if _ex_f_shift < 0:
+        raise SystemExit(f"--explore-f-shift 必须 ≥ 0（收到 {_ex_f_shift}）")
+    _ex_dose_mode = str(args.explore_dose_mode)
+    _ex_window = int(args.explore_window)
+    if _ex_window < 1:
+        raise SystemExit(f"--explore-window 必须 ≥ 1（收到 {_ex_window}）")
+    if float(args.explore_dose_min_pct) < 0.0:
+        raise SystemExit(f"--explore-dose-min-pct 必须 ≥ 0（收到 {args.explore_dose_min_pct}）")
+    #: 剂量读数的 jsonl 键（默认参数下是 `{}` ⇒ **键集合不变**）
+    _ex_dose_keys = explore_dose_keys(_ex_dose_mode, _ex_window,
+                                      float(args.explore_dose_min_pct), _ex_f_shift)
+    _ex_dose_log = bool(_ex_dose_keys)
     explore_counter = (ExploreCounter(len(policy.macro_classes), fname=str(args.explore_f),
-                                      eps=_ex_eps, scope=str(args.explore_scope))
+                                      eps=_ex_eps, scope=str(args.explore_scope),
+                                      mode=_ex_dose_mode, window=_ex_window,
+                                      f_shift=_ex_f_shift)
                        if float(args.explore_beta) > 0.0 else None)
     if explore_counter is not None:
         eps = _ex_eps
@@ -2669,6 +2924,22 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"r_aux = β·[f(N_i) − mean_{{j∈{args.explore_scope}}} f(N_j)]，"
               f"N_i 是**跨 worker/跨 iter** 的全局累计选择次数；"
               f"对照：不加就是 `--explore-beta 0`）", flush=True)
+        if _ex_f_shift != 0:          # 主方案（K=0 ⇒ 这段一个字都不打）
+            print(f"[train]   **`--explore-f-shift K={_ex_f_shift}`**：`f(N)=1/(max(0,N−K)+ε)` ⇒ "
+                  f"`N ≤ K` 时 `f≡1/ε={1.0 / eps:.2f}`（恒定最大 ⇒ **阈值前力度不变、剂量不塌**），"
+                  f"`N > K` 才开始 `1/(N−K)` 衰减（**练够了自然退火**）；"
+                  f"`N` = 该类**累计执行次数**（与门控同一口径）。参考：E21 末 iter 的类 8 只有 4 次",
+                  flush=True)
+        if _ex_dose_mode != EXPLORE_DOSE_MODE_DEFAULT:
+            _dtxt = {"window": f"**window**：`N` = 最近 **{_ex_window}** 个 iter 的逐类频次之和 "
+                               f"⇒ `Δf` 与训练跑了多久无关（剂量由 W 决定，不随 N 塌）",
+                     "adapt": "**adapt**：保持累计 `f=1/(N+ε)`，把 β 补偿成 "
+                              "`β·clamp(max(N̄,N̄0)/N̄0, 0.1, 10)`（`N̄0` = iter0 结束时的 `N̄`）"
+                              "⇒ 前 ~10 个 iter 剂量恒定，之后仍会塌（钳位上限 10×）"}[_ex_dose_mode]
+            print(f"[train]   剂量口径 `--explore-dose-mode {_ex_dose_mode}`：{_dtxt}", flush=True)
+        if float(args.explore_dose_min_pct) > 0.0:
+            print(f"[train]   **剂量闸门**：`100·Σ|r_aux|/Σ|r_true| < "
+                  f"{float(args.explore_dose_min_pct):g}%` ⇒ **当场 raise**（不静默跑完）", flush=True)
         if args.explore_beta_eps is not None and abs(_ex_eps - float(args.explore_eps)) > 1e-12:
             print(f"[train]   ⚠️ **ε 分家**：奖励的 f 用 ε=**{_ex_eps:g}**"
                   f"（`--explore-beta-eps`），goal-bias 的 `w_j` 仍用 ε=**{float(args.explore_eps):g}**"
@@ -2979,8 +3250,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             # ── **M53 计数式探索奖励**（用户 2026-11-22 设计；**默认关**）────────────────
             #    `explore_counter is None`（β==0）⇒ 下面整块**一行都不执行**。
+            #: 本 iter 的 `Σ|r_aux|/Σ|r_true|`（β==0 ⇒ None；剂量闸门 + 只读 jsonl 键用）
+            _ex_ratio: float | None = None
             explore_rec: dict[str, Any] = {
-                "explore_beta": float(args.explore_beta), "explore_eps": float(args.explore_eps),
+                # ⚠️ 2026-11-26（审计 R2②）：这里记的是**奖励 `f` 真正用的那个 ε**（旧版记的是
+                #    `--explore-eps`，= goal-bias 的 ε；E21 那种分家配置下差 250×）。分家时
+                #    另有两个语义明确的名字（`goal_bias_eps` / `explore_beta_eps_used`）见下面。
+                "explore_beta": float(args.explore_beta), "explore_eps": float(_ex_eps),
                 "explore_f": str(args.explore_f), "explore_scope": str(args.explore_scope),
                 "explore_aux_abs_sum": None, "explore_r_true_abs_sum": None,
                 "explore_over_r": None, "explore_r_aux_mean": None,
@@ -2988,6 +3264,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "explore_r_aux_max": None,
                 "explore_r_aux_min": None, "explore_top": None, "explore_counts": None,
                 "explore_avail_counts": None,
+                # 剂量读数键：**默认参数下 `_ex_dose_keys == {}`** ⇒ 键集合与改前一致
+                **(dict(_ex_dose_keys) if _ex_dose_log else {}),
             }
             if explore_counter is not None:
                 # **M53 时间衰减**（`--explore-beta-end`）：没给 ⇒ `_beta` **恒等于** `--explore-beta`
@@ -3018,20 +3296,37 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else:
                     _beta = explore_beta_at(float(args.explore_beta), args.explore_beta_end,
                                             it, int(args.iters))
+                # **`adapt` 口径**（后备；默认 cum ⇒ 一行都不执行、β 逐位不变）：
+                #   `β_eff = β_gated · clamp(max(N̄,N̄0)/N̄0, 0.1, 10)`，`N̄` 用**累计**计数
+                _adapt_scale = 1.0
+                if _ex_dose_mode == "adapt":
+                    _beta, _adapt_scale = explore_beta_adapt(_beta, explore_counter.counts,
+                                                             explore_counter.n_bar0)
                 _macro = list(policy.macro_classes)
                 _cte = buf.tensors()
                 _r_true = _cte["reward"].double()
                 _ex = explore_counter.apply(_cte["macro_id"].numpy(), _cte["avail_mask"].numpy(),
                                             _beta)
                 _r_aux = torch.from_numpy(_ex["r_aux"])
+                _a_aux, _a_true = float(_r_aux.abs().sum()), float(_r_true.abs().sum())
+                _ratio = _a_aux / max(_a_true, 1e-9)
+                _ex_ratio = float(_ratio)
+                # ── **剂量闸门**（`--explore-dose-min-pct`；默认 0 = 不检查）──────────────
+                #    为什么不等到跑完再看：`f=1/(N+ε)` 的 `Δf ~ O(1/N̄)` 会让剂量在 1-2 个 iter
+                #    内静默掉到 0.4%（E20/E21 实测），然后**照常跑完 160 iter** 并产出一个
+                #    "足剂量学不会"的假结论。低于阈值 ⇒ 当场 raise（宁可浪费 1 个 iter）。
+                _dmin = float(args.explore_dose_min_pct)
+                explore_dose_check(_ratio, _dmin, it=it, beta=_beta, mode=_ex_dose_mode,
+                                   f_shift=_ex_f_shift, eps=_ex_eps)
                 # ⚠️ **就地改 reward 列**（唯一真源）：`update()` / `epoch0` / `adv_by_third` /
                 #    `g_abs_mean` 全都从这一列读 ⇒ 不存在"某个消费者漏加 r_aux"的可能。
                 _cte["reward"] = _r_true + _r_aux
-                _a_aux, _a_true = float(_r_aux.abs().sum()), float(_r_true.abs().sum())
-                _ratio = _a_aux / max(_a_true, 1e-9)
                 _top = explore_counter.extremes(3, macro=_macro)
-                if args.explore_beta_eps is not None:   # ε 分家时才多一个键（默认 ⇒ 键集合不变）
+                if args.explore_beta_eps is not None:   # ε 分家时才多三个键（默认 ⇒ 键集合不变）
+                    # 旧名保留（值改正确 = 奖励真正用的 ε）+ 两个语义明确的新名（审计 R2）
                     explore_rec["explore_beta_eps"] = float(args.explore_beta_eps)
+                    explore_rec["explore_beta_eps_used"] = float(_ex_eps)
+                    explore_rec["goal_bias_eps"] = float(args.explore_eps)
                 explore_rec.update({
                     "explore_beta": float(_beta),
                     "explore_aux_abs_sum": _a_aux, "explore_r_true_abs_sum": _a_true,
@@ -3045,17 +3340,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "explore_counts": [int(x) for x in _ex["counts"]],
                     "explore_avail_counts": [int(x) for x in explore_counter.avail_counts],
                     **(_ex_g if _ex_gate_on else {}),   # 门控关 ⇒ 键集合不变（逐位不变）
+                    # 剂量读数（默认参数下 `_ex_dose_log` 为假 ⇒ 这些键不存在）
+                    **({"explore_dose_ratio_pct": 100.0 * float(_ratio)}
+                       if _ex_dose_log else {}),
+                    **({"explore_beta_adapt_scale": float(_adapt_scale),
+                        "explore_n_bar0": explore_counter.n_bar0}
+                       if (_ex_dose_log and _ex_dose_mode == "adapt") else {}),
+                    **({"explore_counts_window": [int(x) for x in _ex["n_window"]]}
+                       if (_ex_dose_log and _ex_dose_mode == "window") else {}),
                 })
+                if _ex_dose_mode == "adapt" and explore_counter.n_bar0 is None:
+                    # iter0 结束 ⇒ 定下 `adapt` 的基准 `N̄0`（iter0 的乘子恰 1.0 ⇒ 与 cum 逐位相同）
+                    explore_counter.set_n_bar0()
                 # 护栏①：各类出现次数曲线 + 逐 iter 的 β/ε/量级读数（长跑后直接画图）
                 append_explore_csvs(out_dir, {**explore_rec, "iter": it}, macro=_macro,
                                     counts=_ex["counts"], avail_iter=_ex["avail_counts"],
                                     avail_cum=explore_counter.avail_counts, hist_iter=hist_rows)
                 del _cte, _r_true, _r_aux
                 # 护栏②：**以 HP 为单位的有效量级** + 唯一能定 β 的那个比值（用户口径：>5% 偏大）
+                # ⚠️ 2026-11-26（审计 R2①）：这里原来打 `--explore-eps`（= goal-bias 的 ε=50），
+                #    而上面 banner 说奖励的 f 用 ε=0.2 ⇒ **同一份日志自相矛盾**，且这是唯一一处
+                #    人肉读剂量的地方。现在一律打奖励真正用的 ε（`_ex_eps`）。
                 print(f"[train]   explore: β={_beta:.6g}"
                       f"{'' if args.explore_beta_end is None else f'(β0={float(args.explore_beta):g} 衰减中)'}"
-                      f" ε={float(args.explore_eps):g} "
-                      f"scope={args.explore_scope} | "
+                      f" ε={_ex_eps:g}{'(奖励)' if args.explore_beta_eps is not None else ''} "
+                      f"scope={args.explore_scope}"
+                      f"{'' if (_ex_f_shift == 0 and _ex_dose_mode == 'cum') else f' K={_ex_f_shift} mode={_ex_dose_mode}'}"
+                      f"{'' if _ex_dose_mode != 'adapt' else f'(×{_adapt_scale:.3g})'} | "
                       f"r_aux mean={explore_rec['explore_r_aux_mean']:+.4f} "
                       f"|mean|={explore_rec['explore_r_aux_abs_mean']:.4f} "
                       f"std={explore_rec['explore_r_aux_std']:.4f} "
@@ -3461,6 +3772,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "cuda_alloc_mb_before": cuda0[0], "cuda_reserved_mb_before": cuda0[1],
                 "n": log["n"], "epochs": log["epochs"], "n_minibatch": log["n_minibatch"],
             }
+            if _ex_dose_log:
+                # `r_aux_std/adv_std` 只能在 update 之后算（`adv_std` 是 update 的读数）⇒ 这里补。
+                # 口径与 E20/E21 的标定表**同一个**（`_e21_dose_table.py` 用的就是这个比值）。
+                _ra_std = explore_rec.get("explore_r_aux_std")
+                _adv_std = log.get("adv_std")
+                explore_rec["explore_dose_std_pct"] = (
+                    None if (_ra_std is None or _adv_std is None
+                             or not np.isfinite(float(_adv_std)) or float(_adv_std) == 0.0)
+                    else 100.0 * float(_ra_std) / float(_adv_std))
+                if explore_rec.get("explore_dose_ratio_pct") is None and _ex_ratio is not None:
+                    explore_rec["explore_dose_ratio_pct"] = 100.0 * float(_ex_ratio)
             rec.update(explore_rec)          # **M53**：β==0 时全是 None（schema 与改动前一致 + 4 个新键）
             rec.update(lb_rec)               # **变体 B**：λ==0 时 `lb_rec` 是空 dict ⇒ 键集合不变
             # ① 先还内存（`prealloc` 的 buffer 就是共享内存/预分配块本身；不 release 会随 iter 累加）
@@ -3545,7 +3867,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "iters_with_failed_gate": n_fail,
         "device": dev_name, "train_scope": args.train_scope, "lambda": args.aux_lambda,
         "explore_beta": float(args.explore_beta), "explore_f": str(args.explore_f),
-        "explore_eps": float(args.explore_eps), "explore_scope": str(args.explore_scope),
+        # ⚠️ 2026-11-26（审计 R2②的兄弟 / G5）：这里原来也是 goal-bias 的 ε；改成**奖励真正用的**
+        #    （`explore_beta_eps_used` 单一真源）。没分家时值不变 ⇒ 旧产物口径不变。
+        "explore_eps": float(_ex_eps), "explore_scope": str(args.explore_scope),
         "games_per_iter": int(args.games_per_iter), "workers": int(args.workers),
         "warm_start": (warm_info or {}).get("top"), "warm_probe": probe,
         "ckpt_roundtrip": rt,
@@ -3557,6 +3881,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         summary["explore_beta_end"] = float(args.explore_beta_end)
     if args.explore_beta_eps is not None:      # 只在 ε 分家时出现（默认 None ⇒ 键集合不变）
         summary["explore_beta_eps"] = float(args.explore_beta_eps)
+        summary["explore_beta_eps_used"] = float(_ex_eps)      # 奖励真正用的（新名字，审计 R2）
+        summary["goal_bias_eps"] = float(args.explore_eps)     # goal-bias 的（新名字，审计 R2）
+    if _ex_f_shift != 0:                       # 只在开了 f-shift 时出现（默认 0 ⇒ 键集合不变）
+        summary["explore_f_shift"] = int(_ex_f_shift)
+    if _ex_dose_mode != EXPLORE_DOSE_MODE_DEFAULT:    # 只在非 cum 时出现
+        summary["explore_dose_mode"] = str(_ex_dose_mode)
+        if _ex_dose_mode == "window":
+            summary["explore_window"] = int(_ex_window)
+        if _ex_dose_mode == "adapt" and explore_counter is not None:
+            summary["explore_n_bar0"] = explore_counter.n_bar0
+    if float(args.explore_dose_min_pct) > 0.0:
+        summary["explore_dose_min_pct"] = float(args.explore_dose_min_pct)
     if _ex_gate_on:                            # **M53 覆盖门控**（K2==0 ⇒ 键集合不变）
         summary["explore_beta_gate"] = {
             "min_count": int(_ex_gate_k),
