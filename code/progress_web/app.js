@@ -957,7 +957,7 @@ function closeBucketPop() {
    内容：① 金币（分位数 + 直方图 + 90/200 门槛线）② goal-bias 状态（+ p_eff/η 退火折线）
         ③ 低频动作奖励状态（+ β/剂量折线 + [10,25] 目标带）④ 该 iter 抽到哪些目标类（按类名）
    缺字段就优雅降级：整块标"该 run 无此字段"，不报错。 */
-const DET = { el: null, iter: -1 };
+const DET = { el: null, iter: -1, skipEvt: null };
 //: 金币直方图的桶（与 `ppo_v3_collect` 里 `coins_hist` 的 bins 一致：<50/50-100/100-150/150-200/200+）
 const COIN_BINS = [[0, 50], [50, 100], [100, 150], [150, 200], [200, 300]];
 const COIN_GATES = [{ v: 90, l: "⚡闪电 90" }, { v: 200, l: "L2 塔 200" }];
@@ -969,8 +969,22 @@ function _detEl() {
     DET.el.className = "rdet";
     DET.el.style.display = "none";
     document.body.appendChild(DET.el);
-    DET.el.addEventListener("click", (e) => {           // 点窗内的 × 关掉（window 的 onRowDetail）
+    DET.el.addEventListener("click", (e) => {           // 点窗内的 × 关掉
       if (e.target.closest(".rdet-close")) { closeRowDetail(); e.stopPropagation(); }
+    });
+    // 点窗口**外面**也关（和"点数字"的小窗一致）。两个例外：
+    //   · `DET.skipEvt`：就是"点表格行"的那一次事件 —— 开/关由行自己的 handler 决定，别在这儿抢
+    //     （用**事件对象本身**判断，不用计时器：同步连点也不会误判）
+    //   · 点在窗内（看内容、拖滚动条）不关
+    document.addEventListener("click", (e) => {
+      if (!DET.el || DET.el.style.display === "none") return;
+      if (e === DET.skipEvt) return;
+      if (e.target.closest("#rowdetail")) return;
+      closeRowDetail();
+    });
+    // Esc 自己也能关（不能指望"点数字"那个浮层的 keydown —— 人家可能从没被创建过）
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && DET.el && DET.el.style.display !== "none") closeRowDetail();
     });
   }
   return DET.el;
@@ -1492,6 +1506,7 @@ function bindControls() {
     const bk = e.target.closest("td.bk");
     if (bk) {
       e.stopPropagation();
+      closeRowDetail();          // 点"数字"也算点了别处（两个浮层不叠着看）
       toggleBucketPop(bk, parseInt(bk.dataset.i, 10), bk.dataset.bk);
       return;
     }
@@ -1508,6 +1523,8 @@ function bindControls() {
     drawAll();
     if (wasDetail) closeRowDetail();
     else openRowDetail(i, document.querySelector(`#table tbody tr[data-i="${i}"]`) || tr);
+    // 记下这一次事件：document 上的"点外面关闭"要放行它（否则刚开就被关）
+    DET.skipEvt = e;
   });
 
   $("#inspect-toggle").addEventListener("click", () => {

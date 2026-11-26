@@ -114,7 +114,9 @@ HTTP API（全只读）：
 ### 3.2 **点整行 ⇒ 该 iter 的详情窗**（v1.7）
 
 数字表里点**行的任意位置**（不是点那几个可点的数字列）⇒ 在弹出的窗口里看这个 iter 的
-"金币 / goal-bias / explore / 目标类"四块。**再点同一行 = 收起**；`Esc`、右上 `×` 也能关；
+"金币 / goal-bias / explore / 目标类"四块。**再点同一行 = 收起**；`Esc`、右上 `×`、
+**点窗口外面任意地方**（图表区、卡片、侧栏…）也自动关 —— 和"点数字"的小窗一致；
+点行内那几个可点的数字列会**先关掉这个窗**、只留桶内明细（两个浮层不叠着看）。
 窗口跟着那一行走、可以滚动，宽 560 px。
 
 ![iter 详情窗（真实数据：`ppo_v3_e22b_prime_fshare` iter 9）](dashboard_rowdetail_20261126.png)
@@ -464,7 +466,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 388 | （v1.2–1.7 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `goal_games` / `meta_rows` |
-| `code/progress_web/app.js` | 1467 | （v1.2–1.7 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** |
+| `code/progress_web/app.js` | 1484 | （v1.2–1.7 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** |
 | `code/progress_web/style.css` | 495 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
 | `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
@@ -472,6 +474,12 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.8（2026-11-21 晚，用户要求"详情窗也点外面就关"）** iter 详情窗补上**点窗口外面自动关闭**
+  （和"点数字"的小窗一致）：图表区 / 卡片 / 侧栏… 任意非窗口区域一点就收；点窗内（看内容、拖滚动条）
+  不关；点行内可点数字 ⇒ 先关详情窗、只留桶内明细。实现用**事件对象本身**（`DET.skipEvt`）放行
+  "点表格行"那一次点击，不用计时器 ⇒ 同步连点也不会误判。
+  顺手修了个真 bug：`Esc` 原来只挂在"点数字"浮层的 `keydown` 上，而那个浮层**可能从没被创建过**
+  ⇒ 从没点过数字时 `Esc` 关不掉详情窗；现在详情窗自己挂 `keydown`。
 * **v1.7（2026-11-21 晚，用户要"点行 ⇒ iter 详情窗"）** 数字表里**点行的任意位置**弹出该 iter 的详情窗
   （宽 560 px、可滚动、跟随该行；再点同一行 / `Esc` / `×` 关闭），内容见 §3.2：
   ① 金币（p10/p50/p90 + ≥90 占比 + 5 桶直方图 + 90/200 两条门票虚线）② goal-bias 状态 + p_eff/η 折线
