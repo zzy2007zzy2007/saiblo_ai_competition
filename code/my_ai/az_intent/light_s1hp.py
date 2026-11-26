@@ -185,6 +185,54 @@ def order_cells_s1hp(scores, state=None, player: int = -1, cls: int = -1):
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# **E26**：逐决策"平局明细"记录（`AZAI_S1HP_TIE_REC=1`；默认关 ⇒ 一个字节都不变）
+# ══════════════════════════════════════════════════════════════════════════
+# 为什么需要（`docs/pos_tiebreak_random_20261126.md`）：要证明"随机破平真的改变了**采集**分布"，
+# 光看落点 x 的直方图不够 —— 还得知道"这一步的最高分到底被几格共享、随机后选中的是并列里的第几格"。
+# 这两件事只有打分函数**当下**才知道（`_pos_build`/`_pos_lightning` 拿得到 `scores`），
+# 所以记录点放在那里；这里只提供**极其便宜**的累加器，不参与任何决策。
+REC_ENV = "AZAI_S1HP_TIE_REC"
+REC_DIR_ENV = "AZAI_S1HP_TIE_REC_DIR"       # 非空 ⇒ 采集 worker 每局往该目录追加 jsonl
+TIE_REC: list[dict] = []
+
+
+def tie_rec_enabled() -> bool:
+    """`AZAI_S1HP_TIE_REC=1` 才记录（默认关 ⇒ `record_choice` 立刻返回，零开销）。"""
+    return os.environ.get(REC_ENV, "").strip().lower() not in ("", "0", "off", "false", "no")
+
+
+def reset_tie_rec() -> None:
+    del TIE_REC[:]
+
+
+def drain_tie_rec() -> list[dict]:
+    """取走并清空（worker 每局调用一次 ⇒ 不随局数涨内存）。"""
+    out = list(TIE_REC)
+    del TIE_REC[:]
+    return out
+
+
+def record_choice(scores, chosen, player: int, cls: int) -> None:
+    """记一次"从 s1hp 分数表里选了一格"：并列规模 + 选中者在并列里的**名次**。
+
+    `rank` = 在"分数完全相同"的格集合（按 `(x, y)` 升序 = 旧平局键 `−x,−y` 的**优先序**）里的下标。
+    ⇒ `x` 臂恒为 0（永远取并列里 x 最小的那个），`random` 臂应当均匀铺开在 `0..n_tied−1`。
+    """
+    if not tie_rec_enabled() or not scores:
+        return
+    try:
+        x, y = int(chosen[0]), int(chosen[1])
+        mx = max(scores.values())
+        tied = sorted(cell for cell, v in scores.items() if v == mx)
+        rank = tied.index((x, y)) if (x, y) in tied else -1
+        TIE_REC.append({"cls": int(cls), "player": int(player), "x": x, "y": y,
+                        "n_cand": len(scores), "n_tied": len(tied), "rank": int(rank),
+                        "top": float(mx), "s1hp_tiebreak": s1hp_tiebreak()})
+    except Exception:                                            # noqa: BLE001 —— 记录绝不影响决策
+        return
+
+
+# ══════════════════════════════════════════════════════════════════════════
 # 引擎口径（查表，不硬编码）
 # ══════════════════════════════════════════════════════════════════════════
 def lightning_radius() -> int:

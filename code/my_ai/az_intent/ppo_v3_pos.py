@@ -575,8 +575,8 @@ def _pos_build(state: Any, player: int, cls: int = 0) -> tuple[int, int, int] | 
     **M51**：平局键由 `light_s1hp.s1hp_tiebreak()`（`AZAI_S1HP_TIEBREAK`）决定 ——
     `x`（默认）= 原 `(Δhp, −x, −y)` 取最大，**逐位不变**；`random` = 分数完全相等的格均匀随机。
     """
-    from my_ai.az_intent.light_s1hp import (make_build_op, order_cells_s1hp, s1hp_tiebreak,
-                                            score_cells_s1hp)
+    from my_ai.az_intent.light_s1hp import (make_build_op, order_cells_s1hp, record_choice,
+                                            s1hp_tiebreak, score_cells_s1hp)
     from SDK.utils.constants import OperationType
 
     assert_cpp_engine(state, what="建塔 s1hp")
@@ -591,6 +591,7 @@ def _pos_build(state: Any, player: int, cls: int = 0) -> tuple[int, int, int] | 
         (x, y), _v = order_cells_s1hp(scores, state=state, player=player, cls=BUILD_CLS)[0]
     else:
         (x, y), _v = max(scores.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))
+    record_choice(scores, (x, y), player, BUILD_CLS)      # **E26**：默认关（`AZAI_S1HP_TIE_REC`）
     return (int(OperationType.BUILD_TOWER), int(x), int(y))     # op=11，不是通道 0
 
 def _pos_lightning(state: Any, player: int, cls: int = 17) -> tuple[int, int, int] | None:
@@ -598,7 +599,8 @@ def _pos_lightning(state: Any, player: int, cls: int = 17) -> tuple[int, int, in
 
     **M51**：平局键同 `_pos_build`（`AZAI_S1HP_TIEBREAK`，默认 `x` = 逐位不变）。
     """
-    from my_ai.az_intent.light_s1hp import order_cells_s1hp, s1hp_tiebreak, score_cells_s1hp
+    from my_ai.az_intent.light_s1hp import (order_cells_s1hp, record_choice, s1hp_tiebreak,
+                                            score_cells_s1hp)
     from SDK.utils.constants import OperationType
 
     assert_cpp_engine(state, what="闪电 s1hp")
@@ -611,6 +613,7 @@ def _pos_lightning(state: Any, player: int, cls: int = 17) -> tuple[int, int, in
         (x, y), _v = order_cells_s1hp(scores, state=state, player=player, cls=17)[0]
     else:
         (x, y), _v = max(scores.items(), key=lambda kv: (kv[1], -kv[0][0], -kv[0][1]))
+    record_choice(scores, (x, y), player, 17)             # **E26**：默认关（`AZAI_S1HP_TIE_REC`）
     return (int(OperationType.USE_LIGHTNING_STORM), int(x), int(y))
 
 def _op_to_pos(op: Any) -> tuple[int, int, int]:

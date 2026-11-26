@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import json
 import multiprocessing as mp
 import os
 import sys
@@ -1276,6 +1277,9 @@ def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_
     """连打几局：返回 `(rows, 每局 stats)`；`stats[i]["n_rows"]` = 该局的决策数（**M13** 的清单）。"""
     rows: list[dict] = []
     stats: list[dict] = []
+    _rec_dir = os.environ.get("AZAI_S1HP_TIE_REC_DIR", "").strip()
+    if _rec_dir:
+        Path(_rec_dir).mkdir(parents=True, exist_ok=True)
     for seed, gid in zip(seeds, game_ids):
         st: dict[str, Any] = {}
         n0 = len(rows)
@@ -1283,8 +1287,31 @@ def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_
                                        game_id=int(gid), feat=feat, aux=aux, stats_out=st,
                                        board_dtype=board_dtype, logit_bonus=logit_bonus))
         st["n_rows"] = len(rows) - n0                     # **M13**：预分配要靠这个数
+        _dump_tie_rec(st, int(seed), int(gid), _rec_dir)   # **E26**：平局明细（默认关 ⇒ 空转）
         stats.append(st)
     return rows, stats
+
+
+def _dump_tie_rec(st: dict[str, Any], seed: int, gid: int, rec_dir: str) -> None:
+    """**E26**：把本局的"平局明细"（`light_s1hp.TIE_REC`）写到 `<dir>/tie_rec_pid<pid>.jsonl`。
+
+    只读诊断：`AZAI_S1HP_TIE_REC` 没开 ⇒ 记录表恒空 ⇒ 这里立刻返回（默认零开销/零文件）。
+    文件名按 pid 分开 ⇒ 8 个 worker 并发追加互不干扰（局内一次性 `write`）。
+    """
+    if not rec_dir:
+        return
+    from my_ai.az_intent.light_s1hp import drain_tie_rec
+    rec = drain_tie_rec()
+    st["tie_rec_n"] = int(len(rec))
+    if not rec:
+        return
+    path = Path(rec_dir) / f"tie_rec_pid{os.getpid()}.jsonl"
+    with open(path, "a", encoding="utf-8") as fh:
+        for r in rec:
+            r = dict(r)
+            r["seed"] = int(seed)
+            r["game_id"] = int(gid)
+            fh.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
 def _collect_chunk(job: tuple) -> dict[str, Any]:
