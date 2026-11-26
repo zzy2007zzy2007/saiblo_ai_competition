@@ -111,6 +111,44 @@ HTTP API（全只读）：
 和 `rows` 一一对应；**不是** 24 个新列，所以也不会污染"自定义指标"下拉），前端在
 `progress_web/app.js` 的 `BUCKETS` / `toggleBucketPop()` 里渲染。
 
+### 3.2 **点整行 ⇒ 该 iter 的详情窗**（v1.7）
+
+数字表里点**行的任意位置**（不是点那几个可点的数字列）⇒ 在弹出的窗口里看这个 iter 的
+"金币 / goal-bias / explore / 目标类"四块。**再点同一行 = 收起**；`Esc`、右上 `×` 也能关；
+窗口跟着那一行走、可以滚动，宽 560 px。
+
+![iter 详情窗（真实数据：`ppo_v3_e22b_prime_fshare` iter 9）](dashboard_rowdetail_20261126.png)
+
+里面有什么（**能算的都算，算不到就标"该 run 无此字段"**）：
+
+| 区块 | 内容 | 数据来源 |
+|---|---|---|
+| **① 金币** | `coins_p10 / p50 / p90`、`coins_ge90_pct`；有 `coins_hist` 时画 5 桶直方图（<50 / 50-100 / 100-150 / 150-200 / 200+），并标两条虚线：**⚡闪电门票 90**、**L2 二级塔门票 200** | `train.jsonl` 的 `coins_*`（直方图是新字段，见下） |
+| **② 目标条件探索（goal-bias）** | `p_eff`、`η_scale`、`c`、`w_sum`、门控（`gate_open` / `t_open` / `K₁=gate_min_hit` / `gate_min_draw`），`η_eff` 按目标类列出；折线 = **p_eff 与 η_scale 从 iter 0 到当前** | `train.jsonl` 的 `goal_bias_*` + `meta_rows`（`goal_bias_eta_eff`） |
+| **③ 低频动作奖励（explore）** | `β_eff`（实际 `explore_beta`）、`f` 模式 / `f_shift` / `scope`、`K₂=explore_beta_gate_min`、门控、`dose_std`（`explore_dose_std_env_pct`）、`dose_ratio`（`explore_dose_ratio_agg_pct`）；**两张折线**：β_eff 一张、剂量一张（剂量那张画 **目标带 [10, 25] 的两条虚线**） | `train.jsonl` 的 `explore_*` |
+| **④ 这一 iter 抽到的目标类** | 按**类名**显示局数（例：`none 17 · UP_QUICK 7 · UP_MORTAR 4 · UP_SNIPER 4`），最下一行注明来源与总局数 | 优先 `<run>/goal_bias_games.csv`（按 `iter` 分组数 `goal_name`）→ 退化成 `train.jsonl` 的 `goal_bias_group_cnt` |
+
+**怎么降级**（实测三个 run）：
+* `ppo_v3_e22b_prime_fshare`（goal-bias + explore + CSV 都有）⇒ 四块全出（除①的直方图，老 run 没记）。
+* `ppo_v3_e11b_goal_both_sides` ⇒ ②只有 `p_eff`（`η_scale/c/门控/K₁` 显示 `—`，title 写"该 run 无此字段"）、
+  ③只有 `β_eff/f/scope`，④正常（CSV 有，且里面有 `CTRL` 这个对照分组）。
+* `ppo_v3_e3_long`（早期臂，什么开关都没开）⇒ ①只有分位数、②③④整块写"该 run 无 … 字段"，**不报错**。
+
+![金币直方图（临时 1 iter smoke run，`coins_hist` 已落地；②③④ 因该 run 没开相应开关而整块降级）](dashboard_rowdetail_coins_20261126.png)
+
+> 上图那个 run 是 `_tmp_rowdet_coins`（1 iter × 2 局）—— 只为验 `coins_hist` 端到端，
+> 截完图就删了。实测 `coins_hist = [752, 252, 6, 0, 0]`，和 = 1010 = `decisions`。
+
+**为这个窗口加的字段**（都只是"多记/多带"，不改任何现有视图）：
+* `ppo_v3_collect`：每局多记 `coins_hist`（5 桶，`np.histogram` 的 count）；`ppo_v3_train` 逐 iter 求和。
+* `check_progress_web.payload_progress` 多带三样：`coins_hist`（每 iter 5 桶，老 run 为 `null`）、
+  `goal_games`（CSV 按 iter 的目标类局数，带 `(mtime,size)` 缓存）、
+  `meta_rows`（每 iter 的字符串/字典型字段，如 `explore_f="share"`、`goal_bias_eta_eff={...}`——
+  这些字段本来就不会被 `build_table` 展平成数值列）。
+
+**和"点数字看桶内明细"不会打架**：可点数字那 8 列的 `click` 会 `stopPropagation()` 并 `return`，
+所以点数字只弹桶内明细、**不弹**行详情；点行内其它位置才弹行详情。
+
 真实数据举例（2026-11-21 14:31 时）：
 
 * **总览**：`正在跑 0 训练 + 1 批次`；卡片 `批次 · M35_K2_PINK3 / 0/8（0%）/
@@ -425,15 +463,22 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 334 | （v1.2–1.6 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + 每 iter 的 `class_hist` 数组 |
-| `code/progress_web/app.js` | 1150 | （v1.2–1.6 改）原版面板前端：`升L1%/升L2%/类13%/其他%` 列 + 8 条线 + **点数字弹桶内明细** |
-| `code/progress_web/style.css` | 447 | （v1.6 改）`.bk` 可点单元格 + `#bucketpop` 浮层样式 |
-| `code/my_ai/az_intent/ppo_v3_collect.py` | 1190 | （v1.4 B）升级跳转直方图 `upg_trans_hist` + 三桶计数 + 自检 |
-| `code/my_ai/az_intent/ppo_v3_train.py` | 1377 | （v1.4 B）`--no-upg-hist` + 逐 iter 汇总 `upg_*` 写进 train.jsonl |
+| `code/check_progress_web.py` | 388 | （v1.2–1.7 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `goal_games` / `meta_rows` |
+| `code/progress_web/app.js` | 1467 | （v1.2–1.7 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** |
+| `code/progress_web/style.css` | 495 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
+| `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
+| `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 / §11 附录 |
 
 ## 10. 变更记录
 
+* **v1.7（2026-11-21 晚，用户要"点行 ⇒ iter 详情窗"）** 数字表里**点行的任意位置**弹出该 iter 的详情窗
+  （宽 560 px、可滚动、跟随该行；再点同一行 / `Esc` / `×` 关闭），内容见 §3.2：
+  ① 金币（p10/p50/p90 + ≥90 占比 + 5 桶直方图 + 90/200 两条门票虚线）② goal-bias 状态 + p_eff/η 折线
+  ③ explore 状态 + β/dose 折线（剂量那张带 [10,25] 目标带）④ 该 iter 抽到的目标类（按类名，CSV 优先）。
+  数据侧只"多记/多带"：`ppo_v3_collect` 每局多算 `coins_hist`（5 桶），`ppo_v3_train` 逐 iter 求和；
+  `payload_progress` 多带 `coins_hist` / `goal_games`（读 `goal_bias_games.csv`，带 mtime+size 缓存）/
+  `meta_rows`（字符串·字典型字段）。缺字段整块降级、不报错。与 v1.6 的"点数字"用 `stopPropagation` 隔离。
 * **v1.6（2026-11-21 晚，用户要"点数字看桶内明细"）** 数字表里 8 个聚合百分比列
   （HOLD/建/拆/升L1/升L2/类13/闪/其他）都变成**可点**：点一下在数字旁边弹出该 iter 的逐类小表
   （类号 / 名称 / 次数 / 占决策% / 占桶%），0 次的类显示灰行；再点/点别处/Esc/滚出视野就收起。

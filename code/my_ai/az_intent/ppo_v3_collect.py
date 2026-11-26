@@ -986,6 +986,12 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "coins_p10": float(np.percentile(dia["coins"], 10)) if dia["coins"] else float("nan"),
             "coins_p50": float(np.percentile(dia["coins"], 50)) if dia["coins"] else float("nan"),
             "coins_p90": float(np.percentile(dia["coins"], 90)) if dia["coins"] else float("nan"),
+            # 逐决策金币直方图（**只统计**）：桶 = [0,50) [50,100) [100,150) [150,200) [200,∞)
+            # 给看板的"iter 详情窗"画金币分布用（门槛：闪电 90 / 二级塔 200）。
+            "coins_hist": ([int(x) for x in np.histogram(
+                np.clip(np.asarray(dia["coins"], dtype=np.float64), 0, None),
+                bins=[0.0, 50.0, 100.0, 150.0, 200.0, np.inf])[0]]
+                if dia["coins"] else [0, 0, 0, 0, 0]),
             "build_dcoin_sum": float(dia["build_dcoin"]), "n_build": int(dia["n_build"]),
             "down_dcoin_sum": float(dia["down_dcoin"]), "n_down": int(dia["n_down"]),
         })

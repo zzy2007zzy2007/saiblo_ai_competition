@@ -127,6 +127,9 @@ const state = {
   cols: [],
   rows: [],
   classHist: [],        // 每 iter 的 24 类原始计数（payload.class_hist；给"点数字看桶内明细"用）
+  coinsHist: [],        // 每 iter 的 5 桶金币直方图（payload.coins_hist；老 run 为 null）
+  goalGames: {},        // {iter: {目标类名: 局数}}（payload.goal_games，来自 goal_bias_games.csv）
+  meta: [],             // 每 iter 的字符串/字典型字段（payload.meta_rows；iter 详情窗用）
   IX: {},
   stats: null,
   total: null,
@@ -830,6 +833,7 @@ function renderTable() {
     + `；HOLD+建+拆+升L1+升L2+类13+闪+其他 = 100%`;
 
   if (pop.el && pop.key) refreshBucketPop();      // 弹着的时候刷新一下数字（不重建 DOM 骨架）
+  refreshRowDetail();                             // 行详情窗同理（窗口跟着数据走）
 }
 
 /* ============ 桶内明细：点数字弹出「这个桶里每个类各多少」 ============ */
@@ -866,7 +870,11 @@ function _popEl() {
       if (e.target.closest("#bucketpop") || e.target.closest("td.bk")) return;
       closeBucketPop();
     });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeBucketPop(); });
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      closeBucketPop();
+      if (typeof closeRowDetail === "function") closeRowDetail();   // 行详情窗也一起关
+    });
     // 滚动时**跟随**锚点（而不是关闭）：面板自己也会 `wrap.scrollTop = …`，关掉会让浮层每次刷新就消失
     document.querySelector(".tablewrap").addEventListener("scroll", () => {
       if (!pop.el || pop.el.style.display === "none" || !pop.key) return;
@@ -943,6 +951,289 @@ function refreshBucketPop() {
 function closeBucketPop() {
   if (pop.el) pop.el.style.display = "none";
   pop.key = null;
+}
+
+/* ============ iter 详情窗：点表格的**行**（任意位置）弹出 ============
+   内容：① 金币（分位数 + 直方图 + 90/200 门槛线）② goal-bias 状态（+ p_eff/η 退火折线）
+        ③ 低频动作奖励状态（+ β/剂量折线 + [10,25] 目标带）④ 该 iter 抽到哪些目标类（按类名）
+   缺字段就优雅降级：整块标"该 run 无此字段"，不报错。 */
+const DET = { el: null, iter: -1 };
+//: 金币直方图的桶（与 `ppo_v3_collect` 里 `coins_hist` 的 bins 一致：<50/50-100/100-150/150-200/200+）
+const COIN_BINS = [[0, 50], [50, 100], [100, 150], [150, 200], [200, 300]];
+const COIN_GATES = [{ v: 90, l: "⚡闪电 90" }, { v: 200, l: "L2 塔 200" }];
+
+function _detEl() {
+  if (!DET.el) {
+    DET.el = document.createElement("div");
+    DET.el.id = "rowdetail";
+    DET.el.className = "rdet";
+    DET.el.style.display = "none";
+    document.body.appendChild(DET.el);
+    DET.el.addEventListener("click", (e) => {           // 点窗内的 × 关掉（window 的 onRowDetail）
+      if (e.target.closest(".rdet-close")) { closeRowDetail(); e.stopPropagation(); }
+    });
+  }
+  return DET.el;
+}
+
+function _has(k) { return state.IX[k] !== undefined; }
+function _val(k) { return _has(k) ? val(DET.iter, k) : null; }
+function _meta(k) { const m = (state.meta || [])[DET.iter] || {}; return m[k]; }
+function _fmt(v, nd) {
+  if (v === null || v === undefined || v === "" || (typeof v === "number" && !isFinite(v))) return "—";
+  if (typeof v === "boolean") return v ? "开" : "关";
+  if (typeof v !== "number") return String(v);
+  return nd === 0 ? String(Math.round(v)) : v.toFixed(nd);
+}
+/** 一个"指标格"：没有该字段 ⇒ 显示 —，title 说明。（`k` 用于判断字段存在） */
+function _cell(label, k, nd, unit) {
+  const has = _has(k);
+  const v = has ? val(DET.iter, k) : null;
+  const txt = has ? `${_fmt(v, nd)}${unit || ""}` : "—";
+  return `<span class="rdet-kv${has ? "" : " miss"}"${has ? "" : ' title="该 run 无此字段"'}>` +
+    `<i>${esc(label)}</i><b>${esc(txt)}</b></span>`;
+}
+function _seriesUpTo(k) {
+  const out = [];
+  for (let j = 0; j <= DET.iter; j++) {
+    const v = _has(k) ? val(j, k) : null;
+    out.push(v === null || v === undefined || !isFinite(v) ? null : Number(v));
+  }
+  return out;
+}
+/** 迷你折线：series = [{ys, color, label}]；band = [lo, hi] 画两条虚线 */
+function miniChart(series, opts) {
+  const W = 520, H = 64, L = 40, R = 10, T = 10, B = 14;
+  // 只画真正有数据的序列（该 run 缺某字段时，别留一条空线/别把 y 轴拉歪）
+  series = series.filter((s) => s.ys.some((y) => y !== null));
+  if (!series.length) return "";
+  const band = (opts && opts.band) || null;
+  const all = [];
+  for (const s of series) for (const y of s.ys) if (y !== null) all.push(y);
+  if (band) all.push(band[0], band[1]);
+  if (!all.length) return "";
+  let mn = Math.min(...all), mx = Math.max(...all);
+  if (mn === mx) { mn -= 1; mx += 1; }
+  const pad = (mx - mn) * 0.12; mn -= pad; mx += pad;
+  const n = Math.max(1, series[0].ys.length);
+  const X = (i) => L + (n <= 1 ? (W - L - R) / 2 : (W - L - R) * i / (n - 1));
+  const Y = (v) => T + (H - T - B) * (1 - (v - mn) / (mx - mn));
+  let g = `<line x1="${L}" y1="${Y(mx - pad).toFixed(1)}" x2="${W - R}" y2="${Y(mx - pad).toFixed(1)}" stroke="#232d38"/>`;
+  g += `<line x1="${L}" y1="${(H - B).toFixed(1)}" x2="${W - R}" y2="${(H - B).toFixed(1)}" stroke="#232d38"/>`;
+  g += `<text x="${L - 5}" y="${(Y(mx - pad) + 3).toFixed(1)}" fill="#6b7b8b" font-size="9" text-anchor="end">${esc(fmtShort(mx - pad))}</text>`;
+  g += `<text x="${L - 5}" y="${(H - B + 3).toFixed(1)}" fill="#6b7b8b" font-size="9" text-anchor="end">${esc(fmtShort(mn + pad))}</text>`;
+  if (band) {
+    for (const v of band) {
+      if (v < mn || v > mx) continue;
+      g += `<line x1="${L}" y1="${Y(v).toFixed(1)}" x2="${W - R}" y2="${Y(v).toFixed(1)}" stroke="#e0b341" stroke-dasharray="3 3" opacity="0.7"/>`;
+      g += `<text x="${W - R - 2}" y="${(Y(v) - 2).toFixed(1)}" fill="#e0b341" font-size="8.5" text-anchor="end">${esc(String(v))}</text>`;
+    }
+  }
+  for (const s of series) {
+    let seg = [];
+    const flush = () => {
+      if (seg.length > 1) g += `<polyline fill="none" stroke="${s.color}" stroke-width="1.4" points="${seg.join(" ")}"/>`;
+      seg = [];
+    };
+    s.ys.forEach((y, i) => { if (y === null) flush(); else seg.push(`${X(i).toFixed(1)},${Y(y).toFixed(1)}`); });
+    flush();
+    const lastI = s.ys.map((y, i) => (y === null ? -1 : i)).filter((i) => i >= 0).pop();
+    if (lastI !== undefined && lastI >= 0) {
+      g += `<circle cx="${X(lastI).toFixed(1)}" cy="${Y(s.ys[lastI]).toFixed(1)}" r="2.2" fill="${s.color}"/>`;
+    }
+  }
+  g += `<text x="${L}" y="${H - 4}" fill="#6b7b8b" font-size="9">iter 0</text>`;
+  g += `<text x="${W - R}" y="${H - 4}" fill="#6b7b8b" font-size="9" text-anchor="end">iter ${DET.iter}</text>`;
+  const legend = series.map((s) => `<span class="rdet-lg"><i style="background:${s.color}"></i>${esc(s.label)}</span>`).join("");
+  return `<div class="rdet-lgbox">${legend}</div><svg viewBox="0 0 ${W} ${H}" class="rdet-svg">${g}</svg>`;
+}
+function fmtShort(v) {
+  const a = Math.abs(v);
+  if (a >= 1000) return (v / 1000).toFixed(1) + "k";
+  if (a >= 100) return v.toFixed(0);
+  if (a >= 1) return v.toFixed(2);
+  return v.toPrecision(2);
+}
+/** 金币直方图（5 桶）+ 90/200 两条门槛线 */
+function coinHistSvg(hist) {
+  const W = 520, H = 92, L = 34, R = 10, T = 12, B = 20;
+  const D = 300;                       // 横轴 = 金币 0..300（最后一桶画到 300，标注 200+）
+  const mx = Math.max(1, ...hist);
+  const X = (v) => L + (W - L - R) * Math.min(1, Math.max(0, v / D));
+  let g = "";
+  g += `<line x1="${L}" y1="${(H - B)}" x2="${W - R}" y2="${(H - B)}" stroke="#2b303a"/>`;
+  for (let b = 0; b < 5; b++) {
+    const [lo, hi] = COIN_BINS[b];
+    const x0 = X(lo), x1 = X(Math.min(hi, D));
+    const h = (H - T - B) * (hist[b] / mx);
+    g += `<rect x="${(x0 + 1).toFixed(1)}" y="${(H - B - h).toFixed(1)}" width="${Math.max(1, x1 - x0 - 2).toFixed(1)}" ` +
+      `height="${h.toFixed(1)}" fill="#4aa8ff" opacity="0.55"/>`;
+    if (hist[b]) {
+      g += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${(H - B - h - 2).toFixed(1)}" fill="#9fd2ff" font-size="8.5" text-anchor="middle">${hist[b]}</text>`;
+    }
+    g += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${H - 6}" fill="#6b7b8b" font-size="8.5" text-anchor="middle">${b === 4 ? "200+" : lo + "-" + hi}</text>`;
+  }
+  for (const gt of COIN_GATES) {
+    g += `<line x1="${X(gt.v).toFixed(1)}" y1="${T - 4}" x2="${X(gt.v).toFixed(1)}" y2="${H - B}" stroke="#e0b341" stroke-dasharray="3 3" opacity="0.85"/>`;
+    g += `<text x="${X(gt.v).toFixed(1)}" y="${T - 6}" fill="#e0b341" font-size="8.5" text-anchor="middle">${esc(gt.l)}</text>`;
+  }
+  const tot = hist.reduce((a, b) => a + b, 0);
+  return `<svg viewBox="0 0 ${W} ${H}" class="rdet-svg">${g}</svg>` +
+    `<div class="rdet-note">逐决策金币分布（${tot.toLocaleString("en-US")} 个决策）；虚线 = 闪电门票 90 / 二级塔门票 200</div>`;
+}
+/** ④ 该 iter 抽到哪些目标类：CSV（goal_games）优先 → train.jsonl 的 goal_bias_group_cnt → 无 */
+function goalGroupsHtml() {
+  const itv = val(DET.iter, "iter");
+  const itKey = String(Math.round(itv === null ? DET.iter : itv));
+  const fromCsv = (state.goalGames || {})[itKey];
+  let src = "goal_bias_games.csv";
+  let groups = fromCsv;
+  if (!groups) {
+    const g = _meta("goal_bias_group_cnt");
+    if (g && typeof g === "object") { groups = g; src = "train.jsonl 的 goal_bias_group_cnt"; }
+  }
+  if (!groups) return `<div class="rdet-miss">该 run 无此字段（既没有 goal_bias_games.csv，也没有 goal_bias_group_cnt）</div>`;
+  const chips = Object.keys(groups).sort().map((name) => {
+    const n = groups[name];
+    let label = name;
+    if (/^cls\d+$/.test(name)) label = CLS_NAME[parseInt(name.slice(3), 10)] || name;
+    else if (/^\d+$/.test(name)) label = CLS_NAME[parseInt(name, 10)] || ("类 " + name);
+    const cls = name === "none" || name === "CTRL" ? " muted" : "";
+    return `<span class="rdet-chip${cls || ""}">${esc(label)} <b>${esc(String(n))}</b></span>`;
+  }).join("");
+  const total = Object.values(groups).reduce((a, b) => a + Number(b || 0), 0);
+  return `<div class="rdet-chips">${chips}</div>` +
+    `<div class="rdet-note">来源：${esc(src)} · 共 ${total} 局</div>`;
+}
+
+function rowDetailHtml(i) {
+  DET.iter = i;
+  const itv = val(i, "iter");
+  const ent = [];
+  // ── ① 金币 ────────────────────────────────────────────────────────────────
+  const coinKeys = ["coins_p10", "coins_p50", "coins_p90", "coins_ge90_pct"];
+  const hasCoin = coinKeys.some((k) => _has(k));
+  const hist = (state.coinsHist || [])[i];
+  ent.push(`<section class="rdet-sec"><h4>① 金币</h4>`);
+  if (!hasCoin) {
+    ent.push(`<div class="rdet-miss">该 run 无 coins_* 字段</div>`);
+  } else {
+    ent.push(`<div class="rdet-kvs">` +
+      _cell("p10", "coins_p10", 1) + _cell("p50", "coins_p50", 1) + _cell("p90", "coins_p90", 1) +
+      _cell("≥90 占比", "coins_ge90_pct", 2, "%") + `</div>`);
+    ent.push(hist && hist.length === 5
+      ? coinHistSvg(hist)
+      : `<div class="rdet-miss">该 run 无逐决策金币直方图（字段 coins_hist，老 run 没记；只显示上面的分位数）</div>`);
+  }
+  ent.push(`</section>`);
+  // ── ② goal-bias ──────────────────────────────────────────────────────────
+  const gKeys = ["goal_bias_p_eff", "goal_bias_eta_scale", "goal_bias_c", "goal_bias_w_sum",
+    "goal_bias_gate_open", "goal_bias_gate_t_open", "goal_bias_gate_min_hit"];
+  const hasG = gKeys.some((k) => _has(k)) || _meta("goal_bias_eta_eff");
+  ent.push(`<section class="rdet-sec"><h4>② 目标条件探索（goal-bias）</h4>`);
+  if (!hasG) {
+    ent.push(`<div class="rdet-miss">该 run 无 goal_bias_* 字段（该臂没开 goal-bias）</div>`);
+  } else {
+    ent.push(`<div class="rdet-kvs">` +
+      _cell("p_eff", "goal_bias_p_eff", 3) + _cell("η_scale", "goal_bias_eta_scale", 3) +
+      _cell("c", "goal_bias_c", 3) + _cell("w_sum", "goal_bias_w_sum", 3) +
+      _cell("门控", "goal_bias_gate_open", 0) + _cell("t_open", "goal_bias_gate_t_open", 0) +
+      _cell("K₁(min_hit)", "goal_bias_gate_min_hit", 0) +
+      _cell("min_draw", "goal_bias_gate_min_draw", 0) + `</div>`);
+    const etaEff = _meta("goal_bias_eta_eff");
+    if (etaEff && typeof etaEff === "object") {
+      const items = Object.keys(etaEff).map((c) => {
+        const nm = CLS_NAME[parseInt(c, 10)] || ("类 " + c);
+        return `<span class="rdet-chip">${esc(nm)} <b>${esc(_fmt(etaEff[c], 2))}</b></span>`;
+      }).join("");
+      ent.push(`<div class="rdet-chips">${items}</div><div class="rdet-note">η_eff（按目标类）</div>`);
+    }
+    const pSer = _seriesUpTo("goal_bias_p_eff");
+    const eSer = _seriesUpTo("goal_bias_eta_scale");
+    if (pSer.some((v) => v !== null) || eSer.some((v) => v !== null)) {
+      ent.push(miniChart([
+        { ys: pSer, color: "#4aa8ff", label: "p_eff" },
+        { ys: eSer, color: "#3ddc84", label: "η_scale" },
+      ]));
+    }
+  }
+  ent.push(`</section>`);
+  // ── ③ 低频动作奖励（explore）────────────────────────────────────────────
+  const eKeys = ["explore_beta", "explore_beta_gate_min", "explore_beta_gate_open",
+    "explore_dose_std_env_pct", "explore_dose_ratio_agg_pct"];
+  const hasE = eKeys.some((k) => _has(k)) || _meta("explore_f");
+  ent.push(`<section class="rdet-sec"><h4>③ 低频动作奖励（explore）</h4>`);
+  if (!hasE) {
+    ent.push(`<div class="rdet-miss">该 run 无 explore_* 字段（该臂没开探索奖励）</div>`);
+  } else {
+    const f = _meta("explore_f"), fs = _meta("explore_f_shift"), sc = _meta("explore_scope");
+    ent.push(`<div class="rdet-kvs">` +
+      _cell("β_eff", "explore_beta", 3) +
+      `<span class="rdet-kv${f === undefined ? " miss" : ""}"${f === undefined ? ' title="该 run 无此字段"' : ""}><i>f 模式</i><b>${esc(f === undefined ? "—" : String(f))}</b></span>` +
+      `<span class="rdet-kv${fs === undefined ? " miss" : ""}"${fs === undefined ? ' title="该 run 无此字段"' : ""}><i>f_shift</i><b>${esc(fs === undefined ? "—" : String(fs))}</b></span>` +
+      `<span class="rdet-kv${sc === undefined ? " miss" : ""}"${sc === undefined ? ' title="该 run 无此字段"' : ""}><i>scope</i><b>${esc(sc === undefined ? "—" : String(sc))}</b></span>` +
+      _cell("K₂(gate_min)", "explore_beta_gate_min", 0) +
+      _cell("门控", "explore_beta_gate_open", 0) +
+      _cell("dose_std", "explore_dose_std_env_pct", 2, "%") +
+      _cell("dose_ratio", "explore_dose_ratio_agg_pct", 2, "%") + `</div>`);
+    const bSer = _seriesUpTo("explore_beta");
+    const dSer = _seriesUpTo("explore_dose_ratio_agg_pct");
+    const hasDose = dSer.some((v) => v !== null);
+    // 两张小图分开画：β_eff 量级 ~1，剂量 ~10-100 —— 画在一个 y 轴上会把 β 压成一条贴地线
+    if (bSer.some((v) => v !== null)) {
+      ent.push(miniChart([{ ys: bSer, color: "#bb9af7", label: "β_eff" }]));
+    }
+    if (hasDose) {
+      ent.push(miniChart([{ ys: dSer, color: "#e0af68", label: "dose_ratio %" }], { band: [10, 25] }));
+      ent.push(`<div class="rdet-note">虚线 = 剂量目标带 [10, 25]%（dose_ratio_agg_pct 的目标区间）</div>`);
+    }
+  }
+  ent.push(`</section>`);
+  // ── ④ 该 iter 抽到哪些目标类 ────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>④ 这一 iter 抽到的目标类</h4>${goalGroupsHtml()}</section>`);
+
+  return `<div class="rdet-h">iter ${Math.round(itv === null ? i : itv)} · 详情` +
+    `<span class="rdet-sub">${esc(state.run || "")}</span>` +
+    `<button class="rdet-close" title="关闭（Esc）">×</button></div>` +
+    `<div class="rdet-body">${ent.join("")}</div>`;
+}
+
+function placeRowDetail(tr) {
+  const el = _detEl();
+  el.style.display = "block";
+  const r = tr.getBoundingClientRect();
+  const w = el.offsetWidth, h = el.offsetHeight;
+  let left = r.right + 8;
+  if (left + w > window.innerWidth - 8) left = Math.max(8, r.left - w - 8);
+  let top = r.top - 4;
+  if (top + h > window.innerHeight - 8) top = Math.max(8, window.innerHeight - h - 8);
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
+}
+
+function openRowDetail(i, tr) {
+  DET.iter = i;
+  const el = _detEl();
+  el.innerHTML = rowDetailHtml(i);
+  placeRowDetail(tr);
+}
+
+function closeRowDetail() {
+  if (DET.el) DET.el.style.display = "none";
+  DET.iter = -1;
+}
+
+function refreshRowDetail() {
+  if (!DET.el || DET.el.style.display === "none" || DET.iter < 0) return;
+  if (DET.iter >= state.rows.length) { closeRowDetail(); return; }
+  const tr = document.querySelector(`#table tbody tr[data-i="${DET.iter}"]`);
+  if (!tr) { closeRowDetail(); return; }          // 那一行不在当前"行数"窗口里了
+  const keep = DET.el.querySelector(".rdet-body");
+  const sp = keep ? keep.scrollTop : 0;
+  DET.el.innerHTML = rowDetailHtml(DET.iter);
+  const body = DET.el.querySelector(".rdet-body");
+  if (body) body.scrollTop = sp;
+  placeRowDetail(tr);
 }
 
 /* ============ iter 明细 ============ */
@@ -1099,6 +1390,9 @@ function applyData(j) {
   state.cols = j.cols || [];
   state.rows = j.rows || [];
   state.classHist = j.class_hist || [];
+  state.coinsHist = j.coins_hist || [];
+  state.goalGames = j.goal_games || {};
+  state.meta = j.meta_rows || [];
   state.IX = {};
   state.cols.forEach((c, i) => { state.IX[c] = i; });
   state.stats = j.stats || null;
@@ -1192,7 +1486,8 @@ function bindControls() {
   $("#refresh").addEventListener("click", () => refresh(true));
 
   // 点表格行 → 右侧"iter 明细"看这一 iter 的全部指标
-  // 点**数字**（`.bk` 单元格）→ 弹出/收起"桶内每个类"的小表（不冒泡到行，避免顺带切换明细行）
+  // 点**数字**（`.bk` 单元格）→ 弹出/收起"桶内每个类"的小表（**不冒泡**，避免顺带弹出行详情）
+  // 点行的**其它任意位置** → 弹出该 iter 的详情窗（金币 / goal-bias / explore / 目标类），再点同一行 = 收起
   $("#table tbody").addEventListener("click", (e) => {
     const bk = e.target.closest("td.bk");
     if (bk) {
@@ -1203,6 +1498,7 @@ function bindControls() {
     const tr = e.target.closest("tr");
     if (!tr || !tr.dataset.i) return;
     const i = parseInt(tr.dataset.i, 10);
+    const wasDetail = DET.iter === i && DET.el && DET.el.style.display !== "none";
     state.selIdx = i === state.rows.length - 1 ? -1 : i;
     state.hoverIdx = i;
     if ($("#inspect").classList.contains("collapsed")) setInspectCollapsed(false);   // 点了行就把明细展开
@@ -1210,6 +1506,8 @@ function bindControls() {
     renderInspect();
     for (const p of panels) updateLegendValues(p);
     drawAll();
+    if (wasDetail) closeRowDetail();
+    else openRowDetail(i, document.querySelector(`#table tbody tr[data-i="${i}"]`) || tr);
   });
 
   $("#inspect-toggle").addEventListener("click", () => {

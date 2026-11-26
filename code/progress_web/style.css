@@ -302,6 +302,55 @@ tbody td.bk:hover {
 .bpop-f { color: var(--dim); margin-top: 4px; line-height: 1.5; }
 .bpop-f b { color: var(--text); font-weight: 500; }
 .bpop-f .dim { color: color-mix(in srgb, var(--dim) 70%, transparent); }
+
+/* ---------------- iter 详情窗（点表格的行使唤） ---------------- */
+.rdet {
+  position: fixed;
+  z-index: 95;
+  width: 560px;
+  max-width: calc(100vw - 16px);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, .5);
+  font-size: 11.5px;
+  font-family: var(--mono);
+}
+.rdet-h {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 7px 10px; border-bottom: 1px solid var(--line);
+  color: var(--accent); font-weight: 600;
+}
+.rdet-h .rdet-sub { color: var(--dim); font-weight: 400; font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rdet-close {
+  margin-left: auto; background: none; border: none; color: var(--dim);
+  font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px;
+}
+.rdet-close:hover { color: var(--text); }
+.rdet-body { overflow: auto; padding: 6px 10px 10px; }
+.rdet-sec { margin: 7px 0 11px; }
+.rdet-sec h4 { margin: 0 0 4px; font-size: 11.5px; color: var(--text); font-weight: 600; }
+.rdet-kvs { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.rdet-kv { display: inline-flex; gap: 4px; align-items: baseline; color: var(--dim); }
+.rdet-kv i { font-style: normal; color: var(--dim); }
+.rdet-kv b { color: var(--text); font-weight: 500; }
+.rdet-kv.miss b { color: color-mix(in srgb, var(--dim) 65%, transparent); }
+.rdet-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 4px 0 2px; }
+.rdet-chip {
+  border: 1px solid var(--line); border-radius: 10px; padding: 0 6px;
+  color: var(--text); background: var(--panel2); font-size: 10.5px;
+}
+.rdet-chip b { color: var(--accent); font-weight: 600; }
+.rdet-chip.muted, .rdet-chip.muted b { color: var(--dim); }
+.rdet-note { color: var(--dim); font-size: 10px; margin-top: 3px; line-height: 1.45; }
+.rdet-miss { color: color-mix(in srgb, var(--dim) 80%, transparent); font-size: 10.5px; padding: 2px 0; }
+.rdet-lgbox { display: flex; gap: 10px; margin: 2px 0 1px; font-size: 10px; color: var(--dim); }
+.rdet-lg { display: inline-flex; gap: 4px; align-items: center; }
+.rdet-lg i { display: inline-block; width: 8px; height: 2px; }
+svg.rdet-svg { width: 100%; height: auto; display: block; }
 tbody tr.last td {
   color: var(--text);
   background: color-mix(in srgb, var(--accent) 14%, transparent);

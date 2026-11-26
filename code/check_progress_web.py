@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import sys
@@ -202,11 +203,65 @@ def build_table(rows: list[dict]) -> tuple[list[str], list[list]]:
     return order, mat
 
 
+#: 这些字段是**字符串/字典**，`build_table` 不会把它们展平成数值列（`_num` 返回 None），
+#: 但 iter 详情窗要显示（例：`explore_f="share"`、`goal_bias_group_cnt={'5': 11, ...}`）。
+#: 单独走 `meta_rows` 通道，避免为了显示字符串硬塞进表格。
+META_KEYS = (
+    "explore_f", "explore_f_shift", "explore_scope",
+    "goal_bias_eta_eff", "goal_bias_group_cnt", "goal_bias_goal_cnt", "goal_bias_n_draw",
+    "goal_bias_n_hit", "goal_bias_hit_rate", "goal_bias_bias_pct", "goal_bias_none_pct",
+    "goal_bias_w", "goal_bias_w_sum", "goal_bias_p_high", "goal_bias_c0",
+    "goal_bias_gate_fallback", "goal_bias_gate_eta", "goal_bias_gate_short",
+    "goal_bias_gate_min_draw", "goal_bias_eta_anneal", "goal_bias_p_anneal", "logit_bonus_mode",
+)
+
+
 def _rel(run: Path) -> str:
     try:
         return run.relative_to(REPO).as_posix()
     except ValueError:
         return str(run)
+
+
+#: `goal_bias_games.csv` 的解析缓存：`{csv_path: ((mtime, size), {iter: {名字: 局数}})}`
+_GOAL_CSV_CACHE: dict[str, tuple[tuple[float, int], dict]] = {}
+
+
+def goal_games_by_iter(run: Path) -> dict:
+    """`training_history/<run>/goal_bias_games.csv` → `{iter: {目标类名: 局数}}`。
+
+    CSV 每行一局（列：`iter,game_id,biased,goal_cls,goal_name,...`）。这里只数"该 iter 抽到哪些
+    目标类、各几局"；`goal_cls` 为空（未抽中目标）记成 `none`。
+    文件不存在 / 读失败 ⇒ `{}`（前端会退化成读 `train.jsonl` 的 `goal_bias_group_cnt`，
+    再不行就在窗口里标"该 run 无此字段"）。
+    """
+    p = run / "goal_bias_games.csv"
+    try:
+        st = p.stat()
+    except OSError:
+        return {}
+    key = str(p)
+    sig = (st.st_mtime, st.st_size)
+    hit = _GOAL_CSV_CACHE.get(key)
+    if hit and hit[0] == sig:
+        return hit[1]
+    out: dict[str, dict] = {}
+    try:
+        with p.open(encoding="utf-8", errors="replace") as fh:
+            for row in csv.DictReader(fh):
+                it = (row.get("iter") or "").strip()
+                if not it:
+                    continue
+                name = (row.get("goal_name") or "").strip()
+                if not name:
+                    cls = (row.get("goal_cls") or "").strip()
+                    name = f"cls{cls}" if cls else "none"
+                bucket = out.setdefault(it, {})
+                bucket[name] = int(bucket.get(name, 0)) + 1
+    except OSError:
+        return {}
+    _GOAL_CSV_CACHE[key] = (sig, out)
+    return out
 
 
 def payload_progress(run: Path) -> dict:
@@ -225,6 +280,15 @@ def payload_progress(run: Path) -> dict:
     for r in rows:
         h = r.get("class_hist") or []
         hist24.append([int(x) for x in (list(h) + [0] * 24)[:24]])
+    # 金币直方图（5 桶，见 `ppo_v3_collect` 的 coins_hist）；老 run 没这个字段 ⇒ None
+    coins_hist = []
+    for r in rows:
+        h = r.get("coins_hist")
+        coins_hist.append([int(x) for x in h[:5]] if isinstance(h, (list, tuple)) and len(h) >= 5 else None)
+    # 该 iter 抽到哪些目标类（CSV 优先；前端还会退化成读 train.jsonl 的 goal_bias_group_cnt）
+    goal_games = goal_games_by_iter(run)
+    # 字符串/字典型字段（iter 详情窗用；表格里不展平）
+    meta_rows = [{k: r.get(k) for k in META_KEYS if k in r} for r in rows]
     return {
         "ok": True,
         "run": {"name": run.name, "rel": _rel(run)},
@@ -238,6 +302,9 @@ def payload_progress(run: Path) -> dict:
         "cols": cols,
         "rows": mat,
         "class_hist": hist24,
+        "coins_hist": coins_hist,
+        "goal_games": goal_games,
+        "meta_rows": meta_rows,
         "server_ts": now,
     }
 
