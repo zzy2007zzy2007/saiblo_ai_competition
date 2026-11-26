@@ -214,6 +214,9 @@ def save_ckpt(path: str | os.PathLike, policy: Policy, *, meta: dict[str, Any],
                 "encoder_hash": encoder_hash(policy),
                 "iter": meta.get("iter"), "log": meta.get("log"),
                 "warm_prior": meta.get("warm_prior"),
+                # **探索/偏置的全部可续训状态**（`None` = 本次没开探索 ⇒ 老 ckpt 与改动前逐位相同）。
+                # 见 `explore_state_snapshot()` / `docs/resume_explore_state_20261126.md`。
+                "explore_state": meta.get("explore_state"),
                 "opt_state": (None if optimizer is None else optimizer.state_dict())},
                str(path))
     return str(path)
@@ -303,7 +306,73 @@ def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
     meta["n_params"] = int(sum(p.numel() for p in pol.parameters()))
     meta["spec"] = {**spec, "head_mlp": meta["head_mlp"], "critic": meta["critic"]}
     meta["opt_state"] = blob.get("opt_state")
+    #: **探索/偏置的续训状态**（老 ckpt 没有这个键 ⇒ `None` ⇒ 调用方必须 warn + 默认拒绝续训）
+    meta["explore_state"] = blob.get("explore_state")
     return pol, meta
+
+
+# ─── **探索/偏置状态的快照与恢复**（审计 Y5：`--resume` 以前不恢复任何计数/门控 ⇒ 剂量爆表）────
+def explore_state_snapshot(explore_counter: Any = None, goal_ctrl: Any = None, *,
+                           iters_done: int = 0, t_open1: Any = None,
+                           adv_env0: Any = None, mode: str = "share",
+                           beta_loop: int = 0) -> dict[str, Any]:
+    """把"续训必须接上的全部状态"打成一个**纯 JSON 可序列化**的 dict。
+
+    为什么需要（2026-11-26 审计 Y5）：`--resume` 以前只恢复权重 ⇒
+      · `ExploreCounter.counts` 归零 ⇒ `f` 全 = 1/ε ⇒ **r_aux 爆表**（剂量回到 iter0 的 360%）；
+      · goal-bias 的 `N_j` 归零 ⇒ `w_j` 全相等（计数采样退化成均匀）、门控回"未放行"；
+      · `t_open1/t_open2` 丢失 ⇒ η/β 从 1.0 重来（退火白做）；
+      · 闭环 β 的 `adv_std_env_0` 丢失 ⇒ 剂量基准错。
+    """
+    st: dict[str, Any] = {"iters_done": int(iters_done), "f_mode": str(mode),
+                          "beta_loop_mode": int(beta_loop),
+                          "adv_std_env_0": (None if adv_env0 is None else float(adv_env0)),
+                          "t_open1": (None if t_open1 is None else int(t_open1))}
+    if explore_counter is not None:
+        st["counts"] = [int(x) for x in np.asarray(explore_counter.counts).tolist()]
+        st["n_bar0"] = float(getattr(explore_counter, "n_bar0", 0.0) or 0.0)
+        st["explore_dose_mode"] = str(getattr(explore_counter, "mode", "cum"))
+        st["explore_window"] = int(getattr(explore_counter, "window", 0) or 0)
+        st["explore_f_shift"] = int(getattr(explore_counter, "f_shift", 0) or 0)
+        st["explore_f_m"] = float(getattr(explore_counter, "f_m", 0.0) or 0.0)
+        st["explore_eps_f"] = float(getattr(explore_counter, "eps", 0.0) or 0.0)
+    if goal_ctrl is not None:
+        st["gb_n_draw"] = {str(k): int(v) for k, v in dict(goal_ctrl.n_draw).items()}
+        st["gb_n_hit"] = {str(k): int(v) for k, v in dict(goal_ctrl.n_hit).items()}
+        st["gb_t_open"] = (None if goal_ctrl.t_open is None else int(goal_ctrl.t_open))
+        st["gb_pool"] = [int(k) if not isinstance(k, str) else k for k in goal_ctrl.pool]
+    return st
+
+
+def explore_state_restore(state: dict[str, Any], explore_counter: Any = None,
+                          goal_ctrl: Any = None) -> list[str]:
+    """把 `explore_state_snapshot()` 的产物写回对象；返回"逐项接上了"的人读证据。"""
+    notes: list[str] = []
+    if not state:
+        return notes
+    if explore_counter is not None and "counts" in state:
+        arr = np.asarray(state["counts"], dtype=np.int64)
+        if arr.shape == np.asarray(explore_counter.counts).shape:
+            explore_counter.counts = arr.copy()
+            explore_counter.n_bar0 = float(state.get("n_bar0") or 0.0)
+            notes.append("explore_counts: ΣN = **%d**（%d 类，非零 %d 类）"
+                         % (int(arr.sum()), arr.size, int((arr > 0).sum())))
+        else:
+            notes.append("❌ explore_counts 形状不匹配（%s vs %s）⇒ **未恢复**"
+                         % (arr.shape, np.asarray(explore_counter.counts).shape))
+    if goal_ctrl is not None and "gb_n_hit" in state:
+        for key, attr in (("gb_n_hit", "n_hit"), ("gb_n_draw", "n_draw")):
+            cur = getattr(goal_ctrl, attr)
+            for k, v in dict(state.get(key) or {}).items():
+                kk = int(k) if isinstance(k, str) and str(k).lstrip("-").isdigit() else k
+                if kk in cur:
+                    cur[kk] = int(v)
+        if state.get("gb_t_open") is not None and goal_ctrl.t_open is None:
+            goal_ctrl.t_open = int(state["gb_t_open"])
+        notes.append("goal_bias: N_j = %s、t_open = %s"
+                     % ({str(k): int(v) for k, v in goal_ctrl.n_hit.items()},
+                        goal_ctrl.t_open))
+    return notes
 
 
 def ckpt_roundtrip(policy: Policy, path: str | os.PathLike, *, meta: dict[str, Any],
@@ -2583,7 +2652,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--threads", type=int, default=8, help="训练进程的 torch 线程（GPU 上无所谓）")
     ap.add_argument("--out-dir", default=str(_REPO_ROOT / "training_history" / "ppo_v3_m2a"))
     ap.add_argument("--ckpt", default=str(DEFAULT_CKPT), help="热启的三网 ckpt（class_state）")
-    ap.add_argument("--resume", default="", help="从 ppo_v3_ckpt 续训")
+    ap.add_argument("--resume", default="", help="从 ppo_v3_ckpt 续训（会同时恢复 `explore_state`，见下）")
+    ap.add_argument("--resume-allow-missing-explore-state", type=int, default=0, choices=(0, 1),
+                    help="老 ckpt 里没有 `explore_state` 时**是否允许**续训（默认 **0 = 拒绝**）。"
+                         "拒绝的理由：计数从 0 开始 ⇒ `f=1/ε` ⇒ **r_aux 爆表**（剂量回到 iter0 量级）、"
+                         "goal-bias 的 `w_j` 退化、`t_open` 丢失（审计 Y5）。")
+    ap.add_argument("--iters-mode", default="relative", choices=("relative", "total"),
+                    help="`--iters` 的语义：`relative`（**默认**，现行为 = 再跑 N iter，逐位不变）；"
+                         "`total` = **总共跑到第 T iter**（续训时从 ckpt 的 `iters_done` 接着跑，"
+                         "η/β/门控的退火进度按**总进度** `t/T` 算 ⇒ 不会重来）")
     ap.add_argument("--collect-only", action="store_true",
                     help="只采集 + 建 buffer + 报内存/耗时（不跑 epoch0/update）——测 128 局上限用")
     # **M13**：buffer 内存（128 局/iter 的前提）
@@ -2720,12 +2797,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="β 跟不跟门控（默认 **0 = 不跟** ⇒ 与改动前逐位相同，即使 K2>0）。"
                          "1 ⇒ 门控期 β≡β0、放行后**线性**降到 `--explore-beta-end`（窗口 = T−1−t_open，"
                          "`t_open=T−1` 时直接取 β_end，不除零）")
-    ap.add_argument("--explore-beta-loop", type=int, default=0, choices=(0, 1),
-                    help="**闭环 β**（默认 0 ⇒ 逐位不变）：`β_t = β_gated · "
-                         "clamp(adv_std_env_{t−1}/adv_std_env_0, 0.25, 4)` ⇒ **把剂量钉在初值**。"
-                         "为什么需要它（2026-11-26 实测）：`dose_std_env = 100·r_aux_std/adv_std_env` "
-                         "而 `adv_std_env` 会随策略漂移（E22b 10 iter 内 2.04→2.59，+27%）⇒ 固定 β 的"
-                         "剂量从 17.9% 掉到 9.06% ⇒ **被 [10,25] 的带护栏在 iter 10 击毙**。")
+    ap.add_argument("--explore-beta-loop", type=int, default=0, choices=(0, 1, 2),
+                    help="**闭环 β**（默认 0 ⇒ 逐位不变）。1 = `β_t = β_gated · "
+                         "clamp(adv_std_env_{t−1}/adv_std_env_0, 0.25, 4)`（**只补 adv_std_env 漂移**）；"
+                         "2 = **剂量跟踪**：`β_t = clamp(β_{t−1} · target/dose_{t−1}, 0.25β0, 8β0)`，"
+                         "`target` = `--explore-dose-band-pct` 的中点（没给带则 `--explore-beta-loop-target`）。"
+                         "⚠️ **实测 mode 1 不够**：`r_aux_std` 本身也会随策略变（E22c′ 在 mode 1 下 "
+                         "iter2 的 dose 掉到 6.37%）⇒ 要恒定剂量必须**跟踪实测 dose**（mode 2）。")
+    ap.add_argument("--explore-dose-band-skip-iters", type=int, default=0,
+                    help="**带护栏的豁免期**（默认 0 = 从 iter0 就查）：前 N 个 iter 不查带。"
+                         "存在理由：闭环 β 有**一拍延迟**（β_t 用 dose_{t−1}）⇒ 前 2-3 个 iter "
+                         "dose 会短暂落到带外（E22c′ 实测 iter1=6.4%）⇒ 给回路收敛时间。"
+                         "⚠️ 只豁免前 N 个 iter，之后照查（不是放宽带）。")
+    ap.add_argument("--explore-beta-loop-target", type=float, default=17.5,
+                    help="闭环 mode 2 的目标剂量（百分数，默认 17.5）。给了 `--explore-dose-band-pct` 时"
+                         "用带的中点覆盖它")
     ap.add_argument("--explore-scope", default=EXPLORE_SCOPE_DEFAULT, choices=EXPLORE_SCOPES,
                     help="中心化基线 `mean_j f(N_j)` 在哪个集合上取平均："
                          f"`all`（全部 24 类）= 永远选不到的类 N=0、f=1/ε 会把均值抬高 ⇒ "
@@ -2949,6 +3035,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                         small_dropout=args.small_dropout, head_mlp=int(args.head_mlp),
                         critic=str(args.critic), value_ch=args.vch, value_conv=args.vconv)
         resume_meta = {}
+    # ── **探索/偏置状态**（审计 Y5）：老 ckpt 没有这个键 ⇒ 默认**拒绝**续训（避免剂量爆表）──
+    _resume_explore_state = (resume_meta.get("explore_state") if resume_meta else None)
+    if args.resume and not _resume_explore_state:
+        _msg = (f"⚠️ `--resume {args.resume}` 里**没有 `explore_state`**"
+                f"（老 ckpt / 或那次训练没开探索）⇒ 计数、门控、退火进度**都无法接上**："
+                f"`ExploreCounter.counts` 会从 0 开始 ⇒ `f=1/ε` ⇒ **r_aux 爆表**（剂量回到 iter0 量级）、"
+                f"goal-bias 的 `w_j` 退化、`t_open` 丢失。")
+        if not int(getattr(args, "resume_allow_missing_explore_state", 0)):
+            print("[train] ❌ " + _msg + "\n[train] 要么用**带 explore_state 的 ckpt**（本次改动之后存的），"
+                  f"要么显式加 `--resume-allow-missing-explore-state 1` 承担爆表风险。",
+                  file=sys.stderr, flush=True)
+            return 3
+        print("[train] ⚠️ " + _msg + "  **已按 `--resume-allow-missing-explore-state 1` 继续**"
+              "（剂量会从 iter0 量级重来，别把它当连续训练）", flush=True)
+    elif args.resume:
+        print(f"[train] ✅ 找到 `explore_state`（iters_done={_resume_explore_state.get('iters_done')}、"
+              f"t_open1={_resume_explore_state.get('t_open1')}、"
+              f"f={_resume_explore_state.get('f_mode')}、"
+              f"β_loop={_resume_explore_state.get('beta_loop_mode')}）", flush=True)
     torch.set_num_threads(int(args.threads))         # Policy 构造里可能改过
     scope_info = configure_train_scope(policy, str(args.train_scope))
     policy.to(device)
@@ -3198,6 +3303,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                                        k_min=int(args.goal_bias_min_count),
                                        gate_fallback_frac=float(args.goal_bias_gate_fallback_frac),
                                        gate_eta=bool(int(args.goal_bias_gate_eta)))
+        # ── **续训：把探索/偏置状态接上**（审计 Y5）──────────────────────────────────
+        #    顺序很重要：必须在第一次 `draw()` 之前恢复 `n_hit`/`t_open`（否则门控/退火从 0 重来）。
+        if _resume_explore_state:
+            _notes = explore_state_restore(_resume_explore_state, explore_counter, goal_ctrl)
+            for _n in _notes:
+                print(f"[train]   ↳ 恢复 {_n}", flush=True)
         print(f"[train] **A1：目标条件探索 p={goal_ctrl.p:g} seat={goal_ctrl.seat} "
               f"pool={list(goal_ctrl.pool)}**（每局以概率 p 从 pool **均匀**抽一个目标 j，"
               f"该局所有决策 `class_logits += η_j·v_j/‖v_j‖`；"
@@ -3280,9 +3391,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     #: **闭环 β** 的两份参考：iter0 结束时的 `adv_std_env`（分母基准）与"上一 iter 的"（分子）
     _adv_env0: float | None = None
     _adv_env_prev: float | None = None
+    #: **闭环 mode 2（剂量跟踪）** 的状态：上一 iter 实测的 dose / 上一 iter 实际用的 β / 目标剂量
+    _dose_prev: float | None = None
+    _beta_prev: float | None = None
+    _loop_target = float(args.explore_beta_loop_target)
+    if str(args.explore_dose_band_pct).strip():
+        _blo, _bhi = parse_dose_band(args.explore_dose_band_pct)
+        _loop_target = 0.5 * (_blo + _bhi)          # 有带 ⇒ 用带的中点当目标
+    #: **续训的 iter 起点**（`--iters-mode total` ⇒ 从 ckpt 的 `iters_done` 接着跑到 `--iters`；
+    #: `relative`（默认）= 现行为：从 0 开始跑 `--iters` 个 iter ⇒ 与改动前逐位相同）
+    _it_begin = 0
+    if str(args.iters_mode) == "total" and _resume_explore_state is not None:
+        _it_begin = int(_resume_explore_state.get("iters_done") or 0)
+        print(f"[train] `--iters-mode total`：从 iter **{_it_begin}** 接着跑到 **{int(args.iters)}**"
+              f"（退火/门控的进度按**总进度** `t/T` 算 ⇒ 不会重来）", flush=True)
+        if _it_begin >= int(args.iters):
+            print(f"[train] ⚠️ ckpt 已完成 {_it_begin} iter ≥ 目标 {int(args.iters)} ⇒ 什么都不用跑",
+                  flush=True)
+        _adv_env0 = (_resume_explore_state.get("adv_std_env_0")
+                     if _resume_explore_state.get("adv_std_env_0") is not None else _adv_env0)
+        _ex_t_open = _resume_explore_state.get("t_open1", _ex_t_open)
     t_start = time.perf_counter()
     try:
-        for it in range(int(args.iters)):
+        for it in range(int(_it_begin), int(args.iters)):
             t_it = time.perf_counter()
             # **变体 B**：每 iter **开始**冻结一次 f(N)（用上一 iter 结束时的全局计数）⇒
             # 本 iter 的 rollout 与 update 拿到**同一个 dict**（f/λ/scope）⇒ on-policy 一致。
@@ -3440,10 +3571,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 #   ⇒ `β ∝ adv_std_env` 恰好抵消漂移）。`iter 0` 没有上一步 ⇒ scale = 1.0。
                 #   ⚠️ 默认 0 ⇒ 这段一行都不执行 ⇒ 逐位不变。
                 _loop_scale = 1.0
-                if int(args.explore_beta_loop) and (_adv_env0 is not None
-                                                    and _adv_env_prev is not None):
+                if int(args.explore_beta_loop) == 1 and (_adv_env0 is not None
+                                                         and _adv_env_prev is not None):
                     _loop_scale = explore_beta_loop_scale(_adv_env_prev, _adv_env0)
                     _beta = float(_beta) * float(_loop_scale)
+                elif int(args.explore_beta_loop) == 2 and (_dose_prev is not None
+                                                           and _beta_prev is not None
+                                                           and _dose_prev > 1e-9):
+                    # **剂量跟踪**：用**上一 iter 实测的 dose** 直接修正 β（`dose ∝ β`）
+                    _target = _loop_target
+                    _loop_scale = float(min(max(_target / float(_dose_prev), 0.25), 8.0))
+                    _beta = float(_beta_prev) * float(_loop_scale)
+                    _beta = float(min(max(_beta, 0.25 * float(args.explore_beta)),
+                                      8.0 * float(args.explore_beta)))
                 _macro = list(policy.macro_classes)
                 _cte = buf.tensors()
                 _r_true = _cte["reward"].double()
@@ -3451,7 +3591,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _r_true_for_update = _r_true
                 _ex = explore_counter.apply(_cte["macro_id"].numpy(), _cte["avail_mask"].numpy(),
                                             _beta)
-                _r_aux = torch.from_numpy(_ex["r_aux"])
+                # ⚠️ 2026-11-26：`apply()` 在 `β_eff <= 0` 时返回 **None**（退火走到 0 的那一步，
+                #   例 `--explore-beta-end 0` + 门控晚开 ⇒ 最后一个 iter β=0）。以前这里直接
+                #   `_ex["r_aux"]` ⇒ `TypeError: 'NoneType' object is not subscriptable`
+                #   （A/B 冒烟里复现）。现在按"本 iter 没有奖励"处理（全 0），并把 β 记下来。
+                if _ex is None:
+                    _r_aux = torch.zeros_like(_r_true)
+                else:
+                    _r_aux = torch.from_numpy(_ex["r_aux"])
                 _a_aux, _a_true = float(_r_aux.abs().sum()), float(_r_true.abs().sum())
                 _ratio = _a_aux / max(_a_true, 1e-9)
                 _ex_ratio = float(_ratio)
@@ -3944,6 +4091,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if int(args.explore_beta_loop) and explore_counter is not None:
                 explore_rec["explore_beta_loop_scale"] = float(_loop_scale)
                 explore_rec["explore_beta_loop_ref"] = (None if _adv_env0 is None else _adv_env0)
+                explore_rec["explore_beta_loop_target_pct"] = float(_loop_target)
             # ── **剂量带护栏**（`--explore-dose-band-pct`；默认空 ⇒ 不检查）──────────────
             #   指标 = `100·r_aux_std / adv_std_env`，`adv_std_env` = **只用 r_env 算的 adv std**
             #   （已加在 `ppo_v3.update()` 的 log 里）。2026-11-26 起**弃用** `Σ|r_aux|/Σ|r_true|`
@@ -3958,8 +4106,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 explore_rec["explore_dose_std_env_pct"] = _pct_env     # 诊断（带护栏开的臂才有）
                 explore_rec["explore_dose_ratio_agg_pct"] = (
                     None if _ex_ratio is None else 100.0 * float(_ex_ratio))   # 诊断（保留但不当护栏）
-                explore_dose_band_check(_pct_env, _band, it=it, beta=_beta,
-                                        fname=str(args.explore_f))
+                # 闭环收敛期豁免（前 N 个 iter 不查；N=0 ⇒ 逐位不变）
+                if int(it) >= int(args.explore_dose_band_skip_iters):
+                    explore_dose_band_check(_pct_env, _band, it=it, beta=_beta,
+                                            fname=str(args.explore_f))
+            # ── **闭环 mode 2 的状态更新**：记下本 iter 实测的 dose 与实际用的 β ────────
+            #    （不依赖 `--explore-dose-band-pct`：护栏关着也要能记，否则闭环没输入）
+            if int(args.explore_beta_loop) == 2 and explore_counter is not None:
+                _ra3 = explore_rec.get("explore_r_aux_std")
+                _ae3 = log.get("adv_std_env")
+                if (_ra3 is not None and _ae3 is not None and np.isfinite(float(_ae3))
+                        and float(_ae3) > 0.0):
+                    _dose_prev = 100.0 * float(_ra3) / float(_ae3)
+                    _beta_prev = float(_beta)
+                    if "explore_dose_std_env_pct" not in explore_rec:
+                        explore_rec["explore_dose_std_env_pct"] = _dose_prev
             rec.update(explore_rec)          # **M53**：β==0 时全是 None（schema 与改动前一致 + 4 个新键）
             rec.update(lb_rec)               # **变体 B**：λ==0 时 `lb_rec` 是空 dict ⇒ 键集合不变
             # ① 先还内存（`prealloc` 的 buffer 就是共享内存/预分配块本身；不 release 会随 iter 累加）
@@ -3991,6 +4152,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "ratio_p99": f"{rec['ratio_p99']:.4f}", "entropy": f"{rec['entropy']:.4f}",
                 "decoder": f"{illegal} 非法", "hold_pct": f"{hold_pct:.1f}%"})
             if int(args.ckpt_every) > 0 and (it + 1) % int(args.ckpt_every) == 0:
+                # **探索/偏置状态**（审计 Y5）：与权重一起存，续训才不爆表。
+                # 只在开了探索/偏置时是非空 dict；否则 `None` ⇒ ckpt 里多一个 `None` 字段（老代码忽略）。
+                _es = (explore_state_snapshot(explore_counter, goal_ctrl,
+                                              iters_done=int(it) + 1, t_open1=_ex_t_open,
+                                              adv_env0=_adv_env0,
+                                              mode=str(args.explore_f),
+                                              beta_loop=int(args.explore_beta_loop))
+                       if (explore_counter is not None or goal_ctrl is not None) else None)
+                if _es is not None:
+                    # 人类可读的 sidecar（便于检查/手改；真源仍是 ckpt）
+                    (out_dir / "explore_state.json").write_text(
+                        json.dumps(_es, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
                 p = save_ckpt(out_dir / f"iter{it + 1:04d}.pt", policy,
                               meta={"iter": it + 1, "train_scope": args.train_scope,
                                     "aux_lambda": float(args.aux_lambda), "log": rec,
@@ -4000,8 +4173,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                                     "gae_lam": float(args.gae_lam),
                                     "vf_coef": float(args.vf_coef),
                     "ret_norm": int(args.ret_norm), "vf_detach": int(args.vf_detach),
+                                    "explore_state": _es,
                                     "ckpt_path": args.ckpt})
-                print(f"[train]   ckpt → {p}", flush=True)
+                print(f"[train]   ckpt → {p}" + ("（含 explore_state）" if _es else ""), flush=True)
     finally:
         pool.close()
 
@@ -4021,6 +4195,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"[train] ckpt 往返：{rt['checks']}；logits max|Δ| = {rt['logits_max_dev']:.1e}；"
               f"scope={rt['train_scope']} λ={rt['aux_lambda']} head_stats={rt['head_stats']} "
               f"encoder_hash={rt['encoder_hash']}", flush=True)
+    # **收尾 ckpt**（同上：探索状态一起存；`iters_done` = 最后一个跑完的 iter）
+    _es_end = (explore_state_snapshot(explore_counter, goal_ctrl,
+                                      iters_done=(int(logs[-1]["iter"]) + 1 if logs else int(_it_begin)),
+                                      t_open1=_ex_t_open, adv_env0=_adv_env0,
+                                      mode=str(args.explore_f),
+                                      beta_loop=int(args.explore_beta_loop))
+               if (explore_counter is not None or goal_ctrl is not None) else None)
+    if _es_end is not None:
+        (out_dir / "explore_state.json").write_text(
+            json.dumps(_es_end, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     save_ckpt(out_dir / f"iter{int(args.iters):04d}.pt", policy,
               meta={"iter": int(args.iters), "train_scope": args.train_scope,
                     "aux_lambda": float(args.aux_lambda), "log": logs[-1] if logs else None,
@@ -4029,7 +4213,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "gamma": float(args.gamma),
                     "gae_lam": float(args.gae_lam),
                     "vf_coef": float(args.vf_coef),
-                    "ret_norm": int(args.ret_norm), "vf_detach": int(args.vf_detach), "ckpt_path": args.ckpt})
+                    "ret_norm": int(args.ret_norm), "vf_detach": int(args.vf_detach),
+                    "explore_state": _es_end, "ckpt_path": args.ckpt})
 
     # ⑤ 汇总
     total_wall = time.perf_counter() - t_start
