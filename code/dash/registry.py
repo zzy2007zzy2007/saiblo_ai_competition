@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib
 import pkgutil
 import sys
+import threading
 import traceback
 
 from .sources import base as sbase
@@ -96,6 +97,22 @@ def _safe(fn, default):
         return default
 
 
+#: 每个来源一把可重入锁：`payload()` 会先 `configure(params)` 把参数塞进**共享实例**的
+#: `self.p`，再调 `view()/cards()/series()` 读它。server 是多线程的，后台还有 5 s 一次的
+#: "预热"线程会拿**空参数**去算同一个实例 ⇒ 不加锁就会串台（网页刚打开时 iframe 偶尔指向
+#: "最新的 run"而不是 URL 里指定的那个，就是这个竞态）。锁只按来源分，不同来源之间互不阻塞。
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for(name: str) -> threading.RLock:
+    with _LOCKS_GUARD:
+        lk = _LOCKS.get(name)
+        if lk is None:
+            lk = _LOCKS[name] = threading.RLock()
+        return lk
+
+
 def payload(name: str, params: dict | None = None, light: bool = False) -> dict:
     """把一个来源渲染成 JSON payload（server 和 --list 共用同一份结构）。
 
@@ -105,36 +122,37 @@ def payload(name: str, params: dict | None = None, light: bool = False) -> dict:
     src = get(name)
     if src is None:
         return {"ok": False, "error": f"没有这个来源：{name}"}
-    params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
-    cfg = getattr(src, "configure", None)
-    if callable(cfg):
-        _safe(lambda: cfg(params), None)
+    with _lock_for(getattr(src, "name", name)):        # 同一来源的"设参数→读参数"必须原子
+        params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
+        cfg = getattr(src, "configure", None)
+        if callable(cfg):
+            _safe(lambda: cfg(params), None)
 
-    view = str(_safe(src.view, "") or "")
-    paras = _safe(src.params, []) or []
-    skip = bool(light and view)
-    cards = [] if skip else (_safe(src.cards, []) or [])
-    tables = [] if skip else (_safe(src.tables, []) or [])
-    # 参数默认值补上（前端 select 要显示当前选中项；--list 也一样）
-    cur = dict(params)
-    for p in paras:
-        if p.name not in cur and p.default:
-            cur[p.name] = str(p.default)
-    return {
-        "ok": True,
-        "name": getattr(src, "name", name),
-        "title": getattr(src, "title", name),
-        "order": getattr(src, "order", 100),
-        "cards": [c.to_dict() for c in cards],
-        "tables": [t.to_dict() for t in tables],
-        "series": [] if skip else [s.to_dict() for s in _safe(src.series, []) or []],
-        "texts": [] if skip else [t.to_dict() for t in (_safe(src.texts, []) or [])],
-        "view": view,
-        "paths": [] if skip else [str(p) for p in (_safe(src.raw_paths, []) or [])],
-        "notes": [str(n) for n in (_safe(src.notes, []) or [])],
-        "params": [p.to_dict() for p in paras],
-        "params_value": cur,
-        "errors": load_errors()[-5:],
-        "warnings": warnings()[-10:],
-        "server_ts": __import__("time").time(),
-    }
+        view = str(_safe(src.view, "") or "")
+        paras = _safe(src.params, []) or []
+        skip = bool(light and view)
+        cards = [] if skip else (_safe(src.cards, []) or [])
+        tables = [] if skip else (_safe(src.tables, []) or [])
+        # 参数默认值补上（前端 select 要显示当前选中项；--list 也一样）
+        cur = dict(params)
+        for p in paras:
+            if p.name not in cur and p.default:
+                cur[p.name] = str(p.default)
+        return {
+            "ok": True,
+            "name": getattr(src, "name", name),
+            "title": getattr(src, "title", name),
+            "order": getattr(src, "order", 100),
+            "cards": [c.to_dict() for c in cards],
+            "tables": [t.to_dict() for t in tables],
+            "series": [] if skip else [s.to_dict() for s in _safe(src.series, []) or []],
+            "texts": [] if skip else [t.to_dict() for t in (_safe(src.texts, []) or [])],
+            "view": view,
+            "paths": [] if skip else [str(p) for p in (_safe(src.raw_paths, []) or [])],
+            "notes": [str(n) for n in (_safe(src.notes, []) or [])],
+            "params": [p.to_dict() for p in paras],
+            "params_value": cur,
+            "errors": load_errors()[-5:],
+            "warnings": warnings()[-10:],
+            "server_ts": __import__("time").time(),
+        }

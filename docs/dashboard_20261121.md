@@ -164,9 +164,16 @@ HTTP API（全只读）：
 
 ![右下新增的三张图（`ppo_v3_e22b_prime_fshare`，滚到图表区底部）](dashboard_panels_20261126.png)
 
+想看**退火**长什么样：换个 run 就有 —— `ppo_v3_e14_g099_goal_anneal` 的 goal 面板里
+`p_eff 0.5 → 0.047`、`η_scale 1.0 → 0.2` 两条衰减曲线（图例随最新 iter 更新）；同一张图里
+dose 面板因为该 run 没有 `explore_dose_*` 列而**自动隐藏**：
+
+![退火示例（`ppo_v3_e14_g099_goal_anneal`）](dashboard_panels_anneal_20261126.png)
+
 **没有这些列的 run 会自动隐藏这几块**（`hideEmptyPanels()`：某张图的列在 `state.IX` 里一个都没有
 ⇒ 整块 `display:none`），所以早期臂不会多出三个"这些列没有数据"的空框 —— 实测
-`ppo_v3_e3_long` 只显示原来那 11 张，`ppo_v3_e22b_prime_fshare` 显示全部 14 张。
+`ppo_v3_e3_long` 只显示原来那 11 张，`ppo_v3_e22b_prime_fshare` 显示全部 14 张，
+`ppo_v3_e14_g099_goal_anneal` 显示 13 张（没有 dose）。
 `自定义指标` 那块永远留着（它有下拉框）。
 
 真实数据举例（2026-11-21 14:31 时）：
@@ -473,7 +480,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash.py` | 187 | **唯一入口**：`--list` / `--watch` / `--check` / 起服务 |
 | `code/dash/__init__.py` | 9 | 包说明 + `REPO` |
 | `code/dash/cache.py` | 176 | `(path,mtime,size)` 缓存 / 目录列表 / 尾部读取 / memo |
-| `code/dash/registry.py` | 110 | 来源自动发现 + 实例管理 + `payload(light=)` |
+| `code/dash/registry.py` | 122 | 来源自动发现 + 实例管理 + `payload(light=)` + **按来源的锁**（防参数串台） |
 | `code/dash/server.py` | 739 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 |
 | `code/dash/sources/base.py` | 160 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
 | `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
@@ -492,6 +499,13 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.10（2026-11-21 晚，顺手修了一个真竞态）** `registry.payload()` 是"先 `configure(params)`
+  把参数塞进共享实例的 `self.p`，再调 `view()/cards()` 读它"，而 server 是多线程 + 后台还有 5 s 一次的
+  预热线程会拿**空参数**算同一个实例 ⇒ 两者交错时 `view()` 会拿到空参数、把 iframe 指到"最新的 run"
+  而不是 URL 里 `p_run` 指定的那个（表现：网页刚打开时 PPO 页偶尔显示别的 run、连带把我加的浮层刷掉）。
+  现在同一来源的 `configure → 读` 加了一把**按来源分的可重入锁**。
+  实测：3 线程（run=A / run=B / 空参数预热）各打 40/40/60 次，**旧版串台 2/80，新版 0/80**；
+  浏览器里连开 3 次 `#s=ppo_train&p_run=ppo_v3_e14_g099_goal_anneal`，iframe `src` 三次都正确。
 * **v1.9（2026-11-21 晚，用户要"goal-bias / explore 也画到右下那排图里"）** 右下 canvas 图区新增 3 张：
   **目标条件探索 goal-bias（p_eff / η_scale）**、**低频动作奖励 explore（β_eff / ε_used）**、
   **探索剂量 dose（%，dose_ratio / dose_std + 目标带 10–25 两条虚线）**；见 §3.3。
