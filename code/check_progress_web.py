@@ -287,6 +287,14 @@ def payload_progress(run: Path) -> dict:
         coins_hist.append([int(x) for x in h[:5]] if isinstance(h, (list, tuple)) and len(h) >= 5 else None)
     # 该 iter 抽到哪些目标类（CSV 优先；前端还会退化成读 train.jsonl 的 goal_bias_group_cnt）
     goal_games = goal_games_by_iter(run)
+    # 每类的**累计**执行次数（= explore 的 `N_i`，退火 `f = 1/(max(0,N-K)+eps)` 用的那个值）
+    # + 累计"可用"次数。`train.jsonl` 的 `explore_counts` / `explore_avail_counts` 都是**累计**值，
+    # 与 `<run>/explore_counts.csv` 的 `n_cum` / `n_avail_cum` 逐位一致（e22c iter15 已核对）。
+    explore_counts, explore_avail = [], []
+    for r in rows:
+        ec, ea = r.get("explore_counts"), r.get("explore_avail_counts")
+        explore_counts.append([int(x) for x in ec[:24]] if isinstance(ec, (list, tuple)) and len(ec) >= 24 else None)
+        explore_avail.append([int(x) for x in ea[:24]] if isinstance(ea, (list, tuple)) and len(ea) >= 24 else None)
     # 字符串/字典型字段（iter 详情窗用；表格里不展平）
     meta_rows = [{k: r.get(k) for k in META_KEYS if k in r} for r in rows]
     return {
@@ -303,6 +311,8 @@ def payload_progress(run: Path) -> dict:
         "rows": mat,
         "class_hist": hist24,
         "coins_hist": coins_hist,
+        "explore_counts": explore_counts,
+        "explore_avail": explore_avail,
         "goal_games": goal_games,
         "meta_rows": meta_rows,
         "server_ts": now,

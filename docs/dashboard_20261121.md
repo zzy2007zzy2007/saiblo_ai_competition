@@ -129,6 +129,16 @@ HTTP API（全只读）：
 | **② 目标条件探索（goal-bias）** | `p_eff`、`η_scale`、`c`、`w_sum`、门控（`gate_open` / `t_open` / `K₁=gate_min_hit` / `gate_min_draw`），`η_eff` 按目标类列出；折线 = **p_eff 与 η_scale 从 iter 0 到当前** | `train.jsonl` 的 `goal_bias_*` + `meta_rows`（`goal_bias_eta_eff`） |
 | **③ 低频动作奖励（explore）** | `β_eff`（实际 `explore_beta`）、`f` 模式 / `f_shift` / `scope`、`K₂=explore_beta_gate_min`、门控、`dose_std`（`explore_dose_std_env_pct`）、`dose_ratio`（`explore_dose_ratio_agg_pct`）；**两张折线**：β_eff 一张、剂量一张（剂量那张画 **目标带 [10, 25] 的两条虚线**） | `train.jsonl` 的 `explore_*` |
 | **④ 这一 iter 抽到的目标类** | 按**类名**显示局数（例：`none 17 · UP_QUICK 7 · UP_MORTAR 4 · UP_SNIPER 4`），最下一行注明来源与总局数 | 优先 `<run>/goal_bias_games.csv`（按 `iter` 分组数 `goal_name`）→ 退化成 `train.jsonl` 的 `goal_bias_group_cnt` |
+| **⑤ 每类累计释放次数 N** | 24 个类各一行：**`N`（累计释放）+ 本 iter 释放 `+n` + 当前 `f`**；`N=0` 的类标色（还没被释放过、`f` 还是满的），脚注写 `N=0` 有几个、`ΣN`、`f` 用的口径 | `train.jsonl` 的 `explore_counts`（**累计**，与 `<run>/explore_counts.csv` 的 `n_cum` 逐位一致）+ `explore_avail_counts`（累计可用）；`f` 用本 run 记的 `explore_f` / `explore_beta_eps` / `explore_f_shift` / `explore_f_m` **现算**（三套公式与 `ppo_v3_train.explore_f()` 同一份） |
+
+![iter 详情窗 ⑤（`ppo_v3_e22c_gauss500_k150` iter 15：`N` 与 `f` 逐类列出，`N=0` 的类标色）](dashboard_rowdetail_counts_20261126.png)
+
+> **`N` 就是"退火要用的那个值"**：explore 的 `f = 1/(max(0,N−K)+ε)`（或 `share` 的 `−N/ΣN`、
+> `gauss` 的 `exp(−(N/M)²)`）里那个 `N`，语义是**该类自己被真正执行（选中）的累计次数**（不是全局总和）。
+> 同一个数也决定"哪些类还没练够"（`N≤K ⇒ f=1/ε` 满力度）。② 里另外给了按目标类的
+> **抽到局数 / 命中次数**（`goal_bias_n_draw` / `goal_bias_n_hit`），goal-bias 的门控 `K₁` 就是拿命中次数比的。
+> 实测 `e22c` iter15：`ΣN=274,310`、`N=0` 的类 7 个（类 2/3/4/6/11/14/15），
+> 与 `explore_counts.csv` 的 `n_cum` 逐位一致（例：类 1 `N=2,219`、`f=0.952`＝`exp(−(2219/1e4)²)`）。
 
 **怎么降级**（实测三个 run）：
 * `ppo_v3_e22b_prime_fshare`（goal-bias + explore + CSV 都有）⇒ 四块全出（除①的直方图，老 run 没记）。
@@ -143,7 +153,8 @@ HTTP API（全只读）：
 
 **为这个窗口加的字段**（都只是"多记/多带"，不改任何现有视图）：
 * `ppo_v3_collect`：每局多记 `coins_hist`（5 桶，`np.histogram` 的 count）；`ppo_v3_train` 逐 iter 求和。
-* `check_progress_web.payload_progress` 多带三样：`coins_hist`（每 iter 5 桶，老 run 为 `null`）、
+* `check_progress_web.payload_progress` 多带五样：`coins_hist`（每 iter 5 桶，老 run 为 `null`）、
+  `explore_counts` / `explore_avail`（每 iter 的 24 个**累计**次数，老 run 为 `null`）、
   `goal_games`（CSV 按 iter 的目标类局数，带 `(mtime,size)` 缓存）、
   `meta_rows`（每 iter 的字符串/字典型字段，如 `explore_f="share"`、`goal_bias_eta_eff={...}`——
   这些字段本来就不会被 `build_table` 展平成数值列）。
@@ -490,15 +501,24 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 388 | （v1.2–1.7 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `goal_games` / `meta_rows` |
-| `code/progress_web/app.js` | 1537 | （v1.2–1.9 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 |
-| `code/progress_web/style.css` | 495 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
+| `code/check_progress_web.py` | 397 | （v1.2–1.7 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `goal_games` / `meta_rows` |
+| `code/progress_web/app.js` | 1599 | （v1.2–1.9 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 |
+| `code/progress_web/style.css` | 516 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
 | `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 / §11 附录 |
 
 ## 10. 变更记录
 
+* **v1.11（2026-11-21 晚，用户要"详情窗里显示每一类的总释放次数"）** iter 详情窗加 **⑤ 每类累计释放次数 N**：
+  24 个类逐个显示 `N`（累计释放）+ 本 iter `+n` + 当前 `f`，`N=0` 的类标色，脚注给 `N=0` 个数 / `ΣN` / `f` 口径；
+  `f` 用本 run 记的 `explore_f`/`β_eps`/`f_shift`/`f_m` 现算（`inv` / `share` / `gauss` 三套，公式与
+  `ppo_v3_train.explore_f()` 一致）。② 里另外补了按目标类的 **抽到局数 / 命中次数**（`goal_bias_n_draw/hit`）。
+  数据侧：`payload_progress` 多带 `explore_counts` / `explore_avail`（都是 `train.jsonl` 里的**累计**值，
+  与 `<run>/explore_counts.csv` 的 `n_cum`/`n_avail_cum` 逐位一致，e22c iter15 已核对）。
+  顺带修一个真 bug：窗口的 `el.style.display` 之前写的是 `"block"`，把 CSS 里的 `.rdet{display:flex}`
+  内联覆盖掉了 ⇒ 内容超过 `max-height:90vh` 时**根本滚不动**（body 高度=内容高度、窗口外溢）。
+  改成 `"flex"` + `.rdet-body{min-height:0}` ⇒ 现在窗口内部正常滚动（实测 clientH 598 / scrollH 996）。
 * **v1.10（2026-11-21 晚，顺手修了一个真竞态）** `registry.payload()` 是"先 `configure(params)`
   把参数塞进共享实例的 `self.p`，再调 `view()/cards()` 读它"，而 server 是多线程 + 后台还有 5 s 一次的
   预热线程会拿**空参数**算同一个实例 ⇒ 两者交错时 `view()` 会拿到空参数、把 iframe 指到"最新的 run"

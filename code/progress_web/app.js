@@ -128,6 +128,8 @@ const state = {
   rows: [],
   classHist: [],        // 每 iter 的 24 类原始计数（payload.class_hist；给"点数字看桶内明细"用）
   coinsHist: [],        // 每 iter 的 5 桶金币直方图（payload.coins_hist；老 run 为 null）
+  exploreCounts: [],    // 每类的**累计**执行次数 N_i（payload.explore_counts；退火 f 用的那个值）
+  exploreAvail: [],     // 每类的累计"可用"次数（payload.explore_avail）
   goalGames: {},        // {iter: {目标类名: 局数}}（payload.goal_games，来自 goal_bias_games.csv）
   meta: [],             // 每 iter 的字符串/字典型字段（payload.meta_rows；iter 详情窗用）
   IX: {},
@@ -974,7 +976,7 @@ function bucketPopHtml(i, key) {
 function placeBucketPop(td) {
   const el = _popEl();
   const r = td.getBoundingClientRect();
-  el.style.display = "block";
+  el.style.display = "block";     // 桶内明细是普通块（不是 flex）
   const w = el.offsetWidth, hh = el.offsetHeight;
   let left = r.left, top = r.bottom + 6;
   if (left + w > window.innerWidth - 8) left = Math.max(8, window.innerWidth - w - 8);
@@ -1175,6 +1177,52 @@ function goalGroupsHtml() {
     `<div class="rdet-note">来源：${esc(src)} · 共 ${total} 局</div>`;
 }
 
+/** 探索奖励的 `f(x)` —— **与 `ppo_v3_train.explore_f()` 同一套公式**（改那边记得同步这里）
+ *  inv   : f = 1/(max(0, x-K) + eps)      ← 默认
+ *  share : f = -x / Σ_j N_j               （负份额，尺度无关）
+ *  gauss : f = exp(-(x/M)^2)              （有界 (0,1] + 软阈值 M）
+ */
+function exploreF(x, mode, eps, shift, total, m) {
+  if (mode === "gauss") {
+    const mm = m > 0 ? m : 1e4;
+    return Math.exp(-Math.pow(x / mm, 2));
+  }
+  if (mode === "share") return total > 0 ? -x / total : 0;
+  return 1 / (Math.max(0, x - shift) + (eps > 0 ? eps : 0.2));
+}
+
+/** ⑤ 每类累计"释放"次数 N_i（= 该类被真正执行/选中的累计次数；explore 退火 f 用的那个值） */
+function classCountsHtml(i) {
+  const N = (state.exploreCounts || [])[i];
+  if (!N) {
+    return `<div class="rdet-miss">该 run 无此字段（explore_counts 只在开了探索奖励的臂里才记）</div>`;
+  }
+  const perIter = (state.classHist || [])[i] || [];
+  const avail = (state.exploreAvail || [])[i] || [];
+  const mode = _meta("explore_f") || "inv";
+  const eps = (_has("explore_beta_eps") ? _val("explore_beta_eps") : null) ?? (_has("explore_eps") ? _val("explore_eps") : null) ?? 0.2;
+  const shift = (_has("explore_f_shift") ? _val("explore_f_shift") : 0) || 0;
+  const m = (_has("explore_f_m") ? _val("explore_f_m") : 0) || 1e4;
+  const total = N.reduce((a, b) => a + b, 0);
+  const items = N.map((n, c) => {
+    const f = exploreF(n, mode, eps, shift, total, m);
+    const zero = n === 0 ? " zero" : "";
+    const ni = perIter[c] || 0;
+    const av = avail[c];
+    return `<span class="rdet-nv${zero}" title="类 ${c} ${esc(CLS_NAME[c] || "")}：累计释放 ${n.toLocaleString("en-US")} 次"` +
+      `｜本 iter ${ni}｜累计可用 ${av === undefined ? "—" : av.toLocaleString("en-US")}">` +
+      `<i>${c}</i> ${esc(CLS_NAME[c] || "?")} <b>N=${n.toLocaleString("en-US")}</b>` +
+      `<em>+${ni.toLocaleString("en-US")}</em> <em>f=${f < 0.0001 && f > 0 ? f.toExponential(1) : f.toFixed(3)}</em></span>`;
+  }).join("");
+  const zeroCnt = N.filter((x) => x === 0).length;
+  return `<div class="rdet-nvbox">${items}</div>` +
+    `<div class="rdet-note">N = 该类被真正执行（选中）的累计次数（train.jsonl 的 explore_counts，与 ` +
+    `explore_counts.csv 的 n_cum 逐位一致）；<b>N=0 的类有 ${zeroCnt} 个</b>（标色 = 还没被释放过，f 还是满的）。` +
+    `f 用本 run 记的口径现算：mode=${esc(mode)}` +
+    `${mode === "inv" ? `, ε=${eps}, K=${shift}` : ""}${mode === "gauss" ? `, M=${m}` : ""}` +
+    `；Σ N = ${total.toLocaleString("en-US")}。</div>`;
+}
+
 function rowDetailHtml(i) {
   DET.iter = i;
   const itv = val(i, "iter");
@@ -1216,6 +1264,19 @@ function rowDetailHtml(i) {
         return `<span class="rdet-chip">${esc(nm)} <b>${esc(_fmt(etaEff[c], 2))}</b></span>`;
       }).join("");
       ent.push(`<div class="rdet-chips">${items}</div><div class="rdet-note">η_eff（按目标类）</div>`);
+    }
+    // 按目标类的"抽到局数 / 命中次数"——goal-bias 的门控 K₁（gate_min_hit）就是拿 n_hit 比的
+    const draw = _meta("goal_bias_n_draw");
+    const hit = _meta("goal_bias_n_hit");
+    if (draw && typeof draw === "object") {
+      const its = Object.keys(draw).map((c) => {
+        const nm = CLS_NAME[parseInt(c, 10)] || ("类 " + c);
+        const hh = hit && hit[c] !== undefined && hit[c] !== null ? _fmt(hit[c], 0) : "—";
+        return `<span class="rdet-chip">${esc(nm)} <b>抽 ${esc(_fmt(draw[c], 0))}</b> / 中 ${esc(hh)}</span>`;
+      }).join("");
+      const k1 = _has("goal_bias_gate_min_hit") ? _fmt(_val("goal_bias_gate_min_hit"), 0) : "—";
+      ent.push(`<div class="rdet-chips">${its}</div>` +
+        `<div class="rdet-note">按目标类：抽到的局数 / 命中次数（该 iter）；门控 K₁ = ${esc(k1)} 就是拿"命中次数"比</div>`);
     }
     const pSer = _seriesUpTo("goal_bias_p_eff");
     const eSer = _seriesUpTo("goal_bias_eta_scale");
@@ -1260,6 +1321,8 @@ function rowDetailHtml(i) {
   ent.push(`</section>`);
   // ── ④ 该 iter 抽到哪些目标类 ────────────────────────────────────────────
   ent.push(`<section class="rdet-sec"><h4>④ 这一 iter 抽到的目标类</h4>${goalGroupsHtml()}</section>`);
+  // ── ⑤ 每类的累计"释放"次数 N_i（explore 退火用的那个值）──────────────────
+  ent.push(`<section class="rdet-sec"><h4>⑤ 每类累计释放次数 N（explore 退火用的那个值）</h4>${classCountsHtml(i)}</section>`);
 
   return `<div class="rdet-h">iter ${Math.round(itv === null ? i : itv)} · 详情` +
     `<span class="rdet-sub">${esc(state.run || "")}</span>` +
@@ -1267,9 +1330,8 @@ function rowDetailHtml(i) {
     `<div class="rdet-body">${ent.join("")}</div>`;
 }
 
-function placeRowDetail(tr) {
-  const el = _detEl();
-  el.style.display = "block";
+function placeRowDetail(tr) {  const el = _detEl();
+  el.style.display = "flex";   // flex（不是 block）：CSS 的 .rdet 是 flex 列，才能在超高时让 body 内部滚动
   const r = tr.getBoundingClientRect();
   const w = el.offsetWidth, h = el.offsetHeight;
   let left = r.right + 8;
@@ -1460,6 +1522,8 @@ function applyData(j) {
   state.rows = j.rows || [];
   state.classHist = j.class_hist || [];
   state.coinsHist = j.coins_hist || [];
+  state.exploreCounts = j.explore_counts || [];
+  state.exploreAvail = j.explore_avail || [];
   state.goalGames = j.goal_games || {};
   state.meta = j.meta_rows || [];
   state.IX = {};
