@@ -340,6 +340,14 @@ def explore_state_snapshot(explore_counter: Any = None, goal_ctrl: Any = None, *
         st["gb_n_draw"] = {str(k): int(v) for k, v in dict(goal_ctrl.n_draw).items()}
         st["gb_n_hit"] = {str(k): int(v) for k, v in dict(goal_ctrl.n_hit).items()}
         st["gb_t_open"] = (None if goal_ctrl.t_open is None else int(goal_ctrl.t_open))
+        #: **门控锚点**（`anchor = Σw(t_open)/Σw(0)`，放行那一刻算一次就冻结）——
+        #: 不恢复它，续训后 `p_eff` 会**用当前 Σw 重算 anchor** ⇒ p_eff 从 0.24 掉到 0.0098
+        #: （2026-11-26 真实规模续训测试实测）。η 的退火不受影响（只依赖 t/t_open）。
+        st["gb_gate_anchor"] = float(getattr(goal_ctrl, "gate_anchor", 1.0) or 1.0)
+        #: **逐目标可用率**（`avail_rate`，参与 `w_j` 的 `^avail_weight`）—— `--goal-bias-avail-weight 0`
+        #: 时它不进算术，但默认也一起存（省得以后开了 γ 才发现续训丢它）。
+        st["gb_avail_rate"] = {str(k): float(v) for k, v in dict(
+            getattr(goal_ctrl, "avail_rate", {}) or {}).items()}
         st["gb_pool"] = [int(k) if not isinstance(k, str) else k for k in goal_ctrl.pool]
     return st
 
@@ -369,6 +377,20 @@ def explore_state_restore(state: dict[str, Any], explore_counter: Any = None,
                     cur[kk] = int(v)
         if state.get("gb_t_open") is not None and goal_ctrl.t_open is None:
             goal_ctrl.t_open = int(state["gb_t_open"])
+        if state.get("gb_gate_anchor") is not None and goal_ctrl.t_open is not None:
+            old = float(getattr(goal_ctrl, "gate_anchor", 1.0) or 1.0)
+            goal_ctrl.gate_anchor = float(state["gb_gate_anchor"])
+            notes.append("goal_bias.anchor: %.6f → **%.6f**（放行锚点，不恢复会让 p_eff 从 0.24 掉到 0.01）"
+                         % (old, goal_ctrl.gate_anchor))
+        if state.get("gb_avail_rate"):
+            cur = getattr(goal_ctrl, "avail_rate", None)
+            if isinstance(cur, dict):
+                for k, v in dict(state["gb_avail_rate"]).items():
+                    kk = int(k) if isinstance(k, str) and str(k).lstrip("-").isdigit() else k
+                    if kk in cur:
+                        cur[kk] = float(v)
+                notes.append("goal_bias.avail_rate: %s"
+                             % {str(k): round(float(v), 4) for k, v in cur.items()})
         notes.append("goal_bias: N_j = %s、t_open = %s"
                      % ({str(k): int(v) for k, v in goal_ctrl.n_hit.items()},
                         goal_ctrl.t_open))
@@ -660,6 +682,12 @@ EXPLORE_F = {"inv": "f(x)=1/(x+eps)",
 #: **`gauss` 的软阈值 `M`**（`--explore-f-M`）：`N_i = M` ⇒ `f = 1/e ≈ 0.37`；`N_i ≪ M` ⇒ `f≈1`。
 #: 只在 `--explore-f gauss` 时被读（其余口径忽略它 ⇒ 默认路径逐位不变）。
 EXPLORE_F_M_DEFAULT = 1.0e4
+#: **`r_aux` 的三种结构**（`--explore-r-aux`；默认 `centered` = 现状 ⇒ 逐位不变）
+#: `centered`  = `β(f_i − mean_j f_j)`：**比平均更频繁的类拿负奖** ⇒ HOLD（N≈1e5）负奖最重
+#:               ⇒ E27 实测 HOLD 667→567/千、BUILD 145→200/千、`coins_p90` 128→57（**它在惩罚攒钱**）
+#: `one_sided` = `β·max(0, f_i − mean f)`：冷门类拿正奖、热门类 **0**（不扣分）
+#: `raw`       = `β·f_i`：`f≥0` ⇒ **r_aux ≥ 0 恒成立**，没有任何类被扣分
+EXPLORE_R_AUX_MODES = ("centered", "one_sided", "raw")
 #: `--explore-eps` 的允许区间（用户 2026-11-22 定的 0.05–1.0；默认 0.2）
 EXPLORE_EPS_RANGE = (0.05, 1.0)
 EXPLORE_EPS_DEFAULT = 0.2
@@ -1059,9 +1087,12 @@ class ExploreCounter:
                  scope: str = EXPLORE_SCOPE_DEFAULT,
                  mode: str = EXPLORE_DOSE_MODE_DEFAULT, window: int = EXPLORE_WINDOW_DEFAULT,
                  f_shift: int = EXPLORE_F_SHIFT_DEFAULT,
-                 f_m: float = EXPLORE_F_M_DEFAULT):
+                 f_m: float = EXPLORE_F_M_DEFAULT,
+                 r_aux_mode: str = "centered"):
         if str(fname) not in EXPLORE_F:
             raise ValueError(f"--explore-f 只支持 {sorted(EXPLORE_F)}，收到 {fname!r}")
+        if str(r_aux_mode) not in EXPLORE_R_AUX_MODES:
+            raise ValueError(f"--explore-r-aux 只能是 {EXPLORE_R_AUX_MODES}，收到 {r_aux_mode!r}")
         lo, hi = EXPLORE_EPS_RANGE
         if not (lo - 1e-12 <= float(eps) <= hi + 1e-12):
             raise ValueError(f"--explore-eps 必须在 [{lo}, {hi}]，收到 {eps!r}")
@@ -1086,7 +1117,10 @@ class ExploreCounter:
         #: **`gauss` 的软阈值 M**（`--explore-f-M`；其余口径忽略它 ⇒ inv/share 逐位不变）
         self.f_m = float(f_m)
         if self.fname == "gauss" and not (self.f_m > 0.0):
-            raise ValueError(f"--explore-f-M 必须 > 0（收到 {f_m!r}）")
+            raise ValueError(f"--explore-f-M1 必须 > 0（收到 {f_m!r}）")
+        #: **`r_aux` 的结构**（`--explore-r-aux`，默认 `centered` ⇒ 逐位不变）：
+        #: `centered`（现状：`β(f−mean f)`）/ `one_sided`（负部截 0）/ `raw`（`β·f`，恒非负）
+        self.r_aux_mode = str(r_aux_mode)
         #: `N_i`（按**槽位**索引；跨 iter / 跨局累积）——**门控 / CSV / adapt 都读这一份**
         self.counts = np.zeros(self.n_macro, dtype=np.int64)
         #: 类 i 出现在 `available_classes` 里的**决策数**（跨 iter 累积）——
@@ -1148,7 +1182,20 @@ class ExploreCounter:
                     raise AssertionError(f"第 {t} 行可用集为空（avail_mask 坏了）")
                 f_sum = float(fv[a].sum())
             # ⚠️ 用**本步之前**的 `N_i`（见类文档：含本步会让"首次选罕见类"拿负奖 ⇒ 方向反了）
-            r[t] = float(beta) * (fv[i] - f_sum / n_av)
+            _cen = fv[i] - f_sum / n_av
+            # **`--explore-r-aux`**（2026-11-26 用户要求；默认 `centered` ⇒ **逐位不变**）：
+            #   `centered`  = `β(f_i − mean f)`     ← 现状：**比平均更频繁的类拿负奖**
+            #                  ⇒ HOLD（N≈1e5，全场最频繁）负奖最重 ⇒ **它在惩罚攒钱**（E27 实测：
+            #                  HOLD 667→567/千、BUILD 145→200/千、`coins_p90` 128→57）
+            #   `one_sided` = `β·max(0, f_i − mean f)` ⇒ 冷门类拿正奖、热门类 **0**（不扣分）
+            #   `raw`       = `β·f_i`              ⇒ `f≥0` ⇒ **r_aux ≥ 0 恒成立**，没有任何类被扣分
+            # ⚠️ 只改 `r_aux` 内部这一处；`reward = r_env + λq + r_aux → GAE → 归一化` 一个字节不动。
+            if self.r_aux_mode == "raw":
+                r[t] = float(beta) * float(fv[i])
+            elif self.r_aux_mode == "one_sided":
+                r[t] = float(beta) * float(max(0.0, _cen))
+            else:
+                r[t] = float(beta) * float(_cen)
             cnt[i] += 1
             tot_f += 1.0                       # `share` 口径：分母也跟着本步 +1（inv 口径不看它）
             fv[i] = explore_f(cnt[i], self.fname, self.eps, self.f_shift, tot_f, self.f_m)
@@ -2789,6 +2836,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "⚠️ 不要与 `--goal-bias-anneal-M2`（量纲 = **iter**、管「何时撤拐杖」）混用")
     ap.add_argument("--explore-f-M", type=float, default=None, dest="explore_f_M_old",
                     help="**旧名（别名）** = `--explore-f-M1`（保留向后兼容；日志一律打印新名）")
+    ap.add_argument("--explore-r-aux", default="centered", choices=EXPLORE_R_AUX_MODES,
+                    help="**`r_aux` 的结构**（默认 `centered` ⇒ 逐位不变）。"
+                         "`centered` = `β(f−mean f)`（**比平均更频繁的类拿负奖** ⇒ HOLD 负奖最重 ⇒ 惩罚攒钱，"
+                         "E27 实测 `coins_p90` 128→57）；`one_sided` = `β·max(0, f−mean f)`（热门类 0、不扣分）；"
+                         "`raw` = `β·f`（恒非负，没有任何类被扣分）。"
+                         "⚠️ 只改 `r_aux` 内部；`reward → GAE → 归一化` 一个字节不动")
     ap.add_argument("--explore-eps", type=float, default=EXPLORE_EPS_DEFAULT,
                     help=f"f(x)=1/(x+ε) 的 ε（默认 {EXPLORE_EPS_DEFAULT}，允许 "
                          f"[{EXPLORE_EPS_RANGE[0]}, {EXPLORE_EPS_RANGE[1]}]）。ε 越小 ⇒ **从没被选过的类**"
@@ -3188,7 +3241,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     explore_counter = (ExploreCounter(len(policy.macro_classes), fname=str(args.explore_f),
                                       eps=_ex_eps, scope=str(args.explore_scope),
                                       mode=_ex_dose_mode, window=_ex_window,
-                                      f_shift=_ex_f_shift, f_m=float(args.explore_f_M))
+                                      f_shift=_ex_f_shift, f_m=float(args.explore_f_M),
+                                      r_aux_mode=str(args.explore_r_aux))
                        if float(args.explore_beta) > 0.0 else None)
     if explore_counter is not None:
         eps = _ex_eps
