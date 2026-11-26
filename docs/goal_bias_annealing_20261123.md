@@ -1224,3 +1224,85 @@ B 独有键（只读）：explore_beta_gate_k / _min / _n_focus / _open / _t_ope
 * 若想要"K2 高得多"：只能把 SNIPER 移出关注集合（`1,5,9,17` 都到几百上千），取 `K2=500`
   ⇒ 门控语义变成"常用动作也都练够了"，**不再保证 SNIPER 内化** —— 这是一条需要明说的取舍。
 
+---
+
+## 15. **完整形式**：所有机制都是 `(N_i, t)` 的函数（用户要求写清）
+
+### 15.1 符号
+```
+t        = 当前 iter 序号（0 … T−1），T = --iters
+N_i      = **类 i 被真正执行（被选中）的累计次数**，**每类独立**（与 ExploreCounter 同源、本 iter 采样前读）
+S        = 作用集合（scope）；默认 SCOPE = `available_classes`（可用类）
+ε₁       = `--explore-eps`（**goal-bias 的 w 用**，默认 50）
+ε₂       = `--explore-beta-eps`（**奖励的 f 用**，默认 = ε₁）
+K₁       = `--goal-bias-min-count`（阶段一阈值，默认 50）
+K_f      = `--explore-f-shift`（**f 的平移阈值**，主方案，默认 0）
+K₂       = `--explore-beta-gate-min-count`（阶段二阈值，默认 150）
+t_open1  = 阶段一放行时刻 = 最早的 t 使 `min_{i∈pool} N_i ≥ K₁`（否则 None/`fallback`）
+t_open2  = 阶段二放行时刻 = 最早的 t 使 `min_{i∈focus} N_i ≥ K₂`
+```
+
+### 15.2 阶段一（目标条件探索 + **logit 偏置**）—— `p` 与 `η` 都是 `(N, t)` 的二元函数
+```
+(A) 目标抽样权重（**每类独立**）：
+      w_i(t) = 1 / ( N_i(t) + ε₁ )
+(B) "不设目标"的权重（只依赖 t）：
+      C(t) = C0 · grow^( t / (T−1) )                       # C0=--goal-bias-c0, grow=--goal-bias-c-grow
+(C) 探索概率（**同时依赖 N 与 t**）：
+      若 门控启用 (K₁>0) 且 min_{i∈pool} N_i < K₁ ： p_eff(t) = p_high = Σw/(Σw + C0)   # 冻结
+      否则（含 t ≥ t_open1，用 anchor 保证开门无跳变）：
+          p_eff(t) = Σ_i w_i(t_open1) / ( Σ_i w_i(t_open1) + C(t)·anchor )
+          其中 anchor = Σw(t_open1) / Σw(0)                # ⇒ p_eff(t_open1) = p_high，精确
+      不使用门控（K₁=0）时： p_eff(t) = Σ_i w_i(t) / ( Σ_i w_i(t) + C(t) )
+(D) 偏置幅度（**依赖 t，不依赖 N**）：
+      门控关闭期（t ≤ t_open1）： η_eff(t) ≡ η_table
+      放行后：                  η_eff(t) = η_table · [ (1−r)·(1 − u) + r ] ,  u = (t − t_open1)/(T−1−t_open1)
+                                r = `--goal-bias-eta-end`（默认 0.2）
+      不使用门控时：            η_eff(t) = η_table · [ (1−r)(1 − t/(T−1)) + r ]
+(E) 实际施加的偏置（向量）：
+      class_logits += η_eff(t) · v_j / ‖v_j‖            # j = 本局目标；v_j = B 的第 j 列（含负权重）
+
+⇒ 结论：**p 是 (N, t) 的二元函数；η 只依赖 t**（"η 不跟 N 走"是有意的，见 §8.6）
+```
+
+### 15.3 阶段二（低频动作奖励）—— `f` 只依赖 `N_i`，`β` 只依赖 `t`，**合起来是 `(N_i, t)` 的二元函数**
+```
+(F) 每类的内在价值（**主方案：带平移阈值 K_f**）：
+      f_i(t) = 1 / ( max(0, N_i(t) − K_f) + ε₂ )
+      ⇒ N_i ≤ K_f 时 f_i ≡ 1/ε₂（**恒定最大**）
+      ⇒ N_i > K_f 时 f_i = 1/(N_i − K_f + ε₂)
+      （K_f = 0 ⇒ 退化成现行 f_i = 1/(N_i + ε₂)）
+(G) 剂量系数（**只依赖 t**）：
+      门控关闭期（t ≤ t_open2）： β_eff(t) ≡ β0
+      放行后：                  β_eff(t) = β0 · [ (1 − u) ] + β_end · u ,  u = (t − t_open2)/(T−1−t_open2)
+      （β_end = `--explore-beta-end`，建议 0）
+(H) 每一步的辅助奖励（**同时依赖 N 与 t**）：
+      r_aux(i, t) = β_eff(t) · ( f_i(t) − mean_{j∈S} f_j(t) )
+      reward_buf(i,t) = r_env + aux_lam·q_center + r_aux(i,t)      # 就地写进 buffer 的 reward 列
+(I) 有效剂量（用于监控/标定）：
+      dose(t) = Σ|r_aux| / Σ|r_true|              # 目标：跨 iter **中位数** 落 10–25%
+      ⇒ **必须报中位数/最低值**，不许只看 iter0（历史上就是只看 iter0 才误判 β=4 达标）
+
+⇒ 结论：**r_aux 是 (N_i, t) 的二元函数**；其中"每类独立"的 N_i 是核心 —— 不能实现成共享计数
+```
+
+### 15.4 一眼看清"谁依赖什么"
+
+| 量 | 依赖 `N_i` | 依赖 `t` | 备注 |
+|---|---|---|---|
+| `w_i`（抽谁）| ✅ 每类独立 | ❌ | `1/(N_i+ε₁)` |
+| `C(t)`（不设目标）| ❌ | ✅ | `C0·grow^(t/(T−1))` |
+| `p_eff` | ✅（经 Σw）| ✅（经 C）| **二元** |
+| `η_eff` | ❌ | ✅ | 设计如此（避免"计数衰减"重演 inv_cum 的 1-iter 塌）|
+| `f_i` | ✅ 每类独立 | ❌ | `1/(max(0,N_i−K_f)+ε₂)` |
+| `β_eff` | ❌ | ✅ | 门控 + 线性退火 |
+| `r_aux` | ✅ | ✅ | **二元**，`β_eff·(f_i − mean f)` |
+
+### 15.5 两条**易混淆点**（写死在这里，防以后再错）
+```
+① **ε 有两个**：ε₁ 给 goal-bias 的 w（量级 50，因为 N 是上千级），ε₂ 给奖励的 f（量级 0.2，因为要保留 1/N 的差）
+   ⇒ 混用会让其中一方彻底失效（§12 的 R2 就是三处混用）
+② **"β 门控"不等于"剂量恒定"**：剂量 = β·Δf，Δf 随 N 塌 ⇒ 只有 `f` 也带阈值（K_f）时剂量才真的恒定
+   ⇒ 这就是 `--explore-f-shift` 存在的原因（§13/§14 的 R1）
+```
+
