@@ -3279,6 +3279,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "`max(hits, draws×p̄)` ⇒ 让结构上不可达的类也能退火、避免 run 收不了尾；"
                          "⚠️ 它会把\"放不出来\"当成\"练过了\"掩盖掉（用户明确要求**不退火是对的**，"
                          "不可达应表现为 `P(none)` 卡在某个平台这个**可观测信号**）")
+    # ── ⭐ **coin shaping**（2026-11-27：奖励"攒钱"而不是"花钱的动作"）──────────────────
+    ap.add_argument("--coin-shape-beta", type=float, default=0.0,
+                    help="**coin shaping 的幅度**（默认 **0 = 关** ⇒ 逐位不变）："
+                         "`r_shape(t) = β_c · min(1, coins_t/target) · 1[场上至少一座 L1+ 塔]`，"
+                         "**逐决策稠密**加进 reward（与 r_aux 同一注入点）。"
+                         "语义 = \"**在有塔的前提下把钱攒到 target**\"。"
+                         "⚠️ 与 `--explore-beta`（动作稀有度奖励）**互斥使用**")
+    ap.add_argument("--coin-shape-target", type=float, default=200.0,
+                    help="coin shaping 的 saturating 目标（默认 200 = L2 门票）：`coins ≥ target ⇒ 满额 β_c`")
+    ap.add_argument("--coin-shape-min-level", type=int, default=1,
+                    help="\"至少一座 L1+ 塔\"的门槛（默认 1；实现 = 自己的**非 BASIC**塔数 ≥ 1）")
     # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
@@ -3310,6 +3321,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # `--no-upg-hist` ⇒ 写 env（worker 由 spawn 继承，必须在建池之前设）
     os.environ[C.UPG_HIST_ENV] = "0" if bool(args.no_upg_hist) else "1"
+    # ⭐ 2026-11-27 **coin shaping**（奖励"攒钱"而不是"花钱的动作"）：
+    #   `r_shape(t) = β_c · min(1, coins_t/target) · 1[场上至少一座 L1+ 塔]`，**逐决策稠密**。
+    #   同样必须**在建池之前**写 env（worker 由 spawn 继承）。`β_c=0` ⇒ worker 侧整块不执行。
+    os.environ[C.COIN_SHAPE_ENV] = str(float(args.coin_shape_beta))
+    os.environ[C.COIN_SHAPE_TARGET_ENV] = str(float(args.coin_shape_target))
+    os.environ[C.COIN_SHAPE_MINLVL_ENV] = str(int(args.coin_shape_min_level))
 
     # **M14 的前置闸门**：`--gae-lam <1` 配 `--critic none` 是"没有梯度信号来源"的组合 ⇒ 直接退出，
     # 绝不静默退回 λ=1（那会让整组消融悄悄变成同一条臂）。
@@ -3886,6 +3903,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 #    另有两个语义明确的名字（`goal_bias_eps` / `explore_beta_eps_used`）见下面。
                 "explore_beta": float(args.explore_beta), "explore_eps": float(_ex_eps),
                 "explore_f": str(args.explore_f), "explore_scope": str(args.explore_scope),
+                # ⭐ 2026-11-27（父 agent 要求）：**参数回显必须写全** —— 以前只写 `explore_f="gauss"`，
+                #    看板拿不到 `M1` ⇒ 只能用默认 10000 ⇒ 把 `f(闪电)=4e-38` 显示成 0.925。
+                #    这些都是**每 iter 恒定**的回显（不随训练变），但必须每 iter 都有，别让下游去猜。
+                "explore_f_M1": float(args.explore_f_M),
+                "explore_f_shift": int(_ex_f_shift),
+                "explore_r_aux_mode": str(args.explore_r_aux),
+                "explore_beta_eps_used": float(_ex_eps),
+                "explore_beta_loop": int(args.explore_beta_loop),
+                "explore_beta_loop_clamp_max": float(args.explore_beta_loop_clamp_max),
+                "explore_dose_mode": str(_ex_dose_mode),
+                "goal_bias_eps": float(args.explore_eps),
                 "explore_aux_abs_sum": None, "explore_r_true_abs_sum": None,
                 "explore_over_r": None, "explore_r_aux_mean": None,
                 "explore_r_aux_abs_mean": None, "explore_r_aux_std": None,
@@ -4405,6 +4433,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                         upg_producer_root=int(upg_prod_root), upg_cls_hits=int(upg_cls_hits),
                         upg_hist_mismatch=int(upg_mismatch))
                    if C.upg_hist_enabled() else {}),
+                # ⭐ **coin shaping 的读数**（`β_c=0` ⇒ 恒 0 / None ⇒ 与改动前一致）
+                "coin_shape_beta": float(args.coin_shape_beta),
+                "coin_shape_target": float(args.coin_shape_target),
+                "coin_shape_sum": float(sum(float(s.get("coin_shape_sum", 0.0)) for s in stats)),
+                "coin_shape_hit_pct": (100.0 * float(sum(int(s.get("n_coin_shape_hit", 0))
+                                                         for s in stats)) / max(n_dec, 1)
+                                       if float(args.coin_shape_beta) > 0.0 else None),
+                "coin_shape_ratio_pct": (
+                    None if float(args.coin_shape_beta) <= 0.0 else
+                    100.0 * float(sum(float(s.get("coin_shape_sum", 0.0)) for s in stats))
+                    / max(float(sum(float(s.get("r_env_abs_sum", 0.0)) for s in stats)), 1e-9)),
                 "hold_pct": hold_pct,
                 "downgrade_pct": 100.0 * float(hist_rows[DOWNGRADE_CLS]) / max(n_dec, 1),
                 "build_per_game": per_game[0], "lightning_per_game": per_game[17],
@@ -4482,6 +4521,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if int(it) >= int(args.explore_dose_band_skip_iters):
                     explore_dose_band_check(_pct_env, _band, it=it, beta=_beta,
                                             fname=str(args.explore_f))
+            # ⭐ 2026-11-27：`explore_dose_std_env_pct` **恒定写**（以前只有开带护栏/闭环时才写 ⇒
+            #   E33 那种"常数 β、无闭环"的臂完全没有这条线，只能手算 `100·r_aux_std/adv_std_env`）。
+            #   公式与闭环内部完全一致 ⇒ 同一个量，只是不再依赖别的开关。
+            if "explore_dose_std_env_pct" not in explore_rec:
+                _ra4 = explore_rec.get("explore_r_aux_std")
+                _ae4 = log.get("adv_std_env")
+                explore_rec["explore_dose_std_env_pct"] = (
+                    None if (_ra4 is None or _ae4 is None or not np.isfinite(float(_ae4))
+                             or float(_ae4) == 0.0)
+                    else 100.0 * float(_ra4) / float(_ae4))
             # ── **闭环 mode 2 的状态更新**：记下本 iter 实测的 dose 与实际用的 β ────────
             #    （不依赖 `--explore-dose-band-pct`：护栏关着也要能记，否则闭环没输入）
             if int(args.explore_beta_loop) == 2 and explore_counter is not None:

@@ -104,6 +104,49 @@ _UPG_OFF = ("", "0", "off", "false", "no")
 def upg_hist_enabled() -> bool:
     """读一次 env（worker 由 spawn 从主进程继承 ⇒ `--no-upg-hist` 对所有 worker 生效）。"""
     return str(os.environ.get(UPG_HIST_ENV, "1")).strip().lower() not in _UPG_OFF
+
+
+# ─── **coin shaping**（2026-11-27：奖励"攒钱"而不是"花钱的动作"）────────────────────────
+#   `r_shape(t) = β_c · min(1, coins_t / target) · 1[场上至少一座 L1+ 塔]`，**逐决策点稠密**。
+#   为什么：`n_avail(SNIPER)` 的瓶颈是"有 QUICK 塔 ∧ 200 币"的交集（E30c：`n_avail(5)`=5201
+#   但 `n_avail(8)`=11），而动作稀有度奖励奖励的是**花钱**动作（L2/EMP/偏转）⇒ 越奖越穷。
+COIN_SHAPE_ENV = "AZAI_PPO_V3_COIN_SHAPE_BETA"
+COIN_SHAPE_TARGET_ENV = "AZAI_PPO_V3_COIN_SHAPE_TARGET"
+COIN_SHAPE_MINLVL_ENV = "AZAI_PPO_V3_COIN_SHAPE_MIN_LEVEL"
+
+
+def coin_shape_params() -> tuple[float, float, int]:
+    """`(β_c, target, min_level)`；`β_c <= 0` ⇒**整块不执行**（逐位不变）。"""
+    try:
+        beta = float(os.environ.get(COIN_SHAPE_ENV, "0") or 0.0)
+    except ValueError:
+        beta = 0.0
+    try:
+        target = float(os.environ.get(COIN_SHAPE_TARGET_ENV, "200") or 200.0)
+    except ValueError:
+        target = 200.0
+    try:
+        min_lvl = int(os.environ.get(COIN_SHAPE_MINLVL_ENV, "1") or 1)
+    except ValueError:
+        min_lvl = 1
+    if target <= 0.0:
+        target = 200.0
+    return (beta, target, min_lvl)
+
+
+def coin_shape_reward(coins: float, n_towers_l1: int, *, beta: float, target: float) -> float:
+    """**纯函数**（便于单测）：`β · min(1, coins/target) · 1[至少一座 L1+ 塔]`。
+
+    边界：`coins ≤ 0 ⇒ 0`；`coins ≥ target ⇒ β`；**无塔 ⇒ 0**（哪怕钱很多）。
+    """
+    b = float(beta)
+    if b <= 0.0 or int(n_towers_l1) <= 0:
+        return 0.0
+    c = float(coins)
+    if c <= 0.0:
+        return 0.0
+    return float(b * min(1.0, c / float(target)))
+
 DEFAULT_MAX_ROUNDS = 512
 PAYLOAD_FORMAT = "ppo_v3_policy/1"
 #: **M13**：buffer 组装模式（`prealloc` = 两阶段预分配；`copy` = M12 的 np.stack 旧路径）
@@ -698,6 +741,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     hist = np.zeros(NUM_CLASSES, dtype=np.int64)
     # ── B：升级跳转直方图 `{(父塔型, 子塔型): n}`（只读统计；见 UPG_HIST_ENV 的注释）──
     want_upg = upg_hist_enabled()
+    #: **coin shaping**（`β_c = 0` ⇒ 整块不执行 ⇒ 逐位不变）
+    _COIN_BETA, _COIN_TARGET, _COIN_MINLVL = coin_shape_params()
     upg_hist: dict[tuple[int, int], int] = {}
     _UPGRADE_OP = 12                                  # = int(OperationType.UPGRADE_TOWER)
     if want_upg:
@@ -724,13 +769,19 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
            # ⑤ **判据①（升级类采纳率）的两个口径** —— 分母 = `av` 里含 ≥1 个升级类(1..15)：
            #    `n_upg_argmax` = masked argmax 落在升级类（与基线 3.9% 同口径）
            #    `n_upg_chosen` = **被采样的**类落在升级类（rollout 真的干了什么）
-           "n_upg_avail": 0, "n_upg_argmax": 0, "n_upg_chosen": 0}
+           "n_upg_avail": 0, "n_upg_argmax": 0, "n_upg_chosen": 0,
+           # ⑥ **coin shaping 的剂量读数**（`β_c>0` 才有值）：Σ|r_shape| 与 Σ|r_env|
+           "sum_r_shape": 0.0, "sum_abs_r_env": 0.0, "n_coin_shape_hit": 0}
     slot_of = {int(c): i for i, c in enumerate(macro)}
     slot_hold, slot_down, slot_light = slot_of.get(HOLD_CLS), slot_of.get(DOWNGRADE_CLS), slot_of.get(17)
     slot_build = slot_of.get(BUILD_CLS)
 
     def settle(seat: int, d_now: int, done: bool) -> None:
-        """结算该座位**上一个决策**的奖励：`r = diff(此刻) − diff(决策时)`（§5.1）。"""
+        """结算该座位**上一个决策**的奖励：`r = diff(此刻) − diff(决策时)`（§5.1）。
+
+        ⭐ 2026-11-27：**coin shaping**（`--coin-shape-beta > 0` 时）在这里**加进 reward 列**
+        （与 `r_aux` 同一注入点语义：进 return 而不是 V-shaping）。默认 `β_c=0` ⇒ **一个字节都不多算**。
+        """
         pk = pending[seat]
         if pk is None:
             return
@@ -739,6 +790,18 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
         rows[idx]["r_env"] = r_env
         rows[idx]["reward"] = r_env
         rows[idx]["r_eff"] = r_env + float(rows[idx]["lam"]) * float(rows[idx]["q_center"])
+        dia["sum_abs_r_env"] += abs(r_env)          # 无条件累加（供 `coin_shape_ratio_pct` 的分母）
+        if _COIN_BETA > 0.0:
+            _rs = coin_shape_reward(rows[idx].get("coins_at", 0.0),
+                                    int(rows[idx].get("towers_l1", 0)),
+                                    beta=_COIN_BETA, target=_COIN_TARGET)
+            rows[idx]["r_shape"] = _rs
+            rows[idx]["reward"] = r_env + _rs
+            rows[idx]["r_eff"] = float(rows[idx]["r_eff"]) + _rs
+            dia["sum_r_shape"] += float(_rs)
+            dia["sum_abs_r_env"] += abs(r_env)
+            if _rs > 0.0:
+                dia["n_coin_shape_hit"] += 1
         rows[idx]["done"] = bool(done)
         pending[seat] = None
 
@@ -868,6 +931,12 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 "engine": engine_tag(state),
                 "t_avail": t1 - t0, "t_encode": t2 - t1, "t_forward": t3 - t2,
                 "t_aux": t4 - t3, "t_pos": t5 - t4, "t_engine": t6 - t5,
+                # ⭐ 2026-11-27：**coin shaping 的两个状态**（只在 `β_c>0` 时有意义；不进 buffer 列）
+                "coins_at": int(coins_before),
+                "towers_l1": (int(sum(1 for _t in state.towers
+                                      if int(_t.player) == int(player)
+                                      and int(_t.tower_type) != 0))
+                              if _COIN_BETA > 0.0 else 0),
             })
             pending[player] = (len(rows) - 1, d_now)
             hist[cls] += 1
@@ -995,6 +1064,12 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 if dia["coins"] else [0, 0, 0, 0, 0]),
             "build_dcoin_sum": float(dia["build_dcoin"]), "n_build": int(dia["n_build"]),
             "down_dcoin_sum": float(dia["down_dcoin"]), "n_down": int(dia["n_down"]),
+            # ⭐ coin shaping 的剂量读数（`β_c=0` ⇒ 恒 0 ⇒ 与改动前同值）
+            # ⚠️ 这里**不要**再写 `r_env_abs_sum`（它上面 1037 行已经无条件算过了）——
+            #    2026-11-27 我曾在这里覆盖成 `dia["sum_abs_r_env"]`（只在 β_c>0 时累加）
+            #    ⇒ `β_c=0` 时把 `r_abs_sum_per_game` 静默变成 0（E32 前 6 iter 就是这样）。
+            "coin_shape_sum": float(dia["sum_r_shape"]),
+            "n_coin_shape_hit": int(dia["n_coin_shape_hit"]),
         })
     policy.train(_was_training)        # 还原调用方设定的模式（异常路径不还原：那时已经该停了）
     return rows
