@@ -54,7 +54,7 @@
 f_i     = exp( −(N_i / M1)² )                                    # 奖励形状（已有 `--explore-f gauss`）
 η_j     = η_table · [ r + (1−r)·exp(−(N_j / Mη)²) ]              # 目标 j 的偏置幅度
 p_eff   = p_low + (p_high − p_low)·exp(−(N_pool / Mp)²)          # 探索概率
-β       = β_end + (β0 − β_end)·exp(−(N_focus / Mβ)²)             # 奖励系数
+β       = **常数**（`--explore-beta`；可选闭环只调幅度）              # 奖励系数：**不衰减**
 ```
 
 其中：
@@ -73,7 +73,6 @@ r       = 末期保留比例（原 `--goal-bias-eta-end`，默认 0.2）
 | `f_i` | 1（最冷门拿满奖）| 0.368 | → 0 |
 | `η_j` | `η_table`（满偏置）| `r + 0.368(1−r)` ≈ 0.494（r=0.2）| → `r` |
 | `p_eff` | `p_high`（全速探索）| `p_low + 0.368(p_high−p_low)` | → `p_low` |
-| `β` | `β0`（满剂量）| `β_end + 0.368(β0−β_end)` | → `β_end` |
 
 ⇒ 每条曲线**连续、单调、端点明确**，不需要 `t_open`、`anchor`、`K`、"安全阀"这些补丁。
 
@@ -97,8 +96,8 @@ r       = 末期保留比例（原 `--goal-bias-eta-end`，默认 0.2）
 |---|---|---|---|---|
 | **目标探索家族** | `--anneal-Mp` | `p_eff`（探索概率）| 次数 | 150 |
 | | `--anneal-Mη` | `η_j`（该目标类的偏置幅度）| 次数 | 150 |
-| **奖励家族** | `--explore-f-M1` | `f_i`（奖励形状）| 次数 | （已有，默认口径不变）|
-| | `--anneal-Mbeta` | `β`（奖励系数）| 次数 | 300 |
+| **奖励家族** | `--explore-f-M1` | `f_i`（奖励形状 + **唯一的衰减来源**）| 次数 | （已有，默认口径不变）|
+| | `--explore-beta` | `β`（奖励幅度，**常数**；可选闭环）| 无量纲 | 1.5 |
 
 **为什么必须分开（三条理由）**：
 
@@ -141,9 +140,9 @@ hits_or_draws  : N_i = max(执行次数, rounds_drawn_i × p̄)
         （不再需要用一个全局 K 折中，这是 v1 文档里就指出过的收益）
 
 ③ β
-   现在：β = β0·(1−u₂)+β_end·u₂
-   改成：β = β_end + (β0−β_end)·exp(−(N_focus/Mβ)²)
-        `--anneal-Mbeta`（默认 300）
+   现在：β = β0·(1−u₂)+β_end·u₂              （随 t/T 线性衰减到 β_end）
+   改成：**β = 常数**（`--explore-beta`，默认 1.5；可选 `--explore-beta-loop 2` 只按实测剂量微调幅度）
+        **不再有 `Mβ` / `β_end` / 门控 K₂** —— 衰减全部由 ② 里的 `f_i`（M1）承担
 
 ④ 门控 K₁/K₂ ⇒ **删除**（由 ①②③ 的 M 取代）
    注意：jsonl 里 `goal_bias_gate_*` 等键在 count 模式下应写 `null`/不写，避免误读
@@ -182,7 +181,6 @@ count 模式参数：
   --anneal-progress {hits,hits_or_draws}   默认 hits_or_draws
   --anneal-Mp       默认 150      # p_eff 的软阈值（次数）
   --anneal-Meta     默认 150      # η 的
-  --anneal-Mbeta    默认 300      # β 的
   --anneal-p-high   默认 0.5
   --anneal-p-low    默认 0.05
 （`--explore-f-M1` 已有，默认口径不变）
@@ -218,7 +216,7 @@ count 模式参数：
 ① 新增 `--anneal-mode count` + 6 个参数 + 三个纯函数：
      anneal_decay(n, m)  = exp(−(n/m)²)
      annex_p(pool_min_n, Mp, p_high, p_low)
-     anneal_eta(n_j, Mη, r) / anneal_beta(focus_min_n, Mβ, β0, β_end)
+     anneal_eta(n_j, Mη, r) / （β 为常数，无需退火函数）
    数据来源：`ExploreCounter.counts`（N_i）、`GoalBiasController.n_hit` / `n_draw`
 ② 自检（必须全过）
    a. `--anneal-mode time` ⇒ buffer 11 列 / policy_state 28 张量 / jsonl 训练字段 **逐位不变**
@@ -227,7 +225,7 @@ count 模式参数：
    d. 续训：iter0020 → iter0040（count 模式）⇒ `p_eff`/`η`/`β` 逐位相同
 ③ 1-iter 冒烟：核对 `p_eff(0)=p_high`、`η(0)=η_table`、`β(0)=β0`
 ④ 起 **E30**（count 模式 + 100 iter）
-   建议起点：`Mp=Meta=150`、`Mβ=300`、`p_high=0.5`、`p_low=0.05`、`hits_or_draws`、
+   建议起点：`Mp=Mη=150`、`M1=300`、`p_high=0.5`、`p_low=0.05`、`hits_or_draws`、
              γ0.995、3 类池 5/9/8、`raw` 奖励 + 闭环钳位 64、无 ban
    判据：**none 组 `upg_l2` 率**（锚 E25e = 1.21%）、末段（`p_eff<0.1`）窗口、`coins_p90`、`2:23`/`3:32`
 ```
@@ -241,7 +239,7 @@ count 模式参数：
 | `w_j`（抽谁）| ✅ 每类独立 | ❌ | ❌ |
 | `p_eff` | ✅（`N_pool`）| ❌ | ❌ |
 | `η_j` | ✅（`N_j`）| ❌ | ❌ |
-| `β` | ✅（`N_focus`）| ❌ | ❌ |
+| `β`（常数/闭环）| ❌ | ❌ | ❌ |
 | `f_i`（奖励形状）| ✅ 每类独立 | ❌ | ❌ |
 | 闭环 β | ✅（经剂量）| ⚠️ 仅时序对齐 | ❌ |
 | **何时停** | — | — | ✅ **唯一保留的 T 作用** |
