@@ -226,11 +226,28 @@ const PANELS = [
   { id: "len", title: "局长度 (决策/局)", trend: true, series: [{ k: "calc.decisions_per_game", l: "决策/局" }] },
   {
     id: "reward", title: "奖励 / 强度代理",
+    // 第 5 条「低频奖励/局」= `Σ|r_aux| / 局数`，与 `r_sum/局` **同量纲**（都是"每局多少奖励"）⇒ 可直接比大小。
+    // 注意：仓库里**没有** `explore_r_aux_abs_sum` 这个键（全 107 个 run 都没有，trainer 只记了
+    // `explore_r_aux_abs_mean` / `explore_over_r` / `explore_r_true_abs_sum`）⇒ 这里按优先级**换算**：
+    //   ① `explore_r_aux_sum`（带符号总和，若有）② `explore_r_aux_abs_sum` ③ `abs_mean × decisions`
+    //   ④ `over_r × Σ|r_true|`；都没有 ⇒ 这条线不画（其余四条照旧）。
+    // 两条换算已互校：e32r iter25 = 315.4 vs 313.7、e22c = 691 vs 692（差 <0.5%）。
     series: [
       { k: "r_sum_per_game", l: "r_sum/局" },
       { k: "G_abs_mean", l: "|G|均值" },
       { k: "dmg_dealt_per_game", l: "伤害/局" },
       { k: "coins_p50", l: "金币 p50" },
+      { l: "低频奖励/局", fn: (i) => auxPerGame(i), color: "#bb9af7",
+        // 这条线是"派生"的：本 run 至少要有一个 r_aux 相关的键才画（否则连图例一起不显示）
+        need: ["explore_r_aux_sum", "explore_r_aux_abs_sum", "explore_r_aux_abs_mean", "explore_over_r"],
+        tip: "= Σ|r_aux| / 局数（由 explore_r_aux_abs_mean×decisions 等换算，见代码注释）" },
+    ],
+    tipExtra: [
+      { k: "explore_beta", l: "β_eff", nd: 3 },
+      { k: "explore_dose_std_env_pct", l: "dose_std %", nd: 2 },
+      { l: "Σ|r_aux|", fn: (i) => auxTotal(i),
+        need: ["explore_r_aux_sum", "explore_r_aux_abs_sum", "explore_r_aux_abs_mean", "explore_over_r"] },
+      { k: "explore_r_aux_abs_mean", l: "|r_aux|/决策", nd: 4 },
     ],
   },
   {
@@ -277,7 +294,55 @@ const PANELS = [
 ];
 
 function seriesOf(p) {
-  return p.def.custom ? currentCustomSeries() : p.def.series;
+  if (p.def.custom) return currentCustomSeries();
+  // `need`：派生线（如「低频奖励/局」）要求本 run 至少有一个相关键，否则连图例一起不显示
+  return (p.def.series || []).filter((s) => !s.need || s.need.some((k) => _has2(k)));
+}
+
+/* ── 派生线（`fn`）：不绑定某个列，按几个键换算出来 ────────────────────────────
+   现有用法只有「低频奖励/局」= Σ|r_aux| / 局数；仓库里没有 `explore_r_aux_abs_sum`，
+   所以按优先级从 `abs_mean × decisions`（或 `over_r × Σ|r_true|`）换算。 */
+function _has2(k) { return state.IX[k] !== undefined; }
+/** 该 iter 的 Σ|r_aux|（没有就 null） */
+function auxTotal(i) {
+  if (_has2("explore_r_aux_sum")) {
+    const v = val(i, "explore_r_aux_sum");
+    if (v !== null) return v;
+  }
+  if (_has2("explore_r_aux_abs_sum")) {
+    const v = val(i, "explore_r_aux_abs_sum");
+    if (v !== null) return v;
+  }
+  const dec = val(i, "decisions");
+  if (_has2("explore_r_aux_abs_mean") && dec) {
+    const m = val(i, "explore_r_aux_abs_mean");
+    if (m !== null) return m * dec;
+  }
+  if (_has2("explore_over_r") && _has2("explore_r_true_abs_sum")) {
+    const o = val(i, "explore_over_r");
+    const t = val(i, "explore_r_true_abs_sum");
+    if (o !== null && t !== null) return o * t;
+  }
+  return null;
+}
+/** 该 iter 的「低频奖励/局」（没有就 null ⇒ 这条线断掉/不画） */
+function auxPerGame(i) {
+  const total = auxTotal(i);
+  const g = val(i, "games");
+  if (total === null || !g) return null;
+  return total / g;
+}
+
+/** 一条 series 在 iter i 的原始值：`fn`（派生）或列；非有限值 ⇒ null */
+function seriesRawValue(s, i) {
+  const v = typeof s.fn === "function" ? s.fn(i) : val(i, s.k);
+  if (v === null || v === undefined || !Number.isFinite(v)) return null;
+  return v;
+}
+
+/** 这张图"能画"的 series（`fn` 派生的也算；纯列要求该列存在） */
+function visibleSeries(p) {
+  return seriesOf(p).filter((s) => typeof s.fn === "function" || state.IX[s.k] !== undefined);
 }
 
 function currentCustomSeries() {
@@ -373,11 +438,12 @@ function rebuildCustomOptions() {
 function buildLegend(p) {
   if (!p) return;
   const series = seriesOf(p);
-  p.legendKeys = series.map((s) => s.k).join("|");
+  p.legendKeys = series.map((s) => s.k || ("fn:" + (s.l || ""))).join("|");
   p.legend.innerHTML = "";
   p.valSpans = series.map((s, si) => {
     const span = document.createElement("span");
     span.className = "lg";
+    if (s.tip) span.title = s.tip;                    // 悬停图例能看"这条线怎么来的"
     const dot = document.createElement("i");
     dot.style.background = s.color || SERIES_COLORS[si % SERIES_COLORS.length];
     const lab = document.createElement("em");
@@ -392,12 +458,12 @@ function buildLegend(p) {
 
 function updateLegendValues(p) {
   const series = seriesOf(p);
-  if ((p.legendKeys || "") !== series.map((s) => s.k).join("|")) buildLegend(p);
+  if ((p.legendKeys || "") !== series.map((s) => s.k || ("fn:" + (s.l || ""))).join("|")) buildLegend(p);
   const i = focusIdx();
   series.forEach((s, si) => {
     const span = p.valSpans[si];
     if (!span) return;
-    const v = val(i, s.k);
+    const v = seriesRawValue(s, i);
     span.textContent = v === null ? "—" : compact(v * (s.s || 1));
   });
 }
@@ -431,7 +497,7 @@ function hideEmptyPanels() {
   const noData = !state.rows.length;
   for (const p of panels) {
     if (p.def.custom) { p.sec.style.display = ""; continue; }
-    const has = noData || seriesOf(p).some((s) => state.IX[s.k] !== undefined);
+    const has = noData || visibleSeries(p).length > 0;
     p.sec.style.display = has ? "" : "none";
   }
 }
@@ -462,7 +528,7 @@ function drawPanel(p) {
     return;
   }
 
-  const series = seriesOf(p).filter((s) => state.IX[s.k] !== undefined);
+  const series = visibleSeries(p);
   const [i0, i1] = xRange();
   const def = p.def;
 
@@ -471,7 +537,7 @@ function drawPanel(p) {
   const vals = series.map((s) => {
     const arr = new Float64Array(i1 - i0 + 1).fill(NaN);
     for (let i = i0; i <= i1; i++) {
-      let v = val(i, s.k);
+      let v = seriesRawValue(s, i);        // 派生线（fn）或普通列；已经是 null / 有限值
       if (v === null) continue;
       v *= s.s || 1;
       if (def.ylog) {
@@ -722,8 +788,16 @@ function updateTip() {
   const itv = val(i, "iter");
   let html = `<div class="tip-h">iter ${itv === null ? i : Math.round(itv)}</div>`;
   for (const s of series) {
-    const v = val(i, s.k);
+    const v = seriesRawValue(s, i);
+    if (typeof s.fn === "function" && v === null) continue;    // 派生线：算不出来就不占一行
     html += `<div class="tip-r"><span>${esc(s.l || s.k)}</span><b>${compact(v === null ? null : v * (s.s || 1))}</b></div>`;
+  }
+  // 面板额外想让你看到的量（例：奖励图里的 β_eff / dose_std / Σ|r_aux|）
+  for (const e of p.def.tipExtra || []) {
+    if (e.need && !e.need.some((k) => _has2(k))) continue;     // 该 run 没有相关键 ⇒ 不占一行
+    const v = typeof e.fn === "function" ? e.fn(i) : val(i, e.k);
+    if (typeof e.fn !== "function" && !_has2(e.k)) continue;   // 该 run 没这个字段 ⇒ 不占一行
+    html += `<div class="tip-r"><span>${esc(e.l || e.k)}</span><b>${compact(v === null ? null : v * (e.s || 1))}</b></div>`;
   }
   html += `<div class="tip-r"><span>决策 / 局</span><b>${f0(val(i, "decisions"))} / ${f0(val(i, "games"))}</b></div>`;
   tip.innerHTML = html;

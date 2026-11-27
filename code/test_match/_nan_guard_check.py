@@ -73,6 +73,23 @@ def http_json(path):
         return 0, repr(e)
 
 
+def find_nan_run():
+    """找一个真的含 NaN/Infinity 字面量的 run（trainer 写的），验证真数据路径。"""
+    for p in sorted(cp.HIST.iterdir(), key=lambda q: q.name):
+        f = p / "train.jsonl"
+        if not f.is_file():
+            continue
+        try:
+            lines = f.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+        except OSError:
+            continue
+        if not lines:
+            continue
+        if "NaN" in lines[-1] or "Infinity" in lines[-1]:
+            return p
+    return None
+
+
 def main():
     make_fake()
     results = []
@@ -96,15 +113,21 @@ def main():
             ok = code == 200
             results.append((f"HTTP 200 {path}", ok, "" if ok else f"{code} {data}"))
 
-        # ---- 真 run（E30）—— 就是用户报 500 的那个
-        code, data = http_json("/api/progress?run=ppo_v3_e30_count_100it")
-        results.append(("HTTP 200 E30 的 /api/progress", code == 200, "" if code == 200 else str(data)[:200]))
-        if code == 200 and isinstance(data, dict):
-            n_on_page = len(data.get("rows") or [])
-            meta = data.get("meta_rows") or []
-            wsum = [m.get("goal_bias_w_sum") for m in meta[:3]]
-            results.append(("E30 meta_rows 的 goal_bias_w_sum 变成 null", all(v is None for v in wsum), str(wsum)))
-            results.append(("E30 行数 > 0", n_on_page > 0, f"rows={n_on_page}"))
+        # ---- 真 run：找一个**真的**含 NaN 字面量的（不写死 run 名 —— 坏 run 会被清理，
+        #      例如原来触发 500 的 `ppo_v3_e30_count_100it` 后来就被删了）
+        real = find_nan_run()
+        if real is None:
+            results.append(("含 NaN 的真 run（没有则跳过）", True, "SKIP：当前没有写出 NaN 的 run"))
+        else:
+            code, data = http_json(f"/api/progress?run={real.name}")
+            results.append((f"HTTP 200 真 NaN run（{real.name}）", code == 200,
+                            "" if code == 200 else str(data)[:200]))
+            if code == 200 and isinstance(data, dict):
+                meta = data.get("meta_rows") or []
+                bad = [m for m in meta if any(isinstance(v, float) and not math.isfinite(v) for v in m.values())]
+                results.append(("该 run 的 meta_rows 里非有限值已变 null", not bad, f"{len(bad)} 个"))
+                results.append(("该 run 行数 > 0", len(data.get("rows") or []) > 0,
+                                f"rows={len(data.get('rows') or [])}"))
     finally:
         if FAKE.exists():
             shutil.rmtree(FAKE)

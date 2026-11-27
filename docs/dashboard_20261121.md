@@ -184,8 +184,34 @@ dose 面板因为该 run 没有 `explore_dose_*` 列而**自动隐藏**：
 **没有这些列的 run 会自动隐藏这几块**（`hideEmptyPanels()`：某张图的列在 `state.IX` 里一个都没有
 ⇒ 整块 `display:none`），所以早期臂不会多出三个"这些列没有数据"的空框 —— 实测
 `ppo_v3_e3_long` 只显示原来那 11 张，`ppo_v3_e22b_prime_fshare` 显示全部 14 张，
-`ppo_v3_e14_g099_goal_anneal` 显示 13 张（没有 dose）。
-`自定义指标` 那块永远留着（它有下拉框）。
+`ppo_v3_e14_g099_goal_anneal` 显示 13 张（没有 dose）。`自定义指标` 那块永远留着（它有下拉框）。
+
+### 3.4 **「奖励 / 强度代理」多了一条「低频奖励/局」**（v1.13）
+
+原来那张图只有 `r_sum/局`、`|G|均值`、`伤害/局`、`金币 p50` 四条；现在加第 5 条
+**`低频奖励/局`（紫色，= `Σ|r_aux| ÷ 局数`）**，和 `r_sum/局` **同量纲**（都是"每局多少奖励"）⇒ 能直接比大小。
+
+![「奖励 / 强度代理」第 5 条线（`_e32r_reward_aborted`，hover 显示 β_eff / dose_std / Σ|r_aux|）](dashboard_reward_panel_20261127.png)
+
+**为什么是"换算"出来的**：仓库里 **107 个 run 一个都没有 `explore_r_aux_abs_sum` 这个键**
+（trainer 只记了 `explore_r_aux_abs_mean` / `explore_over_r` / `explore_r_true_abs_sum`），
+所以这条线按优先级算：
+
+```
+Σ|r_aux| = explore_r_aux_sum（带符号，若有）
+         → explore_r_aux_abs_sum（若有）
+         → explore_r_aux_abs_mean × decisions      ← 目前实际走这条
+         → explore_over_r × explore_r_true_abs_sum  ← 另一条换算，用来互校
+r_aux/局 = Σ|r_aux| / games
+```
+实测两条换算差 <0.5%（`e32r` iter25 = 315.4 vs 313.7；`e22c` = 691 vs 692）。
+量级与 `r_sum/局` 同阶（`e32r`：`r_aux/局` 9.84 vs `r_sum/局` −5.56）⇒ **不需要右轴**。
+
+**缺键的行为**（`series.need` + `seriesOf` 过滤）：没有上述任何 r_aux 键的 run（例 `_e32_noreward_aborted`、
+`ppo_v3_e3_long`）⇒ **这条线和它的图例项都不出现**，其余四条照旧；量级若差 3 个数量级才考虑右轴（本例不需要）。
+
+hover 时这张图的 tooltip 额外给：`β_eff`、`dose_std %`、`Σ|r_aux|`、`|r_aux|/决策`（缺键的行不占位）。
+实现：panel def 新增两个可选字段 `series[].fn / need` 与 `tipExtra`（`fn` = 派生线，`need` = 至少要有的键）。
 
 真实数据举例（2026-11-21 14:31 时）：
 
@@ -502,7 +528,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 416 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 1599 | （v1.2–1.9 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 |
+| `code/progress_web/app.js` | 1670 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
 | `code/progress_web/style.css` | 516 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 | （v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / E30 真 run） |
 | `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
@@ -511,6 +537,15 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.13（2026-11-27，用户要在「奖励 / 强度代理」里加一条「低频奖励/局」）** 现有那张图（`r_sum/局`、
+  `|G|均值`、`伤害/局`、`金币 p50` 四条）加第 5 条 **`低频奖励/局` = `Σ|r_aux| ÷ games`**（紫色，与
+  `r_sum/局` 同量纲）。**关键发现**：仓库 **107 个 run 一个都没有 `explore_r_aux_abs_sum` 这个键**
+  ⇒ 这条线是**换算**的：`explore_r_aux_sum → r_aux_abs_sum → abs_mean×decisions → over_r×Σ|r_true|`
+  （实际走第 3 条，与第 4 条互校差 <0.5%）。缺键的 run 连**图例项**都不出现（`series.need`），
+  其余四条照旧。为此给 panel def 加了两个可选字段：`series[].fn`（派生线）/ `series[].need`（至少要有的键），
+  以及 `tipExtra`（tooltip 额外行：`β_eff` / `dose_std %` / `Σ|r_aux|` / `|r_aux|/决策`，缺键不占位）。
+  实测：`_e32r_reward_aborted` 图例 5 条（`低频奖励/局 53.63`）、tooltip 10 行；
+  `_e32_noreward_aborted` / `ppo_v3_e3_long` 图例 4 条（无该线、无该图例项）；8 桶之和仍 100.000。
 * **v1.12（2026-11-27，事故修复：`NaN` 把看板打成 500）** 症状：`ValueError: Out of range float values
   are not JSON compliant` ⇒ E30 那一页整个 500。根因：count 模式下 trainer 仍在写**已废弃**的
   `goal_bias_w_sum: NaN`，`json.dumps(..., allow_nan=False)` 一碰到就抛。修法（**读端兜住**，
