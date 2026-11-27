@@ -17958,3 +17958,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261128_020246_posppo_e3_resume_iter4_rngfix/output.log`
 - **result**: 续训完成至 iter 25（每轮 32 局，所有已完成轮 `illegal=0`），保存 `iter0025.pt`。更新前 CPU/CUDA logp 最大差随训练升至约 `7e-4`，接近旧 `1e-3` 闸门；在完整 checkpoint 写入后受控中止，改用 CUDA 更新前同设备重算的 old logp 作 PPO 分母，同时继续监控 CPU 采样差值。
+
+## 2026-11-28 02:41:10 — posppo_e3_resume_iter25_aligned
+
+- **commit**: `0bbee94` (dirty: 11 files)
+- **exit**: 0，用时 16150s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_position_train.py --class-ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --out-dir training_history/ppo_position_e3_150iter_20261128 --resume training_history/ppo_position_e3_150iter_20261128/iter0025.pt --iters 150 --games-per-iter 32 --workers 8 --max-rounds 512 --seed 20261128 --device cuda --gamma 0.98 --aux-lambda 0.1 --class-baseline-shrink 8 --temperature 1.0 --clip 0.1 --ent-coef 0.001 --lr 0.0001 --epochs 4 --minibatch 256
+  ```
+- **output**: `training_history/runs/20261128_024110_posppo_e3_resume_iter25_aligned/output.log`
+- **result**: 完成 iter 26–150，退出码 0；合并前两段后共 150 条逐轮日志、150 个 checkpoint、4,800 局、787,399 次位置更新，iter 1–150 无缺号，`illegal` 总数 0。最终 `iter0150.pt` 可加载（`ppo_independent_position/1`，55,128 参数）；CPU/CUDA 采样 logp 最大差全程峰值 `0.006913`，低于 `0.01` 保护线；|KL| 最大 `0.003134`、clip 最大 `0.0742`。最终 checkpoint 复制到 `checkpoints/ppo_position_e3_iter0150.pt` 供后续评测；训练完成不代表强度已验证。
