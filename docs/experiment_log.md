@@ -17947,3 +17947,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261128_020136_posppo_e3_resume_iter4/output.log`
 - **result**: 启动阶段退出，尚未采样第 5 轮：`torch.load(..., map_location=cuda)` 把保存的 CUDA RNG state 也映射到 GPU，`torch.cuda.set_rng_state_all` 要求 CPU ByteTensor。恢复时将各 RNG state 移回 CPU 后重试。
+
+## 2026-11-28 02:02:46 — posppo_e3_resume_iter4_rngfix
+
+- **commit**: `9b36b9e` (dirty: 7 files)
+- **exit**: 1，用时 2231s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_position_train.py --class-ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --out-dir training_history/ppo_position_e3_150iter_20261128 --resume training_history/ppo_position_e3_150iter_20261128/iter0004.pt --iters 150 --games-per-iter 32 --workers 8 --max-rounds 512 --seed 20261128 --device cuda --gamma 0.98 --aux-lambda 0.1 --class-baseline-shrink 8 --temperature 1.0 --clip 0.1 --ent-coef 0.001 --lr 0.0001 --epochs 4 --minibatch 256
+  ```
+- **output**: `training_history/runs/20261128_020246_posppo_e3_resume_iter4_rngfix/output.log`
+- **result**: 续训完成至 iter 25（每轮 32 局，所有已完成轮 `illegal=0`），保存 `iter0025.pt`。更新前 CPU/CUDA logp 最大差随训练升至约 `7e-4`，接近旧 `1e-3` 闸门；在完整 checkpoint 写入后受控中止，改用 CUDA 更新前同设备重算的 old logp 作 PPO 分母，同时继续监控 CPU 采样差值。
