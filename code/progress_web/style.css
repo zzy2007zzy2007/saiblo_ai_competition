@@ -564,10 +564,12 @@ tbody tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
 
 /* ---------------- 窄屏 ---------------- */
 @media (max-width: 1100px) {
-  body { overflow: auto; }
-  main { grid-template-columns: 1fr; }
-  .left { max-height: 46vh; }
-  .right { max-height: none; }
+  main { grid-template-columns: minmax(370px, 44%) minmax(0, 1fr); }
   .charts { grid-template-columns: 1fr; }
   .runname { max-width: 60vw; }
+}
+
+@media (max-width: 700px) {
+  body { overflow-x: auto; }
+  main { min-width: 762px; grid-template-columns: 370px minmax(370px, 1fr); }
 }
