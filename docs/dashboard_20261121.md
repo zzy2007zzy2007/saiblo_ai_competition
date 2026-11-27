@@ -492,7 +492,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/__init__.py` | 9 | 包说明 + `REPO` |
 | `code/dash/cache.py` | 176 | `(path,mtime,size)` 缓存 / 目录列表 / 尾部读取 / memo |
 | `code/dash/registry.py` | 122 | 来源自动发现 + 实例管理 + `payload(light=)` + **按来源的锁**（防参数串台） |
-| `code/dash/server.py` | 739 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 |
+| `code/dash/server.py` | 754 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 + **NaN 防护** |
 | `code/dash/sources/base.py` | 160 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
 | `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
 | `code/dash/sources/_common.py` | 671 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
@@ -501,15 +501,30 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 397 | （v1.2–1.7 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `goal_games` / `meta_rows` |
+| `code/check_progress_web.py` | 416 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
 | `code/progress_web/app.js` | 1599 | （v1.2–1.9 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 |
 | `code/progress_web/style.css` | 516 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
+| `code/test_match/_nan_guard_check.py` | 98 | （v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / E30 真 run） |
 | `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
 | `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 / §11 附录 |
 
 ## 10. 变更记录
 
+* **v1.12（2026-11-27，事故修复：`NaN` 把看板打成 500）** 症状：`ValueError: Out of range float values
+  are not JSON compliant` ⇒ E30 那一页整个 500。根因：count 模式下 trainer 仍在写**已废弃**的
+  `goal_bias_w_sum: NaN`，`json.dumps(..., allow_nan=False)` 一碰到就抛。修法（**读端兜住**，
+  不等 trainer 改，因为正在跑的 run 每个 iter 都写）：
+  - `check_progress_web.json_safe(obj)`：递归把 `NaN/±Inf → None`，两个 HTTP 服务的 `_json()` 都过它；
+  - `_ints(lst, n)`：`class_hist` / `coins_hist` / `explore_counts` / `explore_avail` 转 int 时
+    **非有限值当 0**（否则 `int(nan)` 又是一次 `ValueError: cannot convert float NaN to integer` ——
+    这是回归测试抓出来的第二处）；
+  - `meta_rows` 建的时候就 `json_safe` 一遍 ⇒ `goal_bias_w_sum` 这类字段显示 `—`（= 无此字段），
+    不整页报错；
+  - 回归脚本 `code/test_match/_nan_guard_check.py`：临时造一个含 NaN/Inf 的假 run（标量/dict/list/meta 四种位置），
+    跑 9 条断言（payload 无非法值、`dumps(allow_nan=False)` 不抛、四个 HTTP 端点 200、
+    E30 的 `/api/progress` 200 且 `goal_bias_w_sum` 变 `null`），打完自动删假 run。
+    实测 **9/9 PASS**；E30 页面正常打开（5 行、无 NaN 文本、面板齐全）。
 * **v1.11（2026-11-21 晚，用户要"详情窗里显示每一类的总释放次数"）** iter 详情窗加 **⑤ 每类累计释放次数 N**：
   24 个类逐个显示 `N`（累计释放）+ 本 iter `+n` + 当前 `f`，`N=0` 的类标色，脚注给 `N=0` 个数 / `ΣN` / `f` 口径；
   `f` 用本 run 记的 `explore_f`/`β_eps`/`f_shift`/`f_m` 现算（`inv` / `share` / `gauss` 三套，公式与

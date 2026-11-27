@@ -601,7 +601,9 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def _json(self, obj, code: int = 200) -> None:
-        body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        # NaN/Inf → None（见 `check_progress_web.json_safe` 的说明）：没有这层的话，
+        # 只要某个 run 的 jsonl 里有一个 NaN，`allow_nan=False` 就会把整个接口打成 500。
+        body = json.dumps(_safe_json(obj), ensure_ascii=False, allow_nan=False).encode("utf-8")
         self._send(code, body, "application/json; charset=utf-8")
 
     def do_GET(self):                          # noqa: N802
@@ -678,6 +680,22 @@ def _cpp():
         import check_progress_web as m          # noqa: PLC0415
         _CPP_MOD = m
     return _CPP_MOD
+
+
+def _safe_json(obj):
+    """复用 `check_progress_web.json_safe`（NaN/Inf → None）；拿不到模块时就地兜一个。"""
+    try:
+        return _cpp().json_safe(obj)
+    except Exception:                                     # noqa: BLE001
+        def walk(o):
+            if isinstance(o, float):
+                return o if o == o and o not in (float("inf"), float("-inf")) else None
+            if isinstance(o, dict):
+                return {str(k): walk(v) for k, v in o.items()}
+            if isinstance(o, (list, tuple)):
+                return [walk(v) for v in o]
+            return o
+        return walk(obj)
 
 
 def _asset(name: str) -> bytes:

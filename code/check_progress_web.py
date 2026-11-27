@@ -223,6 +223,24 @@ def _rel(run: Path) -> str:
         return str(run)
 
 
+def json_safe(obj):
+    """把 `NaN` / `Infinity` / `-Infinity` 递归换成 `None`（JSON 没有这些字面量）。
+
+    为什么必须有这一层（2026-11-27 的事故）：`json.dumps(..., allow_nan=False)` 碰到 NaN 会抛
+    `ValueError: Out of range float values are not JSON compliant` ⇒ 整个 `/api/progress` 500。
+    触发源是 trainer 在 count 模式下仍写 `goal_bias_w_sum: NaN`（该字段已废弃）——**正在跑的 run
+    每个 iter 都会写**，所以只能在读端兜住，不能等 trainer 改。
+    **语义**：NaN/Inf 一律当"这个值没有" ⇒ 前端显示 `—`，不整页报错。
+    """
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {str(k): json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    return obj
+
+
 #: `goal_bias_games.csv` 的解析缓存：`{csv_path: ((mtime, size), {iter: {名字: 局数}})}`
 _GOAL_CSV_CACHE: dict[str, tuple[tuple[float, int], dict]] = {}
 
@@ -264,6 +282,25 @@ def goal_games_by_iter(run: Path) -> dict:
     return out
 
 
+def _ints(lst, n: int):
+    """把 list 前 `n` 个值转成 int；长度不够 / 不是序列 ⇒ `None`。
+
+    NaN/Inf/非数一律当 0（否则 `int(nan)` 会抛 `ValueError: cannot convert float NaN to integer`，
+    又是一次 500 —— 由 2026-11-27 的 NaN 回归测试抓到的）。
+    """
+    if not isinstance(lst, (list, tuple)) or len(lst) < n:
+        return None
+    out = []
+    for x in lst[:n]:
+        try:
+            v = float(x)
+        except (TypeError, ValueError):
+            out.append(0)
+            continue
+        out.append(int(v) if math.isfinite(v) else 0)
+    return out
+
+
 def payload_progress(run: Path) -> dict:
     rows = cp._load(run)
     if not rows:
@@ -278,25 +315,19 @@ def payload_progress(run: Path) -> dict:
     # 单独一个字段而不是 24 个 `calc.*` 列：既不撑宽表格，也不污染"自定义指标"下拉。
     hist24 = []
     for r in rows:
-        h = r.get("class_hist") or []
-        hist24.append([int(x) for x in (list(h) + [0] * 24)[:24]])
+        hist24.append(_ints(r.get("class_hist"), 24) or [0] * 24)
     # 金币直方图（5 桶，见 `ppo_v3_collect` 的 coins_hist）；老 run 没这个字段 ⇒ None
-    coins_hist = []
-    for r in rows:
-        h = r.get("coins_hist")
-        coins_hist.append([int(x) for x in h[:5]] if isinstance(h, (list, tuple)) and len(h) >= 5 else None)
+    coins_hist = [_ints(r.get("coins_hist"), 5) for r in rows]
     # 该 iter 抽到哪些目标类（CSV 优先；前端还会退化成读 train.jsonl 的 goal_bias_group_cnt）
     goal_games = goal_games_by_iter(run)
     # 每类的**累计**执行次数（= explore 的 `N_i`，退火 `f = 1/(max(0,N-K)+eps)` 用的那个值）
     # + 累计"可用"次数。`train.jsonl` 的 `explore_counts` / `explore_avail_counts` 都是**累计**值，
     # 与 `<run>/explore_counts.csv` 的 `n_cum` / `n_avail_cum` 逐位一致（e22c iter15 已核对）。
-    explore_counts, explore_avail = [], []
-    for r in rows:
-        ec, ea = r.get("explore_counts"), r.get("explore_avail_counts")
-        explore_counts.append([int(x) for x in ec[:24]] if isinstance(ec, (list, tuple)) and len(ec) >= 24 else None)
-        explore_avail.append([int(x) for x in ea[:24]] if isinstance(ea, (list, tuple)) and len(ea) >= 24 else None)
-    # 字符串/字典型字段（iter 详情窗用；表格里不展平）
-    meta_rows = [{k: r.get(k) for k in META_KEYS if k in r} for r in rows]
+    explore_counts = [_ints(r.get("explore_counts"), 24) for r in rows]
+    explore_avail = [_ints(r.get("explore_avail_counts"), 24) for r in rows]
+    # 字符串/字典型字段（iter 详情窗用；表格里不展平）。走一遍 `json_safe`：count 模式下
+    # `goal_bias_w_sum` 会写成 NaN（字段已废弃）⇒ 在这里就变成 None，前端显示 `—`。
+    meta_rows = [json_safe({k: r.get(k) for k in META_KEYS if k in r}) for r in rows]
     return {
         "ok": True,
         "run": {"name": run.name, "rel": _rel(run)},
@@ -384,7 +415,9 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def _json(self, obj, code: int = 200) -> None:
-        body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        # `json_safe`：NaN/Inf → None。trainer 可能写出 NaN（例如 count 模式下废弃的
+        # `goal_bias_w_sum`），`allow_nan=False` 会直接抛错 ⇒ 整页 500。这里兜住，前端显示 `—`。
+        body = json.dumps(json_safe(obj), ensure_ascii=False, allow_nan=False).encode("utf-8")
         self._send(code, body, "application/json; charset=utf-8")
 
     def _file(self, path: Path) -> None:
