@@ -284,7 +284,7 @@ def main() -> int:
             raise ValueError("resume checkpoint has no RNG state")
         torch.set_rng_state(previous["torch_rng_state"].cpu())
         if args.device.startswith("cuda") and previous.get("cuda_rng_states") is not None:
-            torch.cuda.set_rng_state_all(previous["cuda_rng_states"])
+            torch.cuda.set_rng_state_all([state.cpu() for state in previous["cuda_rng_states"]])
         start_iter = int(previous["iter"]) + 1
     print(json.dumps({"config": config, "position_params": sum(p.numel() for p in net.parameters())},
                      ensure_ascii=False), flush=True)
