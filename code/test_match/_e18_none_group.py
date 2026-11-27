@@ -29,6 +29,9 @@ ARMS = {"E8b": "training_history/ppo_v3_e8b_scratch_control",
         "E28": "training_history/ppo_v3_e28_raw_probe30",
         "E28b": "training_history/ppo_v3_e28b_raw_clamp64",
         "E28d": "training_history/ppo_v3_e28d_crutch_off",
+        "E28c": "training_history/ppo_v3_e28c_raw_k2_300_100it",
+        "E29": "training_history/ppo_v3_e29_e25e_plus_raw",
+        "E30c": "training_history/ppo_v3_e30c_count_hits_100it",
         "E27": "training_history/ppo_v3_e27_m1_300_m2_60_100it"}
 
 

@@ -1904,17 +1904,25 @@ def anneal_eta_scale(n_i: Any, M_eta: float, residual: float) -> float:
     return float(r + (1.0 - r) * w_soft(n_i, M_eta))
 
 
-def anneal_progress_counts(n_hit: dict, n_draw: dict, *, mode: str) -> dict[Any, float]:
-    """**`N_i` 的口径**（v3 计划 §2.6）：
+def anneal_progress_counts(n_hit: dict, n_draw: dict, *, mode: str,
+                           global_hit_total: float | None = None,
+                           global_draw_total: float | None = None) -> dict[Any, float]:
+    """**`N_i` 的口径**（v3 计划 §2.6；2026-11-27 按审计修正**单位**）。
 
-    * `hits`          ：`N_i` = 真的被执行次数；
-    * `hits_or_draws` ：`N_i` = `max(hits, draws × p̄_i)`，`p̄_i` = 该类"抽中后做到"的历史比例
-      （`draws=0` ⇒ 1.0；用 0.5 的平滑先验 ⇒ 早期不会把"还没试过"当成"练够了"）。
-      理由：结构上不可达的类（早期 SNIPER）在 `hits` 下恒 0 ⇒ `w≡1` ⇒ 永不退火。
+    * `hits`          ：`N_i` = 真的被执行次数（单位 = **决策**）；
+    * `hits_or_draws` ：`N_i` = `max(hits_i, draws_i × p̄)`，其中
+      **`p̄ = Σhits / Σdraws`（全体池子的"每局决策数"，单位 = 决策/局）** —— 全局比例，
+      保证 `hits × p̄` 与 `hits` **同单位**（旧版用每类自己的 `(h+0.5)/(d+1)` ⇒ `d·p̄` 被 0.5 封顶，
+      从未成功的类（SNIPER：draws=55、hits=0）进度恒 0.49 ⇒ 永不退火，审计 §③）。
+      理由：结构上不可达的类在 `hits` 下恒 0 ⇒ `w≡1` ⇒ 永不退火 ⇒ run 无法收尾。
     """
     m = str(mode)
     if m not in ("hits", "hits_or_draws"):
         raise ValueError(f"--anneal-progress 只能是 hits/hits_or_draws（收到 {mode!r}）")
+    gt = None
+    if global_hit_total is not None and global_draw_total is not None:
+        gd = float(global_draw_total)
+        gt = (float(global_hit_total) / gd) if gd > 0.0 else None
     out: dict[Any, float] = {}
     for k in n_hit:
         h = float(n_hit.get(k, 0) or 0)
@@ -1922,8 +1930,10 @@ def anneal_progress_counts(n_hit: dict, n_draw: dict, *, mode: str) -> dict[Any,
         if m == "hits":
             out[k] = h
         else:
-            p_hat = 1.0 if d <= 0.0 else float((h + 0.5) / (d + 1.0))   # 平滑
-            out[k] = max(h, d * p_hat)
+            if gt is None:      # 没给全局比例（单元测试/退化情形）⇒ 退回"每局 1 个决策"的下界
+                out[k] = max(h, d)
+            else:
+                out[k] = max(h, d * gt)
     return out
 
 
@@ -2107,7 +2117,7 @@ class GoalBiasController:
                  anneal_mode: str = "time", anneal_Mp: float = 150.0,
                  anneal_M_eta: float = 150.0, anneal_none_weight: float = 3.0,
                  anneal_residual: float = 0.0,
-                 anneal_progress: str = "hits_or_draws"):
+                 anneal_progress: str = "hits"):
         if not (0.0 <= float(p) <= 1.0):
             raise ValueError(f"--goal-bias-p 必须在 [0,1]，收到 {p!r}")
         if int(seat) not in (-1, 0, 1):
@@ -2326,18 +2336,22 @@ class GoalBiasController:
         _count_P_none: float | None = None
         _count_eta: dict[Any, float] = {}
         if self.anneal and self.anneal_mode == "count":
-            # ① `N_i`（口径见 `anneal_progress_counts`）：池内每个类各自
+            # ① `N_i`（口径见 `anneal_progress_counts`）：池内每个类各自（**CTRL 没有"类"⇒ 跳过**）
+            _pool_int = [int(k) for k in self.pool if isinstance(k, int) or str(k).isdigit()]
             _N = anneal_progress_counts(
-                {k: self.n_hit.get(k, 0) for k in self.pool},
-                {k: self.n_draw.get(k, 0) for k in self.pool},
-                mode=self.anneal_progress_mode)
+                {k: self.n_hit.get(k, 0) for k in _pool_int},
+                {k: self.n_draw.get(k, 0) for k in _pool_int},
+                mode=self.anneal_progress_mode,
+                global_hit_total=sum(int(v) for k, v in self.n_hit.items()
+                                     if isinstance(k, int) or str(k).isdigit()),
+                global_draw_total=sum(int(v) for k, v in self.n_draw.items()))
             # ② 抽签分布（含 none）
             _count_P, _count_P_none = anneal_pick_probs(
                 _N, Mp=self.anneal_Mp, c_none=self.anneal_c_none)
-            # ③ 每类各自的偏置幅度
-            _count_eta = {k: float(self.entries[int(k)]["eta"])
-                          * anneal_eta_scale(_N[k], self.anneal_M_eta, self.anneal_r)
-                          for k in self.pool if int(k) in self.entries}
+            # ③ **每类各自的 η *比值***（⚠️ **只乘比值**：`_row` 里已经含 `η_table/‖w‖`，
+            #    再乘 `η_table` 就是 η 乘两次 ⇒ 实际 +95.34 而不是 +7.22，审计 `audit_count_mode_20261127.md`）
+            _count_eta = {k: anneal_eta_scale(_N[k], self.anneal_M_eta, self.anneal_r)
+                          for k in _pool_int if k in self.entries}
             p_eff = float(_count_P_none)     # 日志口径：本 iter 期望的"无偏置局比例"
             self.last_c = 0.0
             #: **count 模式的 `w_sum` 定义**（2026-11-27）：`Σ_i exp(−(N_i/Mp)²)`
@@ -2416,6 +2430,10 @@ class GoalBiasController:
         _count_keys = list(_count_P.keys()) if _count_P is not None else []
         _count_w = np.array([_count_P[k] for k in _count_keys], dtype=np.float64) \
             if _count_P is not None else None
+        #: **实际施加的那一行 / 那个 η**（count 模式；CSV 的 `lg_*`/`eta` 必须读这里，
+        #: 否则打印的是设计值 ⇒ 会掩盖"η 乘两次"这类 bug，审计 §②）
+        self.last_applied_row: dict[int, np.ndarray] = {}
+        self.last_applied_eta: dict[int, float] = {}
         if _count_w is not None and len(_count_w) > 0:
             _count_w = _count_w / _count_w.sum()      # 条件分布（在"非 none"里）
         for i, gid in enumerate(gids):
@@ -2432,9 +2450,12 @@ class GoalBiasController:
                 _row = (self.ctrl_vec if goal == GOAL_CTRL_TOKEN
                         else self.bias[self.entries[int(goal)]["slot"]])
                 if self.anneal_mode == "count":
-                    # **按目标类各自的 η**（不是全局乘子）；== 1.0 时不乘（省一次 float32 缩放）
+                    # **按目标类各自的 η 比值**（`_row` 已含 η_table/‖w‖ ⇒ 只乘比值）
                     _e = float(_count_eta.get(goal, 1.0))
                     tab[i] = _row if _e == 1.0 else _row * np.float32(_e)
+                    self.last_applied_row[int(goal)] = tab[i].copy()
+                    self.last_applied_eta[int(goal)] = float(
+                        self.entries[int(goal)]["eta"]) * _e
                 else:
                     # `eta_scale == 1.0` ⇒ **不乘**（逐位不变）；否则一次 float32 缩放
                     tab[i] = _row if eta_scale == 1.0 else _row * np.float32(eta_scale)
@@ -2728,10 +2749,21 @@ def append_goal_bias_games_csv(out_dir: Path, *, it: int, ctrl: "GoalBiasControl
                 es = float(getattr(ctrl, "last_eta_scale", 1.0))
                 if es != 1.0:
                     b = b * es
+                # ⭐ 2026-11-27（审计 §②）：**count 模式必须读"真正施加的那一行"**——
+                #    以前这里读 `entries[...]["bias"]×last_eta_scale`（设计值），
+                #    把"η 乘两次（实际 +95.34 而不是 +7.22）"这个 bug **完全掩盖了**。
+                _eta_col = e["eta"] * es
+                if str(getattr(ctrl, "anneal_mode", "time")) == "count" and not is_ctrl:
+                    _ar = getattr(ctrl, "last_applied_row", None) or {}
+                    _ae = getattr(ctrl, "last_applied_eta", None) or {}
+                    if int(goal) in _ar:
+                        b = np.asarray(_ar[int(goal)], dtype=np.float64)
+                    if int(goal) in _ae:
+                        _eta_col = float(_ae[int(goal)])
                 par = None if is_ctrl else e.get("parent_slot")
                 row[3] = "-1" if is_ctrl else str(int(goal))
                 row[4] = str(e["name"])
-                row[7] = f"{e['eta'] * es:.6g}"
+                row[7] = f"{_eta_col:.6g}"
                 row[8] = f"{e['norm']:.6f}"
                 # CTRL 没有目标项/父类项 ⇒ 这两列**留空**（不是 0！0 会撒谎说"加了 0"）
                 if not is_ctrl:
@@ -3241,9 +3273,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--anneal-residual", type=float, default=0.0,
                     help="count 模式：η 的**末期残留比例** `r`（默认 **0** ⇒ 练够后偏置完全撤掉）。"
                          "time 模式不看它（沿用 `--goal-bias-eta-end`）")
-    ap.add_argument("--anneal-progress", default="hits_or_draws", choices=("hits", "hits_or_draws"),
-                    help="count 模式的 `N_i` 口径（默认 `hits_or_draws`）：`hits` = 只算真执行次数；"
-                         "`hits_or_draws` = `max(hits, draws×p̄)` ⇒ 结构上不可达的类也能退火，避免 run 收不了尾")
+    ap.add_argument("--anneal-progress", default="hits", choices=("hits", "hits_or_draws"),
+                    help="count 模式的 `N_i` 口径（**默认 `hits` = 用户的设计**：只算**真正执行**的次数，"
+                         "失败/仅被点名**不计**）。`hits_or_draws`（**可选、非用户设计、由 agent 加的**）= "
+                         "`max(hits, draws×p̄)` ⇒ 让结构上不可达的类也能退火、避免 run 收不了尾；"
+                         "⚠️ 它会把\"放不出来\"当成\"练过了\"掩盖掉（用户明确要求**不退火是对的**，"
+                         "不可达应表现为 `P(none)` 卡在某个平台这个**可观测信号**）")
     # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
