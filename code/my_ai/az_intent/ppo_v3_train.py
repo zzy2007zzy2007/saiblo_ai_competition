@@ -4150,7 +4150,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "class_hist": [int(x) for x in hist_rows],
                 "class_hist_of_buffer": [int(x) for x in hist],
                 # **B**：升级跳转直方图（`--no-upg-hist` ⇒ 这几个键都不出现，键集合不变）
+                #  ⭐ 2026-11-27：加 **`upg_sniper`** = `upg_trans_hist["2:23"]`（QUICK→SNIPER 次数）。
+                #     以前**只有** `goal_bias_games.csv` 有这一列，`train.jsonl` 没有 ⇒ 逐 iter 读不到，
+                #     容易被误读成"字段恒为 0"（实测 CSV 的 Σ 是对的：E25e = 244 = 6.10/iter）。
+                #     现在两处口径**同一个真源**（都是 `upg_trans_hist["2:23"]` 求和）。
                 **(dict(upg_trans_hist=upg_iter, upg_l1=int(upg_l1), upg_l2=int(upg_l2),
+                        upg_sniper=int(upg_iter.get("2:23", 0)),
+                        upg_pulse=int(upg_iter.get("3:32", 0)),
                         upg_producer_root=int(upg_prod_root), upg_cls_hits=int(upg_cls_hits),
                         upg_hist_mismatch=int(upg_mismatch))
                    if C.upg_hist_enabled() else {}),
