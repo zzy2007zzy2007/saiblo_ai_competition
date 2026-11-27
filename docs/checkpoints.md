@@ -15,6 +15,7 @@
 
 | 文件 | 来源路径 | 大小 | 是什么 / 为什么留 |
 |---|---|---|---|
+| ppo_e34c_c1_eta2x_m1500_iter0080.pt | 	raining_history/ppo_v3_e34c_c1_eta2x_m1500_100it/iter0080.pt | 387 KB | **E34c 臂（count 制退火 + η×2 + M=1500）的 iter0080**：ppo_v3_ckpt/1，rch=small/head-mlp 64/**pos-source s1hp**/gamma 0.995。用途：docs/match_sniper_vs_quickplus_20261127.md 的 SNIPER vs QUICK_PLUS 类偏置 A/B（部署镜像里 L2 不可达，见该文 §7） |
 | `posnet_A_k5_m32.pt` | `training_history/vprior/posnet_A_k5_m32.pt` | 6.5 MB | **钉死 ckpt**：当前协议的 `AZAI_CKPT`，**第一里程碑（M6c-ROOT）用的就是它**。血统见 `docs/next_step_survey_20261005.md` §1 |
 | `three_mix_r10p_vw_pol_frozen.pt` | `training_history/az_fixed/three_mix_r10p_vw_pol_frozen.pt` | 6.5 MB | **三网拆分 ckpt**（A 的直接上级：`make_three_net_ckpt.py` 从 `mix_r10p_vw_pol_frozen.pt` 复制"三网同源"而来）|
 | `valnet_A2.pt` | `training_history/inject_ex02/valnet_A2.pt` | 6.5 MB | **价值网**：`collect_value_prior.py` 采 `vp_A_k5_m32.npz` 时用它算 `adv`（npz 的 `ckpt_meta` 指向它）⇒ **复现 A 的标签需要它** |

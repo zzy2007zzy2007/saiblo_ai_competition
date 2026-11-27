@@ -57,6 +57,9 @@ op     = step_decision(state, player, cls, av=av, macro=macro) # 只给被采到
 | `AZAI_PPO_LOG_EVERY` | `25` | 每 N 个决策打一行累计 `p50/p95/illegal`（收尾 REPORT 常被 bridge 硬杀） |
 | `AZAI_PPO_DEC_LOG` | 空 | 目录：逐决策 JSONL（`dec_seed*_p*.jsonl`）⇒ 评测器**精确**算 p50/p95/非法数 |
 | `AZAI_PPO_SUMMARY` | 空 | 收尾把本局汇总 JSON 写进该文件（可选） |
+| `AZAI_LOGIT_BIAS` | 空 | **类 logit 偏置**（2026-11-27，`"8:+15,6:-15"` = 类号:增量，逗号分隔）。逐决策加在**该类**的 logit 上，位置在"logits 已算出、掩码 softmax 之前" ⇒ **可用性判定完全照旧**（不可用的类仍被掩成 `-inf`，偏置对它们不生效）。**空 = 一行都不加 ⇒ 逐位不变** |
+| `AZAI_MASK_CLASSES` | 空 | 屏蔽类（逗号分隔），实现方式 = 给这些类加 **−1e9 的巨型负偏置**（**不是**硬删候选）⇒ 语义上与"压死"等价，但走的是同一条 logit 通道（`AZAI_LOGIT_BIAS` 的语法糖）。不许屏蔽 HOLD(23) |
+| `AZAI_PPO_DEC_LOG_EXTRA` | `0` | `1` ⇒ 逐决策 JSONL 里**额外**记录 `coins`/`cls_avail`（"金币够 200 的决策占比"这类统计要用）。默认 0 ⇒ 文件一个字节都不变 |
 
 ## 与 `az_bridge_ai.py` 的关系
 
@@ -130,6 +133,82 @@ def _resolve(path: str) -> str:
     """相对路径按**仓库根**解析（bridge 用 `cwd=exe.parent` 起我们 ⇒ 不能信 cwd）。"""
     p = Path(path)
     return str(p if p.is_absolute() else (Path(MVS.REPO_ROOT) / p).resolve())
+
+
+# ─── 1b. **类 logit 偏置**（2026-11-27；`AZAI_LOGIT_BIAS` / `AZAI_MASK_CLASSES`）──────
+# 动机：训练时用"目标类偏置"（goal_bias / explore）把某类的 logit 抬起来就能翻转 argmax
+#   （实测 +7.2~+14.4），所以**部署侧**要测"升 SNIPER vs 升 QUICK_PLUS"就应当用**同一类干预**：
+#   只改 logit，不改可用集、不改位置层、不改任何搜索 ⇒ 两臂之差 = 纯"偏好"效应。
+# 纪律（关键）：偏置加在 `masked_log_softmax` **之前**、且只加在**本决策可用**的类上
+#   ⇒ 不可用的类照旧被掩成 `-inf`，偏置**不可能**把非法类变成可选的（可用性判定完全照旧）。
+# 默认（两个 env 都不设）⇒ `logit_bias_map()` 返回 `{}` ⇒ `__call__` 里那一段**一次都不进**
+#   ⇒ 决策路径与改动前逐位相同（证据：`code/test_match/_logit_bias_off_check.sh`）。
+BIAS_ENV = "AZAI_LOGIT_BIAS"
+MASK_ENV = "AZAI_MASK_CLASSES"
+#: `AZAI_MASK_CLASSES` 的偏置量：**巨大负值**（不是硬 mask）。软最大化里 -1e9 ⇒ 概率恰为 0
+#: （浮点上 exp(-1e9)=0），但语义上它仍然是"一条 logit 偏置"，与 `+15` 走同一条通道。
+MASK_BIAS = -1e9
+NUM_CLASSES = 24
+HOLD_CLS_ = 23
+
+
+def _parse_class_bias(spec: str, env_name: str) -> dict[int, float]:
+    """`"8:+15,6:-15"` → `{8: 15.0, 6: -15.0}`（`;` 也当分隔符；重复类号**累加**）。
+
+    解析失败 ⇒ **当场抛**（配置错了要立刻看见，不能静默按"没设"处理 —— 那会让整批读数
+    变成"偏置臂 = 对照臂"却毫无提示，是仓库历史上踩过的"配了不生效"同型事故）。
+    """
+    out: dict[int, float] = {}
+    for part in str(spec).replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" not in part:
+            raise SystemExit(f"[ppo] !! {env_name}={spec!r}：`{part}` 不是 `类号:增量` 形式")
+        k, v = part.split(":", 1)
+        try:
+            cls = int(k.strip())
+            delta = float(v.strip())
+        except ValueError as exc:
+            raise SystemExit(f"[ppo] !! {env_name}={spec!r}：`{part}` 解析失败（{exc}）") from exc
+        if not 0 <= cls < NUM_CLASSES:
+            raise SystemExit(f"[ppo] !! {env_name}={spec!r}：类号 {cls} 越界（要 0..23）")
+        out[cls] = float(out.get(cls, 0.0)) + float(delta)
+    return out
+
+
+def logit_bias_map() -> dict[int, float]:
+    """`AZAI_LOGIT_BIAS` + `AZAI_MASK_CLASSES` 合成的 `{类号: logit 增量}`（**空 dict = 完全关闭**）。
+
+    * `AZAI_LOGIT_BIAS`：`类号:增量`，逗号/分号分隔（例 `"8:+15,6:-15,2:-15"`）；
+    * `AZAI_MASK_CLASSES`：逗号分隔的类号 ⇒ 各自加 `MASK_BIAS`（**−1e9**，等价压死但仍是偏置）；
+      **不许**屏蔽 HOLD(23)：HOLD 是回合兜底动作，压死它等于不许空过（规则上非法）。
+    """
+    out = _parse_class_bias(os.environ.get(BIAS_ENV, ""), BIAS_ENV)
+    raw_mask = os.environ.get(MASK_ENV, "").strip()
+    if raw_mask:
+        for part in raw_mask.replace(";", ",").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            try:
+                cls = int(part)
+            except ValueError as exc:
+                raise SystemExit(f"[ppo] !! {MASK_ENV}={raw_mask!r}：`{part}` 不是类号") from exc
+            if not 0 <= cls < NUM_CLASSES:
+                raise SystemExit(f"[ppo] !! {MASK_ENV}={raw_mask!r}：类号 {cls} 越界（要 0..23）")
+            if int(cls) == HOLD_CLS_:
+                raise SystemExit(f"[ppo] !! {MASK_ENV}={raw_mask!r}：不许屏蔽 HOLD({HOLD_CLS_})"
+                                 "（HOLD 是回合兜底动作）")
+            out[int(cls)] = float(out.get(int(cls), 0.0)) + float(MASK_BIAS)
+    return out
+
+
+def bias_desc(bias: dict[int, float]) -> str:
+    """一行可读的偏置描述（日志与 summary 共用；空 ⇒ `"<off>"`）。"""
+    if not bias:
+        return "<off>"
+    return ",".join(f"{c}:{bias[c]:+.6g}" for c in sorted(bias))
 
 
 # ─── 1. 策略加载（**只认 PPO 的 ckpt，不加载任何三网搜索**） ─────────────────
@@ -256,6 +335,16 @@ class PpoDecider:
         self.trace, self.log_every = bool(trace), int(log_every)
         self.times_ms: list[float] = []
         self.n_hold = self.n_sent = 0
+        # ── **类 logit 偏置**（2026-11-27，`AZAI_LOGIT_BIAS` / `AZAI_MASK_CLASSES`）──────────
+        #   `{}`（默认）= 完全关闭 ⇒ `__call__` 里那一段一次都不进 ⇒ 逐位不变。
+        self.bias = logit_bias_map()
+        self.bias_raw = (f"{BIAS_ENV}={os.environ.get(BIAS_ENV, '')!r} "
+                         f"{MASK_ENV}={os.environ.get(MASK_ENV, '')!r}")
+        self.n_bias_dec = 0            # **生效**的决策数（≥1 个可用类真的被加过量）
+        self.bias_cls_avail: dict[int, int] = {}   # 类 → 该偏置生效时可用的决策数
+        self.bias_hit: dict[int, int] = {}         # 类 → 被加过量（计入 avail）的次数
+        self.bias_sel: dict[int, int] = {}         # 类 → **实际被选中**的次数
+        self.dec_extra = _env("AZAI_PPO_DEC_LOG_EXTRA", "0") not in ("", "0")
 
         self.dec_fh = None
         if dec_log_dir:
@@ -278,6 +367,35 @@ class PpoDecider:
             self.dec_fh = None
 
     # ---- 采样：temp=0 ⇒ argmax（确定）；temp>0 ⇒ 固定种子采样（可复现） ----
+    def _apply_class_bias(self, logits, av):
+        """把 `self.bias` 加进 logits（**只加在本决策可用的类上**），返回新的 logits。
+
+        口径（与任务书一致）：
+          * `av` = `available_classes()` 的结果（**现有的**合法性/可用性判定，不自己发明）；
+          * 只有在 `av` 里出现的类才被加偏置 ⇒ 不可用的类**照旧**被掩成 `-inf`，
+            偏置**不可能**凭空造出一个可选的类；
+          * 计数：`n_bias_dec`（本决策 ≥1 个类被加过）、`bias_cls_avail[类]`（该类可用且被加过的次数）。
+        """
+        avail_cls = {int(c) for _m, c in av}
+        idx_of = {int(c): i for i, c in enumerate(self.macro)}
+        touched = 0
+        out = logits.clone()                # 不改策略输出（只在开了偏置时才走到这里）
+        flat = out.view(-1)
+        for cls, delta in self.bias.items():
+            c = int(cls)
+            if c not in avail_cls:          # 不可用 ⇒ 偏置不生效（可用性判定照旧）
+                continue
+            i = idx_of.get(c)
+            if i is None:                   # 该类不在本 ckpt 的类槽位表里（正常不会发生）
+                continue
+            flat[i] = flat[i] + float(delta)
+            self.bias_cls_avail[c] = int(self.bias_cls_avail.get(c, 0)) + 1
+            self.bias_hit[c] = int(self.bias_hit.get(c, 0)) + 1
+            touched += 1
+        if touched:
+            self.n_bias_dec += 1
+        return out
+
     def _pick(self, logp, avail_mask) -> int:
         torch = self.torch
         if self.temp <= 0.0:
@@ -314,11 +432,19 @@ class PpoDecider:
             with torch.no_grad():
                 logits = self.policy({"board": torch.from_numpy(board).to(self.device),
                                       "stats": torch.from_numpy(stats).to(self.device)})
+                # **类 logit 偏置**（默认 `self.bias` 为空 ⇒ 这一行都不执行 ⇒ 逐位不变）。
+                #   位置：logits 已算出、`masked_log_softmax` **之前** ⇒ 偏置只是加数，
+                #   不可用的类仍被掩成 -inf（**不会**因为偏置变成可选的）。
+                if self.bias:
+                    logits = self._apply_class_bias(logits, av)
                 logp = self.masked_log_softmax(
                     logits.view(1, -1),
                     torch.from_numpy(avail_mask).view(1, -1).to(self.device))[0]
                 m_id = self._pick(logp, avail_mask)
             cls = int(self.macro[m_id])
+            # **偏置生效的读数**（默认 `self.bias` 为空 ⇒ 一次都不进）：该类被选中的次数。
+            if self.bias and cls in self.bias:
+                self.bias_sel[cls] = int(self.bias_sel.get(cls, 0)) + 1
             # 位置层：**只给被采到的类**算一次；内含 B3 守卫（类不在可用集 / decode 不出 ⇒ 抛）
             op, snap = self.step_decision(state, self.player, cls, av=av, macro=self.macro)
             if op is not None and not state.can_apply_operation(int(self.player), op):
@@ -353,11 +479,23 @@ class PpoDecider:
             STATS["class_hist"][cls] += 1
 
         if self.dec_fh is not None:
-            self.dec_fh.write(json.dumps({
-                "tag": "dec", "dec": n_dec, "round": int(getattr(state, "round_index", -1)),
-                "seat": self.player, "cls": cls, "navail": len(av), "ms": round(dt_ms, 3),
-                "op": (None if op is None else (int(op.op_type), int(op.arg0), int(op.arg1))),
-                "engine": STATS["engine"]}, ensure_ascii=False) + "\n")
+            rec = {"tag": "dec", "dec": n_dec, "round": int(getattr(state, "round_index", -1)),
+                   "seat": self.player, "cls": cls, "navail": len(av), "ms": round(dt_ms, 3),
+                   "op": (None if op is None else (int(op.op_type), int(op.arg0), int(op.arg1))),
+                   "engine": STATS["engine"]}
+            if self.dec_extra:
+                # `AZAI_PPO_DEC_LOG_EXTRA=1`（默认 0 ⇒ 文件一个字节都不变）：
+                #   `coins` = 本决策时**我方**金币（"金币 ≥ 200 的决策占比"要用）；
+                #   `cls_avail` = 本决策可用类号列表（判"该 L2 类到底可不可用"要用）。
+                try:
+                    rec["coins"] = int(state.coins[int(self.player)])
+                except Exception:                     # noqa: BLE001
+                    rec["coins"] = -1
+                rec["cls_avail"] = sorted({int(c) for _m, c in av})
+                if self.bias:
+                    rec["bias_on"] = sorted(int(c) for c in self.bias
+                                            if int(c) in {int(c2) for _m2, c2 in av})
+            self.dec_fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
             self.dec_fh.flush()
 
         if self.trace:
@@ -368,6 +506,25 @@ class PpoDecider:
             self._log_periodic()
         return ops
 
+    def bias_stats(self) -> dict:
+        """偏置读数（**每局**打印；默认偏置为空 ⇒ 全部 0 / 空 dict，日志里一眼看得出"没开"）。"""
+        return {"bias": bias_desc(self.bias), "raw": self.bias_raw,
+                "applied_decisions": int(self.n_bias_dec),
+                "cls_avail": {str(k): int(v) for k, v in sorted(self.bias_cls_avail.items())},
+                "cls_bias_hit": {str(k): int(v) for k, v in sorted(self.bias_hit.items())},
+                "cls_selected": {str(k): int(v) for k, v in sorted(self.bias_sel.items())}}
+
+    def bias_line(self) -> str:
+        """一行 `[bias]` 日志：`forced_bias=<生效决策数>` + 每类"被加过多少次 / 被选多少次"。"""
+        st = self.bias_stats()          # 注意：里面的键是 **str**（JSON 安全）⇒ 下面取数也用 str
+        per = " ".join(f"{c}:avail{st['cls_avail'].get(str(c), 0)}"
+                       f"/sel{st['cls_selected'].get(str(c), 0)}"
+                       for c in sorted({int(k) for k in list(st['cls_avail']) + list(st['cls_selected'])}))
+        return (f"[bias] seed={STATS['seed']} seat={STATS['player']} bias={st['bias']} "
+                f"forced_bias={st['applied_decisions']}（生效决策数） dec={STATS['dec_n']} "
+                f"每类可用/被选: {per or '<无>'} class_hist="
+                f"{{{', '.join(f'{i}:{v}' for i, v in enumerate(STATS['class_hist']) if v)}}}")
+
     def _log_periodic(self) -> None:
         """对局中周期读数（**必须**：bridge 拿到终局就 TerminateProcess，收尾报告常被砍掉）。"""
         dt = STATS["dec_times"]
@@ -376,6 +533,9 @@ class PpoDecider:
         _log(f"⏱️ 决策耗时 p50={_pct(dt, 0.50) / 1000.0:.2f}s p95={_pct(dt, 0.95) / 1000.0:.2f}s "
              f"max={max(dt) / 1000.0:.2f}s n={len(dt)}")
         _log("非法操作自检: " + ILLEGAL_STATS.summary(int(STATS["seed"]), False))
+        # 偏置读数**对局中**周期打印（只在开了偏置时打一行；默认零日志）
+        if self.bias:
+            _log(self.bias_line())
 
 
 # ─── 4. 主循环（**照抄** `az_bridge_ai.main` 的时序） ──────────────────────
@@ -430,6 +590,11 @@ def main(argv: list[str] | None = None) -> int:
          f"iter={meta['iter']} train_scope={meta['train_scope']} "
          f"head_stats={meta['head_stats']} device={meta['device']} "
          f"temp={temp:g} pos_source={pos_src} 加载 {time.perf_counter() - t0:.1f}s")
+    # 偏置配置**启动就打**（"配了不生效"是本仓库的高频事故；这里让它在第一行日志里可见）
+    _bias_cfg = logit_bias_map()
+    _log(f"{BIAS_ENV}={os.environ.get(BIAS_ENV, '')!r} {MASK_ENV}={os.environ.get(MASK_ENV, '')!r}"
+         f" ⇒ logit_bias={bias_desc(_bias_cfg)}"
+         f"（{'关：决策路径逐位不变' if not _bias_cfg else '只加在可用类上，可用性判定照旧'}）")
 
     # ── 影子局面：与**裁判**同类的 C++ facade、同 seed ⇒ 按构造同步 ──
     facade = GameState.initial(seed=int(seed),
@@ -544,11 +709,16 @@ def _finish(facade, decider: PpoDecider, ckpt: str, meta: dict) -> dict:
         "p50_ms": (_pct(dt, 0.50) if dt else float("nan")),
         "p95_ms": (_pct(dt, 0.95) if dt else float("nan")),
         "max_ms": (max(dt) if dt else float("nan")),
+        "logit_bias": bias_desc(getattr(decider, "bias", {})),
+        "bias_stats": (decider.bias_stats() if hasattr(decider, "bias_stats") else {}),
     }
     _log(f"⏱️ 决策耗时 p50={summary['p50_ms'] / 1000.0:.2f}s "
          f"p95={summary['p95_ms'] / 1000.0:.2f}s max={summary['max_ms'] / 1000.0:.2f}s "
          f"n={summary['decisions']}")
     _log("非法操作自检汇总: " + ILLEGAL_STATS.summary(int(STATS["seed"]), False))
+    # 偏置生效证据（**每局一行**；默认偏置关 ⇒ `bias=<off> forced_bias=0`，不会误导）
+    if hasattr(decider, "bias_line"):
+        _log(decider.bias_line())
     _log(f"结束: rounds={summary['rounds']} terminal={summary['terminal']} "
          f"hp={summary['hp']} mismatch={summary['mismatch']} "
          f"illegal={STATS['illegal_self']} illegal_total={ILLEGAL_STATS.total} "
