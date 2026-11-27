@@ -1251,21 +1251,37 @@ function goalGroupsHtml() {
     `<div class="rdet-note">来源：${esc(src)} · 共 ${total} 局</div>`;
 }
 
+/** 取"第一个存在的标量参数"；都没有 ⇒ null。**不提供默认值** —— 缺参数时宁可显示 `—`，
+ *  也不要用一个假默认值算出一个差好几个数量级的数（2026-11-27 的教训：E33 的 M1 没回显，
+ *  用 1e4 兜底 ⇒ f(LIGHTNING, N=2784) 显示 0.925，真值 M1=300 时是 4e-38 ≈ 0）。 */
+function _paramAny(keys) {
+  for (const k of keys) {
+    if (_has(k)) {
+      const v = _val(k);
+      if (v !== null && Number.isFinite(v)) return v;
+    }
+  }
+  return null;
+}
+
 /** 探索奖励的 `f(x)` —— **与 `ppo_v3_train.explore_f()` 同一套公式**（改那边记得同步这里）
  *  inv   : f = 1/(max(0, x-K) + eps)      ← 默认
  *  share : f = -x / Σ_j N_j               （负份额，尺度无关）
  *  gauss : f = exp(-(x/M)^2)              （有界 (0,1] + 软阈值 M）
+ *  ⚠️ 参数缺了就返回 `null`（= 显示 `—`），**不做任何默认值兜底**。
  */
 function exploreF(x, mode, eps, shift, total, m) {
   if (mode === "gauss") {
-    const mm = m > 0 ? m : 1e4;
-    return Math.exp(-Math.pow(x / mm, 2));
+    if (!(m > 0)) return null;                 // 没有 M1 ⇒ 算不了
+    return Math.exp(-Math.pow(x / m, 2));
   }
   if (mode === "share") return total > 0 ? -x / total : 0;
-  return 1 / (Math.max(0, x - shift) + (eps > 0 ? eps : 0.2));
+  if (!(eps > 0)) return null;                 // inv 需要 ε
+  return 1 / (Math.max(0, x - (shift || 0)) + eps);
 }
 
-/** ⑤ 每类累计"释放"次数 N_i（= 该类被真正执行/选中的累计次数；explore 退火 f 用的那个值） */
+/** ⑤ 每类累计"释放"次数 N_i（= 该类被真正执行/选中的累计次数；explore 退火 f 用的那个值）
+ *  参数一律**只认 train.jsonl 里回显的**，缺了就显示 `—`（不用默认值，理由见 `_paramAny`）。 */
 function classCountsHtml(i) {
   const N = (state.exploreCounts || [])[i];
   if (!N) {
@@ -1274,26 +1290,49 @@ function classCountsHtml(i) {
   const perIter = (state.classHist || [])[i] || [];
   const avail = (state.exploreAvail || [])[i] || [];
   const mode = _meta("explore_f") || "inv";
-  const eps = (_has("explore_beta_eps") ? _val("explore_beta_eps") : null) ?? (_has("explore_eps") ? _val("explore_eps") : null) ?? 0.2;
-  const shift = (_has("explore_f_shift") ? _val("explore_f_shift") : 0) || 0;
-  const m = (_has("explore_f_m") ? _val("explore_f_m") : 0) || 1e4;
+  // ε：奖励 f 真正用的那个（`--explore-beta-eps` 优先，否则 `--explore-eps`）
+  const eps = _paramAny(["explore_beta_eps", "explore_eps"]);
+  const shift = _paramAny(["explore_f_shift", "explore_f_K"]);
+  // M1：新键 `explore_f_M1` 优先，兼容旧的 `explore_f_m` / `explore_f_M`
+  const M1 = _paramAny(["explore_f_M1", "explore_f_m", "explore_f_M"]);
+  // Mp：`N_i/Mp` 的归一化阈值；count 模式回显为 `anneal_Mp`
+  const Mp = _paramAny(["anneal_Mp", "anneal_mp"]);
+  const fMode = mode === "gauss" ? "gauss" : (mode === "share" ? "share" : "inv");
+  const fOk = fMode === "gauss" ? (M1 !== null && M1 > 0) : (fMode === "share" ? true : (eps !== null && eps > 0));
   const total = N.reduce((a, b) => a + b, 0);
   const items = N.map((n, c) => {
-    const f = exploreF(n, mode, eps, shift, total, m);
+    const f = fOk ? exploreF(n, fMode, eps, shift, total, M1) : null;
     const zero = n === 0 ? " zero" : "";
     const ni = perIter[c] || 0;
     const av = avail[c];
+    const fTxt = f === null ? `<em class="na">f=—</em>`
+      : `<em>f=${f < 0.0001 && f > 0 ? f.toExponential(1) : f.toFixed(3)}</em>`;
+    const mpTxt = Mp ? `<em>N/Mp=${(n / Mp).toFixed(2)}</em>` : "";
     return `<span class="rdet-nv${zero}" title="类 ${c} ${esc(CLS_NAME[c] || "")}：累计释放 ${n.toLocaleString("en-US")} 次"` +
-      `｜本 iter ${ni}｜累计可用 ${av === undefined ? "—" : av.toLocaleString("en-US")}">` +
+      `｜本 iter ${ni}｜累计可用 ${av === undefined ? "—" : av.toLocaleString("en-US")}` +
+      `${Mp ? "｜N/Mp=" + (n / Mp).toFixed(3) : "｜N/Mp 无（缺 anneal_Mp）"}">` +
       `<i>${c}</i> ${esc(CLS_NAME[c] || "?")} <b>N=${n.toLocaleString("en-US")}</b>` +
-      `<em>+${ni.toLocaleString("en-US")}</em> <em>f=${f < 0.0001 && f > 0 ? f.toExponential(1) : f.toFixed(3)}</em></span>`;
+      `<em>+${ni.toLocaleString("en-US")}</em> ${fTxt}${mpTxt}</span>`;
   }).join("");
   const zeroCnt = N.filter((x) => x === 0).length;
+  // 参数说明（**缺什么就写什么，别假装知道**）
+  let why;
+  if (fMode === "gauss") {
+    why = fOk
+      ? `f = exp(−(N/M1)²)，M1=${M1}`
+      : `<b>⚠️ 该 run 缺 <code>explore_f_M1</code>（trainer 没回显 M1）⇒ f 不算</b>（不拿默认值兜底：` +
+        `M=1e4 与真值 300 会差几十个数量级）`;
+  } else if (fMode === "share") {
+    why = `f = −N/ΣN（ΣN=${total.toLocaleString("en-US")}）`;
+  } else {
+    why = fOk ? `f = 1/(max(0,N−K)+ε)，ε=${eps}${shift ? `、K=${shift}` : ""}`
+      : `<b>⚠️ 该 run 缺 ε（<code>explore_beta_eps</code>/<code>explore_eps</code>）⇒ f 不算</b>`;
+  }
   return `<div class="rdet-nvbox">${items}</div>` +
     `<div class="rdet-note">N = 该类被真正执行（选中）的累计次数（train.jsonl 的 explore_counts，与 ` +
     `explore_counts.csv 的 n_cum 逐位一致）；<b>N=0 的类有 ${zeroCnt} 个</b>（标色 = 还没被释放过，f 还是满的）。` +
-    `f 用本 run 记的口径现算：mode=${esc(mode)}` +
-    `${mode === "inv" ? `, ε=${eps}, K=${shift}` : ""}${mode === "gauss" ? `, M=${m}` : ""}` +
+    `f 用本 run 记的口径现算：mode=${esc(fMode)}，${why}` +
+    `；${Mp ? `Mp=${Mp}（N/Mp 的"练够"线在 1.0）` : "缺 anneal_Mp ⇒ 不显示 N/Mp"}` +
     `；Σ N = ${total.toLocaleString("en-US")}。</div>`;
 }
 

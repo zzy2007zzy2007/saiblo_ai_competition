@@ -370,6 +370,7 @@ svg.rdet-svg { width: 100%; height: auto; display: block; }
 .rdet-nv i { font-style: normal; color: var(--dim); min-width: 1.6em; text-align: right; }
 .rdet-nv b { color: var(--text); font-weight: 600; }
 .rdet-nv em { font-style: normal; color: var(--dim); }
+.rdet-nv em.na { color: color-mix(in srgb, #e0b341 80%, var(--dim)); }   /* 缺参数算不出来的 f：黄花色 */
 .rdet-nv.zero b { color: var(--accent); }         /* 还没被释放过：退火力度最大，标出来 */
 .rdet-nv.zero { background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 3px; }
 tbody tr.last td {

@@ -140,6 +140,26 @@ HTTP API（全只读）：
 > 实测 `e22c` iter15：`ΣN=274,310`、`N=0` 的类 7 个（类 2/3/4/6/11/14/15），
 > 与 `explore_counts.csv` 的 `n_cum` 逐位一致（例：类 1 `N=2,219`、`f=0.952`＝`exp(−(2219/1e4)²)`）。
 
+**⚠️ 退火参数一律"只认 jsonl 里回显的值"，缺了就显示 `—`（v1.14 修的一个错）**：
+`f` 要用 `M1`（gauss）/ `ε`（inv）/ `ΣN`（share），`N/Mp` 要用 `Mp` —— 这些**都不许用默认值兜底**。
+
+```
+① `explore_f_M1`（新键）→ 兼容旧 `explore_f_m` / `explore_f_M`
+② 拿不到 M1 ⇒ 每类的 `f` 显示 `—`，脚注写"该 run 缺 explore_f_M1 ⇒ f 不算
+   （不拿默认值兜底：M=1e4 与真值 300 会差几十个数量级）"
+③ `anneal_Mp` 拿不到 ⇒ 不显示 `N/Mp`（脚注写"缺 anneal_Mp"），不用 150 兜底
+④ `explore_beta_eps`/`explore_eps` 拿不到 ⇒ inv 口径的 `f` 也显示 `—`
+```
+
+为什么必须这样：E33 的实际参数是 `--explore-f-M1 300`，但 jsonl 里只有 `explore_f="gauss"`、**没有 M1 的值**
+⇒ 旧版用 1e4 兜底 ⇒ 显示 `f(LIGHTNING, N=2784)=0.925`，而真值 `exp(−(2784/300)²)=4e-38 ≈ 0`；
+`f(UP_QUICK, N=3819)` 显示 0.864、真值 ≈0。**显示"不知道"远好于显示一个错的数量级。**
+
+![缺 M1 时 ⑤ 的降级（`_e33_constbeta_baseline`：`f=—` + 脚注说明；`N/Mp` 因为 anneal_Mp 有值所以照常显示）](dashboard_f_missing_M1_20261127.png)
+
+实测（喂入 `explore_f_M1=300` 后，同一份代码）：`LIGHTNING N=2,784 → f=4.0e-38`、
+`UP_SNIPER N=59 → f=0.962`、`UP_QUICK N=3,819 → f=4.2e-71` —— 与 `exp(−(N/300)²)` 手算一致。
+
 **怎么降级**（实测三个 run）：
 * `ppo_v3_e22b_prime_fshare`（goal-bias + explore + CSV 都有）⇒ 四块全出（除①的直方图，老 run 没记）。
 * `ppo_v3_e11b_goal_both_sides` ⇒ ②只有 `p_eff`（`η_scale/c/门控/K₁` 显示 `—`，title 写"该 run 无此字段"）、
@@ -528,8 +548,8 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 416 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 1670 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
-| `code/progress_web/style.css` | 516 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
+| `code/progress_web/app.js` | 1708 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/progress_web/style.css` | 517 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 | （v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / E30 真 run） |
 | `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
 | `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
@@ -537,6 +557,14 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.14（2026-11-27，修「每类 f」用错默认 M）** ⑤ 里 `f` 原来把 M 默认成 `1e4`，而 E33 实际是
+  `--explore-f-M1 300`（jsonl 只回显 `explore_f="gauss"`、**没记 M1**）⇒ 显示 `f(LIGHTNING, N=2784)=0.925`，
+  真值 `4e-38`。改成：① 读 `explore_f_M1`（兼容旧 `explore_f_m`/`explore_f_M`）；
+  ② 拿不到 M1 ⇒ **该列 `f` 显示 `—`**，脚注写明"缺 explore_f_M1 ⇒ f 不算（不用默认值兜底）"；
+  ③ `anneal_Mp` 拿不到 ⇒ 不显示 `N/Mp`（不用 150 兜底），拿到就逐类显示 `N/Mp`（"练够"=1.0）；
+  ④ ε 也去掉了 `0.2` 的默认；`exploreF()` 改成参数缺失即返回 `null`。
+  喂 `M1=300` 复算：`LIGHTNING 4.0e-38`、`UP_SNIPER 0.962`、`UP_QUICK 4.2e-71`（与手算一致）。
+  回归：8 桶之和 100.000（E33/E34 都验了）、面板数不变、`node --check` / `--check` 通过。
 * **v1.13（2026-11-27，用户要在「奖励 / 强度代理」里加一条「低频奖励/局」）** 现有那张图（`r_sum/局`、
   `|G|均值`、`伤害/局`、`金币 p50` 四条）加第 5 条 **`低频奖励/局` = `Σ|r_aux| ÷ games`**（紫色，与
   `r_sum/局` 同量纲）。**关键发现**：仓库 **107 个 run 一个都没有 `explore_r_aux_abs_sum` 这个键**
