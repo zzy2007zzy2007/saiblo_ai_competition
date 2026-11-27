@@ -1863,8 +1863,71 @@ def goal_bias_eta_scale_gated(t: int, iters: int, eta_end: float, *,
     return float((1.0 - r) * (1.0 - u) + r)
 
 
-def goal_bias_weights(keys: Sequence[Any], n_draw: dict | None, *, eps: float,
-                      avail_rate: dict | None = None,
+def w_soft(n: Any, m: float) -> float:
+    """**count 模式的核心形状**：`w(n) = exp(−(n/M)²)`（`n=0 ⇒ 1`、`n=M ⇒ 1/e`、`n≫M ⇒ →0`）。"""
+    mm = float(m)
+    if mm <= 0.0:
+        raise ValueError(f"anneal-M* 必须 > 0（收到 {m!r}）")
+    return float(math.exp(-((float(n) / mm) ** 2)))
+
+
+def anneal_pick_probs(N: dict[Any, Any], *, Mp: float, c_none: float
+                      ) -> tuple[dict[Any, float], float]:
+    """**count 模式的目标抽签分布**（2026-11-27 v3 计划 §2.1）：
+
+    ```
+    w_i    = exp(−(N_i/Mp)²)          # 每类各自
+    w_none = c                        # 固定权（`--anneal-none-weight`）
+    P(i)    = w_i / (c + Σw)
+    P(none) = c   / (c + Σw)
+    ```
+    ⇒ 退火**自动长出来**：所有类练够 ⇒ `w_i→0` ⇒ `P(none)→1`（不需要 p_eff 曲线/K₁/t_open）。
+    """
+    cn = float(c_none)
+    if not np.isfinite(cn) or cn <= 0.0:
+        raise ValueError(f"--anneal-none-weight 必须 > 0（收到 {c_none!r}）")
+    ws = {k: w_soft(v, Mp) for k, v in N.items()}
+    denom = cn + float(sum(ws.values()))
+    if denom <= 0.0:                       # 不可能（cn>0），但别静默
+        raise ValueError("anneal_pick_probs: 归一化分母 <= 0")
+    return ({k: float(w) / denom for k, w in ws.items()}, cn / denom)
+
+
+def anneal_eta_scale(n_i: Any, M_eta: float, residual: float) -> float:
+    """**count 模式的每类偏置幅度**：`η_i/η_table_i = r + (1−r)·exp(−(N_i/Mη)²)`。
+
+    `N=0 ⇒ 1`（满偏置）、`N=Mη ⇒ r+0.368(1−r)`、`N≫Mη ⇒ r`。
+    """
+    r = float(residual)
+    if not np.isfinite(r) or not (0.0 <= r <= 1.0):
+        raise ValueError(f"--anneal-residual 必须在 [0,1]（收到 {residual!r}）")
+    return float(r + (1.0 - r) * w_soft(n_i, M_eta))
+
+
+def anneal_progress_counts(n_hit: dict, n_draw: dict, *, mode: str) -> dict[Any, float]:
+    """**`N_i` 的口径**（v3 计划 §2.6）：
+
+    * `hits`          ：`N_i` = 真的被执行次数；
+    * `hits_or_draws` ：`N_i` = `max(hits, draws × p̄_i)`，`p̄_i` = 该类"抽中后做到"的历史比例
+      （`draws=0` ⇒ 1.0；用 0.5 的平滑先验 ⇒ 早期不会把"还没试过"当成"练够了"）。
+      理由：结构上不可达的类（早期 SNIPER）在 `hits` 下恒 0 ⇒ `w≡1` ⇒ 永不退火。
+    """
+    m = str(mode)
+    if m not in ("hits", "hits_or_draws"):
+        raise ValueError(f"--anneal-progress 只能是 hits/hits_or_draws（收到 {mode!r}）")
+    out: dict[Any, float] = {}
+    for k in n_hit:
+        h = float(n_hit.get(k, 0) or 0)
+        d = float(n_draw.get(k, 0) or 0)
+        if m == "hits":
+            out[k] = h
+        else:
+            p_hat = 1.0 if d <= 0.0 else float((h + 0.5) / (d + 1.0))   # 平滑
+            out[k] = max(h, d * p_hat)
+    return out
+
+
+def goal_bias_weights(keys: Sequence[Any], n_draw: dict | None, *, eps: float, avail_rate: dict | None = None,
                       avail_gamma: float = 0.0) -> dict[Any, float]:
     """每个池子目标的采样权重 `w_j = 1/(N_j+ε) · (可用率_j)^γ`（`γ≤0` ⇒ 不乘）。
 
@@ -1892,6 +1955,23 @@ def goal_bias_p_from_weights(w: dict, c: float) -> float:
     if tot <= 0.0:
         return 0.0
     return float(min(max(s / tot, 0.0), 1.0))
+
+
+def sanitize_nonfinite(obj: Any) -> Any:
+    """**写盘前的有限性清洗**：把 `NaN/±Inf` 换成 `None`（递归处理 dict/list/tuple）。
+
+    为什么必须有（2026-11-27）：`count` 模式的 `goal_bias_w_sum` 曾写成 `NaN`
+    ⇒ `json.dumps` 默认**允许** NaN ⇒ 输出**非法 JSON 字面量** ⇒ 看板重新序列化时
+    报 "Out of range float values are not JSON compliant" ⇒ 500。
+    现在：写盘前清洗 + `allow_nan=False`（让它在**源头**炸，而不是让下游吃 NaN）。
+    """
+    if isinstance(obj, dict):
+        return {k: sanitize_nonfinite(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [sanitize_nonfinite(v) for v in obj]
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    return obj
 
 
 def goal_bias_p_eff(keys: Sequence[Any], n_draw: dict | None, *, c0: float, c_grow: float,
@@ -2023,7 +2103,11 @@ class GoalBiasController:
                  k_min: int = GOAL_BIAS_MIN_COUNT_DEFAULT,
                  gate_fallback_frac: float = GOAL_BIAS_GATE_FALLBACK_FRAC_DEFAULT,
                  gate_eta: bool = True,
-                 anneal_shape: str = "linear", anneal_m: float | None = None):
+                 anneal_shape: str = "linear", anneal_m: float | None = None,
+                 anneal_mode: str = "time", anneal_Mp: float = 150.0,
+                 anneal_M_eta: float = 150.0, anneal_none_weight: float = 3.0,
+                 anneal_residual: float = 0.0,
+                 anneal_progress: str = "hits_or_draws"):
         if not (0.0 <= float(p) <= 1.0):
             raise ValueError(f"--goal-bias-p 必须在 [0,1]，收到 {p!r}")
         if int(seat) not in (-1, 0, 1):
@@ -2062,7 +2146,7 @@ class GoalBiasController:
         if not np.isfinite(self.eps) or self.eps <= 0.0:
             raise ValueError(f"目标权重的 ε 必须 >0（收到 {eps!r}；= --explore-eps）")
         #: **p 退火开关**（`c0>0`）。开 ⇒ `self.p` 只在日志里出现，**不参与抽签**
-        self.anneal = bool(self.c0 > 0.0)
+        self.anneal = bool(self.c0 > 0.0) or (self.anneal_mode == "count")
         #: **η 退火形状**（`--goal-bias-anneal-shape`；默认 `linear` ⇒ **逐位不变**）
         #: `gauss`：`η_eff/η_table = r + (1−r)·exp(−(tis/M_t)²)`，`tis = t − t_open`
         #: ⇒ "练够之前几乎不动、之后快速撤"（与奖励侧的 gauss 形式自洽）。
@@ -2071,7 +2155,28 @@ class GoalBiasController:
             raise ValueError(f"--goal-bias-anneal-shape 只能是 linear/gauss（收到 {anneal_shape!r}）")
         self.anneal_m = (None if anneal_m is None else float(anneal_m))
         if self.anneal_m is not None and not (self.anneal_m > 0.0):
-            raise ValueError(f"--goal-bias-anneal-M 必须 > 0（收到 {anneal_m!r}）")
+            raise ValueError(f"--goal-bias-anneal-M2 必须 > 0（收到 {anneal_m!r}）")
+        # ── **count 模式的退火**（2026-11-27 v3 计划：每类独立、none 固定权、与 T 解耦）──
+        #    `anneal_mode="time"`（**默认**）⇒ 下面这些参数**一个都不参与算术** ⇒ 逐位不变。
+        self.anneal_mode = str(anneal_mode)
+        if self.anneal_mode not in ("time", "count"):
+            raise ValueError(f"--anneal-mode 只能是 time/count（收到 {anneal_mode!r}）")
+        self.anneal_Mp = float(anneal_Mp)
+        self.anneal_M_eta = float(anneal_M_eta)
+        self.anneal_c_none = float(anneal_none_weight)
+        self.anneal_r = float(anneal_residual)
+        self.anneal_progress_mode = str(anneal_progress)
+        #: count 模式的实际施加量（每类 `η_i` / `P(i)` / `P(none)`），诊断用；time 模式恒空
+        self.last_eta_applied: dict[Any, float] = {}
+        self.last_pick_prob: dict[Any, float] = {}
+        self.last_p_none: float | None = None
+        if self.anneal_mode == "count":
+            # 参数合法性提前校验（fail fast，别等第 1 个 iter 才炸）
+            w_soft(0.0, self.anneal_Mp)
+            w_soft(0.0, self.anneal_M_eta)
+            anneal_pick_probs({0: 0}, Mp=self.anneal_Mp, c_none=self.anneal_c_none)
+            anneal_eta_scale(0.0, self.anneal_M_eta, self.anneal_r)
+            anneal_progress_counts({0: 0}, {0: 0}, mode=self.anneal_progress_mode)
         #: **η 时间排程开关**（`eta_end<1`）。关 ⇒ `η_eff ≡ η_table`（**不做乘法**）
         self.eta_anneal = bool(self.eta_end != 1.0)
         #: 累计抽到的局数（`"CTRL"` 也算一员）—— **只做日志/诊断**。
@@ -2216,7 +2321,39 @@ class GoalBiasController:
         self.last_p_info = {}
         self.last_c = 0.0
         self.last_gate = {}
-        if self.anneal:
+        #: **count 模式**：抽签分布 + 每类 η（都在**抽签之前**用"上一 iter 为止的 N"算出来）
+        _count_P: dict[Any, float] | None = None
+        _count_P_none: float | None = None
+        _count_eta: dict[Any, float] = {}
+        if self.anneal and self.anneal_mode == "count":
+            # ① `N_i`（口径见 `anneal_progress_counts`）：池内每个类各自
+            _N = anneal_progress_counts(
+                {k: self.n_hit.get(k, 0) for k in self.pool},
+                {k: self.n_draw.get(k, 0) for k in self.pool},
+                mode=self.anneal_progress_mode)
+            # ② 抽签分布（含 none）
+            _count_P, _count_P_none = anneal_pick_probs(
+                _N, Mp=self.anneal_Mp, c_none=self.anneal_c_none)
+            # ③ 每类各自的偏置幅度
+            _count_eta = {k: float(self.entries[int(k)]["eta"])
+                          * anneal_eta_scale(_N[k], self.anneal_M_eta, self.anneal_r)
+                          for k in self.pool if int(k) in self.entries}
+            p_eff = float(_count_P_none)     # 日志口径：本 iter 期望的"无偏置局比例"
+            self.last_c = 0.0
+            #: **count 模式的 `w_sum` 定义**（2026-11-27）：`Σ_i exp(−(N_i/Mp)²)`
+            #: —— 与 `P(none) = c/(c+Σw)` **同源**，不再是旧公式 `Σ 1/(N_j+ε)`（那个在 count 模式下没有意义，
+            #:   此前写成 NaN ⇒ jsonl 出现非法 `NaN` 字面量 ⇒ 看板 500）。
+            _wsum = float(sum(w_soft(v, self.anneal_Mp) for v in _N.values()))
+            self.last_p_info = {"w": {k: float(w_soft(_N[k], self.anneal_Mp)) for k in _N},
+                                "w_sum": _wsum, "c": 0.0,
+                                "count_mode": True,
+                                "N_progress": {k: float(v) for k, v in _N.items()},
+                                "n_draw": {k: int(v) for k, v in self.n_draw.items()},
+                                "n_hit": {k: int(v) for k, v in self.n_hit.items()}}
+            self.last_pick_prob = dict(_count_P)
+            self.last_p_none = float(_count_P_none)
+            self.last_eta_applied = dict(_count_eta)
+        elif self.anneal:
             _wc = self._w_counts()        # **hit 口径**（CTRL 用 draw 顶上）
             if self.gate:
                 # ① **门控**（`K>0`）：`N_j` = **累计执行次数**（`n_hit`，真目标上取 min；
@@ -2262,7 +2399,10 @@ class GoalBiasController:
         # ── **η 是否也跟门控**（`--goal-bias-gate-eta`，默认 1 = 跟）───────────────────
         #   `gate_eta=False`（或 K=0）⇒ 老排程（从 t=0 就线性降）⇒ **逐位不变**；
         #   `gate_eta=True`（且 K>0）⇒ 门控关闭期恒 1.0，放行后从 1.0 降到 eta_end。
-        if self.gate_eta:
+        #   **count 模式**：η 是**每类各自**的（`_count_eta`），没有全局 `eta_scale` ⇒ 下面跳过。
+        if self.anneal_mode == "count":
+            eta_scale = 1.0                     # 仅用于签名；实际缩放在下面按目标类取 `_count_eta`
+        elif self.gate_eta:
             eta_scale = goal_bias_eta_scale_gated(it, iters, self.eta_end,
                                                   t_open=self.t_open,
                                                   shape=str(self.anneal_shape),
@@ -2273,21 +2413,37 @@ class GoalBiasController:
         gids = [int(g) for g in game_ids]
         tab = np.zeros((len(gids), len(self.macro)), dtype=np.float32)
         pick: dict[int, int | str | None] = {}
+        _count_keys = list(_count_P.keys()) if _count_P is not None else []
+        _count_w = np.array([_count_P[k] for k in _count_keys], dtype=np.float64) \
+            if _count_P is not None else None
+        if _count_w is not None and len(_count_w) > 0:
+            _count_w = _count_w / _count_w.sum()      # 条件分布（在"非 none"里）
         for i, gid in enumerate(gids):
             rng = np.random.default_rng([self.seed, int(gid)])
             goal: int | str | None = None
-            if float(rng.random()) < p_eff:
+            if _count_P is not None:
+                # **count 模式**：按 `P(i)`/`P(none)` 抽（一局仍只有一个目标）
+                if float(rng.random()) >= float(_count_P_none):
+                    goal = _count_keys[int(rng.choice(len(_count_keys), p=_count_w))]
+            elif float(rng.random()) < p_eff:
                 goal = self.pool[int(rng.integers(len(self.pool)))]   # **均匀**抽一个目标
             pick[gid] = goal
             if goal is not None:
                 _row = (self.ctrl_vec if goal == GOAL_CTRL_TOKEN
                         else self.bias[self.entries[int(goal)]["slot"]])
-                # `eta_scale == 1.0` ⇒ **不乘**（逐位不变）；否则一次 float32 缩放
-                tab[i] = _row if eta_scale == 1.0 else _row * np.float32(eta_scale)
+                if self.anneal_mode == "count":
+                    # **按目标类各自的 η**（不是全局乘子）；== 1.0 时不乘（省一次 float32 缩放）
+                    _e = float(_count_eta.get(goal, 1.0))
+                    tab[i] = _row if _e == 1.0 else _row * np.float32(_e)
+                else:
+                    # `eta_scale == 1.0` ⇒ **不乘**（逐位不变）；否则一次 float32 缩放
+                    tab[i] = _row if eta_scale == 1.0 else _row * np.float32(eta_scale)
                 if self.anneal:      # 计数只在开退火时维护（默认路径**一个字节都不写**）
                     self.n_draw[goal] = int(self.n_draw.get(goal, 0)) + 1
         sig = ("goal", round(p_eff, 6), tuple(self.pool), self.seat, self.table_hash)
-        if eta_scale != 1.0:                 # η 退火也进签名（跨进程改 r ⇒ update 时 raise）
+        if self.anneal_mode == "count":
+            sig = sig + tuple(sorted((int(k), round(float(v), 6)) for k, v in _count_eta.items()))
+        elif eta_scale != 1.0:               # η 退火也进签名（跨进程改 r ⇒ update 时 raise）
             sig = sig + (round(float(eta_scale), 6),)
         return ({"mode": "goal", "table": tab, "game_id0": gids[0], "seat": self.seat,
                  "sig": sig}, pick, p_eff)
@@ -2470,6 +2626,25 @@ class GoalBiasController:
                     "goal_bias_p_high": float(self.p_high),
                     "goal_bias_gate_anchor": (None if self.t_open is None
                                               else float(self.gate_anchor)),
+                })
+            if self.anneal_mode == "count":
+                # ⭐ **count 模式的诊断键**（2026-11-27 v3 计划；看板要求：dict 而非 list、
+                #   **每 iter 记全 pool**、配置回显每 iter 都写）
+                anneal_rec.update({
+                    "goal_bias_pick_prob": {str(int(k)): float(v)
+                                            for k, v in sorted(self.last_pick_prob.items())},
+                    "goal_bias_p_none": (None if self.last_p_none is None
+                                         else float(self.last_p_none)),
+                    "goal_bias_eta_applied": {str(int(k)): float(v)
+                                              for k, v in sorted(self.last_eta_applied.items())},
+                    "goal_bias_N_progress": {str(int(k)): float(v) for k, v in
+                                             sorted((pi.get("N_progress") or {}).items())},
+                    "anneal_mode": "count",
+                    "anneal_Mp": float(self.anneal_Mp),
+                    "anneal_M_eta": float(self.anneal_M_eta),
+                    "anneal_none_weight": float(self.anneal_c_none),
+                    "anneal_residual": float(self.anneal_r),
+                    "anneal_progress": str(self.anneal_progress_mode),
                 })
         return {"goal_bias_p_eff": float(p_eff),
                 "goal_bias_n_games": int(len(pick)),
@@ -3049,6 +3224,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "⚠️ 不要与 `--explore-f-M1`（量纲 = **次数**、管「谁该被奖励」）混用")
     ap.add_argument("--goal-bias-anneal-M", type=float, default=None, dest="goal_bias_anneal_M_old",
                     help="**旧名（别名）** = `--goal-bias-anneal-M2`（保留向后兼容）")
+    # ── **count 模式的退火**（2026-11-27 v3 计划 `docs/plan_ni_bound_annealing_20261127.md`）──
+    ap.add_argument("--anneal-mode", default="time", choices=("time", "count"),
+                    help="**退火的度量**（默认 `time` ⇒ 逐位不变）。`count` = 按**每类的 `N_i`** 退火："
+                         "抽签分布 `w_i=exp(−(N_i/Mp)²)`、`w_none=c`、`P(i)=w_i/(c+Σw)`、`P(none)=c/(c+Σw)`；"
+                         "偏置幅度 `η_i=η_table_i·[r+(1−r)exp(−(N_i/Mη)²)]`（**每类各自**）。"
+                         "⇒ 退火**自动长出来**（所有类练够 ⇒ `P(none)→1`），**与 T 解耦**（T 只决定何时停）。"
+                         "⚠️ 与历史臂**不可横比**（必须新起基线）")
+    ap.add_argument("--anneal-Mp", type=float, default=150.0,
+                    help="count 模式：**被抽为目标**的软阈值 `Mp`（单位 = 次数；`N=Mp` ⇒ `w=1/e`；默认 150）")
+    ap.add_argument("--anneal-Meta", "--anneal-Mη", type=float, default=150.0, dest="anneal_M_eta",
+                    help="count 模式：**偏置幅度**的软阈值 `Mη`（单位 = 次数；`N=Mη` ⇒ `η=r+0.368(1−r)`；默认 150）")
+    ap.add_argument("--anneal-none-weight", type=float, default=3.0,
+                    help="count 模式：**none 的固定权 `c`**（默认 3.0 ⇒ pool=3 时初始 `P(none)=0.5`）。"
+                         "⚠️ 这是 none 的权重，**不是**旧的 `goal_bias_c`（那个是偏置幅度 C0）")
+    ap.add_argument("--anneal-residual", type=float, default=0.0,
+                    help="count 模式：η 的**末期残留比例** `r`（默认 **0** ⇒ 练够后偏置完全撤掉）。"
+                         "time 模式不看它（沿用 `--goal-bias-eta-end`）")
+    ap.add_argument("--anneal-progress", default="hits_or_draws", choices=("hits", "hits_or_draws"),
+                    help="count 模式的 `N_i` 口径（默认 `hits_or_draws`）：`hits` = 只算真执行次数；"
+                         "`hits_or_draws` = `max(hits, draws×p̄)` ⇒ 结构上不可达的类也能退火，避免 run 收不了尾")
     # **M17**：永久 mask 掉某些类（**动作空间仍是 24 维** ⇒ 可从 m5_long/iter0200 resume）
     ap.add_argument("--ban-classes", default="",
                     help="逗号分隔的类号，**永不进入可用集**（如 `17` 禁闪电、`16` 禁拆塔）。"
@@ -3422,7 +3617,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                                        gate_eta=bool(int(args.goal_bias_gate_eta)),
                                        anneal_shape=str(args.goal_bias_anneal_shape),
                                        anneal_m=(None if float(args.goal_bias_anneal_M) <= 0.0
-                                                 else float(args.goal_bias_anneal_M)))
+                                                 else float(args.goal_bias_anneal_M)),
+                                       anneal_mode=str(args.anneal_mode),
+                                       anneal_Mp=float(args.anneal_Mp),
+                                       anneal_M_eta=float(args.anneal_M_eta),
+                                       anneal_none_weight=float(args.anneal_none_weight),
+                                       anneal_residual=float(args.anneal_residual),
+                                       anneal_progress=str(args.anneal_progress))
+        if goal_ctrl.anneal_mode == "count":
+            print(f"[train] **A1 = **count 模式**（每类独立退火、与 T 解耦）**："
+                  f"`w_i=exp(−(N_i/{goal_ctrl.anneal_Mp:g})²)`、`w_none={goal_ctrl.anneal_c_none:g}` ⇒ "
+                  f"`P(none)=c/(c+Σw)`（初始 {goal_ctrl.anneal_c_none:g}/"
+                  f"({goal_ctrl.anneal_c_none:g}+{len(goal_ctrl.pool)}) = "
+                  f"{goal_ctrl.anneal_c_none / (goal_ctrl.anneal_c_none + len(goal_ctrl.pool)):.3f}）；"
+                  f"`η_i=η_table_i·[{goal_ctrl.anneal_r:g}+(1−{goal_ctrl.anneal_r:g})"
+                  f"exp(−(N_i/{goal_ctrl.anneal_M_eta:g})²)]`；口径 = `{goal_ctrl.anneal_progress_mode}`；"
+                  f"**T 只决定何时停**", flush=True)
         # ── **续训：把探索/偏置状态接上**（审计 Y5）──────────────────────────────────
         #    顺序很重要：必须在第一次 `draw()` 之前恢复 `n_hit`/`t_open`（否则门控/退火从 0 重来）。
         if _resume_explore_state:
@@ -4264,7 +4474,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             rec["cuda_alloc_mb_end"], rec["cuda_reserved_mb_end"] = cuda_after
             logs.append(rec)
             with open(jsonl, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                # ⚠️ 2026-11-27：**先清洗 NaN/Inf**（换 None），再 `allow_nan=False` 写盘
+                # ⇒ 不会产出非法 JSON 字面量（`NaN`/`Infinity`），下游（看板）不会 500。
+                fh.write(json.dumps(sanitize_nonfinite(rec), ensure_ascii=False,
+                                    allow_nan=False) + "\n")
             print(f"\n[train] iter {it}: {n_dec} 决策 / {len(stats)} 局 / buffer "
                   f"{bbytes['total_mb']:.0f} MB / rollout {rtime['total_s']:.1f}s "
                   f"({rec['decisions_per_s']:.0f} 决策/秒) / epoch0 {t_epoch0:.1f}s / update "
