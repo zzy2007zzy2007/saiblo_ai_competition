@@ -666,7 +666,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                         stats_out: dict | None = None,
                         gen: torch.Generator | None = None,
                         board_dtype: str = "fp32",
-                        logit_bonus: dict | None = None) -> list[dict]:
+                        logit_bonus: dict | None = None,
+                        position_decider: Any = None) -> list[dict]:
     """自对弈一局（**两个座位用同一个 policy**），返回**逐决策的行**（只有被执行的动作）。
 
     每行的 10 个 buffer 列（`RolloutBuffer.COLUMNS`）+ 诊断列（见 `ROW_FIELDS`）。
@@ -867,7 +868,14 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             cls = int(macro[m_id])
             cls_argmax = int(macro[m_argmax])
             # 位置层（只给被采到的类算一次）+ B3 守卫（不合法 ⇒ 直接抛，带 dp 快照）
-            op, snap = step_decision(state, player, cls, av=av, macro=macro)
+            if position_decider is None:
+                op, snap = step_decision(state, player, cls, av=av, macro=macro)
+                pos_extra = {}
+            else:
+                op, snap, pos_extra = position_decider(
+                    state, player, cls, av, macro, board_in, gen)
+                if not isinstance(pos_extra, dict):
+                    raise TypeError("position_decider 必须返回 (op, snap, dict)")
             t5 = time.perf_counter()
             if op is not None and not state.can_apply_operation(int(player), op):
                 n_illegal += 1
@@ -937,6 +945,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                                       if int(_t.player) == int(player)
                                       and int(_t.tower_type) != 0))
                               if _COIN_BETA > 0.0 else 0),
+                **pos_extra,
             })
             pending[player] = (len(rows) - 1, d_now)
             hist[cls] += 1

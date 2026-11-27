@@ -88,11 +88,15 @@ class PpoMenu:
     """把"局面 → 候选 bundle 列表"包起来（`bundle_mcts.candidate_fn` 的签名）。"""
 
     def __init__(self, ckpt: str = DEFAULT_CKPT, *, topk_cls: int = 1, k_pos: int = 8,
-                 build_score: str = "s1hp", stats_dim: int | None = None) -> None:
+                 build_score: str = "s1hp", stats_dim: int | None = None,
+                 posnet_ckpt: str = "", posnet_classes: Sequence[int] = (0, 17)) -> None:
         self.ckpt, self.topk_cls, self.k_pos = str(ckpt), int(topk_cls), int(k_pos)
         self.build_score = str(build_score).strip().lower()
         self._stats_dim = stats_dim
         self._pol = None
+        self._posnet_ckpt = str(posnet_ckpt)
+        self._posnet_classes = frozenset(int(c) for c in posnet_classes)
+        self._posnet = None
         self._feat = None
         self._macro: tuple[int, ...] = ()
         self._cache: dict[tuple, list] = {}
@@ -160,6 +164,18 @@ class PpoMenu:
         from my_ai.az_intent import ppo_v3_pos as P
 
         player, cls = int(player), int(cls)
+        if self._posnet_ckpt and cls in self._posnet_classes and cls < 21:
+            from my_ai.az_intent.ppo_position_train import legal_position_ops
+
+            if self._posnet is None:
+                self._posnet = P._PPOIndependentPosition(_resolve(self._posnet_ckpt))
+            candidates = legal_position_ops(state, player, cls)
+            if not candidates:
+                return []
+            self._load()
+            scores = self._posnet.action_map_state(state, player, self._feat)[cls]
+            cells = sorted(candidates, key=lambda xy: (-float(scores[xy]), xy[0], xy[1]))
+            return [P._op_to_pos(candidates[xy]) for xy in cells[:self.k_pos]]
         out: list[tuple[int, int, int]] = []
         if cls == P.BUILD_CLS or cls == 17:
             if cls == P.BUILD_CLS and self.build_score == "catalog":
@@ -288,7 +304,7 @@ class PpoMenu:
         return (f"pospin=ppo: 调用 {self.n_calls}（命中缓存 {self.n_hit}）；"
                 f"每次 p50 {np.percentile(a, 50):.2f} ms / p95 {np.percentile(a, 95):.2f} ms / "
                 f"max {a.max():.1f} ms；topk_cls={self.topk_cls} k_pos={self.k_pos} "
-                f"build_score={self.build_score}")
+                f"build_score={self.build_score} posnet={self._posnet_ckpt or 'off'}")
 
 
 def make_ppo_menu_fn(ckpt: str = "", **kw) -> Callable[..., list]:
@@ -305,5 +321,7 @@ def make_ppo_menu_fn(ckpt: str = "", **kw) -> Callable[..., list]:
                    topk_cls=int(_env("AZAI_POSPIN_PPO_TOPK", str(kw.pop("topk_cls", 1)))),
                    k_pos=int(_env("AZAI_POSPIN_PPO_KPOS", str(kw.pop("k_pos", 8)))),
                    build_score=_env("AZAI_POSPIN_PPO_BUILD_SCORE", "s1hp"),
+                   posnet_ckpt=_env("AZAI_POSPIN_PPO_POSNET_CKPT", ""),
+                   posnet_classes=tuple(int(s) for s in _env("AZAI_POSPIN_PPO_POSNET_CLASSES", "0,17").split(",") if s.strip()),
                    **kw)
     return menu

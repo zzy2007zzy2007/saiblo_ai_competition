@@ -937,6 +937,31 @@ class _PosNetOld:
         return am[0].cpu().numpy()
 
 
+class _PPOIndependentPosition:
+    """Inference adapter for the independently trained, board-only position CNN."""
+
+    def __init__(self, path: str):
+        import torch
+        from my_ai.az_intent.train_pos_rng import make_small_posnet
+
+        blob = torch.load(path, map_location="cpu", weights_only=False)
+        if blob.get("format") != "ppo_independent_position/1":
+            raise ValueError(f"unsupported position checkpoint: {path}")
+        self.model = make_small_posnet(dropout=0.0)
+        self.model.load_state_dict(blob["model_state"], strict=True)
+        self.model.eval().requires_grad_(False)
+        self.temperature = float(blob["config"]["temperature"])
+
+    def action_map_state(self, state, player, feat, zeros96=None):
+        import torch
+
+        obs = feat.encode_observation(state, int(player), np.zeros(96, dtype=np.float32))
+        board = np.asarray(obs["board"], dtype=np.float16).astype(np.float32)
+        with torch.no_grad():
+            am = self.model(torch.from_numpy(board)[None])["action_map"][0]
+        return am.numpy()
+
+
 def posnet_classes() -> frozenset[int]:
     """`AZAI_PPO_V3_POSNET_CLASSES`（默认 `0,17`）—— 只对这两类启用，其余回落 catalog。"""
     raw = (os.environ.get(POSNET_CLASSES_ENV, "") or "").strip()
@@ -948,7 +973,8 @@ def posnet_classes() -> frozenset[int]:
 def _posnet_ctx():
     """懒加载位置网（**按 ckpt 路径缓存**，支持两臂用不同 ckpt）+ 特征编码器。
 
-    两种 ckpt 都支持：
+    三种 ckpt 都支持：
+    * **独立 PPO 位置网**（`format=ppo_independent_position/1`）= board-only 小 CNN；
     * **新网**（`small_net`/`arch`/`geo_spec` 键）= 0.23 MB 小 CNN ⇒ `pos_small.load_pos_small`；
     * **老网**（三网 ckpt，`posnet_A_k5_m32.pt`）⇒ `_PosNetOld`（`pos_model(board, stats)["action_map"]`）。
     """
@@ -964,7 +990,9 @@ def _posnet_ctx():
         import torch
 
         blob = torch.load(key, map_location="cpu")
-        if isinstance(blob, dict) and "small_net" in blob:
+        if isinstance(blob, dict) and blob.get("format") == "ppo_independent_position/1":
+            _POSNET["cache"][key] = _PPOIndependentPosition(key)
+        elif isinstance(blob, dict) and "small_net" in blob:
             from my_ai.az_intent.pos_small import load_pos_small
             _POSNET["cache"][key] = load_pos_small(key)
         else:
@@ -975,18 +1003,29 @@ def _posnet_ctx():
 
 
 def _pos_posnet(state: Any, player: int, cls: int) -> tuple[int, int, int] | None:
-    """**M34 插队**：小位置网的 `action_map[cls]` 在**合法格**上取 argmax（与 s1hp 同一接口）。
+    """位置网 `action_map[cls]` 在合法格上取 argmax（与 s1hp 同一接口）。
 
-    * 只处理"格子型"的类（0 / 17 / 18-20）：得分 = `action_map[cls][x, y]`；
+    * 独立 PPO 新格式处理 0–20；旧格式只处理格子型类 0 / 17–20；
     * 逐个 `can_apply` 校验（同分取 `(x,y)` 字典序，与 s1hp 的 `-x` 破平一致）；
-    * 非格子型（1-16）⇒ 返回 None（由调用方回落到 catalog）。
+    * 旧格式的非格子型（1–16）返回 None，由调用方回落到 catalog。
     """
     import time as _time
 
-    if int(cls) not in _SUPER_SCORE and int(cls) != BUILD_CLS:
-        return None
     t0 = _time.perf_counter()
     ps, feat = _posnet_ctx()
+    if isinstance(ps, _PPOIndependentPosition):
+        from my_ai.az_intent.ppo_position_train import legal_position_ops
+
+        candidates = legal_position_ops(state, int(player), int(cls))
+        if not candidates:
+            return None
+        scores = np.asarray(ps.action_map_state(state, int(player), feat), dtype=np.float32)[int(cls)]
+        xy = min(candidates, key=lambda cell: (-float(scores[cell]), cell[0], cell[1]))
+        _POSNET["stats"]["calls"] += 1
+        _POSNET["stats"]["ms"].append((_time.perf_counter() - t0) * 1000.0)
+        return _op_to_pos(candidates[xy])
+    if int(cls) not in _SUPER_SCORE and int(cls) != BUILD_CLS:
+        return None
     from SDK.backend.model import Operation
     from SDK.utils.constants import OperationType
 
