@@ -41,7 +41,8 @@ MIME = {
 }
 
 # 这些键太大/是快照，展平进表没意义；`class_hist` 单独换算成 calc.* 列
-SKIP_KEYS = {"probe", "profile", "class_hist", "class_hist_of_buffer"}
+SKIP_KEYS = {"probe", "profile", "class_hist", "class_hist_of_buffer",
+             "by_class", "hp_final", "train_seat_hist"}
 
 #: 升级类按**目标塔的等级**分组（basic = 0 级）。依据三条，别自己拍：
 #:   1. `Ant-Game/README.md` 塔表 + `SDK/utils/constants.py: TOWER_UPGRADE_TREE`：
@@ -154,8 +155,30 @@ def _class_pcts(row: dict) -> dict:
     }
 
 
-def build_table(rows: list[dict]) -> tuple[list[str], list[list]]:
+def build_table(rows: list[dict], *, kind: str = "class") -> tuple[list[str], list[list]]:
     """把 train.jsonl 的每行展平成 (列名, 数值矩阵)，顺手加 calc.* 派生列。"""
+    if kind == "position":
+        order = ["iter", "games", "decisions", "n_position", "calc.position_pct",
+                 "entropy", "approx_kl", "clip_frac", "ratio_epoch0_logerr",
+                 "illegal", "r_env_abs", "aux_abs", "calc.decisions_per_game"]
+        for cls in range(21):
+            order.extend(f"pos.{cls}.{field}" for field in
+                         ("available", "selected", "n", "raw_mean", "adv_mean"))
+        mat = []
+        for row in rows:
+            values = {k: _num(row.get(k)) for k in order}
+            d = _num(row.get("decisions"))
+            g = _num(row.get("games"))
+            n = _num(row.get("n_position"))
+            values["calc.position_pct"] = _num(100 * n / d) if d and n is not None else None
+            values["calc.decisions_per_game"] = _num(d / g) if d and g else None
+            by_class = row.get("by_class") or {}
+            for cls in range(21):
+                rec = by_class.get(str(cls)) or {}
+                for field in ("available", "selected", "n", "raw_mean", "adv_mean"):
+                    values[f"pos.{cls}.{field}"] = _num(rec.get(field))
+            mat.append([values[k] for k in order])
+        return order, mat
     order: list[str] = []
     seen: set[str] = set()
 
@@ -308,14 +331,17 @@ def payload_progress(run: Path) -> dict:
                 "run": {"name": run.name, "rel": _rel(run)}}
     total = cp.resolve_total(run)
     st = cp.stats(run, rows, total)
+    kind = "position" if "n_position" in rows[-1] and "by_class" in rows[-1] else "class"
     cks = cp.ckpt_list(run)
+    if kind == "position":
+        st = _position_stats(run, rows, total, cks)
     now = time.time()
-    cols, mat = build_table(rows)
+    cols, mat = build_table(rows, kind=kind)
     # 每个 iter 的 24 类原始计数（与 `rows` 一一对应）——给前端的"点数字看桶内明细"用。
     # 单独一个字段而不是 24 个 `calc.*` 列：既不撑宽表格，也不污染"自定义指标"下拉。
     hist24 = []
     for r in rows:
-        hist24.append(_ints(r.get("class_hist"), 24) or [0] * 24)
+        hist24.append(None if kind == "position" else (_ints(r.get("class_hist"), 24) or [0] * 24))
     # 金币直方图（5 桶，见 `ppo_v3_collect` 的 coins_hist）；老 run 没这个字段 ⇒ None
     coins_hist = [_ints(r.get("coins_hist"), 5) for r in rows]
     # 该 iter 抽到哪些目标类（CSV 优先；前端还会退化成读 train.jsonl 的 goal_bias_group_cnt）
@@ -330,6 +356,7 @@ def payload_progress(run: Path) -> dict:
     meta_rows = [json_safe({k: r.get(k) for k in META_KEYS if k in r}) for r in rows]
     return {
         "ok": True,
+        "kind": kind,
         "run": {"name": run.name, "rel": _rel(run)},
         "total": total,
         "stats": st,
@@ -350,6 +377,26 @@ def payload_progress(run: Path) -> dict:
     }
 
 
+def _position_stats(run: Path, rows: list[dict], total: int | None,
+                    checkpoints: list[Path]) -> dict:
+    """Position trainer logs no wall times; adjacent checkpoint times give ETA."""
+    f = run / "train.jsonl"
+    done = int(rows[-1].get("iter", len(rows)))
+    recent = checkpoints[-11:]
+    intervals = [b.stat().st_mtime - a.stat().st_mtime for a, b in zip(recent, recent[1:])]
+    intervals = [v for v in intervals if v > 0]
+    avg = sum(intervals) / len(intervals) if intervals else None
+    last = rows[-1]
+    speed = int(last.get("decisions", 0) or 0) / avg if avg else None
+    mtime = f.stat().st_mtime
+    return {"iters_done": done, "n_rows": len(rows),
+            "decisions_total": sum(int(r.get("decisions", 0) or 0) for r in rows),
+            "speed_last": speed, "speed_avg": speed, "per_iter_avg_s": avg,
+            "eta_s": avg * max(0, total - done) if avg and total else None,
+            "age_s": time.time() - mtime, "last_write_ts": mtime,
+            "started_ts": recent[0].stat().st_mtime - avg if recent and avg else None}
+
+
 def payload_runs() -> dict:
     # 每次请求都要 stat/读 35+ 个 run 的尾巴，没必要比自己刷新的间隔还勤
     global _RUNS_CACHE
@@ -368,7 +415,7 @@ def payload_runs() -> dict:
             "name": p.name,
             "rel": _rel(p),
             "age_s": now - st.st_mtime,
-            "iters": (int(last.get("iter", 0)) + 1) if last else None,
+            "iters": (int(last.get("iter", 0)) + (0 if "n_position" in last else 1)) if last else None,
             "size_mb": round(st.st_size / 1e6, 2),
             "mtime": st.st_mtime,
         })

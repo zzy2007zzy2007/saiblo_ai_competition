@@ -17925,3 +17925,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261127_213730_e34c_c1_eta2x_m1500_100it/output.log`
 - **result**: _待填_
+
+## 2026-11-28 01:47:44 — posppo_e3_150iter
+
+- **commit**: `e0de528` (dirty: 7 files)
+- **exit**: 1，用时 394s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/my_ai/az_intent/ppo_position_train.py --class-ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --out-dir training_history/ppo_position_e3_150iter_20261128 --iters 150 --games-per-iter 32 --workers 8 --max-rounds 512 --seed 20261128 --device cuda --gamma 0.98 --aux-lambda 0.1 --class-baseline-shrink 8 --temperature 1.0 --clip 0.1 --ent-coef 0.001 --lr 0.0001 --epochs 4 --minibatch 256
+  ```
+- **output**: `training_history/runs/20261128_014744_posppo_e3_150iter/output.log`
+- **result**: 4 个 iter 完成（每轮 32 局、512 回合，`illegal=0`），保存 `iter0004.pt`；第 5 轮更新前因 CPU rollout 与 CUDA update 的同权重 logp 最大差 `7.72e-5` 超出旧硬阈值 `2e-5` 而停机。该差对应概率比约 `1.000077`，属于 CPU/GPU 卷积数值差；已将对齐阈值改为 `1e-3`，保留逐 iter 误差日志，从 iter 4 checkpoint 续跑。

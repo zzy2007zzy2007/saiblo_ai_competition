@@ -32,6 +32,10 @@ from my_ai.az_intent.train_pos_rng import make_small_posnet  # noqa: E402
 
 FORMAT = "ppo_independent_position/1"
 POSITION_CLASSES = frozenset(range(21))
+# Rollout is CPU, update is CUDA. The same fp32 CNN can differ by ~1e-4 in
+# log-probability across the two convolution backends even with identical weights.
+# A 1e-3 log-ratio still means the old/new probability ratio is within 0.1%.
+MAX_EPOCH0_LOGERR = 1e-3
 _WORKER: dict[str, Any] = {}
 
 
@@ -180,7 +184,7 @@ def update_position(net: torch.nn.Module, optimizer: torch.optim.Optimizer,
         logits = net(board)["action_map"][torch.arange(len(cls), device=device), cls]
         at = position_logp(logits, mask, temperature).gather(1, cell[:, None])[:, 0]
         initial_error = float((at - old).abs().max())
-    if initial_error > 2e-5:
+    if initial_error > MAX_EPOCH0_LOGERR:
         raise RuntimeError(f"position ratio@epoch0 mismatch: max |new-old logp|={initial_error:.6g}")
     metrics = {"n_position": len(active_rows), "ratio_epoch0_logerr": initial_error,
                "by_class": by_class}

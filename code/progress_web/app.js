@@ -124,6 +124,7 @@ function debounce(fn, ms) {
 
 /* ============ 状态 ============ */
 const state = {
+  kind: "class",
   cols: [],
   rows: [],
   classHist: [],        // 每 iter 的 24 类原始计数（payload.class_hist；给"点数字看桶内明细"用）
@@ -293,6 +294,23 @@ const PANELS = [
   { id: "custom", title: "自定义指标", custom: true, series: [] },
 ];
 
+const POSITION_PANELS = [
+  { id: "poscount", title: "位置更新 / iter", trend: true,
+    series: [{ k: "n_position", l: "更新数" }, { k: "calc.position_pct", l: "占总决策%" }] },
+  { id: "entropy", title: "位置策略熵", trend: true, series: [{ k: "entropy", l: "ent" }] },
+  { id: "ppo", title: "位置 PPO 诊断",
+    series: [{ k: "clip_frac", l: "clip_frac%", s: 100 },
+             { k: "approx_kl", l: "KL×1000", s: 1000 }] },
+  { id: "ratio", title: "更新前 logp 对齐误差",
+    series: [{ k: "ratio_epoch0_logerr", l: "最大误差" }] },
+  { id: "classes", title: "主要通道的位置样本数",
+    series: [{ k: "pos.0.n", l: "建塔" }, { k: "pos.16.n", l: "降级" },
+             { k: "pos.17.n", l: "闪电" }] },
+  { id: "len", title: "局长度 (决策/局)", trend: true,
+    series: [{ k: "calc.decisions_per_game", l: "决策/局" }] },
+  { id: "custom", title: "自定义指标", custom: true, series: [] },
+];
+
 function seriesOf(p) {
   if (p.def.custom) return currentCustomSeries();
   // `need`：派生线（如「低频奖励/局」）要求本 run 至少有一个相关键，否则连图例一起不显示
@@ -354,7 +372,7 @@ function currentCustomSeries() {
 function buildPanels() {
   const host = $("#charts");
   host.innerHTML = "";
-  panels = PANELS.map((def) => {
+  panels = (state.kind === "position" ? POSITION_PANELS : PANELS).map((def) => {
     const sec = document.createElement("section");
     sec.className = "panel";
     sec.dataset.id = def.id;
@@ -833,6 +851,26 @@ function renderCards() {
       <div class="bar"><i style="width:${pct.toFixed(2)}%"></i></div>
     </div>`);
 
+  if (state.kind === "position") {
+    const i = state.rows.length - 1;
+    const npos = val(i, "n_position");
+    const ck = state.ckpts[state.ckpts.length - 1];
+    cards.push(`<div class="card"><div class="k">位置更新（最新 iter）</div>
+      <div class="v">${f0(npos)}</div>
+      <div class="k">占双方总决策 ${f2(val(i, "calc.position_pct"))}%</div></div>`);
+    cards.push(`<div class="card"><div class="k">ETA</div>
+      <div class="v">${st.eta_s ? dur(st.eta_s) : "—"}</div>
+      <div class="k">每 iter ≈ ${dur(st.per_iter_avg_s)}</div></div>`);
+    cards.push(`<div class="card"><div class="k">状态</div><div class="v">${ago(age)}</div>
+      <div class="k">非法动作 ${f0(val(i, "illegal"))} · epoch0 误差 ${compact(val(i, "ratio_epoch0_logerr"))}</div></div>`);
+    cards.push(`<div class="card"><div class="k">ckpt</div><div class="v">${state.ckptCount} 个</div>
+      <div class="k">${ck ? `${esc(ck.name)} · ${ck.mb} MB · ${ago(ck.age_s)}` : "还没有"}</div></div>`);
+    cards.push(`<div class="card"><div class="k">决策数</div><div class="v">${f0(st.decisions_total)}</div>
+      <div class="k">每 iter ${f0(val(i, "decisions"))} · ${f0(val(i, "games"))} 局</div></div>`);
+    host.innerHTML = cards.join("");
+    return;
+  }
+
   cards.push(`
     <div class="card">
       <div class="k">决策数</div>
@@ -917,17 +955,34 @@ const TABLE_COLS = [
   { k: "gates_pass", h: "闸门", f: (v) => (isNum(v) ? String(Math.round(v)) : "—") },
 ];
 
+const POSITION_TABLE_COLS = [
+  { k: "iter", h: "iter", f: f0 },
+  { k: "games", h: "局", f: f0 },
+  { k: "decisions", h: "决策", f: f0 },
+  { k: "n_position", h: "位置更新", f: f0 },
+  { k: "calc.position_pct", h: "位置%", f: f2 },
+  { k: "entropy", h: "位置熵", f: f3 },
+  { k: "approx_kl", h: "KL", f: compact },
+  { k: "clip_frac", h: "clip", f: f3 },
+  { k: "ratio_epoch0_logerr", h: "epoch0误差", f: compact },
+  { k: "illegal", h: "非法", f: f0 },
+  { k: "pos.0.n", h: "建塔", f: f0 },
+  { k: "pos.16.n", h: "降级", f: f0 },
+  { k: "pos.17.n", h: "闪电", f: f0 },
+];
+
 function renderTable() {
   const table = $("#table");
   const thead = table.querySelector("thead");
   const tbody = table.querySelector("tbody");
   const wrap = table.parentElement;
   const rows = state.rows;
+  const tableCols = state.kind === "position" ? POSITION_TABLE_COLS : TABLE_COLS;
 
   const keepTop = wrap.scrollTop;
   const atBottom = keepTop + wrap.clientHeight >= wrap.scrollHeight - 12;
 
-  thead.innerHTML = "<tr>" + TABLE_COLS.map((c) =>
+  thead.innerHTML = "<tr>" + tableCols.map((c) =>
     `<th${c.title ? ` title="${esc(c.title)}"` : ""}>${esc(c.h)}</th>`).join("") + "</tr>";
 
   if (!rows.length) {
@@ -945,9 +1000,9 @@ function renderTable() {
     const cls = [];
     if (i === rows.length - 1) cls.push("last");
     if (i === sel) cls.push("sel");
-    const cells = TABLE_COLS.map((c) => {
+    const cells = tableCols.map((c) => {
       const txt = c.f(val(i, c.k));
-      const bk = BUCKETS[c.k];
+      const bk = state.kind === "position" ? null : BUCKETS[c.k];
       return bk
         ? `<td class="bk" data-i="${i}" data-bk="${esc(c.k)}" title="点一下看「${esc(bk.h)}」桶里每个类各多少">${txt}</td>`
         : `<td>${txt}</td>`;
@@ -958,7 +1013,9 @@ function renderTable() {
   // 跟最新行时自动滚到底（新 iter 一进来就能看到），否则保持用户自己的滚动位置
   wrap.scrollTop = atBottom ? wrap.scrollHeight : keepTop;
 
-  $("#table-note").textContent =
+  $("#table-note").textContent = state.kind === "position"
+    ? `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter；位置更新只来自轮换的训练座位；建塔/降级/闪电是位置样本数，不是动作类占比。`
+    :
     `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；点**数字**看这个桶里每个类各多少；图表里有 ${state.cols.length} 个指标可选）`
     + `；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2`
     + `；HOLD+建+拆+升L1+升L2+类13+闪+其他 = 100%`;
@@ -1522,6 +1579,13 @@ function renderInspect() {
 function renderTrends() {
   const host = $("#trends");
   const rows = state.rows;
+  if (state.kind === "position") {
+    const i = rows.length - 1;
+    host.textContent = i < 0 ? "" :
+      `位置更新 ${f0(val(i, "n_position"))} · 建塔 ${f0(val(i, "pos.0.n"))} · 降级 ${f0(val(i, "pos.16.n"))} · 闪电 ${f0(val(i, "pos.17.n"))}\n` +
+      `零样本通道正常：固定 E3 类网主要选择少数类。`;
+    return;
+  }
   if (rows.length < 4) {
     host.textContent = "";
     return;
@@ -1630,8 +1694,10 @@ function applyData(j) {
   }
 
   const prevRun = state.run;
+  const prevKind = state.kind;
   const prevLen = state.rows.length;
   state.cols = j.cols || [];
+  state.kind = j.kind || "class";
   state.rows = j.rows || [];
   state.classHist = j.class_hist || [];
   state.coinsHist = j.coins_hist || [];
@@ -1662,11 +1728,12 @@ function applyData(j) {
   if (state.hoverIdx < 0) state.hoverPanel = null;
 
   const n = state.rows.length;
-  const sig = state.run + "|" + n;
+  const sig = state.run + "|" + state.kind + "|" + n;
 
   // 只有数据真的变了才重排 DOM（否则每 3s 重建 tbody 会让点行/悬停被打断、图表也闪）
   if (sig !== state.sig) {
     state.sig = sig;
+    if (prevKind !== state.kind) buildPanels();
     renderTrends();
     renderTable();
     renderInspect();
@@ -1753,7 +1820,8 @@ function bindControls() {
     renderInspect();
     for (const p of panels) updateLegendValues(p);
     drawAll();
-    if (wasDetail) closeRowDetail();
+    if (state.kind === "position") closeRowDetail();
+    else if (wasDetail) closeRowDetail();
     else openRowDetail(i, document.querySelector(`#table tbody tr[data-i="${i}"]`) || tr);
     // 记下这一次事件：document 上的"点外面关闭"要放行它（否则刚开就被关）
     DET.skipEvt = e;
