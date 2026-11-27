@@ -248,6 +248,42 @@ hover 时这张图的 tooltip 额外给：`β_eff`、`dose_std %`、`Σ|r_aux|`�
   配对 10/4/2/0，`pos_a=s1hp`；卡片"显著赢 24 份 / 显著输 16 份"。
 * **实验日志**：`m34_E3_long_150iter`（commit `465ae84` dirty 4 files，exit 0，用时 33382s，result 待填）。
 
+### 3.5 **位置 PPO 模式 + 「每 iter 耗时」**（v1.15）
+
+`ppo_position_train.py` 出来的 run（jsonl 里有 `n_position` / `by_class`）会走**另一套**表格与图表
+（`check_progress_web` 的 `build_table(kind="position")` + `app.js` 的 `POSITION_TABLE_COLS` / `POSITION_PANELS`）：
+
+| 数字表 | 位置更新/iter、位置%、位置熵、KL、clip、epoch0误差、非法、建塔/降级/闪电（位置样本数） |
+| 图表 | 位置更新/iter、**每 iter 耗时**、位置策略熵、位置 PPO 诊断、更新前 logp 对齐误差、主要通道位置样本数、局长度、自定义指标 |
+
+**新增「每 iter 耗时」**（数字表一列 + iter 明细一行 + 一张图）：
+
+```
+数字表：iter | 局 | 决策 | **每iter** | 位置更新 | 位置% | …      例：1m52s
+明细  ：wall_iter_s = 113.8   （列插在 decisions 后面，不会甩到 120 个 pos.* 列的末尾）
+图表  ：「每 iter 耗时 (s)」— 带趋势虚线与斜率（这次跑有个 11m14s 的尖峰 = 续训/停顿）
+```
+
+**数据从哪来**（`check_progress_web._iter_wall`，三条优先级，**没有默认值**）：
+
+| 优先级 | 来源 | 适用 | 精度 |
+|---|---|---|---|
+| ① | `train.jsonl` 的 `wall_iter_s` | 动作类分支的 `ppo_v3_train` 一直记这个 | 精确 |
+| ② | **相邻 `iter####.pt` 的 mtime 差值** | 位置分支目前不记耗时（`iter0001.pt`… 每 iter 一个 ckpt） | ±存盘时间（~0.5 s） |
+| ③ | 都没有 | 没存 ckpt 的 run | 显示 `—`（不猜） |
+
+表格下方注释会写明这次用的是哪种：`『每iter』= 相邻 ckpt 的 mtime 差值推算（该 run 的 train.jsonl 没记
+wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —`。
+
+**顺带的两个小优化**：
+
+1. **异常慢的 iter 高亮**（`td.slow`）：该 iter 耗时 > 当前显示行的**中位数 1.8×** 且差值 > 15 s ⇒ 橙色数字，
+   hover 写"比中位数（1m50s）慢 6.1×：可能是重启 / 续训 / 卡住"。这次的位置 run 就抓到 iter 5 = 11m14s（暂停/续训）。
+2. **列位置**：`wall_iter_s` 插在 `decisions` / `wall_train_s` 之后，而不是追加到末尾 —— 位置模式的
+   `pos.<类>.<字段>` 有 ~120 列，追加到末尾的话在"iter 明细"里要滚很久才看得到。
+
+![位置模式 + 每 iter 耗时（`ppo_position_e3_150iter_20261128`）](dashboard_position_iter_time_20261128.png)
+
 ---
 
 ## 4. 怎么加一个新来源（10 行）
@@ -547,9 +583,9 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 416 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 1708 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
-| `code/progress_web/style.css` | 517 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
+| `code/check_progress_web.py` | 519 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
+| `code/progress_web/app.js` | 1809 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/progress_web/style.css` | 520 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 | （v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / E30 真 run） |
 | `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
 | `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
@@ -557,6 +593,16 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.15（2026-11-28，位置 PPO 模式加「每 iter 耗时」）** 用户报"位置训练这个新模式的面板里看不到每 iter 耗时"。
+  - 数字表（位置：`iter 局 决策 **每iter** 位置更新 …`；动作类也加了 `每iter`）、iter 明细（`wall_iter_s`）、
+    以及位置模式新图「每 iter 耗时 (s)」三处都有；见 §3.5。
+  - 数据：`_iter_wall()` 按 `wall_iter_s`（jsonl 原生）→ **相邻 ckpt 的 mtime 差值**（位置分支目前不记耗时）
+    → `None` 的顺序取；**没有默认值**，拿不到就显示 `—`，并在表注里写明这次用的是哪一种。
+  - 顺带：**异常慢的 iter 高亮**（> 显示行中位数 1.8× 且差 > 15 s，橙色 + hover 说明），
+    这次的位置 run 抓到 iter 5 = 11m14s（中位 1m50s，6.1×，续训/停顿）；`wall_iter_s` 列插在 `decisions` 之后
+    （位置模式有 ~120 个 `pos.*` 列，追加到末尾在明细里要滚很久）。
+  - 回归：动作类 run（`ppo_v3_e3_long`）表格多一列 `每iter 3m22s`、8 桶之和仍 100、
+    `--check` / `--list` / `node --check` 全过。
 * **v1.14（2026-11-27，修「每类 f」用错默认 M）** ⑤ 里 `f` 原来把 M 默认成 `1e4`，而 E33 实际是
   `--explore-f-M1 300`（jsonl 只回显 `explore_f="gauss"`、**没记 M1**）⇒ 显示 `f(LIGHTNING, N=2784)=0.925`，
   真值 `4e-38`。改成：① 读 `explore_f_M1`（兼容旧 `explore_f_m`/`explore_f_M`）；

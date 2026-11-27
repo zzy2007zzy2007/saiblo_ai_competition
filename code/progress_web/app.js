@@ -31,6 +31,15 @@ const f2 = (v) => (isNum(v) ? v.toFixed(2) : "—");
 const f3 = (v) => (isNum(v) ? v.toFixed(3) : "—");
 const f0 = (v) => (isNum(v) ? Math.round(v).toLocaleString("en-US") : "—");
 
+/** 秒 → 紧凑时长：`93.4` → `1m33s`；`45` → `45s`；`3600` → `1h00m`；非数值 ⇒ `—` */
+function secText(v) {
+  if (!isNum(v) || v <= 0) return "—";
+  const s = Math.round(v);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+}
+
 /* 回归斜率：按量级选有效位数 */
 function fmtSlope(b) {
   if (!isNum(b)) return "—";
@@ -125,6 +134,7 @@ function debounce(fn, ms) {
 /* ============ 状态 ============ */
 const state = {
   kind: "class",
+  wallSource: null,     // 每 iter 耗时的来源：'jsonl'（原生）/ 'ckpt'（差值推算）/ null
   cols: [],
   rows: [],
   classHist: [],        // 每 iter 的 24 类原始计数（payload.class_hist；给"点数字看桶内明细"用）
@@ -297,6 +307,9 @@ const PANELS = [
 const POSITION_PANELS = [
   { id: "poscount", title: "位置更新 / iter", trend: true,
     series: [{ k: "n_position", l: "更新数" }, { k: "calc.position_pct", l: "占总决策%" }] },
+  // 每 iter 耗时（jsonl 有 wall_iter_s 就用它；没有就用相邻 ckpt 的 mtime 差值，后端算好塞进来）
+  { id: "time", title: "每 iter 耗时 (s)", trend: true,
+    series: [{ k: "wall_iter_s", l: "耗时" }] },
   { id: "entropy", title: "位置策略熵", trend: true, series: [{ k: "entropy", l: "ent" }] },
   { id: "ppo", title: "位置 PPO 诊断",
     series: [{ k: "clip_frac", l: "clip_frac%", s: 100 },
@@ -935,6 +948,8 @@ const TABLE_COLS = [
   { k: "iter", h: "iter", f: (v) => (isNum(v) ? String(Math.round(v)) : "—") },
   { k: "wall_rollout_s", h: "rollout", f: (v) => f1(v) + "s" },
   { k: "wall_train_s", h: "update", f: (v) => f1(v) + "s" },
+  { k: "wall_iter_s", h: "每iter", f: secText,
+    title: "该 iter 的总墙钟（rollout + update + 存盘）；和 rollout+update 略有出入是正常的（存盘/校验等）" },
   { k: "decisions", h: "决策", f: f0 },
   { k: "calc.decisions_per_game", h: "决策/局", f: (v) => (isNum(v) ? v.toFixed(0) : "—") },
   { k: "entropy", h: "ent", f: f3 },
@@ -959,6 +974,9 @@ const POSITION_TABLE_COLS = [
   { k: "iter", h: "iter", f: f0 },
   { k: "games", h: "局", f: f0 },
   { k: "decisions", h: "决策", f: f0 },
+  // 每 iter 耗时：jsonl 有 `wall_iter_s` 就用它；没有的话后端用相邻 ckpt 的 mtime 差值推算（表注会说明来源）
+  { k: "wall_iter_s", h: "每iter", f: secText,
+    title: "该 iter 的墙钟耗时（采样 + 更新 + 存盘）；来源见表格下方注释" },
   { k: "n_position", h: "位置更新", f: f0 },
   { k: "calc.position_pct", h: "位置%", f: f2 },
   { k: "entropy", h: "位置熵", f: f3 },
@@ -995,17 +1013,32 @@ function renderTable() {
   const count = state.nRows > 0 ? Math.min(state.nRows, rows.length) : rows.length;
   const start = rows.length - count;
   const sel = state.selIdx >= 0 ? Math.min(state.selIdx, rows.length - 1) : -1;
+  // 每 iter 耗时的中位数（只统计**当前显示的行**）——用来标出"异常慢"的 iter（重启/换 ckpt/卡住）
+  const wallVals = [];
+  for (let i = start; i < rows.length; i++) {
+    const w = val(i, "wall_iter_s");
+    if (isNum(w) && w > 0) wallVals.push(w);
+  }
+  wallVals.sort((a, b) => a - b);
+  const wallMed = wallVals.length >= 3 ? wallVals[Math.floor(wallVals.length / 2)] : null;
   const html = [];
   for (let i = start; i < rows.length; i++) {
     const cls = [];
     if (i === rows.length - 1) cls.push("last");
     if (i === sel) cls.push("sel");
     const cells = tableCols.map((c) => {
-      const txt = c.f(val(i, c.k));
+      const v = val(i, c.k);
+      const txt = c.f(v);
       const bk = state.kind === "position" ? null : BUCKETS[c.k];
-      return bk
-        ? `<td class="bk" data-i="${i}" data-bk="${esc(c.k)}" title="点一下看「${esc(bk.h)}」桶里每个类各多少">${txt}</td>`
-        : `<td>${txt}</td>`;
+      if (bk) {
+        return `<td class="bk" data-i="${i}" data-bk="${esc(c.k)}" title="点一下看「${esc(bk.h)}」桶里每个类各多少">${txt}</td>`;
+      }
+      // 慢 iter：> 中位数 1.8× 且差值 > 15 s（避免小数值抖动误报）
+      if (c.k === "wall_iter_s" && wallMed && isNum(v) && v > wallMed * 1.8 && v - wallMed > 15) {
+        const ratio = (v / wallMed).toFixed(1);
+        return `<td class="slow" title="比本次显示的 iter 中位数（${secText(wallMed)}）慢 ${ratio}×：可能是重启 / 续训 / 卡住">${txt}</td>`;
+      }
+      return `<td>${txt}</td>`;
     }).join("");
     html.push(`<tr data-i="${i}"${cls.length ? ` class="${cls.join(" ")}"` : ""}>${cells}</tr>`);
   }
@@ -1013,12 +1046,15 @@ function renderTable() {
   // 跟最新行时自动滚到底（新 iter 一进来就能看到），否则保持用户自己的滚动位置
   wrap.scrollTop = atBottom ? wrap.scrollHeight : keepTop;
 
-  $("#table-note").textContent = state.kind === "position"
-    ? `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter；位置更新只来自轮换的训练座位；建塔/降级/闪电是位置样本数，不是动作类占比。`
-    :
-    `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；点**数字**看这个桶里每个类各多少；图表里有 ${state.cols.length} 个指标可选）`
-    + `；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2`
-    + `；HOLD+建+拆+升L1+升L2+类13+闪+其他 = 100%`;
+  const wallNote = state.wallSource === "ckpt"
+    ? "『每iter』= 相邻 ckpt 的 mtime 差值推算（该 run 的 train.jsonl 没记 wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —"
+    : (state.wallSource === "jsonl" ? "『每iter』= train.jsonl 的 wall_iter_s（精确）" : "『每iter』该 run 拿不到（既没 wall_iter_s 也没 ckpt 序列）");
+  const base = state.kind === "position"
+    ? `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter；位置更新只来自轮换的训练座位；建塔/降级/闪电是位置样本数，不是动作类占比`
+    : `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；点**数字**看这个桶里每个类各多少；图表里有 ${state.cols.length} 个指标可选）`
+      + "；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2"
+      + "；HOLD+建+拆+升L1+升L2+类13+闪+其他 = 100%";
+  $("#table-note").textContent = `${base}；${wallNote}`;
 
   if (pop.el && pop.key) refreshBucketPop();      // 弹着的时候刷新一下数字（不重建 DOM 骨架）
   refreshRowDetail();                             // 行详情窗同理（窗口跟着数据走）
@@ -1698,6 +1734,7 @@ function applyData(j) {
   const prevLen = state.rows.length;
   state.cols = j.cols || [];
   state.kind = j.kind || "class";
+  state.wallSource = j.wall_source || null;      // 每 iter 耗时是「jsonl 原生」还是「ckpt 差值推算」
   state.rows = j.rows || [];
   state.classHist = j.class_hist || [];
   state.coinsHist = j.coins_hist || [];

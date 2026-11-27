@@ -378,6 +378,8 @@ tbody tr.last td {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 tbody tr.last td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+/* 异常慢的 iter（> 中位数 1.8× 且差 >15s）：可能是重启/续训/卡住，标出来 */
+tbody td.slow { color: var(--warn, #e0af68); font-weight: 600; }
 tbody tr { cursor: pointer; }
 tbody tr.sel td {
   background: color-mix(in srgb, var(--warn) 16%, transparent);

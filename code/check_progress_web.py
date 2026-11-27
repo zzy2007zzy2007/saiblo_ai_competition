@@ -16,6 +16,7 @@ import argparse
 import csv
 import json
 import math
+import re
 import sys
 import time
 import webbrowser
@@ -324,6 +325,50 @@ def _ints(lst, n: int):
     return out
 
 
+def _iter_wall(run: Path, rows: list) -> tuple[list, str | None]:
+    """每 iter 墙钟（秒）+ 数据来源。**不写死数值**：拿不到就是 `None`。
+
+    ① `train.jsonl` 自己有 `wall_iter_s` ⇒ 直接用（精确，`ppo_v3_train` 就是这么记的）；
+    ② 没有这个键（例：`ppo_position_train` 目前不记）⇒ 退化用**相邻 ckpt 的 mtime 差值**
+       （该 run 每个 iter 存一个 `iter####.pt`，写入时间就在该 iter 结束时 ⇒ 差值是很好的近似，
+        误差量级 = 存盘时间，~0.5 s；若某 iter 没存 ckpt 则留 `None`，不猜）；
+    ③ 都不行 ⇒ 全 `None`（前端显示 `—`，不给一个假数字）。
+    """
+    cks: dict[int, float] = {}
+    for p in cp.ckpt_list(run):
+        m = re.fullmatch(r"iter(\d+)\.pt", p.name)
+        if not m:
+            continue
+        try:
+            cks[int(m.group(1))] = p.stat().st_mtime
+        except OSError:
+            pass
+    ck_iters = sorted(cks)
+    out: list = []
+    source: str | None = None
+    for r in rows:
+        w = r.get("wall_iter_s")
+        if isinstance(w, (int, float)) and math.isfinite(w) and w > 0:
+            out.append(float(w))
+            source = source or "jsonl"
+            continue
+        it = r.get("iter")
+        it = int(it) if isinstance(it, (int, float)) and math.isfinite(it) else None
+        t = cks.get(it) if it is not None else None
+        prev = None
+        if it is not None:
+            for k in reversed(ck_iters):
+                if k < it:
+                    prev = k
+                    break
+        if t is not None and prev is not None and t > cks[prev]:
+            out.append(round(t - cks[prev], 1))
+            source = source or "ckpt"
+        else:
+            out.append(None)
+    return out, source
+
+
 def payload_progress(run: Path) -> dict:
     rows = cp._load(run)
     if not rows:
@@ -337,6 +382,26 @@ def payload_progress(run: Path) -> dict:
         st = _position_stats(run, rows, total, cks)
     now = time.time()
     cols, mat = build_table(rows, kind=kind)
+    # 每 iter 耗时：`train.jsonl` 的 `wall_iter_s` 优先，没有就用相邻 ckpt 的 mtime 差值（`_iter_wall`）。
+    # 补成**列**（而不是单独的 payload 字段）⇒ 数字表 / iter 明细 / 自定义指标 三处都能直接用。
+    walls, wall_source = _iter_wall(run, rows)
+    cols = list(cols)
+    if "wall_iter_s" not in cols:
+        # 插在"决策/update"附近，而不是甩到 120 个 pos.* 列的末尾（明细里好找）
+        for anchor in ("wall_train_s", "decisions", "iter"):
+            if anchor in cols:
+                idx = cols.index(anchor) + 1
+                break
+        else:
+            idx = len(cols)
+        cols.insert(idx, "wall_iter_s")
+        for v, w in zip(mat, walls):
+            v.insert(idx, w)
+    else:
+        wi = cols.index("wall_iter_s")
+        for v, w in zip(mat, walls):
+            if w is not None:
+                v[wi] = w
     # 每个 iter 的 24 类原始计数（与 `rows` 一一对应）——给前端的"点数字看桶内明细"用。
     # 单独一个字段而不是 24 个 `calc.*` 列：既不撑宽表格，也不污染"自定义指标"下拉。
     hist24 = []
@@ -368,6 +433,8 @@ def payload_progress(run: Path) -> dict:
         "cols": cols,
         "rows": mat,
         "class_hist": hist24,
+        # 每 iter 耗时的来源：`jsonl`（精确）/ `ckpt`（用相邻 ckpt mtime 差值推算）/ None（都没有）
+        "wall_source": wall_source,
         "coins_hist": coins_hist,
         "explore_counts": explore_counts,
         "explore_avail": explore_avail,
