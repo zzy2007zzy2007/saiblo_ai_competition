@@ -87,20 +87,28 @@ class PpoTrain(BaseSource):
                     f"2~10 分钟 = 可能卡住）",
                     state="running" if running else "done")]
         for r in running:
+            detail = (f"位置更新 {int(r['n_position'] or 0):,} · "
+                      f"每 iter {(r['per_iter_avg_s'] or 0):.0f}s"
+                      if r.get("kind") == "position" else
+                      f"{(r['speed_last'] or 0):,.0f} 决策/s · "
+                      f"每 iter {(r['per_iter_avg_s'] or 0):.0f}s · hold {_f(r['hold_pct'])}")
             out.append(Card(
                 f"训练中 · {r['name']}",
                 f"{r['iters_done']}/{r['total'] or '?'} iter"
                 + (f"（{100 * r['iters_done'] / r['total']:.0f}%）" if r["total"] else ""),
-                f"ETA {C.fmt_eta(r['eta_s'])} · {(r['speed_last'] or 0):,.0f} 决策/s · "
-                f"每 iter {(r['per_iter_avg_s'] or 0):.0f}s · hold {_f(r['hold_pct'])}",
+                f"ETA {C.fmt_eta(r['eta_s'])} · {detail}",
                 state="running", href=f"#?s=ppo_train&p_run={r['name']}"))
         if sel:
+            detail = (f"位置更新 {int(sel['n_position'] or 0):,} · "
+                      f"epoch0 logp 误差 {_f(sel['ratio_epoch0_logerr'], 7)} · "
+                      f"非法 {sel['illegal']} · ckpt {sel['n_ckpt']} 个"
+                      if sel.get("kind") == "position" else
+                      f"hold {_f(sel['hold_pct'])}% · ent {_f(sel['entropy'], 3)} · "
+                      f"loss_pi {_f(sel['loss_pi'], 4)} · ckpt {sel['n_ckpt']} 个")
             out.append(Card(
                 f"选中 run · {sel['name']}",
                 f"{sel['iters_done']}/{sel['total'] or '?'} iter",
-                f"hold {_f(sel['hold_pct'])}% · ent {_f(sel['entropy'], 3)} · "
-                f"loss_pi {_f(sel['loss_pi'], 4)} · ckpt {sel['n_ckpt']} 个 · "
-                f"最后写入 {C.fmt_age(sel['age_s'])}",
+                f"{detail} · 最后写入 {C.fmt_age(sel['age_s'])}",
                 state=sel["state"]))
             if sel["total"]:
                 frac = min(1.0, (sel["iters_done"] or 0) / sel["total"])
@@ -112,13 +120,14 @@ class PpoTrain(BaseSource):
     # ---------------------------------------------------------------- tables
     def tables(self) -> list[Table]:
         sel, runs = self._sel()
-        cols = ["run", "iter", "总", "进度%", "状态", "最后写入", "速度(决策/s)", "每iter(s)",
+        cols = ["run", "类型", "iter", "总", "进度%", "状态", "最后写入", "速度(决策/s)", "每iter(s)",
                 "ETA", "hold%", "ent", "loss_pi", "建%", "拆%", "升L1%", "升L2%", "类13%",
                 "闪%", "其他%", "ckpt", "train.jsonl(MB)"]
         rows = []
         for r in runs:
             rows.append([
-                r["name"], r["iters_done"], r["total"] or "",
+                r["name"], "位置" if r.get("kind") == "position" else "动作类",
+                r["iters_done"], r["total"] or "",
                 round(100 * (r["iters_done"] or 0) / r["total"], 1) if r["total"] else "",
                 _ZH.get(r["state"], r["state"]), C.fmt_age(r["age_s"]),
                 round(r["speed_last"] or 0), round(r["per_iter_avg_s"] or 0, 1),
@@ -132,8 +141,45 @@ class PpoTrain(BaseSource):
                      note="点表头排序。『速度』= 最近一个 iter 的 decisions_per_s；『每iter』= 最近 10 iter 均值。"  ,
                      raw=[r["rel"] for r in runs])]
         if sel:
-            out.append(self._iter_table(sel))
+            if sel.get("kind") == "position":
+                out.extend(self._position_tables(sel))
+            else:
+                out.append(self._iter_table(sel))
         return out
+
+    def _position_tables(self, sel) -> list[Table]:
+        rows_all = cache.cached("jsonl", Path(sel["dir"]) / "train.jsonl", cache.load_jsonl) or []
+        cols = ["iter", "局", "决策", "位置更新", "位置占比%", "ent", "KL", "clip%",
+                "epoch0 |Δlogp|", "非法", "建塔位置", "降级位置", "闪电位置", "辅助奖励绝对和"]
+        rows = []
+        for r in rows_all[-100:]:
+            bc = r.get("by_class") or {}
+            d = int(r.get("decisions", 0) or 0)
+            n = int(r.get("n_position", 0) or 0)
+            rows.append([r.get("iter"), r.get("games"), d, n,
+                         _f(100 * n / d if d else None, 2), _f(r.get("entropy"), 4),
+                         _f(r.get("approx_kl"), 7),
+                         _f(100 * _num(r.get("clip_frac")), 3),
+                         _f(r.get("ratio_epoch0_logerr"), 8), r.get("illegal"),
+                         (bc.get("0") or {}).get("n", 0),
+                         (bc.get("16") or {}).get("n", 0),
+                         (bc.get("17") or {}).get("n", 0),
+                         _f(r.get("aux_abs"), 3)])
+        main = Table(cols, rows, title=f"{sel['name']} · 位置 PPO 最近 {len(rows)} iter",
+                     note="位置占比的分母是双方所有决策；位置更新只来自轮换的训练座位。"
+                          "KL/熵/clip 是位置策略指标，未包含固定的动作类网。")
+        last = rows_all[-1] if rows_all else {}
+        detail = last.get("by_class") or {}
+        coverage = Table(["动作类", "可用", "被选", "位置更新", "回报均值", "位置优势均值"],
+                         [[c, (detail.get(str(c)) or {}).get("available", 0),
+                           (detail.get(str(c)) or {}).get("selected", 0),
+                           (detail.get(str(c)) or {}).get("n", 0),
+                           _f((detail.get(str(c)) or {}).get("raw_mean"), 3),
+                           _f((detail.get(str(c)) or {}).get("adv_mean"), 3)]
+                          for c in range(21)],
+                         title="最新 iter：各位置通道采样覆盖",
+                         note="零样本通道正常：固定 E3 类网主要使用少数动作类。")
+        return [main, coverage]
 
     def _iter_table(self, sel) -> Table:
         f = Path(sel["dir"]) / "train.jsonl"
@@ -152,8 +198,8 @@ class PpoTrain(BaseSource):
                 round(d / g if g else 0, 1), _f(r.get("entropy"), 4),
                 _f(r.get("hold_pct"), 1),
                 round(100 * ch[0] / d, 2), round(100 * ch[16] / d, 2),
-                round(_cls_pct_set(r, _UPG1), 2), round(_cls_pct_set(r, _UPG2), 2),
-                round(_cls_pct_set(r, _AMBIG), 2),
+                _f(_cls_pct_set(r, _UPG1), 2), _f(_cls_pct_set(r, _UPG2), 2),
+                _f(_cls_pct_set(r, _AMBIG), 2),
                 round(100 * ch[17] / d, 2),
                 round(_cls_pct_set(r, C.OTHER_CLASSES), 2),
                 _f(r.get("clip_frac"), 5), _f(r.get("approx_kl"), 6), _f(r.get("loss_pi"), 6),
@@ -184,6 +230,19 @@ class PpoTrain(BaseSource):
             return []
         rows = rows[-400:]
         x = [int(r.get("iter", i)) for i, r in enumerate(rows)]
+        if sel.get("kind") == "position":
+            curves = (("n_position", "位置更新数", ""),
+                      ("entropy", "位置策略熵", "nats"),
+                      ("approx_kl", "位置策略 KL", ""),
+                      ("clip_frac", "位置 PPO 裁切比例", ""),
+                      ("ratio_epoch0_logerr", "更新前 logp 对齐误差", ""))
+            out = [Series(name=k, x=x, y=[r.get(k) for r in rows], title=title, unit=unit)
+                   for k, title, unit in curves]
+            for cls, title in ((0, "建塔位置样本"), (16, "降级位置样本"), (17, "闪电位置样本")):
+                out.append(Series(name=f"position_class_{cls}", x=x,
+                                  y=[(r.get("by_class") or {}).get(str(cls), {}).get("n", 0)
+                                     for r in rows], title=title))
+            return out
         out = []
         for name, (get, unit, desc) in CURVES.items():
             ys = [get(r) for r in rows]
@@ -203,6 +262,8 @@ class PpoTrain(BaseSource):
         所以和 `--list` / `python code/check_progress.py` 的数字一定一致。
         """
         sel, _ = self._sel()
+        if sel and sel.get("kind") == "position":
+            return ""  # 新看板通用组件；旧动作类 iframe 会把缺失的 class_hist 误画为 0%
         name = (sel or {}).get("name", "")
         from urllib.parse import quote
         src = "/ppo" + (f"?run={quote(name)}" if name else "")

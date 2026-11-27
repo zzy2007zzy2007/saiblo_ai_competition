@@ -674,11 +674,17 @@ def _build_ppo_runs() -> list[dict]:
             except Exception:                 # noqa: BLE001
                 pass
         last = rows[-1] if rows else {}
+        kind = "position" if "n_position" in last and "by_class" in last else "class"
+        if kind == "position":
+            st = _position_run_stats(run, rows, total)
         ch = last.get("class_hist") or [0] * 24
         d = max(1, int(last.get("decisions", 1) or 1))
         n_ckpt = _ckpt_count(run)
         out.append({
             "name": run.name, "dir": str(run), "rel": rel(run),
+            "kind": kind, "n_position": last.get("n_position"),
+            "ratio_epoch0_logerr": last.get("ratio_epoch0_logerr"),
+            "illegal": last.get("illegal"),
             "rows": len(rows), "total": total, "iters_done": st.get("iters_done"),
             "eta_s": st.get("eta_s"), "speed_last": st.get("speed_last"),
             "speed_avg": st.get("speed_avg"), "per_iter_avg_s": st.get("per_iter_avg_s"),
@@ -705,6 +711,25 @@ def _build_ppo_runs() -> list[dict]:
                                     done=bool(total and (st.get("iters_done") or 0) >= int(total))),
         })
     return out
+
+
+def _position_run_stats(run: Path, rows: list[dict], total: int | None) -> dict:
+    """Position logs lack class-PPO timing fields; use checkpoint mtimes for ETA."""
+    f = run / "train.jsonl"
+    done = int(rows[-1].get("iter", len(rows)))
+    checkpoints = sorted(run.glob("iter[0-9][0-9][0-9][0-9].pt"))
+    recent_ckpts = checkpoints[-11:]
+    intervals = [b.stat().st_mtime - a.stat().st_mtime
+                 for a, b in zip(recent_ckpts, recent_ckpts[1:])]
+    intervals = [v for v in intervals if v > 0]
+    avg = sum(intervals) / len(intervals) if intervals else None
+    latest = rows[-1]
+    speed = (int(latest.get("decisions", 0) or 0) / avg) if avg else None
+    return {"iters_done": done, "eta_s": avg * max(0, total - done) if avg and total else None,
+            "speed_last": speed, "speed_avg": speed, "per_iter_avg_s": avg,
+            "age_s": age_of(f), "started_ts": (checkpoints[0].stat().st_mtime - avg)
+            if checkpoints and avg else None,
+            "decisions_total": sum(int(r.get("decisions", 0) or 0) for r in rows)}
 
 
 def _ckpt_count(run: Path) -> int:
