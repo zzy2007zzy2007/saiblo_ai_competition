@@ -18134,3 +18134,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261128_212336_e3_g99_critic_leaf_fixed_vs_legacy_16/output.log`
 - **result**: A=E3 γ=0.99 iter50 critic 叶，采用修正公式 `hp_diff(leaf)+γ^Δ·V(leaf)`；B=M48 旧叶值网。与修正前批次同 seed 7–14 双座位、同菜单和搜索预算。A 胜 **15/16**（P0 7/8、P1 8/8），Δhp(A−B) **+7.31 ± 2.14 HP**（逐局 SE；按 seed 配对 SE 2.32），16/16 `verdict=engine`、非法 0。内部镜像强正读数；外部亚军仍须单独测试。
+
+## 2026-11-28 22:27:02 — e3_g99_critic_leaf_vs_runnerup_16
+
+- **commit**: `8e99890` (dirty: 7 files)
+- **exit**: 0，用时 3177s
+- **cmd**:
+  ```bash
+  env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=E3_G99_CRITICLEAF_VS_RUNNERUP_16 --jobs=8 --retry-invalid 1 --final-sweep --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261128_222702_e3_g99_critic_leaf_vs_runnerup_16/output.log`
+- **result**: A=E3 iter50 critic 叶 + 修正公式，B=亚军 C++ 本体。seed 7–14 双座位 16 局、8 并发；**11W–5L**，A 坐 P0 3/8、P1 8/8，Δhp(A−B) **+1.75 ± 4.44 HP**（逐局 SE；按 seed 配对 SE 3.58）。16/16 `verdict=engine`、非法 0。M48 原始同 seed 为 8/16、Δhp −3.94 ± 3.55；同 seed/座位的本次减旧次血差 **+5.69 ± 4.12 HP**，方向积极但样本不足以确认稳定提升。详见 `docs/plan_e3_critic_leaf_vs_runnerup_20261128.md`。

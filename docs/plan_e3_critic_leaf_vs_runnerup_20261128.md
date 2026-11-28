@@ -13,4 +13,9 @@
 
 ## 结果
 
-待对局完成后填写，并同步写入 `docs/experiment_log.md`。
+`training_history/runs/20261128_222702_e3_g99_critic_leaf_vs_runnerup_16/output.log`；汇总数据 `match_results/e3_g99_critic_leaf_vs_runnerup_16_summary.json`。
+
+- A（新 E3 critic 叶）**11 胜 5 负**，P0 **3/8**、P1 **8/8**。16/16 `verdict=engine`、非法操作 0。对局双方都有非空操作，胜负并非空转或非官方血差兜底。
+- `Δhp(A−亚军)` 平均 **+1.75 ± 4.44 HP**（逐局标准误）；按 seed 两座位配对 **+1.75 ± 3.58 HP**。P0 平均 −10.38 ± 5.34，P1 平均 +13.88 ± 3.75 HP。座位效应很强。
+- M48 原批次同 seed 为 **8/16**，`Δhp=−3.94 ± 3.55 HP`。本次多 3 胜，平均血差改善 **+5.69 ± 4.12 HP**（按同 seed、同座位的两次对局之差求标准误）；16 局中有 5 局由旧败变新胜、2 局由旧胜变新败。方向积极，但区间很宽，不能据此确认稳定提升。
+- A 的启动 stderr 明确显示 `LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt`、`gamma=0.9900`、`hp_diff(leaf)+gamma^Δ·V(leaf)`。本次只证明**新 checkpoint + 修正公式**这个组合有 11/16 的外战读数，未隔离两个因素。训练时保留 `aux-lambda=0.1` 的 Q 中心化辅助奖励，critic 不严格等于纯 HP 增量；公式是近似。
