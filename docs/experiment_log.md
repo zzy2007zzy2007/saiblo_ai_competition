@@ -18178,3 +18178,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_013924_adaptive_flat_b16_beta025_vs_uniform64_16/output.log`
 - **result**: 同一 E3 iter50 动作类网、softmax、8 seed 双座位 16 局，A=`adaptive_flat(16m,β=.25,cap1024)`、B=`uniform_flat` 全合法高预算。A **7W–9L（43.75%）**，Δhp(A−B) **+0.19 ± 3.06 HP**（逐局 SE），非法 0；16/16 有裁判结果，回合 428–512。A 坐 P0 2/8、P1 5/8。整批 3541 秒，逐局墙钟 1364–2063 秒（8 并发）；胜率 Wilson 95%CI 23.1%–66.8%，尚不能确认真实损失是否 ≤10 个百分点，需独立 seed 扩样。结果 `match_results/adaptive_flat_b16_beta025_vs_uniform64_16.json`。
+
+## 2026-11-29 03:07:25 — adaptive_flat_b16_beta025_vs_equalbudget_16
+
+- **commit**: `4221234` (dirty: 7 files)
+- **exit**: 0，用时 1571s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=0.25 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --ckpt-b checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --games 8 --workers 8 --max-rounds 512 --pos-a adaptive_flat --pos-b uniform_budget --policy-mode-a sample --policy-mode-b sample --rng-mode actor --seed0 7400000 --json match_results/adaptive_flat_b16_beta025_vs_equalbudget_16.json --tag adaptive_b16_vs_equalbudget
+  ```
+- **output**: `training_history/runs/20261129_030725_adaptive_flat_b16_beta025_vs_equalbudget_16/output.log`
+- **result**: 相同 E3 iter50 softmax、8 seed 双座位 16 局，A 动态 PUCT、B 相同静默首访及随机总预算的均匀分配。A **7W–9L（43.75%）**，Δhp **−0.31 ± 3.86 HP**（逐局 SE），非法 0，16/16 裁判结果。整批 1566 秒、逐局 572–852 秒（8 并发）；未显示动态分配相对简单均分的棋力优势，样本区间仍很宽。结果 `match_results/adaptive_flat_b16_beta025_vs_equalbudget_16.json`。
