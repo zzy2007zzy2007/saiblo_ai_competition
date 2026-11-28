@@ -1,5 +1,7 @@
 # M52 —— 叶子评估器换成 PPO critic（`AZAI_LEAF_SRC=critic`）+ 镜像 16 局 A/B
 
+> **2026-11-28 事后修正**：本文记录的是当时实际运行的旧公式 `hp_diff(root)+γ^Δ·V(leaf)` 与其 4/16 结果。代码复核发现它漏掉搜索模拟期间已经产生的血差变化；`hp_diff(root)` 对同一决策的候选还是常数。现行实现改为 `hp_diff(leaf)+γ^Δ·V(leaf)`，终局叶仍用真实血差。本文原始对局数字保留作历史记录，不能用来判定修正后 critic 叶的强度。详见 `docs/plan_e3_vsep_g99_tierandom_20261128.md`。
+
 状态：**已完成**（2026-11-22 计划 → 2026-11-23 跑完）。
 计划：`docs/plan_m52_criticleaf_20261122.md`。
 

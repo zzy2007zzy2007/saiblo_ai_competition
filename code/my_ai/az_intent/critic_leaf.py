@@ -22,17 +22,18 @@ PPO 的 critic（本模块）：
   **未来还能拿到多少** HP 差"，**不是**"终局总额"。
 
 ⇒ 两者差两项：① 量纲（legacy 要 ×20 才是 HP）；② 语义（critic 少了"当前 hp 差"这个已实现部分）。
-所以 critic 臂的叶子分按任务书口径做**语义对齐**：
+搜索模拟到叶子后，模拟途中已经发生的血差也必须算入。M52 最初只加根节点的
+`hp_now`，它在同一决策内是常数，漏掉了这段已实现的变化；2026-11-28 修正为：
 
 ```
-叶子得分 = hp_now + γ^(leaf.round_index − root.round_index) · V(leaf)      # 全部是 HP
+叶子得分 = diff(leaf) + γ^(leaf.round_index − root.round_index) · V(leaf)  # HP
 ```
 
-* `hp_now` = **决策点**的 `base_hp` 差（原始值，`bases[p].hp − bases[1-p].hp`）；
-  ⚠️ 它在**同一决策内是常数** ⇒ 对候选排序**没有影响**（保留它是为了语义/可读性：
-  让分数等于"终局总额 HP"的无偏估计，而不是"未来增量"）；
+* `diff(leaf)` = **叶子局面**的 `base_hp` 差；等于根差加上模拟途中已实现的血差变化。
+  `γ<1` 时严格的根节点折扣回报还需逐步折扣模拟途中的每次变化；这里只用
+  叶子血差近似这段前缀，保留原实现对 `V(leaf)` 的 `γ^Δ` 折扣。
 * 终局叶（基地被打爆）⇒ 直接给**真·终局总额** `diff(leaf)`（HP），不走网络；
-* 其余（非终局）叶 ⇒ `hp_now + γ^Δ·V(leaf)`。
+* 其余（非终局）叶 ⇒ `diff(leaf) + γ^Δ·V(leaf)`。
 
 ## ⚠️ ckpt 的现实约束（实测，不是猜）
 
@@ -135,9 +136,9 @@ class CriticLeaf:
                hp_now: float = 0.0) -> np.ndarray:
         """HP 量纲的叶子分（从 `root_player` 视角）。
 
-        * 终局 ⇒ `term_hp` 时给 `diff(leaf)`（真终局总额），否则 `hp_now + γ^Δ·V`；
-        * 非终局 ⇒ `hp_now + γ^(leaf.round_index − root_round) · V(leaf)`；
-        * `root_round=None` ⇒ 无法算 Δ ⇒ 退化成 `hp_now + V`（Δ=0），**并计数**（日志可查）。
+        * 终局 ⇒ `term_hp` 时给 `diff(leaf)`（真终局总额），否则 `diff(leaf)+V`；
+        * 非终局 ⇒ `diff(leaf) + γ^(leaf.round_index − root_round) · V(leaf)`；
+        * `root_round=None` ⇒ 无法算 Δ ⇒ 退化成 `diff(leaf) + V`（Δ=0）。
         """
         import time
 
@@ -183,7 +184,7 @@ class CriticLeaf:
             st = states[i]
             if bool(getattr(st, "terminal", False)):
                 # term_hp=False 时终局也走公式（诊断用；语义上不如 diff(leaf) 准）
-                out[i] = hp_now + (self.gamma ** 0.0) * v[k]
+                out[i] = hp_now + (hp_diff(st, pl) - hp_now) + v[k]
                 continue
             if root_round is None:
                 d = 0
@@ -191,7 +192,7 @@ class CriticLeaf:
                 d = int(getattr(st, "round_index", root_round)) - int(root_round)
                 if d < 0:
                     d = 0
-            out[i] = hp_now + (self.gamma ** d) * v[k]
+            out[i] = hp_now + (hp_diff(st, pl) - hp_now) + (self.gamma ** d) * v[k]
         return out
 
     # ── 元信息 ─────────────────────────────────────────────────────────────
@@ -204,7 +205,7 @@ class CriticLeaf:
     def describe(self) -> str:
         return (f"[leaf] LEAF_SRC=critic CKPT={self.ckpt} critic={self.kind} "
                 f"params={self.n_params():,} gamma={self.gamma:.4f} "
-                f"hp_scale={self.hp_scale:g} term=hp_diff 口径: hp_now + gamma^Δ·V(leaf)")
+                f"hp_scale={self.hp_scale:g} term=hp_diff 口径: hp_diff(leaf) + gamma^Δ·V(leaf)")
 
 
 def load_critic_leaf(ckpt: str | None = None, feature_extractor=None, *,

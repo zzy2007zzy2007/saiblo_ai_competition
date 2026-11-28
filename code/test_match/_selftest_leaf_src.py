@@ -9,7 +9,7 @@
    * 每条候选按**与现役 flat rollout 相同的**随机出招方式（`_random_actions` + `advance_round`，
      种子 `f(rollout_seed, 决策序号, 候选序号, 采样序号)`）走 H=16 回合 ⇒ 得到 N 个叶子；
    * 同一批叶子分别用 **legacy**（`_leaf_values_with`：值网 + tanh）和 **critic**
-     （`CriticLeaf.values`：`hp_now + γ^Δ·V`，HP 量纲）打分；
+     （`CriticLeaf.values`：`hp_diff(leaf) + γ^Δ·V`，HP 量纲）打分；
    * 报：候选均值/排序是否不同（argmax 一致率）、Spearman、逐叶配对对照、量纲统计。
 
 2. **`--mode search`（集成检查）** —— 用 `az_bridge_ai.build_engine()` 建**真引擎**，
@@ -57,7 +57,8 @@ _ARM_ENV = {
     "AZAI_POSPIN_PPO_TOPK": "1", "AZAI_POSPIN_PPO_KPOS": "8",
     "AZAI_POSPIN_PPO_BUILD_SCORE": "s1hp",
 }
-CRITIC_CKPT = "training_history/ppo_v3_m14_g098_vsep/iter0080.pt"
+CRITIC_CKPT = (os.environ.get("AZAI_LEAF_CRITIC_CKPT")
+               or "training_history/ppo_v3_m14_g098_vsep/iter0080.pt")
 
 
 def _log(msg: str = "") -> None:
@@ -255,13 +256,13 @@ def _mode_candidates(args, mcts, feat, cl, seeds, rounds, players) -> dict:
                     mcts.critic_leaf = None
                     vl = mcts._leaf_values_with(mcts.value_model, mcts.feature_extractor,
                                                 leaves, int(pl))
-                    # ② critic：`hp_now + γ^Δ·V(leaf)`（HP 量纲）
+                    # ② critic：`hp_diff(leaf) + γ^Δ·V(leaf)`（HP 量纲）
                     vc = cl.values(leaves, int(pl), root_round=root_round, hp_now=hp_now)
                     sc_l.append(float(vl.mean()))
                     sc_c.append(float(vc.mean()))
                     leaf_l.extend(float(x) for x in vl)
                     leaf_c.extend(float(x) for x in vc)
-                    leaf_cf.extend(float(x) - hp_now for x in vc)   # 去掉 hp_now 的"未来部分"
+                leaf_cf.extend(float(x) - hp_now for x in vc)   # 相对根血差：模拟前缀 + critic 未来部分
                 a_l = int(max(range(len(sc_l)), key=lambda i: sc_l[i]))
                 a_c = int(max(range(len(sc_c)), key=lambda i: sc_c[i]))
                 same = bool(a_l == a_c and cands[a_l][0] == cands[a_c][0])

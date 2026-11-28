@@ -230,7 +230,7 @@ class FlatRolloutGreedy(BundleMCTS):
         #   由 `code/test_match/az_bridge_ai.py` 的 `build_engine` 在开关打开时挂上来
         #   （`mcts.critic_leaf = load_critic_leaf(...)`）。**默认 None ⇒ `_leaf_values_with`
         #   开头那个 `if` 恒 False ⇒ 数值路径与改动前逐位相同**（也不多设那两个上下文属性）。
-        #   语义见 `my_ai/az_intent/critic_leaf.py`：叶子分 = `hp_now + γ^Δ·V(leaf)`（HP 量纲）。
+        #   语义见 `my_ai/az_intent/critic_leaf.py`：叶子分 = `hp_diff(leaf) + γ^Δ·V(leaf)`（HP 量纲）。
         self.critic_leaf = None
         self._critic_root_round = None    # 决策点的 round_index（算 γ^Δ 用；只在开关打开时写）
         self._critic_hp_now = 0.0         # 决策点的原始 base_hp 差（HP；只在开关打开时写）
