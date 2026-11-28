@@ -571,6 +571,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     pr = pair_summary(res)
     per_seed = [[int(r["seed"]), int(r["seat_a"]), int(r["a_hp"]), int(r["b_hp"]), r["winner"]]
                 for r in sorted(res, key=lambda r: (r["seed"], r["seat_a"]))]
+    per_game = [{"seed": int(r["seed"]), "seat_a": int(r["seat_a"]),
+                 "a_hp": int(r["a_hp"]), "b_hp": int(r["b_hp"]),
+                 "winner": r["winner"], "rounds": int(r["rounds"]),
+                 "terminal": bool(r["terminal"])}
+                for r in sorted(res, key=lambda r: (r["seed"], r["seat_a"]))]
 
     print(f"\n{tag} {n} 局 / {wall:.1f}s（{wall / max(n, 1):.1f}s/局；"
           f"engine {sorted({r['engine'] for r in res})}；"
@@ -625,7 +630,7 @@ def main(argv: Sequence[str] | None = None) -> int:
            "a_wins": a_wins, "b_wins": b_wins, "draws": draws,
            "a_winrate": a_wins / n if n else float("nan"), "wilson": [lo, hi],
            "dhp_mean": float(dhp.mean()), "dhp_se": dhp_se,
-           "pair": pr, "per_seed": per_seed,
+           "pair": pr, "per_seed": per_seed, "per_game": per_game,
            "engine": (sorted({r["engine"] for r in res})[0]
                       if len({r["engine"] for r in res}) == 1 else
                       sorted({r["engine"] for r in res})),
