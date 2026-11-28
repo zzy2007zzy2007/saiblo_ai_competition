@@ -30,7 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 CKPT = "training_history/ppo_v3_e3_long/iter0150.pt"
 #: M52：critic 所在 ckpt（**不是** E3 —— 那个 ckpt 没有 critic，见模块 docstring）
-CRITIC_CKPT = "training_history/ppo_v3_m14_g098_vsep/iter0080.pt"
+CRITIC_CKPT = (os.environ.get("AZAI_LEAF_CRITIC_CKPT")
+               or "training_history/ppo_v3_m14_g098_vsep/iter0080.pt")
 
 BASE = {
     "AZAI_CKPT": "checkpoints/posnet_A_k5_m32.pt",
