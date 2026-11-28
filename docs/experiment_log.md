@@ -18024,3 +18024,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261128_112437_position_c17_only_sample64/output.log`
 - **result**: 仅 A 闪电位置换新网：A 胜 15/64（23.4%，Wilson 95% CI 14.7%–35.1%），Δhp(A−B) −6.44 ± 1.50（按 32 个换边 seed 的 SE）；64/64 正常终局，非法 0，平均局长 478.6。见 `docs/position_single_class_ab_20261128.md`。
+
+## 2026-11-28 16:14:40 — e3_g99_iter20_vs_init_sample64
+
+- **commit**: `d68a8de` (dirty: 7 files)
+- **exit**: 0，用时 1044s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_e3_vsep_g99_tierandom_50x64_20261128/iter0020.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --games 32 --seed0 8400000 --workers 4 --max-rounds 512 --pos-source s1hp --policy-mode-a sample --policy-mode-b sample --rng-mode actor --json match_results/e3_g99_iter20_vs_init_sample64_20261128.json --tag e3_g99_i20_sample
+  ```
+- **output**: `training_history/runs/20261128_161440_e3_g99_iter20_vs_init_sample64/output.log`
+- **result**: A=续训 iter20、B=E3 起点；双方 softmax 采样、s1hp 随机平局。A 胜 24/64（37.5%），Δhp(A−B) −2.75 ± 1.36（逐局 SE）；配对 A 全胜/分胜/B 全胜 = 3/18/11；64 局均终局、非法 0。较 E3 偏弱。
+
+## 2026-11-28 16:32:45 — e3_g99_iter30_vs_init_sample64
+
+- **commit**: `d68a8de` (dirty: 8 files)
+- **exit**: 0，用时 1067s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_e3_vsep_g99_tierandom_50x64_20261128/iter0030.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --games 32 --seed0 8400000 --workers 4 --max-rounds 512 --pos-source s1hp --policy-mode-a sample --policy-mode-b sample --rng-mode actor --json match_results/e3_g99_iter30_vs_init_sample64_20261128.json --tag e3_g99_i30_sample
+  ```
+- **output**: `training_history/runs/20261128_163245_e3_g99_iter30_vs_init_sample64/output.log`
+- **result**: A=续训 iter30、B=E3 起点；双方 softmax 采样、s1hp 随机平局。A 胜 33/64（51.6%），Δhp(A−B) +1.38 ± 1.50（逐局 SE）；配对 8/17/7；64 局均终局、非法 0。与 E3 不可分辨。
+
+## 2026-11-28 16:51:15 — e3_g99_iter20_vs_init_top1_64
+
+- **commit**: `d68a8de` (dirty: 8 files)
+- **exit**: 0，用时 722s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_e3_vsep_g99_tierandom_50x64_20261128/iter0020.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --games 32 --seed0 8400000 --workers 4 --max-rounds 512 --pos-source s1hp --policy-mode-a argmax --policy-mode-b argmax --rng-mode actor --json match_results/e3_g99_iter20_vs_init_top1_64_20261128.json --tag e3_g99_i20_top1
+  ```
+- **output**: `training_history/runs/20261128_165115_e3_g99_iter20_vs_init_top1_64/output.log`
+- **result**: A=续训 iter20、B=E3 起点；双方动作类 top1、s1hp 随机平局。A 胜 33/64（51.6%），Δhp(A−B) +0.08 ± 1.31（逐局 SE）；配对 7/19/6；64 局均终局、非法 0。与 E3 不可分辨。
+
+## 2026-11-28 17:11:00 — e3_g99_iter30_vs_init_top1_64
+
+- **commit**: `d68a8de` (dirty: 8 files)
+- **exit**: 0，用时 767s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_e3_vsep_g99_tierandom_50x64_20261128/iter0030.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --games 32 --seed0 8400000 --workers 4 --max-rounds 512 --pos-source s1hp --policy-mode-a argmax --policy-mode-b argmax --rng-mode actor --json match_results/e3_g99_iter30_vs_init_top1_64_20261128.json --tag e3_g99_i30_top1
+  ```
+- **output**: `training_history/runs/20261128_171100_e3_g99_iter30_vs_init_top1_64/output.log`
+- **result**: A=续训 iter30、B=E3 起点；双方动作类 top1、s1hp 随机平局。A 胜 32/64（50.0%），Δhp(A−B) −0.66 ± 1.21（逐局 SE）；配对 8/16/8；64 局均终局、非法 0。与 E3 不可分辨。四组共用 seed8400000..8400031，iter20/30 在两种模式下都没有一致的正向提升。
