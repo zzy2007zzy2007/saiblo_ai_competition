@@ -737,7 +737,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     # Adaptive flat rollouts derive an independent RNG stream from the game
     # seed.  This leaves the class-sampling torch generator untouched.
     from my_ai.az_intent.ppo_v3_pos import pos_source, set_random_game_seed
-    if pos_source() in ("adaptive_flat", "uniform_flat"):
+    if pos_source() in ("adaptive_flat", "uniform_flat", "uniform_budget"):
         set_random_game_seed(int(seed))
 
     state = make_facade(int(seed), what="rollout")          # ① 建局即红线

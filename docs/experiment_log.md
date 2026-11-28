@@ -18156,3 +18156,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_012202_adaptive_flat_tune_seed7000002/output.log`
 - **result**: 固定 E3 iter50 自对弈 384 回合采到 9 个真实决策帧（建塔/闪电/拆塔各 3，均在前 80 回合），候选数分别 33/271/2。全合法 64 次均匀随机参考臂每帧约 0.5–10.7 秒。动态臂与参考臂选中同一操作：4m 为 5/9，8m 为 6–7/9，16m 为 7/9；β=0.25/0.5/1 的差异小。闪电受总随机预算 cap=1024 限制，三档标称预算实际相同。此处只测动作一致率与成本，不能当对局胜率。原始结果 `training_history/adaptive_flat_tune_seed7000002.json`。
+
+## 2026-11-29 01:30:05 — adaptive_flat_holdout_seed7000003
+
+- **commit**: `b8da258` (dirty: 7 files)
+- **exit**: 0，用时 269s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/tune_adaptive_flat_pos.py --seed 7000003 --max-rounds 384 --per-class 3 --json training_history/adaptive_flat_tune_holdout_seed7000003.json
+  ```
+- **output**: `training_history/runs/20261129_013005_adaptive_flat_holdout_seed7000003/output.log`
+- **result**: 留出 seed 在前中后段各取建塔、闪电、拆塔各 1 帧，共 9 帧。与全合法高预算均匀随机位置器选中同一操作：4m/β=.25 为 7/9，8m/.25 为 8/9，16m/.25 为 9/9；β=1 在 8m 时仅 4/9。闪电各预算仍因 cap=1024 合并。留出集支持 16m、β=.25 作为正式对局首选，但动作一致率不是胜率。原始结果 `training_history/adaptive_flat_tune_holdout_seed7000003.json`。

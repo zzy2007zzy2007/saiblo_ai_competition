@@ -83,7 +83,8 @@ def _best(scores: np.ndarray, ops: list[Any]) -> int:
 
 def select(state: Any, player: int, cls: int, *, game_seed: int,
            candidates: list[Any], simulate=None, evaluate=None,
-           return_detail: bool = False, uniform_flat: bool = False):
+           return_detail: bool = False, uniform_flat: bool = False,
+           uniform_budget: bool = False):
     """Choose one legal operation; optional callbacks support deterministic tests.
 
     `simulate(op, sample)` returns a leaf state.  Sample 0 is quiet; positive
@@ -156,6 +157,26 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         elapsed = time.perf_counter() - t0
         detail = {"candidates": m, "random": n * m, "random_visits": [n] * m,
                   "q": q.tolist(), "selected": i, "sim_rounds": rounds, "wall_s": elapsed}
+        return (candidates[i], detail) if return_detail else candidates[i]
+    if uniform_budget:
+        quiet = np.asarray(get_values([get_leaf(i, 0) for i in range(m)]), dtype=np.float64)
+        total = quiet.copy()
+        visits = np.ones(m, dtype=np.int64)
+        for k in range(1, b // m + 2):
+            indices = [i for i in range(m) if (k - 1) * m + i < b]
+            if not indices:
+                break
+            vals = np.asarray(get_values([get_leaf(i, k) for i in indices]), dtype=np.float64)
+            if vals.shape != (len(indices),) or not np.all(np.isfinite(vals)):
+                raise ValueError("uniform_budget leaf values invalid")
+            total[indices] += vals
+            visits[indices] += 1
+        q = total / visits
+        i = _best(q, candidates)
+        elapsed = time.perf_counter() - t0
+        detail = {"candidates": m, "random": b, "quiet": quiet.tolist(),
+                  "random_visits": (visits - 1).tolist(), "q": q.tolist(),
+                  "selected": i, "sim_rounds": rounds, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
     total = np.zeros(m, dtype=np.float64)
     visits = np.zeros(m, dtype=np.int64)

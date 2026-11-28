@@ -65,6 +65,11 @@ def main():
                             uniform_flat=True, return_detail=True)
         assert uniform["random_visits"] == [64] * len(cands)
         assert uniform["random"] == 64 * len(cands)
+        _, equal_budget = select(state, player, 0, game_seed=11, candidates=cands,
+                                 simulate=fake_sim, evaluate=fake_eval,
+                                 uniform_budget=True, return_detail=True)
+        assert equal_budget["random_visits"] == [4] * len(cands)
+        assert equal_budget["random"] == dyn_detail["random"]
         os.environ["AZAI_PPO_V3_ADAPTIVE_B_PER_CAND"] = "2"
 
     # Exercise the real C++ simulator and M48 value model on both seats.
