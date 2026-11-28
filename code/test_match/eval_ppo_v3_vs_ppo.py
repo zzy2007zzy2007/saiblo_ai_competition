@@ -363,39 +363,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--seed0", type=int, default=7000000)
     ap.add_argument("--workers", type=int, default=4, help="并行局数（每局 1 进程；机器满载时 ≤4）")
     ap.add_argument("--max-rounds", type=int, default=512)
-    ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+    ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="位置来源：catalog = 官方启发式（快，与训练同口径）；"
                          "s1hp = 决策时现算 Δhp（建塔 ~107 ms / 闪电 ~67 ms，**正式配对建议用它**）；"
                          "random = 合法候选里均匀采样（M26 真零假设臂）")
-    ap.add_argument("--pos-a", default="", choices=("", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+    ap.add_argument("--pos-a", default="", choices=("", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="**A 臂**的位置来源（空 = 跟随 `--pos-source` ⇒ 与 M26 之前逐位相同）")
-    ap.add_argument("--pos-b", default="", choices=("", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+    ap.add_argument("--pos-b", default="", choices=("", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="**B 臂**的位置来源（空 = 跟随 `--pos-source`）")
     ap.add_argument("--pos-light-a", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="**A 臂**的闪电（类 17）位置来源；空/follow = 跟随 `--pos-a`")
     ap.add_argument("--pos-light-b", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="**B 臂**的闪电（类 17）位置来源；空/follow = 跟随 `--pos-b`")
     ap.add_argument("--pos-build-a", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="**A 臂**的建塔（类 0）位置来源；空/follow = 跟随 `--pos-a`"
                          "（归因用：整臂 random 会把'建塔格'与'拆/升哪座塔'混在一起）")
     ap.add_argument("--pos-build-b", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="**B 臂**的建塔（类 0）位置来源；空/follow = 跟随 `--pos-b`")
     ap.add_argument("--pos-downgrade-a", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="**A 臂**拆塔（类 16）的候选塔来源；**空 = catalog**（M27 默认，"
                          "= 现役/训练口径；`follow` 才跟随 `--pos-a`）")
     ap.add_argument("--pos-downgrade-b", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="**B 臂**拆塔（类 16）的候选塔来源；空 = catalog")
     ap.add_argument("--pos-upgrade-a", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="**A 臂**升级（类 1-15）的候选塔来源；空 = catalog")
     ap.add_argument("--pos-upgrade-b", default="",
-                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll"),
+                    choices=("", "follow", "catalog", "s1hp", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat"),
                     help="**B 臂**升级（类 1-15）的候选塔来源；空 = catalog")
     ap.add_argument("--catalog-tiebreak-a", default="",
                     choices=("", "first", "random"),

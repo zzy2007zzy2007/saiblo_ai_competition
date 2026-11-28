@@ -1,0 +1,204 @@
+"""Full-legal, per-decision flat rollout position search for PPO's chosen class.
+
+The class policy has already sampled a class.  This module only compares legal
+operations within that class; it never inserts HOLD or changes PPO log-probability.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+
+ROOT = Path(__file__).resolve().parents[3]
+_LEAF: dict[str, Any] = {}
+_STATS = {"calls": 0, "candidates": 0, "quiet": 0, "random": 0,
+          "sim_rounds": 0, "wall_s": 0.0}
+
+
+def _leaf_context():
+    """Load only M48's value network, with the deployed tanh/terminal semantics."""
+    if _LEAF:
+        return _LEAF
+    import torch
+    from my_ai.network import create_model, model_kwargs_from_ckpt
+    from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy
+    from my_ai.az_intent.ppo_v3_collect import default_feat
+
+    path = Path(os.environ.get("AZAI_PPO_V3_ADAPTIVE_LEAF_CKPT",
+                               "checkpoints/posnet_A_k5_m32.pt"))
+    if not path.is_absolute():
+        path = ROOT / path
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    if not isinstance(ckpt, dict) or "value_state" not in ckpt:
+        raise ValueError(f"adaptive_flat requires a three-network value_state: {path}")
+    kw = model_kwargs_from_ckpt(ckpt)
+    kw.update(no_bn=bool(ckpt.get("value_no_bn", False)),
+              gn=bool(ckpt.get("value_gn", False)),
+              gn_groups=int(ckpt.get("value_gn_groups", 8)),
+              value_pool=str(ckpt.get("value_value_pool", kw.get("value_pool", "gap"))))
+    vm = create_model(**kw)
+    vm.load_state_dict(ckpt["value_state"])
+    vm.eval()
+    leaf = FlatRolloutGreedy.__new__(FlatRolloutGreedy)
+    leaf.critic_leaf = None
+    leaf.value_tanh = True
+    leaf.value_batch = 64
+    leaf.eval_mode = "net"
+    leaf.leaf_coin_alpha = 0.0
+    leaf.leaf_ant_k = 0.0
+    leaf.leaf_hp_k = 0.0
+    _LEAF.update(model=vm, feature=default_feat(), evaluator=leaf)
+    return _LEAF
+
+
+def _seed(game_seed: int, round_index: int, player: int, cls: int,
+          op: Any, sample: int) -> int:
+    identity = (game_seed, round_index, player, cls, int(op.op_type),
+                int(op.arg0), int(op.arg1), sample)
+    raw = ",".join(map(str, identity)).encode("ascii")
+    return int.from_bytes(hashlib.blake2b(raw, digest_size=8).digest(), "little")
+
+
+def _budget(m: int) -> int:
+    per_candidate = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_B_PER_CAND", "8"))
+    absolute = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_B_CAP", "1024"))
+    max_random = min(absolute, 49152 // 16 - m)
+    if per_candidate < 2 or max_random < 2 * m:
+        raise ValueError(f"adaptive_flat budget cannot provide two random visits: m={m}, "
+                         f"per_candidate={per_candidate}, cap={absolute}")
+    return min(per_candidate * m, max_random)
+
+
+def _best(scores: np.ndarray, ops: list[Any]) -> int:
+    return min(range(len(ops)), key=lambda i: (-float(scores[i]),
+               int(ops[i].op_type), int(ops[i].arg0), int(ops[i].arg1)))
+
+
+def select(state: Any, player: int, cls: int, *, game_seed: int,
+           candidates: list[Any], simulate=None, evaluate=None,
+           return_detail: bool = False, uniform_flat: bool = False):
+    """Choose one legal operation; optional callbacks support deterministic tests.
+
+    `simulate(op, sample)` returns a leaf state.  Sample 0 is quiet; positive
+    samples are random opponent rollouts.  `evaluate(states, player)` returns
+    leaf values in M48 tanh units.
+    """
+    if not candidates:
+        raise ValueError("adaptive_flat received no legal candidates")
+    if len(candidates) == 1:
+        return (candidates[0], {"candidates": 1, "random": 0}) if return_detail else candidates[0]
+
+    from SDK.utils.constants import HIGHLAND_CELLS
+    from my_ai.az_intent.ppo_v3_pos import _flatroll_opp_action, _flatroll_prob
+
+    t0 = time.perf_counter()
+    m, pl = len(candidates), int(player)
+    round_index = int(state.round_index)
+    b = _budget(m) if not uniform_flat else 0
+    beta = float(os.environ.get("AZAI_PPO_V3_ADAPTIVE_BETA", "0.5"))
+    if beta < 0 or not math.isfinite(beta):
+        raise ValueError(f"adaptive_flat beta must be finite and nonnegative: {beta}")
+    bases = []
+    for op in candidates:
+        base = state.clone()
+        base.apply_operation_list(pl, [op])
+        # After P1 acts, the real game finishes this round before the next turn.
+        if pl == 1 and not base.terminal:
+            base.advance_round()
+        bases.append(base)
+    cells = {0: list(HIGHLAND_CELLS[0]), 1: list(HIGHLAND_CELLS[1])}
+    rounds = 0
+
+    def default_sim(op_index: int, sample: int):
+        nonlocal rounds
+        sim = bases[op_index].clone()
+        rng = np.random.default_rng(_seed(game_seed, round_index, pl, cls,
+                                          candidates[op_index], sample))
+        for r in range(16):
+            if sim.terminal:
+                break
+            if sample != 0:
+                a = _flatroll_opp_action(sim, 1 - pl, rng, _flatroll_prob(r), cells)
+                if a is not None:
+                    try:
+                        sim.apply_operation_list(1 - pl, [a])
+                    except Exception:  # Random opponent can propose an unaffordable action.
+                        pass
+            sim.advance_round()
+            rounds += 1
+        return sim
+
+    def default_eval(leaves):
+        ctx = _leaf_context()
+        return ctx["evaluator"]._leaf_values_with(ctx["model"], ctx["feature"], leaves, pl)
+
+    get_leaf = default_sim if simulate is None else lambda i, k: simulate(candidates[i], k)
+    get_values = default_eval if evaluate is None else lambda leaves: evaluate(leaves, pl)
+    if uniform_flat:
+        # High-budget reference: full legal set, equal random rollouts per
+        # candidate, no quiet sample.  Same simulator and leaf as adaptive.
+        n = min(64, max(1, 49152 // (16 * m)))
+        q = np.empty(m, dtype=np.float64)
+        for ci in range(m):
+            vals = np.asarray(get_values([get_leaf(ci, k) for k in range(1, n + 1)]),
+                              dtype=np.float64)
+            if vals.shape != (n,) or not np.all(np.isfinite(vals)):
+                raise ValueError("uniform_flat leaf values invalid")
+            q[ci] = float(vals.mean())
+        i = _best(q, candidates)
+        elapsed = time.perf_counter() - t0
+        detail = {"candidates": m, "random": n * m, "random_visits": [n] * m,
+                  "q": q.tolist(), "selected": i, "sim_rounds": rounds, "wall_s": elapsed}
+        return (candidates[i], detail) if return_detail else candidates[i]
+    total = np.zeros(m, dtype=np.float64)
+    visits = np.zeros(m, dtype=np.int64)
+    quiet = np.asarray(get_values([get_leaf(i, 0) for i in range(m)]), dtype=np.float64)
+    if quiet.shape != (m,) or not np.all(np.isfinite(quiet)):
+        raise ValueError("adaptive_flat quiet leaf values invalid")
+    total += quiet
+    visits += 1
+
+    # Guaranteed random visits: deterministic candidate and sample order.
+    leaves = [get_leaf(i, k) for k in (1, 2) for i in range(m)]
+    warm = np.asarray(get_values(leaves), dtype=np.float64)
+    if warm.shape != (2 * m,) or not np.all(np.isfinite(warm)):
+        raise ValueError("adaptive_flat warmup leaf values invalid")
+    total += warm[:m] + warm[m:]
+    visits += 2
+    for _ in range(b - 2 * m):
+        q = total / visits
+        t = int(visits.sum())
+        u = q + beta * math.sqrt(t / (m + b)) / (1.0 + visits)
+        i = _best(u, candidates)
+        sample = int(visits[i])
+        value = float(np.asarray(get_values([get_leaf(i, sample)]), dtype=np.float64)[0])
+        if not math.isfinite(value):
+            raise ValueError("adaptive_flat random leaf value invalid")
+        total[i] += value
+        visits[i] += 1
+    q = total / visits
+    i = _best(q, candidates)
+    elapsed = time.perf_counter() - t0
+    _STATS["calls"] += 1
+    _STATS["candidates"] += m
+    _STATS["quiet"] += m
+    _STATS["random"] += b
+    _STATS["sim_rounds"] += rounds
+    _STATS["wall_s"] += elapsed
+    detail = {"candidates": m, "random": b, "quiet": quiet.tolist(),
+              "random_visits": (visits - 1).tolist(), "q": q.tolist(),
+              "selected": i, "sim_rounds": rounds, "wall_s": elapsed}
+    if os.environ.get("AZAI_PPO_V3_ADAPTIVE_TRACE", "") == "1":
+        import sys
+        print(f"[adaptive_flat] p{pl} round={round_index} cls={cls} m={m} "
+              f"B={b} beta={beta:g} best={i} Q={q[i]:+.4f} "
+              f"visits={visits[i]} sim_rounds={rounds} wall_s={elapsed:.3f}",
+              file=sys.stderr, flush=True)
+    return (candidates[i], detail) if return_detail else candidates[i]

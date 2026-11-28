@@ -97,7 +97,7 @@ POS_RANDOM_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_SEED"
 POS_RANDOM_GAME_SEED_ENV = "AZAI_PPO_V3_POS_RANDOM_GAME_SEED"
 #: 位置来源的全部合法取值（`random` = M26 的**真零假设**臂：合法候选里均匀采样；
 #: `rollout` = **追加 A（M34）**：每个候选做 M 次"N 回合双方按策略下"的 rollout 取 mean Δhp）
-POS_SOURCES = ("s1hp", "catalog", "random", "rollout", "posnet", "vleaf", "flatroll")
+POS_SOURCES = ("s1hp", "catalog", "random", "rollout", "posnet", "vleaf", "flatroll", "adaptive_flat", "uniform_flat")
 #: **M34 终版**：`flatroll` = **搜索阶段 2 的 flat rollout 口径**当选位置器：
 #: N=`AZAI_FLAT_ROLLOUTS`(64) 次 rollout × H=`AZAI_FLAT_HORIZON`(16) 回合，
 #: 对手按 `AZAI_FLAT_ROLLOUT_MODE=random` + `FLAT_RANDOM_SIDE=opponent` 随机 churn，
@@ -1214,7 +1214,7 @@ def _vleaf_ctx():
     blob = torch.load(_abs(val_ck), map_location="cpu")
     if isinstance(blob, dict) and "value_state" in blob:
         from my_ai.az_intent.az_selfplay import load_three_models
-        _cls, vm, _pos = load_three_models(_abs(val_ck))
+        _cls, _pos, vm = load_three_models(_abs(val_ck))
         vm.eval()
         _VLEAF["vm"] = vm
     else:
@@ -1227,6 +1227,7 @@ def _vleaf_ctx():
     _VLEAF["torch"] = torch
     from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy
     leaf = FlatRolloutGreedy.__new__(FlatRolloutGreedy)
+    leaf.critic_leaf = None
     leaf.value_tanh = True
     leaf.value_batch = 64
     leaf.eval_mode = "net"
@@ -1604,6 +1605,18 @@ def rule_position(state: Any, player: int, cls: int,
     fn = pos_fn if pos_fn is not None else POS_FN.get(cls)
     if fn is not None:
         return fn(state, player, cls)
+    # This mode covers every location-bearing class.  Historical per-class
+    # source defaults otherwise route tower upgrades/downgrades to catalog.
+    if pos_source() in ("adaptive_flat", "uniform_flat"):
+        from my_ai.az_intent.adaptive_flat_pos import select
+
+        candidates = [op for op in _random_candidate_ops(state, player, cls)
+                      if state.can_apply_operation(player, op)]
+        if not candidates:
+            return _pos_legal_fallback(state, player, cls)
+        chosen = select(state, player, cls, game_seed=random_game_seed(),
+                        candidates=candidates, uniform_flat=pos_source() == "uniform_flat")
+        return _op_to_pos(chosen)
     # **M26/M27**：5 路独立开关；不设时
     #   建塔/闪电 ⇒ 跟随 `POS_SOURCE`（M26 之前就是这样）；
     #   拆塔/升级 ⇒ **catalog**（M26 之前它们也走 `_pos_catalog`）⇒ 现役配置逐位不变。
