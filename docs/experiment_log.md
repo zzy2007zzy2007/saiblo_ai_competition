@@ -18167,3 +18167,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_013005_adaptive_flat_holdout_seed7000003/output.log`
 - **result**: 留出 seed 在前中后段各取建塔、闪电、拆塔各 1 帧，共 9 帧。与全合法高预算均匀随机位置器选中同一操作：4m/β=.25 为 7/9，8m/.25 为 8/9，16m/.25 为 9/9；β=1 在 8m 时仅 4/9。闪电各预算仍因 cap=1024 合并。留出集支持 16m、β=.25 作为正式对局首选，但动作一致率不是胜率。原始结果 `training_history/adaptive_flat_tune_holdout_seed7000003.json`。
+
+## 2026-11-29 01:39:24 — adaptive_flat_b16_beta025_vs_uniform64_16
+
+- **commit**: `f4140c4` (dirty: 7 files)
+- **exit**: 0，用时 3546s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=0.25 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --ckpt-b checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --games 8 --workers 8 --max-rounds 512 --pos-a adaptive_flat --pos-b uniform_flat --policy-mode-a sample --policy-mode-b sample --rng-mode actor --seed0 7300000 --json match_results/adaptive_flat_b16_beta025_vs_uniform64_16.json --tag adaptive_b16_vs_uniform64
+  ```
+- **output**: `training_history/runs/20261129_013924_adaptive_flat_b16_beta025_vs_uniform64_16/output.log`
+- **result**: 同一 E3 iter50 动作类网、softmax、8 seed 双座位 16 局，A=`adaptive_flat(16m,β=.25,cap1024)`、B=`uniform_flat` 全合法高预算。A **7W–9L（43.75%）**，Δhp(A−B) **+0.19 ± 3.06 HP**（逐局 SE），非法 0；16/16 有裁判结果，回合 428–512。A 坐 P0 2/8、P1 5/8。整批 3541 秒，逐局墙钟 1364–2063 秒（8 并发）；胜率 Wilson 95%CI 23.1%–66.8%，尚不能确认真实损失是否 ≤10 个百分点，需独立 seed 扩样。结果 `match_results/adaptive_flat_b16_beta025_vs_uniform64_16.json`。

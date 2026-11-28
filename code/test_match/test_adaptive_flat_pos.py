@@ -81,6 +81,14 @@ def main():
         assert state.can_apply_operation(player, op)
         assert detail["random"] == 2 * len(cands)
         assert detail["sim_rounds"] > 0
+        op2, replay = select(state, player, 0, game_seed=11,
+                             candidates=cands, return_detail=True)
+        assert _op_to_pos(op) == _op_to_pos(op2) and detail["q"] == replay["q"]
+        # A P1 move completes the current round before the 16 quiet rounds.
+        _, rounds_probe = select(state, player, 0, game_seed=11, candidates=cands,
+                                 evaluate=lambda leaves, _p: [s.round_index for s in leaves],
+                                 return_detail=True)
+        assert rounds_probe["quiet"] == [state.round_index + 16 + player] * len(cands)
         print(f"p{player} real m={len(cands)} selected={_op_to_pos(op)} "
               f"rounds={detail['sim_rounds']} wall={detail['wall_s']:.3f}s")
 
