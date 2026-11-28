@@ -570,6 +570,15 @@ e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
 - **实测**：vs rv4_pkg **85.9%**（55/64，Δhp +11.39）；vs 亚军本体 **0/16**（Δhp −27.38）；禁拆 R=8 后 vs rv4 **32.8%**（自对弈陷阱）
 - 校验：`189974efe038edf2a15ebaf2a2f1e12cf392542793ab4ab21e685676b54d5707`
 
+### `ppo_e3_vsep_g99_tierandom_iter0050.pt`（383 KB）
+
+- **来源**：`training_history/ppo_e3_vsep_g99_tierandom_50x64_20261128/iter0050.pt`
+- **是什么**：从 E3/iter150 继续训练 50 iter 的 24 类策略，同时新增独立骨干 `vsep` critic（策略 62,496 参数 + critic 31,457 参数）。位置仍由 s1hp 决定，精确平局随机选。
+- **训练配置**：50 iter × 64 局、8 workers、`gamma=0.99`、`gae-lam=1.0`、`aux-lambda=0.1`、`seed=31`、`AZAI_S1HP_TIEBREAK=random`/seed53；约 317 万决策，全部 PPO 闸门通过。critic `explained_var` 最后 10 iter 均值 0.237。
+- **实测动作类强度**：固定 s1hp/相同平局规则，vs E3 起点各 64 局；双方 softmax 时 38/64、Δhp +2.09 ± 1.24；双方 top1 时 35/64、Δhp +1.27 ± 1.39。均为正向点估计，单批分辨率不足以证明稳定提升。critic 作为 M48 搜索叶值网的评测另记。
+- **实际升级**：50 iter 中 `BASIC→PRODUCER` 5,400 次，`PRODUCER→PRODUCER_FAST` 0 次。
+- SHA256：`40c81d81c23b948eb74cbfdc95dd8a934e5123c2b982b48a5241358f8deffcb6`
+
 ### `ppo_e1_s1hp_linear_iter0040.pt`（230 KB）
 
 - **来源**：`training_history/ppo_v3_e1_s1hp_linear/iter0040.pt`

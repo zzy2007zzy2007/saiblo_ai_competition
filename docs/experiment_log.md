@@ -18068,3 +18068,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261128_171100_e3_g99_iter30_vs_init_top1_64/output.log`
 - **result**: A=续训 iter30、B=E3 起点；双方动作类 top1、s1hp 随机平局。A 胜 32/64（50.0%），Δhp(A−B) −0.66 ± 1.21（逐局 SE）；配对 8/16/8；64 局均终局、非法 0。与 E3 不可分辨。四组共用 seed8400000..8400031，iter20/30 在两种模式下都没有一致的正向提升。
+
+## 2026-11-28 12:24:00 — e3_vsep_g99_tierandom_50x64
+
+- **commit**: `1159458` (dirty: 7 files)
+- **exit**: 0，用时 22149s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --gae-lam 1.0 --resume checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --resume-allow-missing-explore-state 1 --iters 50 --iters-mode relative --games-per-iter 64 --workers 8 --max-rounds 512 --gamma 0.99 --aux-lambda 0.1 --minibatch 4096 --ckpt-every 10 --seed 31 --device cuda --out-dir training_history/ppo_e3_vsep_g99_tierandom_50x64_20261128
+  ```
+- **output**: `training_history/runs/20261128_122400_e3_vsep_g99_tierandom_50x64/output.log`
+- **result**: ✅ 50/50 iter、3,200 局、3,170,248 决策、22,130 秒；6 项 PPO 闸门全 PASS、非法 0。critic=`vsep`、γ=0.99、GAE λ=1，`explained_var` 前 10 iter 均值 0.139、后 10 iter 0.237；最后 10 iter HOLD 均值 55.5%。实际 `BASIC→PRODUCER` 5,400 次、`PRODUCER→PRODUCER_FAST` 0 次。最终 checkpoint `checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt`（SHA256 `40c81d81…`）。
+
+## 2026-11-28 18:40:34 — e3_g99_iter50_vs_init_sample64
+
+- **commit**: `b93e9d1` (dirty: 8 files)
+- **exit**: 0，用时 538s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_e3_vsep_g99_tierandom_50x64_20261128/iter0050.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --games 32 --seed0 8400000 --workers 4 --max-rounds 512 --pos-source s1hp --policy-mode-a sample --policy-mode-b sample --rng-mode actor --json match_results/e3_g99_iter50_vs_init_sample64_20261128.json --tag e3_g99_i50_sample
+  ```
+- **output**: `training_history/runs/20261128_184034_e3_g99_iter50_vs_init_sample64/output.log`
+- **result**: A=iter50、B=E3 起点；双方 softmax 采样、s1hp 随机平局。A 胜 **38/64（59.4%）**，Δhp(A−B) **+2.09 ± 1.24**（逐局 SE）；配对 A 全胜/分胜/B 全胜 = 11/16/5。64/64 终局、非法 0。正向点估计，单批不宜宣称稳定提升。
+
+## 2026-11-28 18:51:22 — e3_g99_iter50_vs_init_top1_64
+
+- **commit**: `b93e9d1` (dirty: 8 files)
+- **exit**: 0，用时 473s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_e3_vsep_g99_tierandom_50x64_20261128/iter0050.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --games 32 --seed0 8400000 --workers 4 --max-rounds 512 --pos-source s1hp --policy-mode-a argmax --policy-mode-b argmax --rng-mode actor --json match_results/e3_g99_iter50_vs_init_top1_64_20261128.json --tag e3_g99_i50_top1
+  ```
+- **output**: `training_history/runs/20261128_185122_e3_g99_iter50_vs_init_top1_64/output.log`
+- **result**: A=iter50、B=E3 起点；双方动作类 top1、s1hp 随机平局。A 胜 **35/64（54.7%）**，Δhp(A−B) **+1.27 ± 1.39**（逐局 SE）；配对 8/19/5。64/64 终局、非法 0。正向点估计，与 50% 尚不可分辨。
