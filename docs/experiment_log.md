@@ -17969,3 +17969,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261128_024110_posppo_e3_resume_iter25_aligned/output.log`
 - **result**: 完成 iter 26–150，退出码 0；合并前两段后共 150 条逐轮日志、150 个 checkpoint、4,800 局、787,399 次位置更新，iter 1–150 无缺号，`illegal` 总数 0。最终 `iter0150.pt` 可加载（`ppo_independent_position/1`，55,128 参数）；CPU/CUDA 采样 logp 最大差全程峰值 `0.006913`，低于 `0.01` 保护线；|KL| 最大 `0.003134`、clip 最大 `0.0742`。最终 checkpoint 复制到 `checkpoints/ppo_position_e3_iter0150.pt` 供后续评测；训练完成不代表强度已验证。
+
+## 2026-11-28 10:50:27 — pos_vs_s1hp_sample64
+
+- **commit**: `06a4081` (dirty: 7 files)
+- **exit**: 0，用时 193s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-a posnet --pos-upgrade-a posnet --pos-downgrade-a posnet --posnet-a checkpoints/ppo_position_e3_iter0150.pt --pos-b s1hp --policy-mode-a sample --policy-mode-b sample --games 32 --seed0 8300000 --workers 8 --max-rounds 512 --rng-mode actor --json match_results/position_vs_s1hp_sample64_20261128.json --tag position_sample64
+  ```
+- **output**: `training_history/runs/20261128_105027_pos_vs_s1hp_sample64/output.log`
+- **result**: 64/64 正常终局，非法 0；A=新位置网胜 7/64（10.9%，Wilson 95% CI 5.4%–20.9%），B=s1hp/catalog 胜 57/64；Δhp(A−B) = −11.61 ± 1.20(se)。局长均值 463.2、中位 466（360–512）；A/B 的 HOLD 占比 54.4%/38.2%。逐局结果见 `match_results/position_vs_s1hp_sample64_20261128.json`，解读见 `docs/position_vs_s1hp_20261128.md`。
+
+## 2026-11-28 10:55:09 — pos_vs_s1hp_top1_64
+
+- **commit**: `06a4081` (dirty: 8 files)
+- **exit**: 0，用时 207s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-a posnet --pos-upgrade-a posnet --pos-downgrade-a posnet --posnet-a checkpoints/ppo_position_e3_iter0150.pt --pos-b s1hp --policy-mode-a argmax --policy-mode-b argmax --games 32 --seed0 8300000 --workers 8 --max-rounds 512 --rng-mode actor --json match_results/position_vs_s1hp_top1_64_20261128.json --tag position_top1_64
+  ```
+- **output**: `training_history/runs/20261128_105509_pos_vs_s1hp_top1_64/output.log`
+- **result**: 64/64 正常终局，非法 0；双方动作类都用同一 E3 checkpoint 的 top-1，A 胜 3/64（4.7%，Wilson 95% CI 1.6%–12.9%），B 胜 61/64；Δhp(A−B) = −13.02 ± 1.03(se)。局长均值 474.0、中位 491（384–512）；A/B 的 HOLD 占比 68.6%/43.3%。逐局结果见 `match_results/position_vs_s1hp_top1_64_20261128.json`，解读见 `docs/position_vs_s1hp_20261128.md`。
