@@ -1582,6 +1582,18 @@ def _pos_rollout(state: Any, player: int, cls: int) -> tuple[int, int, int] | No
 #: 可注入的位置层（默认空 = 按 `pos_source()`/`POS_RERANK` 分派）。测试按类塞 stub 用。
 POS_FN: dict[int, Callable[..., Any]] = {}
 
+def _pos_adaptive_family(state: Any, player: int, cls: int, mode: str) -> tuple[int, int, int] | None:
+    from my_ai.az_intent.adaptive_flat_pos import select
+
+    candidates = [op for op in _random_candidate_ops(state, player, cls)
+                  if state.can_apply_operation(player, op)]
+    if not candidates:
+        return _pos_legal_fallback(state, player, cls)
+    chosen = select(state, player, cls, game_seed=random_game_seed(),
+                    candidates=candidates, uniform_flat=mode == "uniform_flat",
+                    uniform_budget=mode == "uniform_budget")
+    return _op_to_pos(chosen)
+
 def rule_position(state: Any, player: int, cls: int,
                   pos_fn: Callable[..., Any] | None = None) -> tuple[int, int, int] | None:
     """类 → `(op_type, arg0, arg1)`（**确定性**；HOLD/21/22 或无落点 ⇒ `None`）。
@@ -1608,16 +1620,7 @@ def rule_position(state: Any, player: int, cls: int,
     # This mode covers every location-bearing class.  Historical per-class
     # source defaults otherwise route tower upgrades/downgrades to catalog.
     if pos_source() in ("adaptive_flat", "uniform_flat", "uniform_budget"):
-        from my_ai.az_intent.adaptive_flat_pos import select
-
-        candidates = [op for op in _random_candidate_ops(state, player, cls)
-                      if state.can_apply_operation(player, op)]
-        if not candidates:
-            return _pos_legal_fallback(state, player, cls)
-        chosen = select(state, player, cls, game_seed=random_game_seed(),
-                        candidates=candidates, uniform_flat=pos_source() == "uniform_flat",
-                        uniform_budget=pos_source() == "uniform_budget")
-        return _op_to_pos(chosen)
+        return _pos_adaptive_family(state, player, cls, pos_source())
     # **M26/M27**：5 路独立开关；不设时
     #   建塔/闪电 ⇒ 跟随 `POS_SOURCE`（M26 之前就是这样）；
     #   拆塔/升级 ⇒ **catalog**（M26 之前它们也走 `_pos_catalog`）⇒ 现役配置逐位不变。
@@ -1631,6 +1634,8 @@ def rule_position(state: Any, player: int, cls: int,
         src = pos_source_upgrade()
     else:
         src = pos_source()
+    if src in ("adaptive_flat", "uniform_flat", "uniform_budget"):
+        return _pos_adaptive_family(state, player, cls, src)
     # s1hp 臂也可能返回 None（预筛把格筛空 / 无可打分格 / 候选全不合法）⇒ 同样要兜底，否则
     # "available_classes 说可选、decode 说 None" 的 B3 违例会出现在 s1hp 训练里。
     if src == "s1hp" and cls == BUILD_CLS:

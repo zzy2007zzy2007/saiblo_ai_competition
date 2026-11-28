@@ -466,6 +466,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         up_a = pos_a
     if up_b == "follow":
         up_b = pos_b
+    # The full-legal modes intentionally override the historical catalog
+    # defaults for all position-bearing classes.  Show the effective sources
+    # in both the console summary and result JSON.
+    if pos_a in ("adaptive_flat", "uniform_flat", "uniform_budget"):
+        build_a = light_a = down_a = up_a = pos_a
+    if pos_b in ("adaptive_flat", "uniform_flat", "uniform_budget"):
+        build_b = light_b = down_b = up_b = pos_b
     tie_a = str(args.catalog_tiebreak_a or "first")     # M28：默认 first = 现状逐位不变
     tie_b = str(args.catalog_tiebreak_b or "first")
     ban_a = int(args.ban_downgrade_building_a or 0)      # M29：0 = off（现状逐位不变）

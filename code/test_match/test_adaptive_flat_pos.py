@@ -15,7 +15,9 @@ for path in (ROOT, ROOT / "code", ROOT / "code" / "cpp_engine", ROOT / "Ant-Game
 
 from my_ai.az_intent.adaptive_flat_pos import _seed, select
 from my_ai.az_intent.game_state_facade import GameStateFacade
-from my_ai.az_intent.ppo_v3_pos import _random_candidate_ops, _op_to_pos
+from my_ai.az_intent.ppo_v3_pos import (_random_candidate_ops, _op_to_pos,
+                                        rule_position, set_pos_source_override,
+                                        set_random_game_seed)
 
 
 def main():
@@ -91,6 +93,16 @@ def main():
         assert rounds_probe["quiet"] == [state.round_index + 16 + player] * len(cands)
         print(f"p{player} real m={len(cands)} selected={_op_to_pos(op)} "
               f"rounds={detail['sim_rounds']} wall={detail['wall_s']:.3f}s")
+
+    set_random_game_seed(11)
+    set_pos_source_override("adaptive_flat")
+    try:
+        pos = rule_position(state, 0, 0)
+        assert pos in {_op_to_pos(op) for op in _random_candidate_ops(state, 0, 0)}
+        assert pos == rule_position(state, 0, 0)
+    finally:
+        set_pos_source_override(None)
+        set_random_game_seed(None)
 
 
 if __name__ == "__main__":
