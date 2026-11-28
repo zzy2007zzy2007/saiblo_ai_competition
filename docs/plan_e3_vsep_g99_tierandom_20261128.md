@@ -4,7 +4,7 @@
 
 ## 目标
 
-从 `checkpoints/ppo_e3_s1hp_mlp_iter0150.pt` 续训动作类策略 50 iter，每 iter 64 局，位置仍由 s1hp 决定。验证较长回报视界和独立 critic 是否改善动作类策略。s1hp 的**精确同分**位置改为按固定种子随机选择，避免按 x 排序造成固定偏向。
+从 `checkpoints/ppo_e3_s1hp_mlp_iter0150.pt` 续训动作类策略 50 iter，每 iter 64 局，位置仍由 s1hp 决定。验证较长回报视界和独立 critic 是否改善动作类策略，以及新 critic 能否取代 M48 搜索用的旧叶值网。s1hp 的**精确同分**位置改为按固定种子随机选择，避免按 x 排序造成固定偏向。
 
 ## 配方与控制
 
@@ -20,6 +20,12 @@
 通过 `code/run_logged.sh` 启动，输出到 `training_history/ppo_e3_vsep_g99_tierandom_50x64_20261128/`。逐 iter 检查非法动作、update 前 logp 对齐、KL/clip、entropy、HOLD/各类占比、critic 的 explained variance，以及训练速度和内存。异常时停止、诊断并从最近 checkpoint 续训；不与其他多进程评测重叠。
 
 训练完成后记录最终 checkpoint、训练曲线与对 E3 的镜像对照。镜像 A 为新策略，B 为 E3；双方动作类采用同一种采样方式，双方位置均使用相同的 s1hp 随机平局规则。胜率和 Δhp 是强度主判据，局长只作辅助指标。
+
+## 新 critic 作为搜索叶值网的独立验证
+
+M48 当前用 `checkpoints/posnet_A_k5_m32.pt` 中较早的 value net。M52 已提供 `AZAI_LEAF_SRC=critic`、`AZAI_LEAF_CRITIC_CKPT` 接口，并实测旧 M14 F critic（γ=0.98、`vsep`）替换叶网后镜像 4/16、Δhp −4.31 ± 2.66；那只代表 M14 F 的 critic，不代表这次 E3 续训得到的 critic。`docs/m52_criticleaf_20261122.md` 还指出两套输出语义不同：旧网预测归一化终局血差，新 critic 预测未来 HP 差增量，已有 `hp_now + γ^Δ·V(leaf)` 换算实现。
+
+对本次最终 checkpoint 做两类独立读数：① 在固定叶状态/同一批候选上核对尺度、排序与 M52 旧 critic 的差异，尤其是会不会系统性偏向建塔/降级；② 镜像 A/B 固定 **E3 动作类网、候选生成、搜索预算、随机种子与座位**，A 仅换成新 critic 叶，B 保留 M48 旧叶网。这样才能把叶网的增益和新动作类策略的增益分开。训练日志的 explained variance 只衡量 PPO 回报拟合，不能替代搜索中的决策内排序或实战结果。
 
 ## 解释边界
 
