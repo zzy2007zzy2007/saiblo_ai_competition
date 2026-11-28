@@ -18101,3 +18101,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261128_185122_e3_g99_iter50_vs_init_top1_64/output.log`
 - **result**: A=iter50、B=E3 起点；双方动作类 top1、s1hp 随机平局。A 胜 **35/64（54.7%）**，Δhp(A−B) **+1.27 ± 1.39**（逐局 SE）；配对 8/19/5。64/64 终局、非法 0。正向点估计，与 50% 尚不可分辨。
+
+## 2026-11-28 19:17:51 — e3_g99_critic_leaf_vs_legacy_16
+
+- **commit**: `9029718` (dirty: 7 files)
+- **exit**: 0，用时 2943s
+- **cmd**:
+  ```bash
+  env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=E3_G99_CRITICLEAF_16 --jobs=4 --retry-invalid 1 --final-sweep --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=code/test_match/az_bridge_ai_ppo_e3.py 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261128_191751_e3_g99_critic_leaf_vs_legacy_16/output.log`
+- **result**: A=新训 E3 γ=0.99 critic 叶，B=M48 的旧值网叶；16/16 引擎正常终局、非法 0，A 胜 9/16。**此批运行于叶子血差公式修正前**，实际用 `hp_diff(root)+γ^Δ·V(leaf)`；不能用它评价修正后的 critic 叶路线。后续同 seed 修正公式批次见 `e3_g99_critic_leaf_fixed_vs_legacy_16`。
+
+## 2026-11-28 21:21:53 — e3_g99_critic_leaf_candidate_probe
+
+- **commit**: `bb20217` (dirty: 8 files)
+- **exit**: 0，用时 7s
+- **cmd**:
+  ```bash
+  env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/_selftest_leaf_src.py --mode candidates --seeds 11,12 --rounds 80,160 --players 0,1 --rollouts 8 --json training_history/e3_g99_critic_leaf_candidate_probe.json
+  ```
+- **output**: `training_history/runs/20261128_212153_e3_g99_critic_leaf_candidate_probe/output.log`
+- **result**: 修正公式后，固定同一批搜索候选与叶局面做离线检查，8 个决策点中 critic 与旧值网选中的候选有 7 个不同。证明新叶评分路径生效；这是候选分歧诊断，不是强度对局。
+
+## 2026-11-28 21:23:36 — e3_g99_critic_leaf_fixed_vs_legacy_16
+
+- **commit**: `bb20217` (dirty: 8 files)
+- **exit**: 0，用时 3364s
+- **cmd**:
+  ```bash
+  env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=E3_G99_CRITICLEAF_FIXED_16 --jobs=4 --retry-invalid 1 --final-sweep --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=code/test_match/az_bridge_ai_ppo_e3.py 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261128_212336_e3_g99_critic_leaf_fixed_vs_legacy_16/output.log`
+- **result**: A=E3 γ=0.99 iter50 critic 叶，采用修正公式 `hp_diff(leaf)+γ^Δ·V(leaf)`；B=M48 旧叶值网。与修正前批次同 seed 7–14 双座位、同菜单和搜索预算。A 胜 **15/16**（P0 7/8、P1 8/8），Δhp(A−B) **+7.31 ± 2.14 HP**（逐局 SE；按 seed 配对 SE 2.32），16/16 `verdict=engine`、非法 0。内部镜像强正读数；外部亚军仍须单独测试。
