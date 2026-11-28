@@ -17991,3 +17991,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261128_105509_pos_vs_s1hp_top1_64/output.log`
 - **result**: 64/64 正常终局，非法 0；双方动作类都用同一 E3 checkpoint 的 top-1，A 胜 3/64（4.7%，Wilson 95% CI 1.6%–12.9%），B 胜 61/64；Δhp(A−B) = −13.02 ± 1.03(se)。局长均值 474.0、中位 491（384–512）；A/B 的 HOLD 占比 68.6%/43.3%。逐局结果见 `match_results/position_vs_s1hp_top1_64_20261128.json`，解读见 `docs/position_vs_s1hp_20261128.md`。
+
+## 2026-11-28 11:13:00 — position_c0_only_sample64
+
+- **commit**: `089de06` (dirty: 7 files)
+- **exit**: 0，用时 233s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0 D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-a s1hp --pos-b s1hp --pos-build-a posnet --posnet-a checkpoints/ppo_position_e3_iter0150.pt --policy-mode-a sample --policy-mode-b sample --games 32 --seed0 8300000 --workers 8 --max-rounds 512 --rng-mode actor --json match_results/position_single_c0_sample64_20261128.json --tag position_c0_only
+  ```
+- **output**: `training_history/runs/20261128_111300_position_c0_only_sample64/output.log`
+- **result**: 仅 A 建塔位置换新网：A 胜 24/64（37.5%，Wilson 95% CI 26.7%–49.7%），Δhp(A−B) −4.06 ± 1.43（按 32 个换边 seed 的 SE）；64/64 正常终局，非法 0，平均局长 477.2。见 `docs/position_single_class_ab_20261128.md`。
+
+## 2026-11-28 11:17:07 — position_c16_only_sample64
+
+- **commit**: `089de06` (dirty: 8 files)
+- **exit**: 0，用时 432s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=16 D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-a s1hp --pos-b s1hp --pos-downgrade-a posnet --posnet-a checkpoints/ppo_position_e3_iter0150.pt --policy-mode-a sample --policy-mode-b sample --games 32 --seed0 8300000 --workers 8 --max-rounds 512 --rng-mode actor --json match_results/position_single_c16_sample64_20261128.json --tag position_c16_only
+  ```
+- **output**: `training_history/runs/20261128_111707_position_c16_only_sample64/output.log`
+- **result**: 仅 A 拆塔位置换新网：A 胜 33/64（51.6%，Wilson 95% CI 39.6%–63.4%），Δhp(A−B) +0.38 ± 1.36（按 32 个换边 seed 的 SE）；64/64 正常终局，非法 0，平均局长 481.9。总体近于持平，座位分层差较大。见 `docs/position_single_class_ab_20261128.md`。
+
+## 2026-11-28 11:24:37 — position_c17_only_sample64
+
+- **commit**: `089de06` (dirty: 8 files)
+- **exit**: 0，用时 338s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=17 D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-a s1hp --pos-b s1hp --pos-light-a posnet --posnet-a checkpoints/ppo_position_e3_iter0150.pt --policy-mode-a sample --policy-mode-b sample --games 32 --seed0 8300000 --workers 8 --max-rounds 512 --rng-mode actor --json match_results/position_single_c17_sample64_20261128.json --tag position_c17_only
+  ```
+- **output**: `training_history/runs/20261128_112437_position_c17_only_sample64/output.log`
+- **result**: 仅 A 闪电位置换新网：A 胜 15/64（23.4%，Wilson 95% CI 14.7%–35.1%），Δhp(A−B) −6.44 ± 1.50（按 32 个换边 seed 的 SE）；64/64 正常终局，非法 0，平均局长 478.6。见 `docs/position_single_class_ab_20261128.md`。
