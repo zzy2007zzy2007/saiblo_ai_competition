@@ -21,6 +21,8 @@
 
 训练完成后记录最终 checkpoint、训练曲线与对 E3 的镜像对照。镜像 A 为新策略，B 为 E3；双方动作类采用同一种采样方式，双方位置均使用相同的 s1hp 随机平局规则。胜率和 Δhp 是强度主判据，局长只作辅助指标。
 
+按 2026-11-28 的追加要求，先用中途的 `iter0020.pt`、`iter0030.pt` **分别**对 E3 起点做镜像。每组 `--games 32`，即 32 seed × 双座位 = 64 局，`--workers 4`。沿用先前动作类评测约定，`sample` 与 `argmax` 两种模式各测一组，且每局双方的模式保持相同；四组共用同一组新评测 seed 以便横向比较。两侧均设 `--pos-source s1hp`、`AZAI_S1HP_TIEBREAK=random`、seed 53，固定 `--rng-mode actor`。A = iter20/30，B = E3 初始。即使训练尚在继续，评测也只读取已写完的 checkpoint；最多同时运行一组 4-worker 对战，训练采集 8 workers + 对战 4 workers 的总并发预算不超过 16。
+
 ## 新 critic 作为搜索叶值网的独立验证
 
 M48 当前用 `checkpoints/posnet_A_k5_m32.pt` 中较早的 value net。M52 已提供 `AZAI_LEAF_SRC=critic`、`AZAI_LEAF_CRITIC_CKPT` 接口，并实测旧 M14 F critic（γ=0.98、`vsep`）替换叶网后镜像 4/16、Δhp −4.31 ± 2.66；那只代表 M14 F 的 critic，不代表这次 E3 续训得到的 critic。`docs/m52_criticleaf_20261122.md` 还指出两套输出语义不同：旧网预测归一化终局血差，新 critic 预测未来 HP 差增量，已有 `hp_now + γ^Δ·V(leaf)` 换算实现。
