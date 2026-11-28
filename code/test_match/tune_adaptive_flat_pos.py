@@ -34,14 +34,18 @@ def main():
                        device="cpu")
     frames = []
     counts = {0: 0, 16: 0, 17: 0}
+    windows = set()
 
     def decider(state, player, cls, av, macro, _board, _gen):
-        if cls in counts and counts[cls] < args.per_class:
+        window = min(args.per_class - 1,
+                     int(state.round_index) * args.per_class // args.max_rounds)
+        if cls in counts and (cls, window) not in windows:
             cands = [op for op in _random_candidate_ops(state, player, cls)
                      if state.can_apply_operation(player, op)]
             if len(cands) > 1:
                 frames.append((state.clone(), int(player), int(cls), cands))
                 counts[cls] += 1
+                windows.add((cls, window))
         op, snap = step_decision(state, player, cls, av=av, macro=macro)
         return op, snap, {}
 

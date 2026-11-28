@@ -18145,3 +18145,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261128_222702_e3_g99_critic_leaf_vs_runnerup_16/output.log`
 - **result**: A=E3 iter50 critic 叶 + 修正公式，B=亚军 C++ 本体。seed 7–14 双座位 16 局、8 并发；**11W–5L**，A 坐 P0 3/8、P1 8/8，Δhp(A−B) **+1.75 ± 4.44 HP**（逐局 SE；按 seed 配对 SE 3.58）。16/16 `verdict=engine`、非法 0。M48 原始同 seed 为 8/16、Δhp −3.94 ± 3.55；同 seed/座位的本次减旧次血差 **+5.69 ± 4.12 HP**，方向积极但样本不足以确认稳定提升。详见 `docs/plan_e3_critic_leaf_vs_runnerup_20261128.md`。
+
+## 2026-11-29 01:22:02 — adaptive_flat_tune_seed7000002
+
+- **commit**: `1bb794f` (dirty: 7 files)
+- **exit**: 0，用时 268s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/tune_adaptive_flat_pos.py --seed 7000002 --max-rounds 384 --per-class 3 --json training_history/adaptive_flat_tune_seed7000002.json
+  ```
+- **output**: `training_history/runs/20261129_012202_adaptive_flat_tune_seed7000002/output.log`
+- **result**: 固定 E3 iter50 自对弈 384 回合采到 9 个真实决策帧（建塔/闪电/拆塔各 3，均在前 80 回合），候选数分别 33/271/2。全合法 64 次均匀随机参考臂每帧约 0.5–10.7 秒。动态臂与参考臂选中同一操作：4m 为 5/9，8m 为 6–7/9，16m 为 7/9；β=0.25/0.5/1 的差异小。闪电受总随机预算 cap=1024 限制，三档标称预算实际相同。此处只测动作一致率与成本，不能当对局胜率。原始结果 `training_history/adaptive_flat_tune_seed7000002.json`。
