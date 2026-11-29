@@ -18449,3 +18449,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_215556_adaptive_flat_prefix_depth8_p010/output.log`
 - **result**: 恒定 `p=.10`、同 6 帧×2 重复，只缓存深度前 8/16 层；Q/选位/访问分配一致。推进 120416→84640（−29.7%），墙钟 **31.239→29.053 秒（1.075×，节省 7.0%）**；建塔 1.103×、拆塔 1.148×、闪电 1.060×。与同 p 完整树 1.079× 接近，但每闪电帧缓存节点约 4267–4996，对比完整树约 11212–12744；能大幅降低节点内存需求。相对原 p 的 6 帧有 1 帧改选，强度未测；数据 `training_history/adaptive_flat_prefix_depth8_p010_20261129.json`。
+
+## 2026-11-29 22:12:29 — adaptive_sparse_opp_p1
+
+- **commit**: `ff40d52` (dirty: 7 files)
+- **exit**: 0，用时 92s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 1.0 --json training_history/adaptive_sparse_opp_p1_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_221229_adaptive_sparse_opp_p1/output.log`
+- **result**: 稀疏回合 `1,4,8`，只有对手以 `p=1` 随机出招；同 6 个真实帧×2 重复，缓存开/关的 Q、选位、访问分配一致。推进 120416→102762（−14.7%），墙钟 **31.889→30.872 秒（1.033×，省 3.2%）**；建塔 1.076×、拆塔 1.024×、闪电 1.013×。该配方约 3 次出招机会/16 回合，与原恒定 `p=.2194` 的约 3.51 次期望接近，但分布不同，棋力未测。数据 `training_history/adaptive_sparse_opp_p1_20261129.json`。
+
+## 2026-11-29 22:14:14 — adaptive_sparse_both_p06
+
+- **commit**: `ff40d52` (dirty: 8 files)
+- **exit**: 0，用时 95s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.6 --json training_history/adaptive_sparse_both_p06_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_221414_adaptive_sparse_both_p06/output.log`
+- **result**: 稀疏回合 `1,4,8`，双方各以 `p=.6` 随机出招；同 6 帧×2 重复，缓存开/关的 Q、选位、访问分配一致。推进 120416→108900（−9.6%），墙钟 **32.202→32.588 秒（0.988×，慢 1.2%）**；建塔 0.995×、拆塔 1.007×、闪电 0.984×。相对对手单边稀疏配方，6 帧中 4 帧改选，属于模拟策略变化，不能把选位变化归因于缓存。数据 `training_history/adaptive_sparse_both_p06_20261129.json`。
+
+## 2026-11-29 22:16:40 — adaptive_sparse_opp_p02194
+
+- **commit**: `ff40d52` (dirty: 8 files)
+- **exit**: 0，用时 84s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.219418424 --json training_history/adaptive_sparse_opp_p02194_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_221640_adaptive_sparse_opp_p02194/output.log`
+- **result**: 对手单边、稀疏回合 `1,4,8`、每窗口 `p=.2194`；同 6 帧×2 重复，缓存开/关 Q、选位、访问分配一致。推进 120416→52456（−56.4%），墙钟 **30.686→24.036 秒（1.277×，省 21.7%）**；建塔 1.334×、拆塔 1.372×、闪电 1.247×。但每条路径期望对手尝试次数仅 0.66，远低于原逐回合 `p=.2194` 的 3.51；它是不同且更静默的模拟模型，强度未测。数据 `training_history/adaptive_sparse_opp_p02194_20261129.json`。
+
+## 2026-11-29 22:16:40 — adaptive_sparse_opp_p02194
+
+- **commit**: `ff40d52` (dirty: 8 files)
+- **exit**: 0，用时 84s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.219418424 --json training_history/adaptive_sparse_opp_p02194_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_221640_adaptive_sparse_opp_p02194/output.log`
+- **result**: _待填_
