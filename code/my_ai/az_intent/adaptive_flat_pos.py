@@ -106,6 +106,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     beta = float(os.environ.get("AZAI_PPO_V3_ADAPTIVE_BETA", "0.5"))
     if beta < 0 or not math.isfinite(beta):
         raise ValueError(f"adaptive_flat beta must be finite and nonnegative: {beta}")
+    eval_batch = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH", "1"))
+    if not 1 <= eval_batch <= 64:
+        raise ValueError("adaptive_flat eval batch must be in [1, 64]")
     bases = []
     for op in candidates:
         base = state.clone()
@@ -264,7 +267,14 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         return ctx["evaluator"]._leaf_values_with(ctx["model"], ctx["feature"], leaves, pl)
 
     get_leaf = (sparse_sim if sparse_rounds else default_sim) if simulate is None else lambda i, k: simulate(candidates[i], k)
-    get_values = default_eval if evaluate is None else lambda leaves: evaluate(leaves, pl)
+    eval_calls = 0
+    eval_leaves = 0
+
+    def get_values(leaves):
+        nonlocal eval_calls, eval_leaves
+        eval_calls += 1
+        eval_leaves += len(leaves)
+        return default_eval(leaves) if evaluate is None else evaluate(leaves, pl)
     if uniform_flat:
         # High-budget reference: full legal set, equal random rollouts per
         # candidate, no quiet sample.  Same simulator and leaf as adaptive.
@@ -284,7 +294,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                   "prefix_depth": prefix_depth,
                   "prefix_hits": prefix_hits,
                   "prefix_nodes": prefix_nodes, "sparse_rounds": [r + 1 for r in sparse_rounds],
-                  "sparse_both": sparse_both, "sparse_ops": sparse_ops[:], "wall_s": elapsed}
+                  "sparse_both": sparse_both, "sparse_ops": sparse_ops[:],
+                  "eval_batch": eval_batch, "eval_calls": eval_calls,
+                  "eval_leaves": eval_leaves, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
     if uniform_budget:
         quiet = np.asarray(get_values([get_leaf(i, 0) for i in range(m)]), dtype=np.float64)
@@ -309,7 +321,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                   "prefix_depth": prefix_depth,
                   "prefix_hits": prefix_hits,
                   "prefix_nodes": prefix_nodes, "sparse_rounds": [r + 1 for r in sparse_rounds],
-                  "sparse_both": sparse_both, "sparse_ops": sparse_ops[:], "wall_s": elapsed}
+                  "sparse_both": sparse_both, "sparse_ops": sparse_ops[:],
+                  "eval_batch": eval_batch, "eval_calls": eval_calls,
+                  "eval_leaves": eval_leaves, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
     total = np.zeros(m, dtype=np.float64)
     visits = np.zeros(m, dtype=np.int64)
@@ -326,17 +340,46 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         raise ValueError("adaptive_flat warmup leaf values invalid")
     total += warm[:m] + warm[m:]
     visits += 2
-    for _ in range(b - 2 * m):
-        q = total / visits
-        t = int(visits.sum())
-        u = q + beta * math.sqrt(t / (m + b)) / (1.0 + visits)
-        i = _best(u, candidates)
-        sample = int(visits[i])
-        value = float(np.asarray(get_values([get_leaf(i, sample)]), dtype=np.float64)[0])
-        if not math.isfinite(value):
-            raise ValueError("adaptive_flat random leaf value invalid")
-        total[i] += value
-        visits[i] += 1
+    if eval_batch == 1:
+        # Preserve the original sequential PUCT allocation exactly.
+        for _ in range(b - 2 * m):
+            q = total / visits
+            t = int(visits.sum())
+            u = q + beta * math.sqrt(t / (m + b)) / (1.0 + visits)
+            i = _best(u, candidates)
+            sample = int(visits[i])
+            value = float(np.asarray(get_values([get_leaf(i, sample)]), dtype=np.float64)[0])
+            if not math.isfinite(value):
+                raise ValueError("adaptive_flat random leaf value invalid")
+            total[i] += value
+            visits[i] += 1
+    else:
+        remaining = b - 2 * m
+        while remaining:
+            indices = []
+            leaves = []
+            virtual_total = total.copy()
+            virtual_visits = visits.copy()
+            for _ in range(min(eval_batch, remaining)):
+                q_virtual = virtual_total / virtual_visits
+                t = int(virtual_visits.sum())
+                u = q_virtual + beta * math.sqrt(t / (m + b)) / (1.0 + virtual_visits)
+                i = _best(u, candidates)
+                sample = int(virtual_visits[i])
+                indices.append(i)
+                leaves.append(get_leaf(i, sample))
+                # A pending evaluation adds one virtual visit at the current
+                # mean, discouraging duplicate allocation without guessing
+                # whether the not-yet-evaluated leaf will be good or bad.
+                virtual_total[i] += q_virtual[i]
+                virtual_visits[i] += 1
+            values = np.asarray(get_values(leaves), dtype=np.float64)
+            if values.shape != (len(indices),) or not np.all(np.isfinite(values)):
+                raise ValueError("adaptive_flat batched leaf values invalid")
+            for i, value in zip(indices, values):
+                total[i] += float(value)
+                visits[i] += 1
+            remaining -= len(indices)
     q = total / visits
     i = _best(q, candidates)
     elapsed = time.perf_counter() - t0
@@ -353,7 +396,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
               "prefix_depth": prefix_depth,
               "prefix_hits": prefix_hits,
               "prefix_nodes": prefix_nodes, "sparse_rounds": [r + 1 for r in sparse_rounds],
-              "sparse_both": sparse_both, "sparse_ops": sparse_ops[:], "wall_s": elapsed}
+              "sparse_both": sparse_both, "sparse_ops": sparse_ops[:],
+              "eval_batch": eval_batch, "eval_calls": eval_calls,
+              "eval_leaves": eval_leaves, "wall_s": elapsed}
     if os.environ.get("AZAI_PPO_V3_ADAPTIVE_TRACE", "") == "1":
         import sys
         print(f"[adaptive_flat] p{pl} round={round_index} cls={cls} m={m} "

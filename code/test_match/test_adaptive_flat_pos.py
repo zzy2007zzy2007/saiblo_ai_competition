@@ -62,6 +62,41 @@ def main():
         assert dyn_detail["selected"] == int(np.argmax(dyn_detail["q"]))
         print(f"p{player} dynamic m={len(cands)} selected={_op_to_pos(dyn)} "
               f"visits={min(dyn_detail['random_visits'])}..{max(dyn_detail['random_visits'])}")
+        try:
+            os.environ["AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH"] = "1"
+            one_op, one = select(state, player, 0, game_seed=11,
+                                 candidates=cands, simulate=fake_sim,
+                                 evaluate=fake_eval, return_detail=True)
+            assert _op_to_pos(one_op) == _op_to_pos(dyn)
+            assert one["q"] == dyn_detail["q"]
+            assert one["random_visits"] == dyn_detail["random_visits"]
+            for batch_size in (4, 8):
+                seen = {}
+
+                def seen_sim(op, sample):
+                    key = (int(op.arg0), int(op.arg1))
+                    seen.setdefault(key, []).append(sample)
+                    return fake_sim(op, sample)
+
+                os.environ["AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH"] = str(batch_size)
+                batch_op, batched = select(state, player, 0, game_seed=11,
+                                           candidates=cands, simulate=seen_sim,
+                                           evaluate=fake_eval, return_detail=True)
+                replay_op, replay = select(state, player, 0, game_seed=11,
+                                           candidates=cands, simulate=fake_sim,
+                                           evaluate=fake_eval, return_detail=True)
+                assert _op_to_pos(batch_op) == _op_to_pos(replay_op)
+                assert batched["q"] == replay["q"]
+                assert batched["random_visits"] == replay["random_visits"]
+                assert batched["random"] == dyn_detail["random"]
+                assert batched["eval_leaves"] == dyn_detail["eval_leaves"]
+                assert batched["eval_calls"] < dyn_detail["eval_calls"]
+                for samples in seen.values():
+                    assert samples == list(range(len(samples)))
+                print(f"p{player} eval_batch={batch_size} calls="
+                      f"{dyn_detail['eval_calls']}->{batched['eval_calls']}")
+        finally:
+            os.environ.pop("AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH", None)
         _, uniform = select(state, player, 0, game_seed=11, candidates=cands,
                             simulate=fake_sim, evaluate=fake_eval,
                             uniform_flat=True, return_detail=True)

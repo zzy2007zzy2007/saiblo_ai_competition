@@ -18559,3 +18559,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_230337_cpp_clone_leaf_profile_new/output.log`
 - **result**: 同闪电局面用优化版引擎：叶值 3.24s、推进 1.69–1.88s，基本不变；clone 无缓存 1566 次、0.023s（现役 0.058s），有缓存 3360 次、0.062s（现役 0.126s）。缓存总墙钟 5.310→5.208s，节省只有约 0.10s，与 clone 减少约 0.064s 一致；不能将单函数 5–6× 外推到整次决策。数据 `training_history/cpp_clone_leaf_profile_new_20261129.json`。
+
+## 2026-11-29 23:07:08 — cpp_clone_match_old_8
+
+- **commit**: `2e2f785` (dirty: 7 files)
+- **exit**: 0，用时 176s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=code/cpp_engine AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=5000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_native_variant.py --ckpt-a checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --ckpt-b checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --games 4 --seed0 7000800 --workers 8 --max-rounds 128 --pos-source adaptive_flat --json training_history/cpp_clone_match_old_8_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_230708_cpp_clone_match_old_8/output.log`
+- **result**: Git 备份的现役 `.pyd`（`54cf643`），E3 iter50 双方同策略、动态选位、稀疏回合 `1,4,8`、前缀树、每候选预算 16、8 并发，4 seed×换座位=8 局，每局截断于 128 回合。墙钟 **173.643s**，2048 次决策、非法 0；逐 seed 血量见 `training_history/cpp_clone_match_old_8_20261129.json`。截断局仅用于引擎速度/一致性对拍，不作棋力胜率判据。
+
+## 2026-11-29 23:10:40 — cpp_clone_match_new_8
+
+- **commit**: `2e2f785` (dirty: 10 files)
+- **exit**: 0，用时 173s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=5000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_native_variant.py --ckpt-a checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --ckpt-b checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --games 4 --seed0 7000800 --workers 8 --max-rounds 128 --pos-source adaptive_flat --json training_history/cpp_clone_match_new_8_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_231040_cpp_clone_match_new_8/output.log`
+- **result**: 同种子/配置/并发，独立优化版 `.pyd`，8 局墙钟 **168.476s**，比现役快 **3.0%**；2048 次决策、非法 0，逐 seed 血量和旧版完全一致，p95 决策耗时 3445→3401ms。启动器逐 worker 打印二进制路径，确认整批加载优化版。这是一次 8 局的端到端测速，受 8 进程争抢与噪声影响，约 3% 不宜视为精确长期吞吐收益。数据 `training_history/cpp_clone_match_new_8_20261129.json`。
+
+## 2026-11-29 23:13:57 — adaptive_leaf_batch_sweep
+
+- **commit**: `2e2f785` (dirty: 10 files)
+- **exit**: 0，用时 142s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,4,8,16 --json training_history/adaptive_leaf_batch_sweep_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_231357_adaptive_leaf_batch_sweep/output.log`
+- **result**: 固定优化版引擎、6 个真实建塔/拆塔/闪电局面×2 重复、相同候选/预算/种子/叶值网。`K=1/4/8/16` 的总决策墙钟分别 **30.098/27.082/26.281/26.025s**，相对 K1 节省 0/10.0/12.7/13.5%；叶值调用 3884/992/512/270 次。12 次中 K4/K8/K16 都未改最终选位（仅 6 个独立局面），最大逐候选 Q 差分别 0.00197/0.00305/0.00723。K8 到 K16 收益已较小，K8 进入后续镜像对局。数据 `training_history/adaptive_leaf_batch_sweep_20261129.json`。
