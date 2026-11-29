@@ -1,0 +1,122 @@
+"""Compare identical adaptive-flat rollouts with and without prefix reuse."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+for path in (ROOT, ROOT / "code", ROOT / "code" / "cpp_engine", ROOT / "Ant-Game"):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+from my_ai.az_intent.adaptive_flat_pos import select  # noqa: E402
+from my_ai.az_intent.ppo_v3_collect import collect_game_policy  # noqa: E402
+from my_ai.az_intent.ppo_v3_pos import (  # noqa: E402
+    _op_to_pos, _random_candidate_ops, set_random_game_seed, step_decision,
+)
+from my_ai.az_intent.ppo_v3_train import load_ckpt  # noqa: E402
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seed", type=int, default=7000003)
+    ap.add_argument("--max-rounds", type=int, default=384)
+    ap.add_argument("--per-class", type=int, default=2)
+    ap.add_argument("--repeats", type=int, default=2)
+    ap.add_argument("--json", required=True)
+    args = ap.parse_args()
+    os.environ["AZAI_PPO_V3_POS_SOURCE"] = "s1hp"
+    os.environ["AZAI_PPO_V3_ADAPTIVE_B_PER_CAND"] = "16"
+    os.environ["AZAI_PPO_V3_ADAPTIVE_BETA"] = "0.25"
+    os.environ["AZAI_PPO_V3_ADAPTIVE_B_CAP"] = "1024"
+    os.environ["AZAI_FLAT_ACT_PROB"] = "0.219418424"
+    os.environ["AZAI_FLAT_DECAY_C"] = "1.0"
+    os.environ["AZAI_FLAT_DECAY_K"] = "3.0"
+    pol, _ = load_ckpt(ROOT / "checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt",
+                       device="cpu")
+    frames = []
+    windows = set()
+    classes = {0, 16, 17}
+
+    def decider(state, player, cls, av, macro, _board, _gen):
+        window = min(args.per_class - 1,
+                     int(state.round_index) * args.per_class // args.max_rounds)
+        if cls in classes and (cls, window) not in windows:
+            cands = [op for op in _random_candidate_ops(state, player, cls)
+                     if state.can_apply_operation(player, op)]
+            if len(cands) > 1:
+                frames.append((state.clone(), int(player), int(cls), cands))
+                windows.add((cls, window))
+        op, snap = step_decision(state, player, cls, av=av, macro=macro)
+        return op, snap, {}
+
+    collect_game_policy(pol, args.seed, max_rounds=args.max_rounds,
+                        aux=None, position_decider=decider)
+    print(f"[prefix] collected {len(frames)} frames: "
+          f"{[(int(s.round_index), p, c, len(ops)) for s, p, c, ops in frames]}",
+          flush=True)
+    if not frames:
+        raise RuntimeError("No frames collected")
+    # Load the leaf model and warm up Torch/C++ before timed comparisons.
+    os.environ["AZAI_PPO_V3_ADAPTIVE_B_PER_CAND"] = "2"
+    os.environ["AZAI_PPO_V3_ADAPTIVE_PREFIX"] = "0"
+    os.environ["AZAI_FLAT_PROB_MODE"] = "decay"
+    set_random_game_seed(args.seed)
+    select(frames[0][0], frames[0][1], frames[0][2], game_seed=args.seed,
+           candidates=frames[0][3])
+    os.environ["AZAI_PPO_V3_ADAPTIVE_B_PER_CAND"] = "16"
+
+    rows = []
+    for j, (state, player, cls, cands) in enumerate(frames):
+        for prob_mode in ("const", "decay"):
+            for rep in range(args.repeats):
+                arms = {}
+                order = ("off", "on") if (j + rep) % 2 == 0 else ("on", "off")
+                for arm in order:
+                    os.environ["AZAI_FLAT_PROB_MODE"] = prob_mode
+                    os.environ["AZAI_PPO_V3_ADAPTIVE_PREFIX"] = "1" if arm == "on" else "0"
+                    set_random_game_seed(args.seed)
+                    op, detail = select(state, player, cls, game_seed=args.seed,
+                                        candidates=cands, return_detail=True)
+                    arms[arm] = {"op": list(_op_to_pos(op)), "detail": detail}
+                off, on = arms["off"]["detail"], arms["on"]["detail"]
+                err = float(np.max(np.abs(np.asarray(off["q"]) - np.asarray(on["q"]))))
+                if (arms["off"]["op"] != arms["on"]["op"]
+                        or off["random_visits"] != on["random_visits"] or err > 1e-7):
+                    raise AssertionError(f"prefix changed result: frame={j} mode={prob_mode} "
+                                         f"repeat={rep} q_error={err}")
+                row = {"frame": j, "repeat": rep, "round": int(state.round_index),
+                       "player": player, "cls": cls, "candidates": len(cands),
+                       "prob_mode": prob_mode, "order": list(order),
+                       "q_max_error": err, "off": arms["off"], "on": arms["on"]}
+                rows.append(row)
+                print(f"[prefix] frame={j} r={row['round']} p{player} cls={cls} "
+                      f"m={len(cands)} {prob_mode} rep={rep} "
+                      f"wall={off['wall_s']:.3f}->{on['wall_s']:.3f}s "
+                      f"advances={off['sim_rounds']}->{on['sim_rounds']} "
+                      f"hits={on['prefix_hits']} nodes={on['prefix_nodes']} "
+                      f"q_err={err:.2g}", flush=True)
+    dest = Path(args.json)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    for mode in ("const", "decay"):
+        subset = [r for r in rows if r["prob_mode"] == mode]
+        before = sum(r["off"]["detail"]["wall_s"] for r in subset)
+        after = sum(r["on"]["detail"]["wall_s"] for r in subset)
+        advances_before = sum(r["off"]["detail"]["sim_rounds"] for r in subset)
+        advances_after = sum(r["on"]["detail"]["sim_rounds"] for r in subset)
+        print(f"[prefix] {mode} total_wall={before:.3f}->{after:.3f}s "
+              f"speedup={before / after:.3f}x "
+              f"advances={advances_before}->{advances_after} "
+              f"saved={(1 - advances_after / advances_before) * 100:.1f}%", flush=True)
+    print(f"[prefix] wrote {dest}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

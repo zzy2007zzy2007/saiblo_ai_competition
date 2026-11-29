@@ -116,25 +116,57 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         bases.append(base)
     cells = {0: list(HIGHLAND_CELLS[0]), 1: list(HIGHLAND_CELLS[1])}
     rounds = 0
+    logical_rounds = 0
+    prefix_on = simulate is None and os.environ.get("AZAI_PPO_V3_ADAPTIVE_PREFIX", "0") == "1"
+    prefix_max_nodes = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES", "4096")) if prefix_on else 0
+    if prefix_on and prefix_max_nodes < 1:
+        raise ValueError("adaptive_flat prefix node cap must be positive")
+    # Root i is the state after candidate i.  Child ids are unique across all
+    # candidates, so (parent id, opponent action) is an exact path key.
+    nodes = list(bases) if prefix_on else []
+    edges: dict[tuple[int, tuple[int, int, int] | None], int] = {}
+    prefix_hits = 0
+    prefix_nodes = 0
 
     def default_sim(op_index: int, sample: int):
-        nonlocal rounds
-        sim = bases[op_index].clone()
+        nonlocal rounds, logical_rounds, prefix_hits, prefix_nodes
+        sim = None if prefix_on else bases[op_index].clone()
+        cur = op_index if prefix_on else None
         rng = np.random.default_rng(_seed(game_seed, round_index, pl, cls,
                                           candidates[op_index], sample))
         for r in range(16):
-            if sim.terminal:
+            st = nodes[cur] if cur is not None else sim
+            if st.terminal:
                 break
+            a = None
             if sample != 0:
-                a = _flatroll_opp_action(sim, 1 - pl, rng, _flatroll_prob(r), cells)
-                if a is not None:
-                    try:
-                        sim.apply_operation_list(1 - pl, [a])
-                    except Exception:  # Random opponent can propose an unaffordable action.
-                        pass
+                a = _flatroll_opp_action(st, 1 - pl, rng, _flatroll_prob(r), cells)
+            logical_rounds += 1
+            parent = cur
+            key = None
+            if parent is not None:
+                token = None if a is None else (int(a.op_type), int(a.arg0), int(a.arg1))
+                key = (parent, token)
+                child = edges.get(key)
+                if child is not None:
+                    prefix_hits += 1
+                    cur = child
+                    continue
+                sim = st.clone()
+                cur = None
+            if a is not None:
+                try:
+                    sim.apply_operation_list(1 - pl, [a])
+                except Exception:  # Random opponent can propose an unaffordable action.
+                    pass
             sim.advance_round()
             rounds += 1
-        return sim
+            if key is not None and prefix_nodes < prefix_max_nodes:
+                cur = len(nodes)
+                nodes.append(sim)
+                edges[key] = cur
+                prefix_nodes += 1
+        return nodes[cur] if cur is not None else sim
 
     def default_eval(leaves):
         ctx = _leaf_context()
@@ -156,7 +188,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         i = _best(q, candidates)
         elapsed = time.perf_counter() - t0
         detail = {"candidates": m, "random": n * m, "random_visits": [n] * m,
-                  "q": q.tolist(), "selected": i, "sim_rounds": rounds, "wall_s": elapsed}
+                  "q": q.tolist(), "selected": i, "sim_rounds": rounds,
+                  "logical_rounds": logical_rounds, "prefix_hits": prefix_hits,
+                  "prefix_nodes": prefix_nodes, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
     if uniform_budget:
         quiet = np.asarray(get_values([get_leaf(i, 0) for i in range(m)]), dtype=np.float64)
@@ -176,7 +210,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         elapsed = time.perf_counter() - t0
         detail = {"candidates": m, "random": b, "quiet": quiet.tolist(),
                   "random_visits": (visits - 1).tolist(), "q": q.tolist(),
-                  "selected": i, "sim_rounds": rounds, "wall_s": elapsed}
+                  "selected": i, "sim_rounds": rounds,
+                  "logical_rounds": logical_rounds, "prefix_hits": prefix_hits,
+                  "prefix_nodes": prefix_nodes, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
     total = np.zeros(m, dtype=np.float64)
     visits = np.zeros(m, dtype=np.int64)
@@ -215,11 +251,14 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     _STATS["wall_s"] += elapsed
     detail = {"candidates": m, "random": b, "quiet": quiet.tolist(),
               "random_visits": (visits - 1).tolist(), "q": q.tolist(),
-              "selected": i, "sim_rounds": rounds, "wall_s": elapsed}
+              "selected": i, "sim_rounds": rounds,
+              "logical_rounds": logical_rounds, "prefix_hits": prefix_hits,
+              "prefix_nodes": prefix_nodes, "wall_s": elapsed}
     if os.environ.get("AZAI_PPO_V3_ADAPTIVE_TRACE", "") == "1":
         import sys
         print(f"[adaptive_flat] p{pl} round={round_index} cls={cls} m={m} "
               f"B={b} beta={beta:g} best={i} Q={q[i]:+.4f} "
-              f"visits={visits[i]} sim_rounds={rounds} wall_s={elapsed:.3f}",
+              f"visits={visits[i]} sim_rounds={rounds}/{logical_rounds} "
+              f"prefix_hits={prefix_hits} prefix_nodes={prefix_nodes} wall_s={elapsed:.3f}",
               file=sys.stderr, flush=True)
     return (candidates[i], detail) if return_detail else candidates[i]
