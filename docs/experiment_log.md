@@ -18295,3 +18295,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_185847_e3_noq_adv_report_iter41/output.log`
 - **result**: 原批次复现四项核对全真；GAE(λ=1) 与 `G−V` 误差 <1e-8。类 1/5/9 均值 +0.323/−0.193/−0.467（n=43/158/31），类13 +0.314（n=48），闪电 +0.599（n=1662）。两批合并：类1 n53、均值+0.497、正优势58.5%；类5 n202、−0.020、正53.0%；类9 n62、+0.016、正54.8%；类13 n99、−0.071、正51.5%；闪电 n3370、+0.682、正61.1%；建塔 n31509、−0.166、正47.6%；拆塔 n30439、−0.180、正47.6%；HOLD n62877、+0.075、正51.2%。其他类 n≤7，比例不稳。完整 JSON `training_history/ppo_e3_noq_adv_iter41/class_advantage.json`。
+
+## 2026-11-29 18:59:58 — flat_prob_const02194_vs_decay_16
+
+- **commit**: `18e76e8` (dirty: 8 files)
+- **exit**: 127，用时 3943s
+- **cmd**:
+  ```bash
+  bash code/test_match/run_flat_prob_matched_ab.sh
+  ```
+- **output**: `training_history/runs/20261129_185958_flat_prob_const02194_vs_decay_16/output.log`
+- **result**: 用户确认测试应使用 PPO 网络选类，此批实际用 M48 `mc_quiet` 动作组，故主动中止，不作为 PPO 菜单的强度结论。中止前完成 3/16 局（A 恒定概率 2 胜 1 负），其余局未完成；原始日志保存在 `match_results/flat_prob_const02194_vs_decay_16/`。后续用 E3 PPO top-1 类菜单重开独立对局，不合并这 3 局。
