@@ -369,6 +369,32 @@ def _iter_wall(run: Path, rows: list) -> tuple[list, str | None]:
     return out, source
 
 
+def live_progress(run: Path) -> dict | None:
+    """采样阶段的实时进度 `<run>/live.json`（训练器每完成一局/一块就覆盖一次）。
+
+    返回 `{phase, iter, done, total, elapsed_s, eta_s, decisions, ts, age_s}`；
+    文件不存在 / 读坏了 / `ts` 太旧（>90 s，说明训练已经不在采样了）⇒ `None`
+    （前端就不显示，而不是显示一个过期数字）。
+    """
+    p = run / "live.json"
+    try:
+        st = p.stat()
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    # "训练还在采样吗"看**文件最后一次被写的时间**（mtime）：写方每次完成一局都会覆盖一次，
+    # 所以超过 90 s 没变 = 早就采完了/训练停了 ⇒ 当作没有（不显示过期数字）。
+    age = max(0.0, time.time() - st.st_mtime)
+    if age > 90:
+        return None
+    out = {k: d.get(k) for k in ("phase", "iter", "done", "total", "elapsed_s", "eta_s",
+                                 "decisions", "ts")}
+    out["age_s"] = round(age, 1)
+    return out
+
+
 def payload_progress(run: Path) -> dict:
     rows = cp._load(run)
     if not rows:
@@ -435,6 +461,8 @@ def payload_progress(run: Path) -> dict:
         "class_hist": hist24,
         # 每 iter 耗时的来源：`jsonl`（精确）/ `ckpt`（用相邻 ckpt mtime 差值推算）/ None（都没有）
         "wall_source": wall_source,
+        # 采样阶段的实时进度（训练器每完成一局/一块写一次 `<run>/live.json`）；没有就是 None
+        "live": live_progress(run),
         "coins_hist": coins_hist,
         "explore_counts": explore_counts,
         "explore_avail": explore_avail,

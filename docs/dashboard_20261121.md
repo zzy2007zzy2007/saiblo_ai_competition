@@ -286,6 +286,50 @@ wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —`�
 
 ---
 
+### 3.6 **采样阶段实时进度（`live.json`）**（v1.16）
+
+一个 iter 的 rollout 要 1~2 分钟，这期间 `train.jsonl` 还没写、日志也是静的 ⇒ 看板只能干等
+（状态卡的"最后写入"会一路走到 2 分钟、看起来像卡住）。现在训练器**每完成一局/一块就覆盖一次**
+很小的 `<run>/live.json`，面板顶上多一张卡：
+
+```
+本轮 · iter 42 · 采样中
+13/32 局 · 41%          ← 进度条
+已 1m08s · 剩约 41s · 刚刚更新
+```
+
+![采样实时进度卡（`_tmp_live_shot3`，mid-rollout 快照）](dashboard_live_progress_20261129.png)
+
+| 字段 | 含义 |
+|---|---|
+| `phase` | `rollout`（打局中）/ `assemble`（采样完、组装写入）/ `update`（更新中）/ `idle` |
+| `iter` / `done` / `total` | 第几个 iter、已完成几局、本 iter 共几局 |
+| `elapsed_s` / `eta_s` | 本轮已用 / 按已完成局数线性外推的剩余（`done=0` 时 `eta=null`） |
+| `decisions` | 本轮已采的决策数（顺带给了"每局多少决策"） |
+
+**写方**（`code/my_ai/az_intent/live_progress.py`，只写旁路、异常一律吞掉、原子替换）：
+
+* 动作类：`ResidentPool.collect()` / `collect_prealloc()` 传了 `live_path` 就**把块切细到 2×workers**
+  （按 workers 切块时所有块几乎同时结束，进度会"卡 0 然后跳满"）；**不传 `live_path` 时切法一字不改**。
+  粒度 ≈ 每 10 s 动一次。
+* 位置模式（`ppo_position_train`）：本来就是"一局一个 job"，所以**每局**都会更新；
+  collect 完写 `phase=assemble`、更新阶段写 `phase=update`。
+* 训练开始时先删一次旧 `live.json`（免得上一次的残留被当成"正在跑"）。
+
+**读方**（`check_progress_web.live_progress()`）：文件 mtime 超过 **90 s** 没变 ⇒ 当作没有
+（训练早就采完了），前端就不显示这张卡；文件坏了/不存在也当作没有 —— **绝不 500**。
+老 run（训练器还没这功能）自然就没有这张卡，其它一切照旧。
+
+**顺带修的一个真 bug**：`ResidentPool._imap()` 在**单进程兜底**（`workers=1`，典型场景：进程预算被别的
+训练占满）时写的是 `iter([fn(j) for j in jobs])` —— 先把所有局跑完再返回 ⇒ 既拿不到实时进度，
+也会把"边算边写"的 stream 路径退化成"全算完再写"。改成惰性生成器 `(fn(j) for j in jobs)`。
+
+**验证**（`code/test_match/_live_progress_check.py`，可重复跑）：4 条断言全过 ——
+正常返回 / mtime 过 90 s ⇒ `null` / 坏 json ⇒ 200 且 `null` / 真跑 1 iter×4 局时
+`done` 出现 `0 → 2 → 4`（≥2 个正的中间值）。
+
+---
+
 ## 4. 怎么加一个新来源（10 行）
 
 **新建 `code/dash/sources/my_thing.py`，就完了**——`sources/__init__.py` 用
@@ -583,16 +627,28 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 519 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 1809 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
-| `code/progress_web/style.css` | 520 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
-| `code/test_match/_nan_guard_check.py` | 98 | （v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / E30 真 run） |
+| `code/check_progress_web.py` | 541 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
+| `code/progress_web/app.js` | 1830 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
+| `code/test_match/_nan_guard_check.py` | 98 |
+| `code/test_match/_live_progress_check.py` | 94 |（v1.16）`live.json` 端到端回归（正常/过期/坏文件/真跑递增） |
+| `code/my_ai/az_intent/live_progress.py` | 68 |（v1.16）采样实时进度旁路文件（原子写、异常全吞） | （v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / E30 真 run） |
 | `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
 | `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 / §11 附录 |
 
 ## 10. 变更记录
 
+* **v1.16（2026-11-29，采样阶段实时进度）** 用户问"rollout 中间日志会实时打印已完成多少局吗"——
+  答案是**不会**（两个模式都是整批/整个 iter 跑完才打一行）。按选定的方案 B 做**旁路文件**而不是改日志：
+  训练器每完成一局/一块覆盖写 `<run>/live.json`（`code/my_ai/az_intent/live_progress.py`，
+  原子替换 + 异常全吞），面板顶上多一张卡 `本轮 · iter 42 · 采样中 | 13/32 局 · 41% | 已 1m08s · 剩约 41s`；见 §3.6。
+  - 动作类：`collect/collect_prealloc` 传 `live_path` 时把块切细到 `2×workers`（否则块几乎同时结束、
+    进度"卡 0 再跳满"）；不传时切法一字不改。位置模式本来就是每局一个 job ⇒ 每局更新。
+  - 读方按 **mtime 90 s** 判过期（训练停了就不显示旧数字），坏文件/老 run 一律当"没有"，不报错。
+  - 顺带修：`ResidentPool._imap()` 单进程兜底写成了 `iter([...])`（先全跑完）⇒ 改成惰性生成器；
+    这既让 workers=1 时也能实时，也修了 stream 写入路径的"先全算完再写"退化。
+  - 新增回归 `code/test_match/_live_progress_check.py`：4 条断言（正常 / 过期 / 坏文件 / 真跑时 done 递增）全过。
 * **v1.15（2026-11-28，位置 PPO 模式加「每 iter 耗时」）** 用户报"位置训练这个新模式的面板里看不到每 iter 耗时"。
   - 数字表（位置：`iter 局 决策 **每iter** 位置更新 …`；动作类也加了 `每iter`）、iter 明细（`wall_iter_s`）、
     以及位置模式新图「每 iter 耗时 (s)」三处都有；见 §3.5。

@@ -26,6 +26,7 @@ for path in (ROOT, ROOT / "Ant-Game", ROOT / "code", ROOT / "code" / "cpp_engine
 
 from my_ai.az_intent import ppo_v3_collect as C  # noqa: E402
 from my_ai.az_intent import ppo_v3_pos as P  # noqa: E402
+from my_ai.az_intent import live_progress  # noqa: E402 —— 采样实时进度（<run>/live.json）
 from my_ai.az_intent.ppo_v3 import compute_returns  # noqa: E402
 from my_ai.az_intent.ppo_v3_train import load_ckpt  # noqa: E402
 from my_ai.az_intent.train_pos_rng import make_small_posnet  # noqa: E402
@@ -131,6 +132,12 @@ def _collect_job(job):
         aux=_WORKER["aux"], stats_out=stats, board_dtype="fp16",
         position_decider=make_decider(net, train_seat, _WORKER["temperature"]))
     return rows, stats
+
+
+def _collect_job_idx(pair):
+    """`(idx, job)` → `(idx, _collect_job(job))`（顶层函数，可 pickle；给 imap_unordered 用）。"""
+    idx, job = pair
+    return int(idx), _collect_job(job)
 
 
 def position_advantages(rows: list[dict], gamma: float, aux_lam: float,
@@ -299,7 +306,20 @@ def main() -> int:
             jobs = [(args.seed + (iteration - 1) * args.games_per_iter + i,
                      (iteration - 1) * args.games_per_iter + i, i % 2, state, args.max_rounds)
                     for i in range(args.games_per_iter)]
-            results = pool.map(_collect_job, jobs)
+            # 采样阶段实时进度（看板读 <run>/live.json 显示"本轮采样 12/32 局"）。
+            # 用 imap_unordered 拿"完成一局就回调"，再按 job 下标复位 ⇒ `results` 与
+            # `pool.map` **顺序完全一致**（训练语义零变化）。
+            live = out / "live.json"
+            trk = live_progress.Tracker(live, iter=iteration, total=len(jobs))
+            results = [None] * len(jobs)
+            for idx, res in pool.imap_unordered(_collect_job_idx, list(enumerate(jobs))):
+                results[idx] = res
+                n_rows = len(res[0]) if res and res[0] else 0
+                trk.advance(1, n_rows)
+            del trk
+            live_progress.write(live, phase="update", iter=iteration, done=len(jobs),
+                                total=len(jobs),
+                                elapsed_s=None, eta_s=None)
             rows = [r for game_rows, _ in results for r in game_rows]
             metrics = update_position(net, optimizer, rows, gamma=args.gamma,
                                       aux_lam=args.aux_lambda,

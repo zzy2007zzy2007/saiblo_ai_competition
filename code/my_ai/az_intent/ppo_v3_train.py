@@ -3355,6 +3355,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     jsonl = out_dir / "train.jsonl"
+    # 采样阶段的实时进度旁路文件（看板读它显示"本轮采样 12/32 局"；写失败不影响训练）
+    _live_path = out_dir / "live.json"
+    C.live_progress.clear(_live_path)      # 上一轮残留的先清掉，免得看板显示旧进度
     device, dev_name = resolve_device(args.device)
     torch.set_num_threads(int(args.threads))         # 训练进程多线程（P4）；rollout worker 自己设 1
     torch.manual_seed(int(args.seed))
@@ -3825,7 +3828,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         state_now, seeds, n_macro=len(policy.macro_classes),
                         max_rounds=int(args.max_rounds), game_id0=it * 10000,
                         board_dtype=str(args.board_dtype), ipc=str(args.prealloc_ipc),
-                        verify=bool(int(args.prealloc_verify)), logit_bonus=lb_frozen)
+                        verify=bool(int(args.prealloc_verify)), logit_bonus=lb_frozen,
+                        live_path=_live_path, iter_no=it)
                     n_dec = len(buf)
                     rss_rows = float(rtime.get("rss_mb_after_play", rss_mb()))
                     worker_rss = float(rtime.get("children_rss_mb_after_play",
@@ -3834,7 +3838,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     rows, stats, rtime = pool.collect(
                         state_now, seeds, max_rounds=int(args.max_rounds), game_id0=it * 10000,
                         board_dtype=str(args.board_dtype), sort_by_game=True,
-                        logit_bonus=lb_frozen)
+                        logit_bonus=lb_frozen, live_path=_live_path, iter_no=it)
                     n_dec = len(rows)
                     rss_rows = rss_mb()
                     worker_rss = children_rss_mb()     # 8 个 rollout worker 的 RSS 之和

@@ -135,6 +135,7 @@ function debounce(fn, ms) {
 const state = {
   kind: "class",
   wallSource: null,     // 每 iter 耗时的来源：'jsonl'（原生）/ 'ckpt'（差值推算）/ null
+  live: null,           // 采样阶段实时进度（payload.live；训练器每完成一局写 <run>/live.json）
   cols: [],
   rows: [],
   classHist: [],        // 每 iter 的 24 类原始计数（payload.class_hist；给"点数字看桶内明细"用）
@@ -856,6 +857,26 @@ function renderCards() {
   const age = st.age_s;
 
   const cards = [];
+
+  // 采样阶段的**实时进度**（训练器每完成一局/一块写一次 <run>/live.json；90 s 没更新就当没有）
+  const liveCard = (() => {
+    const L = state.live;
+    if (!L || !isNum(L.total) || L.total <= 0) return "";
+    const done = Math.min(isNum(L.done) ? L.done : 0, L.total);
+    const lpct = (100 * done) / L.total;
+    const phase = L.phase || "rollout";
+    const what = phase === "rollout" ? "采样中"
+      : phase === "assemble" ? "采样完·组装/写入"
+        : phase === "update" ? "更新中" : "";
+    const head = `本轮${isNum(L.iter) ? ` · iter ${Math.round(L.iter)}` : ""}${what ? ` · ${what}` : ""}`;
+    const el = isNum(L.elapsed_s) ? dur(L.elapsed_s) : "—";
+    const eta = phase === "rollout" && isNum(L.eta_s) ? ` · 剩约 ${dur(L.eta_s)}` : "";
+    return `<div class="card live"><div class="k">${head}</div>
+      <div class="v">${f0(done)}/${f0(L.total)} <small>局 · ${lpct.toFixed(0)}%</small></div>
+      <div class="bar"><i style="width:${lpct.toFixed(2)}%"></i></div>
+      <div class="k" style="margin-top:2px">已 ${el}${eta}${isNum(L.age_s) ? ` · ${ago(L.age_s)}更新` : ""}</div></div>`;
+  })();
+  if (liveCard) cards.push(liveCard);
 
   cards.push(`
     <div class="card">
@@ -1735,6 +1756,7 @@ function applyData(j) {
   state.cols = j.cols || [];
   state.kind = j.kind || "class";
   state.wallSource = j.wall_source || null;      // 每 iter 耗时是「jsonl 原生」还是「ckpt 差值推算」
+  state.live = j.live || null;                   // 采样阶段实时进度（没有/过期 ⇒ null）
   state.rows = j.rows || [];
   state.classHist = j.class_hist || [];
   state.coinsHist = j.coins_hist || [];

@@ -169,6 +169,9 @@ button:active { transform: translateY(1px); }
 .card.bad .v { color: var(--bad); }
 .card.good { border-color: var(--good); }
 .card.good .v { color: var(--good); }
+/* 采样阶段实时进度卡（<run>/live.json） */
+.card.live { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); }
+.card.live .v { color: var(--accent); }
 
 .bar {
   position: relative;

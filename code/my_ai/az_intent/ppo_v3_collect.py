@@ -87,6 +87,7 @@ from my_ai.az_intent.ppo_v3 import (          # noqa: E402 —— 训练器/aux/
 from my_ai.az_intent.ppo_v3_pos import (     # noqa: E402 —— 位置层/可用集/引擎红线（M0）
     BUILD_CLS, DOWNGRADE_CLS, HOLD_CLS, NUM_CLASSES, assert_cpp_engine, available_classes,
     class_semantics, engine_tag, macro_classes, step_decision)
+from my_ai.az_intent import live_progress  # noqa: E402,F401 —— 采样实时进度（<run>/live.json）
 
 # ─── 常量 ───────────────────────────────────────────────────────────────────
 MAX_WORKERS = 8               # 仓库铁律：总进程 ≤ 16 ⇒ workers ≤ 8（训练/评估不叠加）
@@ -1404,6 +1405,22 @@ def _dump_tie_rec(st: dict[str, Any], seed: int, gid: int, rec_dir: str) -> None
             fh.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
+def _idx_fn(fn: Any):
+    """把 `fn(job)` 包成 `fn((idx, job)) -> (idx, fn(job))`（顶层函数 ⇒ 可 pickle，供 imap 用）。"""
+    return _IdxCall(fn)
+
+
+class _IdxCall:
+    """可 pickle 的小包装：`__call__((idx, job))` ⇒ `(idx, fn(job))`。"""
+
+    def __init__(self, fn: Any) -> None:
+        self.fn = fn
+
+    def __call__(self, pair: tuple) -> tuple:
+        idx, job = pair
+        return int(idx), self.fn(job)
+
+
 def _collect_chunk(job: tuple) -> dict[str, Any]:
     """worker 的一**批**局：`(state_dict|None, seeds, game_ids, max_rounds[, board_dtype])`。
 
@@ -1569,13 +1586,45 @@ class ResidentPool:
     def _map(self, fn: Any, jobs: list) -> list:
         return self._pool.map(fn, jobs) if self._pool is not None else [fn(j) for j in jobs]
 
+    def _map_tracked(self, fn: Any, jobs: list, live_path: Any = None, *,
+                     iter_no: int | None = None, total: int | None = None) -> list:
+        """和 `_map` 语义**逐位相同**，只是顺便把"完成了几块/几局"写进 `live.json`。
+
+        用 `imap_unordered` 拿到"完成一块就回调"的能力，再**按 job 下标复位**顺序
+        ⇒ 返回的 `results` 与 `pool.map` 完全一致（顺序也一样），训练语义零变化。
+        只有 `live_path` 给定时才走这条路，否则直接 `_map`。
+        """
+        if not live_path:
+            return self._map(fn, jobs)
+        tr = live_progress.Tracker(live_path, iter=iter_no, total=total)
+        out: list = [None] * len(jobs)
+        for k, res in enumerate(self._imap(_idx_fn(fn), list(enumerate(jobs)))):
+            idx, payload = res
+            out[idx] = payload
+            stats = (payload.get("stats") or []) if isinstance(payload, dict) else []
+            n_games = len(stats) if stats else 1
+            # 行数：`_collect_chunk` 直接给 rows；`_collect_play` 只给每局的 n_rows
+            n_rows = len(payload.get("rows") or []) if isinstance(payload, dict) else 0
+            if not n_rows and stats:
+                n_rows = sum(int(s.get("n_rows") or 0) for s in stats)
+            tr.advance(n_games, n_rows)
+        tr.finish("assemble")
+        return out
+
     def _imap(self, fn: Any, jobs: list) -> Any:
-        """**边算边取**（`imap_unordered`）：主进程收到一块就能处理一块并立刻释放。"""
-        return self._pool.imap_unordered(fn, jobs) if self._pool is not None else iter([fn(j) for j in jobs])
+        """**边算边取**（`imap_unordered`）：主进程收到一块就能处理一块并立刻释放。
+
+        ⚠️ 单进程兜底（`self._pool is None`）**必须是惰性生成器**：写成 `iter([fn(j) for j in jobs])`
+        会先把所有 job 全跑完再返回 ⇒ 实时进度会"卡 0 到最后一下跳到满"。
+        """
+        if self._pool is not None:
+            return self._pool.imap_unordered(fn, jobs)
+        return (fn(j) for j in jobs)
 
     def collect(self, state: dict, seeds: Iterable[int], *, max_rounds: int = DEFAULT_MAX_ROUNDS,
                 game_id0: int = 0, rows_out: list | None = None, board_dtype: str = "fp32",
                 sort_by_game: bool = False, logit_bonus: dict | None = None,
+                live_path: Any = None, iter_no: int | None = None,
                 ) -> tuple[list[dict], list[dict], dict[str, float]]:
         """`policy.state_dict()` + seeds ⇒ `(rows, 每局汇总, 耗时分解)`（**copy 路径**，M12 行为不变）。
 
@@ -1588,13 +1637,19 @@ class ResidentPool:
             raise ValueError("seeds 为空")
         if self.out_dir:
             Path(self.out_dir).mkdir(parents=True, exist_ok=True)
-        n_chunk = max(1, min(self.workers, len(seeds)))
+        # 开了实时进度（`live_path`）⇒ 把块切细到 **2×workers** 个：按 workers 切块时所有块几乎
+        # 同时结束，进度会是"0 卡 90% 的时间、然后一下跳到 100%"，没有意义。切细后每块 1~2 局，
+        # 进度大约每 10 s 动一次；代价只是多 pickle 几份 state_dict（每份 ~2 MB）。
+        # **不传 live_path 时切法一字不改**（老行为逐位不变）。
+        n_chunk = (min(len(seeds), 2 * self.workers) if live_path
+                   else max(1, min(self.workers, len(seeds))))
         pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
         chunks = [pairs[i::n_chunk] for i in range(n_chunk)]      # 交错切分（局长差异小，够均衡）
         jobs = [self._job(state, ch, int(max_rounds), str(board_dtype), logit_bonus)
                 for ch in chunks]
         t0 = time.perf_counter()
-        results = self._map(_collect_chunk, jobs)
+        results = self._map_tracked(_collect_chunk, jobs, live_path, iter_no=iter_no,
+                                    total=len(seeds))
         t_pool = time.perf_counter() - t0
         rows: list[dict] = []
         stats: list[dict] = []
@@ -1638,6 +1693,7 @@ class ResidentPool:
                          reward_key: str = "reward",
                          board_shape: Sequence[int] = BOARD_SHAPE,
                          logit_bonus: dict | None = None,
+                         live_path: Any = None, iter_no: int | None = None,
                          ) -> tuple[RolloutBuffer, list[dict], dict[str, Any]]:
         """**M13 预分配路径**：两阶段 + (共享内存 | 分块流式) ⇒ `(buffer, 每局汇总, 耗时/内存)`。
 
@@ -1660,7 +1716,9 @@ class ResidentPool:
         if str(ipc) not in ("shm", "stream"):
             raise ValueError(f"ipc 只能是 ('shm','stream')，收到 {ipc!r}")
         bd = str(board_dtype).lower()
-        n_chunk = max(1, min(self.workers, len(seeds)))
+        # 同 `collect()`：开实时进度就把块切细到 2×workers（太粗的话进度会"卡在 0 然后跳满"）
+        n_chunk = (min(len(seeds), 2 * self.workers) if live_path
+                   else max(1, min(self.workers, len(seeds))))
         pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
         chunks = [pairs[i::n_chunk] for i in range(n_chunk)]
         n_chunks = len(chunks)
@@ -1669,7 +1727,9 @@ class ResidentPool:
         # ── 阶段 1：打局（rows 留在 worker，只回传清单）────────────────────────────
         jobs = [self._job(state, ch, int(max_rounds), bd, logit_bonus) for ch in chunks]
         t0 = time.perf_counter()
-        results = self._map(_collect_play, jobs)
+        # 粒度 = **每个 worker 块**（`n_chunk = min(workers, 局数)`，8 workers ⇒ 32 局 8 次更新）
+        results = self._map_tracked(_collect_play, jobs, live_path, iter_no=iter_no,
+                                    total=len(seeds))
         t_play = time.perf_counter() - t0
         n_of: dict[int, int] = {}
         stats: list[dict] = []
