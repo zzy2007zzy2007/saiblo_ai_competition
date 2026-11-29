@@ -965,12 +965,16 @@ function averageOf(fn, n, k) {
 }
 
 /* ============ 数字表 ============ */
+//: 动作类模式只有"总耗时"、没有 rollout/update 拆分时才补这一列；有拆分就不显示（用户要求：
+//: `每iter` ≈ rollout + update，两列已经在旁边了，再来一列是冗余）。
+const ITER_TIME_COL = {
+  k: "wall_iter_s", h: "每iter", f: secText,
+  title: "该 iter 的总墙钟（rollout + update + 存盘）；这一个 run 的 jsonl 没有 rollout/update 拆分，所以才补这一列",
+};
 const TABLE_COLS = [
   { k: "iter", h: "iter", f: (v) => (isNum(v) ? String(Math.round(v)) : "—") },
   { k: "wall_rollout_s", h: "rollout", f: (v) => f1(v) + "s" },
   { k: "wall_train_s", h: "update", f: (v) => f1(v) + "s" },
-  { k: "wall_iter_s", h: "每iter", f: secText,
-    title: "该 iter 的总墙钟（rollout + update + 存盘）；和 rollout+update 略有出入是正常的（存盘/校验等）" },
   { k: "decisions", h: "决策", f: f0 },
   { k: "calc.decisions_per_game", h: "决策/局", f: (v) => (isNum(v) ? v.toFixed(0) : "—") },
   { k: "entropy", h: "ent", f: f3 },
@@ -1010,13 +1014,27 @@ const POSITION_TABLE_COLS = [
   { k: "pos.17.n", h: "闪电", f: f0 },
 ];
 
+/** 这次显示哪些列：
+ *  · 位置模式 ⇒ 固定 `POSITION_TABLE_COLS`（那张表本来就没有 rollout/update）；
+ *  · 动作类模式 ⇒ `TABLE_COLS`；**只有当这个 run 没有 rollout/update 拆分时**才补一列 `每iter`
+ *    （有拆分就不补 —— 用户要求：`每iter` ≈ rollout+update，三列并排是冗余）。
+ */
+function tableColsFor() {
+  if (state.kind === "position") return POSITION_TABLE_COLS;
+  const hasSplit = state.IX["wall_rollout_s"] !== undefined && state.IX["wall_train_s"] !== undefined;
+  if (hasSplit) return TABLE_COLS;
+  const cols = TABLE_COLS.slice();
+  cols.splice(1, 0, ITER_TIME_COL);          // 插在 iter 后面
+  return cols;
+}
+
 function renderTable() {
   const table = $("#table");
   const thead = table.querySelector("thead");
   const tbody = table.querySelector("tbody");
   const wrap = table.parentElement;
   const rows = state.rows;
-  const tableCols = state.kind === "position" ? POSITION_TABLE_COLS : TABLE_COLS;
+  const tableCols = tableColsFor();
 
   const keepTop = wrap.scrollTop;
   const atBottom = keepTop + wrap.clientHeight >= wrap.scrollHeight - 12;
@@ -1067,15 +1085,19 @@ function renderTable() {
   // 跟最新行时自动滚到底（新 iter 一进来就能看到），否则保持用户自己的滚动位置
   wrap.scrollTop = atBottom ? wrap.scrollHeight : keepTop;
 
-  const wallNote = state.wallSource === "ckpt"
-    ? "『每iter』= 相邻 ckpt 的 mtime 差值推算（该 run 的 train.jsonl 没记 wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —"
-    : (state.wallSource === "jsonl" ? "『每iter』= train.jsonl 的 wall_iter_s（精确）" : "『每iter』该 run 拿不到（既没 wall_iter_s 也没 ckpt 序列）");
+  // 『每iter』的说明**只在这列真的显示时**才附上（有 rollout/update 拆分的 run 不显示这列）
+  const showIterTime = tableCols.some((c) => c.k === "wall_iter_s");
+  const wallNote = !showIterTime ? ""
+    : state.wallSource === "ckpt"
+      ? "『每iter』= 相邻 ckpt 的 mtime 差值推算（该 run 的 train.jsonl 没记 wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —"
+      : (state.wallSource === "jsonl" ? "『每iter』= train.jsonl 的 wall_iter_s（精确）"
+        : "『每iter』该 run 拿不到（既没 wall_iter_s 也没 ckpt 序列）");
   const base = state.kind === "position"
     ? `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter；位置更新只来自轮换的训练座位；建塔/降级/闪电是位置样本数，不是动作类占比`
     : `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；点**数字**看这个桶里每个类各多少；图表里有 ${state.cols.length} 个指标可选）`
       + "；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2"
       + "；HOLD+建+拆+升L1+升L2+类13+闪+其他 = 100%";
-  $("#table-note").textContent = `${base}；${wallNote}`;
+  $("#table-note").textContent = wallNote ? `${base}；${wallNote}` : base;
 
   if (pop.el && pop.key) refreshBucketPop();      // 弹着的时候刷新一下数字（不重建 DOM 骨架）
   refreshRowDetail();                             // 行详情窗同理（窗口跟着数据走）

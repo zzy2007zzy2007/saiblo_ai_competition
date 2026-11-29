@@ -636,7 +636,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 543 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 1830 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/progress_web/app.js` | 1851 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
 | `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 |（v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / 真 NaN run） |
 | `code/test_match/_live_progress_check.py` | 125 |（v1.16/1.17）`live.json` 端到端回归：正常 / 过期 / 100 s 仍显示 / idle / 坏文件 / 心跳 / finish / 真跑递增 |
@@ -647,6 +647,13 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.18（2026-11-29，按用户要求去掉动作类表格里多余的「每iter」）** 动作类 run 的数字表本来就有
+  `rollout` / `update` 两列，再并一列 `每iter`（≈ 两者之和 + 存盘）是冗余。改成
+  **`tableColsFor()`**：有 `wall_rollout_s` **且** 有 `wall_train_s` ⇒ **不显示** `每iter`
+  （表注里那段"每iter 从哪来"的说明也一起不显示）；只有在**没有拆分**的老/特殊 run 上才把它补在 `iter` 后面。
+  位置模式本来就只有总耗时（那张表没有 rollout/update）⇒ 照旧显示。
+  实测：`ppo_e3_vsep_g99_tierandom_noq_50x64_20261129` / `ppo_v3_e3_long` 表头是
+  `iter rollout update 决策 …`（无 `每iter`）；`ppo_position_e3_150iter_20261128` 仍是 `iter 局 决策 每iter …`。
 * **v1.17（2026-11-29，修"实时进度卡会闪没"）** 用户实测：卡片显示 `0/64 局` 之后**消失**，刷新也没用，
   过一两分钟又自己出现。根因是"写方心跳太稀 × 读方阈值太紧"：
   - 动作类按 workers 切块 ⇒ 一块 = 4 局 ≈ **160 s** 才写一次；读方阈值只有 **90 s** ⇒ 中间 **70 s**
@@ -668,8 +675,8 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
     这既让 workers=1 时也能实时，也修了 stream 写入路径的"先全算完再写"退化。
   - 新增回归 `code/test_match/_live_progress_check.py`：4 条断言（正常 / 过期 / 坏文件 / 真跑时 done 递增）全过。
 * **v1.15（2026-11-28，位置 PPO 模式加「每 iter 耗时」）** 用户报"位置训练这个新模式的面板里看不到每 iter 耗时"。
-  - 数字表（位置：`iter 局 决策 **每iter** 位置更新 …`；动作类也加了 `每iter`）、iter 明细（`wall_iter_s`）、
-    以及位置模式新图「每 iter 耗时 (s)」三处都有；见 §3.5。
+  - 数字表（位置：`iter 局 决策 **每iter** 位置更新 …`；动作类**只在没有 rollout/update 拆分时**才补这一列，
+    见 v1.18）、iter 明细（`wall_iter_s`）、以及位置模式新图「每 iter 耗时 (s)」三处都有；见 §3.5。
   - 数据：`_iter_wall()` 按 `wall_iter_s`（jsonl 原生）→ **相邻 ckpt 的 mtime 差值**（位置分支目前不记耗时）
     → `None` 的顺序取；**没有默认值**，拿不到就显示 `—`，并在表注里写明这次用的是哪一种。
   - 顺带：**异常慢的 iter 高亮**（> 显示行中位数 1.8× 且差 > 15 s，橙色 + hover 说明），
