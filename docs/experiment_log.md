@@ -18361,3 +18361,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_205845_adaptive_flat_prefix_cap8192_b16/output.log`
 - **result**: 与 4096 节点基准同一 6 帧、每帧每概率重复 2 次，只把每决策前缀节点上限提高到 8192；缓存开关两侧 Q/选位/访问分配仍逐值一致。恒定概率总 wall 31.632→31.746 秒（0.996×，无提速），实际推进 120416→91378（−24.1%）；建塔候选 32/33：10.277→10.532 秒，拆塔候选 2：0.642→0.670 秒，闪电候选 271：20.712→20.544 秒。衰减概率总 wall 34.336→35.304 秒（0.973×）；增加节点上限未改善实际墙钟，下一步 profile 重复 clone、动作采样和叶值开销，不能只凭推进数判断瓶颈。数据 `training_history/adaptive_flat_prefix_cap8192_b16_20261129.json`。
+
+## 2026-11-29 21:03:52 — adaptive_flat_prefix_profile_const
+
+- **commit**: `f559e8e` (dirty: 7 files)
+- **exit**: 0，用时 46s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=4096 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --profile-frames 0,1,2 --json training_history/adaptive_flat_prefix_profile_const_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_210352_adaptive_flat_prefix_profile_const/output.log`
+- **result**: 同一 E3 自对局的闪电（271 候选）、建塔（33）、拆塔（2）帧，恒定概率、`B=16m, β=.25`，`cProfile` 比较前缀开关。闪电原路径 `wall=5.506s`，其中叶值累计 `3.272s`、`advance_round` `1.838s`、clone `0.059s/1566次`；4096 上限完整树 `wall=5.289s`，叶值 `3.302s`、推进 `1.472s`、clone `0.209s/5332次`（推进 20720→15574）。建塔原路径叶值 `1.714s`、推进 `0.872s`、clone `0.020s/594次`；树版叶值 `1.736s`、推进 `0.679s`、clone `0.177s/4315次`。拆塔原路径叶值 `0.110s`、推进 `0.061s`；树版叶值 `0.108s`、推进 `0.045s`、clone `0.001→0.016s`。证明“省推进被多次 clone 和不变的叶值成本抵消”，不支持先前仓促的“推进不是瓶颈”判断；数据 `training_history/adaptive_flat_prefix_profile_const_20261129.json`。

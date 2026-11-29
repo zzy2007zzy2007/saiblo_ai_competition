@@ -118,6 +118,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     rounds = 0
     logical_rounds = 0
     prefix_on = simulate is None and os.environ.get("AZAI_PPO_V3_ADAPTIVE_PREFIX", "0") == "1"
+    prefix_mode = os.environ.get("AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE", "full") if prefix_on else "off"
+    if prefix_mode not in ("off", "full", "quiet"):
+        raise ValueError(f"adaptive_flat prefix mode must be full or quiet: {prefix_mode}")
     prefix_max_nodes = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES", "4096")) if prefix_on else 0
     if prefix_on and prefix_max_nodes < 1:
         raise ValueError("adaptive_flat prefix node cap must be positive")
@@ -161,7 +164,10 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                     pass
             sim.advance_round()
             rounds += 1
-            if key is not None and prefix_nodes < prefix_max_nodes:
+            # A random action is usually a nearly unique branch.  In quiet
+            # mode, cache only the shared no-op run and then simulate in place.
+            if (key is not None and prefix_nodes < prefix_max_nodes
+                    and (prefix_mode == "full" or a is None)):
                 cur = len(nodes)
                 nodes.append(sim)
                 edges[key] = cur
@@ -189,7 +195,8 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         elapsed = time.perf_counter() - t0
         detail = {"candidates": m, "random": n * m, "random_visits": [n] * m,
                   "q": q.tolist(), "selected": i, "sim_rounds": rounds,
-                  "logical_rounds": logical_rounds, "prefix_hits": prefix_hits,
+                  "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
+                  "prefix_hits": prefix_hits,
                   "prefix_nodes": prefix_nodes, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
     if uniform_budget:
@@ -211,7 +218,8 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         detail = {"candidates": m, "random": b, "quiet": quiet.tolist(),
                   "random_visits": (visits - 1).tolist(), "q": q.tolist(),
                   "selected": i, "sim_rounds": rounds,
-                  "logical_rounds": logical_rounds, "prefix_hits": prefix_hits,
+                  "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
+                  "prefix_hits": prefix_hits,
                   "prefix_nodes": prefix_nodes, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
     total = np.zeros(m, dtype=np.float64)
@@ -252,7 +260,8 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     detail = {"candidates": m, "random": b, "quiet": quiet.tolist(),
               "random_visits": (visits - 1).tolist(), "q": q.tolist(),
               "selected": i, "sim_rounds": rounds,
-              "logical_rounds": logical_rounds, "prefix_hits": prefix_hits,
+              "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
+              "prefix_hits": prefix_hits,
               "prefix_nodes": prefix_nodes, "wall_s": elapsed}
     if os.environ.get("AZAI_PPO_V3_ADAPTIVE_TRACE", "") == "1":
         import sys
