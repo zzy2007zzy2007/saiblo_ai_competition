@@ -115,6 +115,19 @@ def main() -> None:
               f"speedup={before / after:.3f}x "
               f"advances={advances_before}->{advances_after} "
               f"saved={(1 - advances_after / advances_before) * 100:.1f}%", flush=True)
+        for cls, name in ((0, "build"), (16, "downgrade"), (17, "lightning")):
+            group = [r for r in subset if r["cls"] == cls]
+            if not group:
+                continue
+            off_s = sum(r["off"]["detail"]["wall_s"] for r in group)
+            on_s = sum(r["on"]["detail"]["wall_s"] for r in group)
+            off_r = sum(r["off"]["detail"]["sim_rounds"] for r in group)
+            on_r = sum(r["on"]["detail"]["sim_rounds"] for r in group)
+            cand = sorted({r["candidates"] for r in group})
+            print(f"[prefix] {mode} {name} cls={cls} frames={len({r['frame'] for r in group})} "
+                  f"candidates={cand} wall={off_s:.3f}->{on_s:.3f}s "
+                  f"speedup={off_s / on_s:.3f}x advances={off_r}->{on_r} "
+                  f"saved={(1 - on_r / off_r) * 100:.1f}%", flush=True)
     print(f"[prefix] wrote {dest}", flush=True)
 
 
