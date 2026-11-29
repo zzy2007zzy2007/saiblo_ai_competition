@@ -18483,13 +18483,46 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
 - **output**: `training_history/runs/20261129_221640_adaptive_sparse_opp_p02194/output.log`
 - **result**: 对手单边、稀疏回合 `1,4,8`、每窗口 `p=.2194`；同 6 帧×2 重复，缓存开/关 Q、选位、访问分配一致。推进 120416→52456（−56.4%），墙钟 **30.686→24.036 秒（1.277×，省 21.7%）**；建塔 1.334×、拆塔 1.372×、闪电 1.247×。但每条路径期望对手尝试次数仅 0.66，远低于原逐回合 `p=.2194` 的 3.51；它是不同且更静默的模拟模型，强度未测。数据 `training_history/adaptive_sparse_opp_p02194_20261129.json`。
 
-## 2026-11-29 22:16:40 — adaptive_sparse_opp_p02194
+## 2026-11-29 22:39:59 — cpp_clone_ctor_trial
 
-- **commit**: `ff40d52` (dirty: 8 files)
-- **exit**: 0，用时 84s
+- **commit**: `f5768a7` (dirty: 8 files)
+- **exit**: 0，用时 46s
 - **cmd**:
   ```bash
-  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.219418424 --json training_history/adaptive_sparse_opp_p02194_20261129.json
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/cpp_engine/bench_clone_copy_ctor.py
   ```
-- **output**: `training_history/runs/20261129_221640_adaptive_sparse_opp_p02194/output.log`
-- **result**: _待填_
+- **output**: `training_history/runs/20261129_223959_cpp_clone_ctor_trial/output.log`
+- **result**: 独立编译旧源码与新成员初始化版 `.pyd`，均不覆盖现役；第 40/100/190 回合，现役和旧源码的 clone 立即释放约 25 µs，新版 3.9–4.4 µs（约 5.7–6.2×）。保留 400 份时旧版 38–40 µs、新版 17–18 µs（约 2.1–2.3×）；`clone+advance` 旧版 66–85 µs、新版 45–62 µs。脚本验证每个克隆的即时状态和独立演化。完整输出见日志。
+
+## 2026-11-29 22:41:31 — cpp_clone_ctor_verify
+
+- **commit**: `f5768a7` (dirty: 9 files)
+- **exit**: 0，用时 2s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/cpp_engine/bench_clone_copy_ctor.py --reuse-build
+  ```
+- **output**: `training_history/runs/20261129_224131_cpp_clone_ctor_verify/output.log`
+- **result**: 在现役/旧源码/新版三种独立进程中，对第 40/100/190 回合的原状态与克隆应用相同操作并各推进 20 回合；逐回合比较血量、金币、塔、蚁、信息素、武器、RNG 等。三版的轨迹 SHA16 依次同为 `d8ff3066125f5a46 / 4bb4143e776b9d73 / 4bc6f840e3fd7ae4`，且修改克隆不改变原状态。复测 clone 提速方向一致。
+
+## 2026-11-29 22:41:55 — cpp_clone_ctor_search_active
+
+- **commit**: `f5768a7` (dirty: 10 files)
+- **exit**: 0，用时 43s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 1 --repeats 1 --prob-modes const --const-prob 1.0 --json training_history/cpp_clone_ctor_search_active_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_224155_cpp_clone_ctor_search_active/output.log`
+- **result**: 现役 `.pyd`，自适应选位 3 个真实局面（闪电 271 候选、建塔 33、拆塔 2），稀疏 `1,4,8`、对手 `p=1`：无缓存 7.497s、有缓存 7.132s；逐帧 Q、选位、访问分配作为新版对照。数据 `training_history/cpp_clone_ctor_search_active_20261129.json`。
+
+## 2026-11-29 22:42:50 — cpp_clone_ctor_search_new
+
+- **commit**: `f5768a7` (dirty: 10 files)
+- **exit**: 0，用时 43s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 1 --repeats 1 --prob-modes const --const-prob 1.0 --json training_history/cpp_clone_ctor_search_new_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_224250_cpp_clone_ctor_search_new/output.log`
+- **result**: 独立优化版 `.pyd`、同一局面/配置：无缓存 7.428s、有缓存 6.976s，分别比现役快约 0.9% 和 2.2%。跨版本三帧选位、逐候选 Q、访问分配完全一致（Q 最大误差 0）。微基准大幅提速未等比例传到整次决策，说明这批配置的总耗时主要在其他环节。数据 `training_history/cpp_clone_ctor_search_new_20261129.json`。

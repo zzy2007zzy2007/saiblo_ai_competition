@@ -13,6 +13,9 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
+if os.environ.get("AZAI_NATIVE_GAME_DIR"):
+    sys.path.insert(0, os.environ["AZAI_NATIVE_GAME_DIR"])
+    import native_game  # noqa: F401  # Load the isolated engine before facade imports.
 for path in (ROOT, ROOT / "code", ROOT / "code" / "cpp_engine", ROOT / "Ant-Game"):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
