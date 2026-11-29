@@ -2942,6 +2942,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "η/β/门控的退火进度按**总进度** `t/T` 算 ⇒ 不会重来）")
     ap.add_argument("--collect-only", action="store_true",
                     help="只采集 + 建 buffer + 报内存/耗时（不跑 epoch0/update）——测 128 局上限用")
+    ap.add_argument("--collect-iter-index", type=int, default=None,
+                    help="仅 collect-only：从无 explore_state 的对应 ckpt 复现指定零基 iter 的游戏种子；"
+                         "要求 --resume ckpt 的 iter 字段等于此值，--iters 等于此值+1")
     # **M13**：buffer 内存（128 局/iter 的前提）
     ap.add_argument("--buffer-mode", default="prealloc", choices=C.BUFFER_MODES,
                     help="prealloc（默认）= **两阶段预分配**（worker 直接写进预分配列，零整表拷贝）；"
@@ -3796,6 +3799,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         _adv_env0 = (_resume_explore_state.get("adv_std_env_0")
                      if _resume_explore_state.get("adv_std_env_0") is not None else _adv_env0)
         _ex_t_open = _resume_explore_state.get("t_open1", _ex_t_open)
+    if args.collect_iter_index is not None:
+        replay_it = int(args.collect_iter_index)
+        if (not args.collect_only or not args.resume or replay_it < 0
+                or str(args.iters_mode) != "total" or int(args.iters) != replay_it + 1
+                or resume_meta.get("iter") is None
+                or int(resume_meta["iter"]) != replay_it):
+            raise ValueError("--collect-iter-index 仅能用于对应 ckpt 的单轮 collect-only："
+                             "--iters-mode total --iters INDEX+1 --resume ckpt(iter=INDEX)")
+        _it_begin = replay_it
+        print(f"[train] 固定种子重采：iter={replay_it}（ckpt iter 字段一致）", flush=True)
     t_start = time.perf_counter()
     try:
         for it in range(int(_it_begin), int(args.iters)):

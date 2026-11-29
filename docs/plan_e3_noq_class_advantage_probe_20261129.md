@@ -11,3 +11,5 @@
 等待原 50 iter 训练退出，避免并行多进程。用 `iter0030.pt` 和 `iter0040.pt` 各自 `--iters-mode total --iters 31/41 --collect-only --save-buffer`，维持原环境变量、seed=31、64 局、8 worker、s1hp 随机平局、max-rounds=512、无 Q 奖励。两次分别对应原训练的第 31、41 个采集批次。用 `code/run_logged.sh` 记录。
 
 先核对重采结果与原 `train.jsonl` 对应行的决策数、每类直方图及环境奖励汇总。全部吻合才将其称为原批次的复现；不吻合则仅称为同 checkpoint 的新采样，不冒充原始批次。用 `code/test_match/report_ppo_class_advantage.py` 离线计算并写出 JSON/Markdown，原始 buffer 暂留以供复核。
+
+首次执行发现本次续训的中间 checkpoint 没有 `explore_state`；训练本身的探索 β 和 goal bias 都是 0，因此不影响配方，但 `--iters-mode total` 无法从该字段恢复迭代索引，直接重采会用错游戏种子。增加只在 `--collect-only` 且恢复对应 checkpoint 时可用的 `--collect-iter-index`，显式指定 `it=30/40`，并校验 checkpoint 的 `iter` 字段匹配。仍需给 `--resume-allow-missing-explore-state 1`；实际复现以决策数、类直方图和奖励汇总三项对照为准。

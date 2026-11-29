@@ -46,6 +46,7 @@ foreach ($spec in @(@{ck=30; end=31; row=30}, @{ck=40; end=41; row=40})) {
         AZAI_PPO_V3_POS_MAX_MS=1500 $python -u code/my_ai/az_intent/ppo_v3_train.py `
         --arch small --pos-source s1hp --head-mlp 64 --critic vsep --gae-lam 1.0 `
         --resume "training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/$ck" `
+        --resume-allow-missing-explore-state 1 --collect-iter-index $spec.row `
         --iters $spec.end --iters-mode total --collect-only --games-per-iter 64 --workers 8 `
         --max-rounds 512 --gamma 0.99 --aux-lambda 0 --minibatch 4096 --seed 31 --device cuda `
         --save-buffer $buffer --out-dir $outDir *>> $log
