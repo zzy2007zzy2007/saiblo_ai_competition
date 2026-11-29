@@ -1,6 +1,6 @@
 # Wait for the active 50-iter no-Q run, then reproduce iter 31/41 and report raw advantages.
 $ErrorActionPreference = 'Stop'
-$root = 'D:\2026智能体大赛_新2_distill'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $python = 'D:/anaconda3/envs/pytorch-gpu/python.exe'
 $bash = 'D:/Program Files/Git/bin/bash.exe'
 $run = Join-Path $root 'training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129'
