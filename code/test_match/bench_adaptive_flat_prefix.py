@@ -31,15 +31,23 @@ def main() -> None:
     ap.add_argument("--max-rounds", type=int, default=384)
     ap.add_argument("--per-class", type=int, default=2)
     ap.add_argument("--repeats", type=int, default=2)
+    ap.add_argument("--const-prob", type=float, default=0.219418424)
+    ap.add_argument("--prob-modes", default="const,decay",
+                    help="Comma-separated rollout probability modes")
     ap.add_argument("--profile-frames", default="",
                     help="Comma-separated frame indices to profile under constant probability")
     ap.add_argument("--json", required=True)
     args = ap.parse_args()
+    if not 0.0 <= args.const_prob <= 1.0:
+        raise ValueError("const-prob must be in [0, 1]")
+    prob_modes = [x.strip() for x in args.prob_modes.split(",") if x.strip()]
+    if not prob_modes or any(x not in ("const", "decay") for x in prob_modes):
+        raise ValueError("prob-modes must contain const and/or decay")
     os.environ["AZAI_PPO_V3_POS_SOURCE"] = "s1hp"
     os.environ["AZAI_PPO_V3_ADAPTIVE_B_PER_CAND"] = "16"
     os.environ["AZAI_PPO_V3_ADAPTIVE_BETA"] = "0.25"
     os.environ["AZAI_PPO_V3_ADAPTIVE_B_CAP"] = "1024"
-    os.environ["AZAI_FLAT_ACT_PROB"] = "0.219418424"
+    os.environ["AZAI_FLAT_ACT_PROB"] = str(args.const_prob)
     os.environ["AZAI_FLAT_DECAY_C"] = "1.0"
     os.environ["AZAI_FLAT_DECAY_K"] = "3.0"
     pol, _ = load_ckpt(ROOT / "checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt",
@@ -118,7 +126,7 @@ def main() -> None:
 
     rows = []
     for j, (state, player, cls, cands) in enumerate(frames):
-        for prob_mode in ("const", "decay"):
+        for prob_mode in prob_modes:
             for rep in range(args.repeats):
                 arms = {}
                 order = ("off", "on") if (j + rep) % 2 == 0 else ("on", "off")
@@ -132,12 +140,14 @@ def main() -> None:
                 off, on = arms["off"]["detail"], arms["on"]["detail"]
                 err = float(np.max(np.abs(np.asarray(off["q"]) - np.asarray(on["q"]))))
                 if (arms["off"]["op"] != arms["on"]["op"]
-                        or off["random_visits"] != on["random_visits"] or err > 1e-7):
+                        or off["random_visits"] != on["random_visits"] or err > 1e-7
+                        or on["sim_rounds"] + on["prefix_hits"] != off["sim_rounds"]):
                     raise AssertionError(f"prefix changed result: frame={j} mode={prob_mode} "
                                          f"repeat={rep} q_error={err}")
                 row = {"frame": j, "repeat": rep, "round": int(state.round_index),
                        "player": player, "cls": cls, "candidates": len(cands),
-                       "prob_mode": prob_mode, "order": list(order),
+                       "prob_mode": prob_mode, "const_prob": args.const_prob,
+                       "order": list(order),
                        "q_max_error": err, "off": arms["off"], "on": arms["on"]}
                 rows.append(row)
                 print(f"[prefix] frame={j} r={row['round']} p{player} cls={cls} "
@@ -149,7 +159,7 @@ def main() -> None:
     dest = Path(args.json)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-    for mode in ("const", "decay"):
+    for mode in prob_modes:
         subset = [r for r in rows if r["prob_mode"] == mode]
         before = sum(r["off"]["detail"]["wall_s"] for r in subset)
         after = sum(r["on"]["detail"]["wall_s"] for r in subset)
