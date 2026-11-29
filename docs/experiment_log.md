@@ -18603,3 +18603,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_231909_adaptive_leaf_batch_k8_vs_k1_16/output.log`
 - **result**: 优化版 C++ 引擎，E3 iter50 双方同动作类 checkpoint；A=动态叶值批量 K8，B=原逐条 K1；其余候选、预算、叶值、稀疏回合、前缀缓存和随机流相同。8 seed×交换座位=**16/16 自然/上限终局**，非法 0。A **11W/5L**，配对 3 组 A 双赢、5 组各赢 1 局、0 组 B 双赢；Δhp(A−B) **+0.31 ± 3.80 HP**（逐局 SE），样本小且血量差接近 0，尚不足证明棋力提升。A/B 都 8108 次决策，累计决策耗时 **5611.9/6827.9s**，K8 少 17.8%（692/842ms 每决策）；总墙钟 1683s。数据 `training_history/adaptive_leaf_batch_k8_vs_k1_16_20261129.json`。
+
+## 2026-11-29 23:57:31 — adaptive_k32_clone_old_20261129
+
+- **commit**: `6485e5e` (dirty: 8 files)
+- **exit**: 1，用时 0s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/original_deployed AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,32 --json training_history/adaptive_k32_clone_old_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_235731_adaptive_k32_clone_old_20261129/output.log`
+- **result**: 启动失败：旧二进制复制到独立目录时漏了 `libgcc_s_seh-1.dll`、`libstdc++-6.dll`、`libwinpthread-1.dll`，pybind 报 DLL load failed。补齐依赖后重跑，未产生测速数据。
+
+## 2026-11-29 23:57:56 — adaptive_k32_clone_old_20261129
+
+- **commit**: `6485e5e` (dirty: 9 files)
+- **exit**: 0，用时 103s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/original_deployed AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,32 --json training_history/adaptive_k32_clone_old_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_235756_adaptive_k32_clone_old_20261129/output.log`
+- **result**: Git 备份的原现役引擎，6 个真实局面×2 次：K1 36.185s、K32 31.316s，同进程内 K32 快 13.5%。K32 叶值调用 150 次（K1 为 3884 次）；12 次选位无变化，最大逐候选 Q 差 0.01281。数据 `training_history/adaptive_k32_clone_old_20261129.json`。
+
+## 2026-11-29 23:59:47 — adaptive_k32_clone_new_20261129
+
+- **commit**: `6485e5e` (dirty: 9 files)
+- **exit**: 0，用时 121s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,32 --json training_history/adaptive_k32_clone_new_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_235947_adaptive_k32_clone_new_20261129/output.log`
+- **result**: 优化版 clone 引擎、相同 6 个局面×2 次：K1 42.777s、K32 36.733s，同进程内 K32 快 14.1%。与旧引擎的逐局面、逐候选 Q 和选位完全相同。该批所有绝对墙钟都比紧邻的旧引擎批次慢约 18%，需参照后续旧引擎复测判断系统负载漂移；不能据此说优化 clone 变慢。数据 `training_history/adaptive_k32_clone_new_20261129.json`。
+
+## 2026-11-30 00:02:31 — adaptive_k32_clone_old_recheck_20261130
+
+- **commit**: `6485e5e` (dirty: 9 files)
+- **exit**: 0，用时 127s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/original_deployed AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,32 --json training_history/adaptive_k32_clone_old_recheck_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_000231_adaptive_k32_clone_old_recheck_20261130/output.log`
+- **result**: 反向顺序复测同一原现役引擎：K1 44.365s、K32 38.401s，同进程内 K32 快 13.4%。原现役 K1 自身从第一次的 36.185s 漂移到 44.365s（+22.6%），超过 clone 优化预期增量；跨进程绝对墙钟无法精确测联合收益。结合此前 8 局对照 clone 约快 3.0%，和本次 K32 约快 13–14%，联合预计总选位时间缩短约 16%，只是估计，尚未在稳定负载下直接验证。数据 `training_history/adaptive_k32_clone_old_recheck_20261130.json`。
