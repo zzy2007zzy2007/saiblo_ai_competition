@@ -18229,3 +18229,69 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_182929_flat_prob_schedule_matched/output.log`
 - **result**: M48 前缀树 `K=48,N=64,H=16`、旧叶值网，同 3 个固定状态对照 `p(r)=exp(-r/3)` 与等期望动作数的恒定 `p=0.219418424`。实际动作/path 3.023→2.996；前四回合动作/path 2.170→0.660；树节点均值 45,171→33,404（−26.1%），不同叶子 2,999→2,893/3,072；搜索耗时均值 16.19→13.09 秒（−19.1%，1.24×）。3 个状态中 1 个改选。支持“后移分叉提升前缀缓存命中与速度”，但未测棋力，且当前 `adaptive_flat_pos.py` 无前缀缓存，不能把收益直接套过去。逐状态数据 `training_history/flat_prob_schedule_matched_20261129.json`，计划/限制见 `docs/plan_flat_rollout_probability_schedule_probe_20261129.md`。
+
+## 2026-11-29 12:43:26 — e3_vsep_g99_tierandom_noq_50x64
+
+- **commit**: `9e972f5` (dirty: 7 files)
+- **exit**: 0，用时 21693s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --gae-lam 1.0 --resume checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --resume-allow-missing-explore-state 1 --iters 50 --iters-mode relative --games-per-iter 64 --workers 8 --max-rounds 512 --gamma 0.99 --aux-lambda 0 --minibatch 4096 --ckpt-every 10 --seed 31 --device cuda --out-dir training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129
+  ```
+- **output**: `training_history/runs/20261129_124326_e3_vsep_g99_tierandom_noq_50x64/output.log`
+- **result**: 50/50 iter、3,200 局、3,178,428 决策、总 wall 21,693 秒；6 项 PPO 闸门全 iter PASS，非法/升级直方图不符 0。Q 网奖励系数 0、实际 `aux_abs_sum=0`。critic explained variance 前 10 iter 均值 0.144、末 10 为 0.220；有 Q 对照为 0.139→0.237。末 10 iter HOLD 47.59%、局长 494.99；有 Q 对照 55.51%、500.21。实际 BASIC→Producer 3,922 次、L2 0。最终 ckpt `training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt`；棋力对局待测，行为/EV 差异不能直接等同强度。
+
+## 2026-11-29 18:46:26 — e3_noq_adv_collect_iter31
+
+- **commit**: `55ffd1f` (dirty: 8 files)
+- **exit**: 3，用时 4s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --gae-lam 1.0 --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0030.pt --iters 31 --iters-mode total --collect-only --games-per-iter 64 --workers 8 --max-rounds 512 --gamma 0.99 --aux-lambda 0 --minibatch 4096 --seed 31 --device cuda --save-buffer training_history/ppo_e3_noq_adv_iter31/buffer.pt --out-dir training_history/ppo_e3_noq_adv_iter31
+  ```
+- **output**: `training_history/runs/20261129_184626_e3_noq_adv_collect_iter31/output.log`
+- **result**: 启动前由缺少 `explore_state` 的续训保护拒绝（exit 3、未采集）；本配方探索 β=0、goal bias=0，改用显式 `--collect-iter-index 30` 后重跑见下一条。
+
+## 2026-11-29 18:47:43 — e3_noq_adv_collect_iter31
+
+- **commit**: `18e76e8` (dirty: 8 files)
+- **exit**: 0，用时 328s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --gae-lam 1.0 --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0030.pt --resume-allow-missing-explore-state 1 --collect-iter-index 30 --iters 31 --iters-mode total --collect-only --games-per-iter 64 --workers 8 --max-rounds 512 --gamma 0.99 --aux-lambda 0 --minibatch 4096 --seed 31 --device cuda --save-buffer training_history/ppo_e3_noq_adv_iter31/buffer.pt --out-dir training_history/ppo_e3_noq_adv_iter31
+  ```
+- **output**: `training_history/runs/20261129_184743_e3_noq_adv_collect_iter31/output.log`
+- **result**: 64 局、64,712 决策、320 秒，逐类直方图和环境奖励与原 train.jsonl 的 iter30 完全一致；buffer `training_history/ppo_e3_noq_adv_iter31/buffer.pt`，离线优势见下一条。
+
+## 2026-11-29 18:53:12 — e3_noq_adv_report_iter31
+
+- **commit**: `18e76e8` (dirty: 8 files)
+- **exit**: 0，用时 5s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/report_ppo_class_advantage.py --buffer training_history/ppo_e3_noq_adv_iter31/buffer.pt --ckpt training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0030.pt --train-jsonl training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/train.jsonl --iter 30 --out training_history/ppo_e3_noq_adv_iter31/class_advantage.json --gamma 0.99 --device cuda
+  ```
+- **output**: `training_history/runs/20261129_185312_e3_noq_adv_report_iter31/output.log`
+- **result**: 原批次复现四项核对（决策数、类直方图、局数、seat0 环境奖励）全真；GAE(λ=1) 与 `G−V` 望远镜恒等误差 <1e-8。归一化前优势按类见 `training_history/ppo_e3_noq_adv_iter31/class_advantage.json`；类 1/5/9 均值 +1.247/+0.605/+0.498（n=10/44/31），类13 −0.433（n=51），闪电 +0.762（n=1708）。
+
+## 2026-11-29 18:53:17 — e3_noq_adv_collect_iter41
+
+- **commit**: `18e76e8` (dirty: 8 files)
+- **exit**: 0，用时 329s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --gae-lam 1.0 --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0040.pt --resume-allow-missing-explore-state 1 --collect-iter-index 40 --iters 41 --iters-mode total --collect-only --games-per-iter 64 --workers 8 --max-rounds 512 --gamma 0.99 --aux-lambda 0 --minibatch 4096 --seed 31 --device cuda --save-buffer training_history/ppo_e3_noq_adv_iter41/buffer.pt --out-dir training_history/ppo_e3_noq_adv_iter41
+  ```
+- **output**: `training_history/runs/20261129_185317_e3_noq_adv_collect_iter41/output.log`
+- **result**: 64 局、63,920 决策、322 秒，逐类直方图和环境奖励与原 train.jsonl 的 iter40 完全一致；buffer `training_history/ppo_e3_noq_adv_iter41/buffer.pt`，离线优势见下一条。
+
+## 2026-11-29 18:58:47 — e3_noq_adv_report_iter41
+
+- **commit**: `18e76e8` (dirty: 8 files)
+- **exit**: 0，用时 4s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/report_ppo_class_advantage.py --buffer training_history/ppo_e3_noq_adv_iter41/buffer.pt --ckpt training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0040.pt --train-jsonl training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/train.jsonl --iter 40 --out training_history/ppo_e3_noq_adv_iter41/class_advantage.json --gamma 0.99 --device cuda
+  ```
+- **output**: `training_history/runs/20261129_185847_e3_noq_adv_report_iter41/output.log`
+- **result**: 原批次复现四项核对全真；GAE(λ=1) 与 `G−V` 误差 <1e-8。类 1/5/9 均值 +0.323/−0.193/−0.467（n=43/158/31），类13 +0.314（n=48），闪电 +0.599（n=1662）。两批合并：类1 n53、均值+0.497、正优势58.5%；类5 n202、−0.020、正53.0%；类9 n62、+0.016、正54.8%；类13 n99、−0.071、正51.5%；闪电 n3370、+0.682、正61.1%；建塔 n31509、−0.166、正47.6%；拆塔 n30439、−0.180、正47.6%；HOLD n62877、+0.075、正51.2%。其他类 n≤7，比例不稳。完整 JSON `training_history/ppo_e3_noq_adv_iter41/class_advantage.json`。
