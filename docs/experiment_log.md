@@ -18218,3 +18218,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
 - **cmd**: `bash code/run_ppo_e3_adaptive_flat.sh smoke`（原由 `code/run_logged.sh ppo_e3_adaptive_b16_smoke` 启动）
 - **output**: `training_history/runs/20261129_095854_ppo_e3_adaptive_b16_smoke/output.log`
 - **result**: Python 训练进程完成并写出 `summary.json`、`train.jsonl` 和 `iter0001.pt`；会话中断使 `run_logged.sh` 包装器未自动追加此条，因此按原始输出补录。E3 iter50 续训起点、`adaptive_flat(16m,β=.25,cap1024)`、M48 旧叶值网；1 iter / 64 局 / 64,540 决策，**wall_iter 8932.8s = 2小时28分53秒**，其中采集 8908.9s、更新 19.3s。相比前一段 s1hp 中位 448.3s/iter 慢 **19.9×**；50 iter 线性外推约 **124 小时（5.2 天）**。PPO 6 项闸门全 PASS，非法 0，ratio@epoch0 最大偏差 1.19e-6，clip_frac 0.0211，KL 0.001959，entropy 0.3849，critic explained variance 0.2645；最低可用内存 3153 MB。探索 β=0、goal bias=0，因此旧 ckpt 缺 `explore_state` 的通用警告对本配方无奖励/偏置作用。**50 iter 未启动**：当前配方显著超出此前讨论的十小时级训练规模，且同预算均分对照未显示 PUCT 棋力优势。冒烟 checkpoint 只作诊断，不列关键 checkpoint。
+
+## 2026-11-29 18:29:29 — flat_prob_schedule_matched
+
+- **commit**: `80aeac8` (dirty: 7 files)
+- **exit**: 0，用时 90s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_flat_probability_schedule.py
+  ```
+- **output**: `training_history/runs/20261129_182929_flat_prob_schedule_matched/output.log`
+- **result**: M48 前缀树 `K=48,N=64,H=16`、旧叶值网，同 3 个固定状态对照 `p(r)=exp(-r/3)` 与等期望动作数的恒定 `p=0.219418424`。实际动作/path 3.023→2.996；前四回合动作/path 2.170→0.660；树节点均值 45,171→33,404（−26.1%），不同叶子 2,999→2,893/3,072；搜索耗时均值 16.19→13.09 秒（−19.1%，1.24×）。3 个状态中 1 个改选。支持“后移分叉提升前缀缓存命中与速度”，但未测棋力，且当前 `adaptive_flat_pos.py` 无前缀缓存，不能把收益直接套过去。逐状态数据 `training_history/flat_prob_schedule_matched_20261129.json`，计划/限制见 `docs/plan_flat_rollout_probability_schedule_probe_20261129.md`。
