@@ -27,3 +27,7 @@ M48 部署搜索的 `FlatRolloutGreedy` 开启 `rollout_share_prefix=1`，默认
 上述 M48 truebase 测试于 18:59 启动，完成 3/16 局后，用户从日志发现其动作组并指出期望使用 PPO 网络选类。该测试仅回答 M48 部署搜索的概率调度问题，不能作为 PPO 固定类后选位的棋力读数；原始日志保留在 `match_results/flat_prob_const02194_vs_decay_16/`，不与新测试合并。
 
 新测试两臂统一使用 `AZAI_POSPIN=ppo`、E3 `iter0150.pt`、top-1 类和 `k_pos=8` 的 PPO 单动作菜单，旧位置网只承担搜索叶值等旧配方职责。A/B 唯一变化仍是恒定与衰减概率；8 个新 seed 双座位共 16 局，`--jobs 8`（用户根据活跃核心数明确批准）。这测的是 PPO 选类 + 现有 flat rollout 菜单的部署路径；PPO 训练中的 `adaptive_flat_pos.py` 没有前缀缓存，仍不能从中直接推断训练速度。脚本：`code/test_match/run_flat_prob_ppo_ab.sh`。
+
+## 对局结果（20:45）
+
+16/16 有效，A 恒定概率 9 胜 7 负，Δhp(A−B)=+2.13，非法 0；座位拆分 A 坐 P0 为 3/8，坐 P1 为 6/8。总 wall 38.9 分钟。方向上未见明显强度损失，但 16 局不能验证“最多掉 10 个百分点”；真实部署路径的逐决策速度收益也尚未测量，之前的 19% 节省仅来自 3 个固定状态。若要将方案带入 PPO 训练，仍需先在 `adaptive_flat_pos.py` 实现前缀复用并测训练侧吞吐和强度。

@@ -18328,3 +18328,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_202041_e3_noq_top1_iter50_vs_start_32/output.log`
 - **result**: 32/32 局完成，C++ 引擎，非法 0；A=无 Q 续训 iter50、B=共同起点 iter150，双方合法类 top-1、s1hp 全位置类随机破平、16 seed 双座位、2 workers。A 17 胜 15 负，胜率 53.1%（Wilson 95% CI 36.4%–69.1%），Δhp(A−B)=+0.72±1.70(SE)；配对 6 个 A 双胜、5 个各胜一局、5 个 B 双胜。A 坐 0 位 7/16、坐 1 位 10/16；HOLD A 59.2%、B 61.1%，未塌成全 HOLD。总 wall 779.8 秒，单局 32.2–60.8 秒；无充分证据表明续训后 top-1 棋力提升。结果 `match_results/e3_noq_top1_iter50_vs_start_32.json`。
+
+## 2026-11-29 20:06:59 — flat_prob_ppo_const02194_vs_decay_16
+
+- **commit**: `35e7127` (dirty: 7 files)
+- **exit**: 0，用时 2334s
+- **cmd**:
+  ```bash
+  D:/Program Files/Git/bin/bash.exe code/test_match/run_flat_prob_ppo_ab.sh
+  ```
+- **output**: `training_history/runs/20261129_200659_flat_prob_ppo_const02194_vs_decay_16/output.log`
+- **result**: 16/16 局有效、非法 0；A=恒定概率 `p=0.219418424`，B=原衰减概率 `exp(-r/3)`，双方同用 E3 PPO `iter0150` top-1 类菜单、旧叶值网、64×16 flat rollout 和前缀缓存，8 seed 双座位、8 局并发。A 9 胜 7 负（56.25%），Δhp(A−B)=+2.13；A 坐 P0 为 3/8、坐 P1 为 6/8。总 wall 38.9 分钟，平均单局 wall 27.83 分钟（8 路并发下，此数不是单臂搜索耗时）。未见明显强度损失，但样本很小，无法确认损失不超过预设 10 个百分点；提速证据仍限于先前 3 状态微基准（约 19% wall 节省），尚缺真实对局中逐决策的同状态测速。原始日志 `match_results/flat_prob_ppo_const02194_vs_decay_16/`；M48 truebase 中止批次的 3 局未混入。
