@@ -33,6 +33,7 @@ def main() -> None:
     ap.add_argument("--per-class", type=int, default=2)
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--batches", default="1,4,8,16")
+    ap.add_argument("--beta", type=float, default=0.25)
     ap.add_argument("--json", required=True)
     args = ap.parse_args()
     batches = [int(s.strip()) for s in args.batches.split(",") if s.strip()]
@@ -40,7 +41,7 @@ def main() -> None:
         raise ValueError("batches must start with 1 and be unique")
     os.environ["AZAI_PPO_V3_POS_SOURCE"] = "s1hp"
     os.environ["AZAI_PPO_V3_ADAPTIVE_B_PER_CAND"] = "16"
-    os.environ["AZAI_PPO_V3_ADAPTIVE_BETA"] = "0.25"
+    os.environ["AZAI_PPO_V3_ADAPTIVE_BETA"] = str(args.beta)
     os.environ["AZAI_PPO_V3_ADAPTIVE_B_CAP"] = "1024"
     pol, _ = load_ckpt(ROOT / "checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt",
                        device="cpu")

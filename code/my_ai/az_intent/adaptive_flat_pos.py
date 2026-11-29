@@ -18,6 +18,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
 _LEAF: dict[str, Any] = {}
+_CRITIC: dict[str, Any] = {}
 _STATS = {"calls": 0, "candidates": 0, "quiet": 0, "random": 0,
           "sim_rounds": 0, "wall_s": 0.0}
 
@@ -56,6 +57,21 @@ def _leaf_context():
     leaf.leaf_hp_k = 0.0
     _LEAF.update(model=vm, feature=default_feat(), evaluator=leaf)
     return _LEAF
+
+
+def _critic_context():
+    """Load E3's small critic with the existing leaf-HP semantics."""
+    if _CRITIC:
+        return _CRITIC["evaluator"]
+    from my_ai.az_intent.critic_leaf import load_critic_leaf
+    from my_ai.az_intent.ppo_v3_collect import default_feat
+
+    ckpt = os.environ.get("AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT",
+                          "checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt")
+    critic = load_critic_leaf(ckpt=ckpt, feature_extractor=default_feat(),
+                              batch_size=64)
+    _CRITIC["evaluator"] = critic
+    return critic
 
 
 def _seed(game_seed: int, round_index: int, player: int, cls: int,
@@ -109,6 +125,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     eval_batch = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH", "1"))
     if not 1 <= eval_batch <= 64:
         raise ValueError("adaptive_flat eval batch must be in [1, 64]")
+    leaf_source = os.environ.get("AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE", "legacy").strip().lower()
+    if leaf_source not in ("legacy", "critic"):
+        raise ValueError(f"adaptive_flat leaf source must be legacy or critic: {leaf_source}")
     bases = []
     for op in candidates:
         base = state.clone()
@@ -263,6 +282,8 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         return nodes[cur] if cur is not None else sim
 
     def default_eval(leaves):
+        if leaf_source == "critic":
+            return _critic_context().values(leaves, pl, root_round=round_index)
         ctx = _leaf_context()
         return ctx["evaluator"]._leaf_values_with(ctx["model"], ctx["feature"], leaves, pl)
 
