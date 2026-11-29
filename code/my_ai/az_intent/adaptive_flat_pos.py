@@ -121,6 +121,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     prefix_mode = os.environ.get("AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE", "full") if prefix_on else "off"
     if prefix_mode not in ("off", "full", "quiet"):
         raise ValueError(f"adaptive_flat prefix mode must be full or quiet: {prefix_mode}")
+    prefix_depth = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_PREFIX_DEPTH", "16")) if prefix_on else 0
+    if not 0 <= prefix_depth <= 16:
+        raise ValueError("adaptive_flat prefix depth must be in [0, 16]")
     prefix_max_nodes = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES", "4096")) if prefix_on else 0
     if prefix_on and prefix_max_nodes < 1:
         raise ValueError("adaptive_flat prefix node cap must be positive")
@@ -148,13 +151,14 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
             parent = cur
             key = None
             if parent is not None:
-                token = None if a is None else (int(a.op_type), int(a.arg0), int(a.arg1))
-                key = (parent, token)
-                child = edges.get(key)
-                if child is not None:
-                    prefix_hits += 1
-                    cur = child
-                    continue
+                if r < prefix_depth:
+                    token = None if a is None else (int(a.op_type), int(a.arg0), int(a.arg1))
+                    key = (parent, token)
+                    child = edges.get(key)
+                    if child is not None:
+                        prefix_hits += 1
+                        cur = child
+                        continue
                 sim = st.clone()
                 cur = None
             if a is not None:
@@ -196,6 +200,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         detail = {"candidates": m, "random": n * m, "random_visits": [n] * m,
                   "q": q.tolist(), "selected": i, "sim_rounds": rounds,
                   "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
+                  "prefix_depth": prefix_depth,
                   "prefix_hits": prefix_hits,
                   "prefix_nodes": prefix_nodes, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
@@ -219,6 +224,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                   "random_visits": (visits - 1).tolist(), "q": q.tolist(),
                   "selected": i, "sim_rounds": rounds,
                   "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
+                  "prefix_depth": prefix_depth,
                   "prefix_hits": prefix_hits,
                   "prefix_nodes": prefix_nodes, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
@@ -261,6 +267,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
               "random_visits": (visits - 1).tolist(), "q": q.tolist(),
               "selected": i, "sim_rounds": rounds,
               "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
+              "prefix_depth": prefix_depth,
               "prefix_hits": prefix_hits,
               "prefix_nodes": prefix_nodes, "wall_s": elapsed}
     if os.environ.get("AZAI_PPO_V3_ADAPTIVE_TRACE", "") == "1":

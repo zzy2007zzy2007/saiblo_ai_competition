@@ -18394,3 +18394,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_211044_adaptive_flat_prefix_quiet_b16/output.log`
 - **result**: 与 4096 初测相同 6 帧、每概率每帧重复 2 次，`PREFIX_MODE=quiet`、上限 100000（实际最多每候选 16 个静默节点，未触顶）。只缓存连续空动作前缀；首次随机动作后原地推进。Q 最大误差 0、选位和访问分配一致。恒定概率推进 120416→92508（−23.2%），墙钟 **31.566→29.732 秒（1.062×，节省 5.8%）**；建塔 32/33 候选 10.213→9.428 秒（1.083×），拆塔 2 候选 0.668→0.598 秒（1.118×），闪电 271 候选 20.685→19.706 秒（1.050×）。衰减概率推进仅 −2.7%，墙钟 31.870→32.890 秒（0.969×，慢 3.2%）。单 seed 6 帧微基准，不直接外推整个训练；数据 `training_history/adaptive_flat_prefix_quiet_b16_20261129.json`。
+
+## 2026-11-29 21:47:14 — adaptive_flat_prefix_full_p015
+
+- **commit**: `d1e6ea8` (dirty: 7 files)
+- **exit**: 0，用时 92s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.15 --json training_history/adaptive_flat_prefix_full_p015_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_214714_adaptive_flat_prefix_full_p015/output.log`
+- **result**: 恒定 `p=.15`、同 6 帧×2 重复、完整前缀树不触顶；每帧 Q/访问分配/选位完全一致，且 `x+y=z`。推进 120416→77696（−35.5%），墙钟 31.214→31.006 秒（1.007×，节省 0.7%）。建塔 1.029×、拆塔 1.130×、闪电 0.993×。相比 `p=.219418424` 命中更高，但完整树总体速度收益仍很小；数据 `training_history/adaptive_flat_prefix_full_p015_20261129.json`。
+
+## 2026-11-29 21:49:18 — adaptive_flat_prefix_full_p010
+
+- **commit**: `d1e6ea8` (dirty: 8 files)
+- **exit**: 0，用时 89s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.10 --json training_history/adaptive_flat_prefix_full_p010_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_214918_adaptive_flat_prefix_full_p010/output.log`
+- **result**: 恒定 `p=.10`、同 6 帧×2 重复、完整树不触顶；Q/访问分配/选位一致，`x+y=z`。推进 120416→65434（−45.7%），墙钟 31.101→28.837 秒（1.079×，节省 7.3%）；建塔 1.139×、拆塔 1.230×、闪电 1.046×。降低出招概率确实提高前缀复用并跨过部分 clone 成本，但也改变对手 rollout 模型，尚无棋力结论；数据 `training_history/adaptive_flat_prefix_full_p010_20261129.json`。

@@ -92,10 +92,12 @@ def main():
                                  return_detail=True)
         assert rounds_probe["quiet"] == [state.round_index + 16 + player] * len(cands)
         try:
-            for mode, cap in (("full", 4096), ("quiet", 4096), ("full", 1)):
+            for mode, cap, depth in (("full", 4096, 16), ("quiet", 4096, 16),
+                                     ("full", 4096, 8), ("full", 1, 16)):
                 os.environ["AZAI_PPO_V3_ADAPTIVE_PREFIX"] = "1"
                 os.environ["AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE"] = mode
                 os.environ["AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES"] = str(cap)
+                os.environ["AZAI_PPO_V3_ADAPTIVE_PREFIX_DEPTH"] = str(depth)
                 cached, cached_detail = select(state, player, 0, game_seed=11,
                                                candidates=cands, return_detail=True)
                 assert _op_to_pos(cached) == _op_to_pos(op)
@@ -104,13 +106,14 @@ def main():
                 assert cached_detail["logical_rounds"] == detail["sim_rounds"]
                 assert cached_detail["sim_rounds"] <= detail["sim_rounds"]
                 assert cached_detail["prefix_nodes"] <= cap
-                print(f"p{player} prefix mode={mode} cap={cap} advances="
+                print(f"p{player} prefix mode={mode} cap={cap} depth={depth} advances="
                       f"{detail['sim_rounds']}->{cached_detail['sim_rounds']} "
                       f"hits={cached_detail['prefix_hits']}")
         finally:
             os.environ.pop("AZAI_PPO_V3_ADAPTIVE_PREFIX", None)
             os.environ.pop("AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE", None)
             os.environ.pop("AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES", None)
+            os.environ.pop("AZAI_PPO_V3_ADAPTIVE_PREFIX_DEPTH", None)
         print(f"p{player} real m={len(cands)} selected={_op_to_pos(op)} "
               f"rounds={detail['sim_rounds']} wall={detail['wall_s']:.3f}s")
 
