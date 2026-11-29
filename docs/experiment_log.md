@@ -18350,3 +18350,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_205448_adaptive_flat_prefix_const_decay_b16/output.log`
 - **result**: E3 自对局 6 帧（建塔 2、拆塔 2、闪电 2；各重复 2 次），`B=16m, β=.25, cap=1024`，前缀节点上限 4096。每一帧相同概率下开/关缓存的 Q 最大误差 0、访问分配和所选动作完全相同。主口径恒定概率 `p=.219418424`：总耗时 31.710→30.579 秒（**1.037×，节省 3.6%**），实际推进 120416→92154 回合（−23.5%）。按类分别：建塔候选 32/33，10.211→10.041 秒（1.017×）；拆塔候选 2，0.648→0.617 秒（1.050×）；闪电候选 271，20.851→19.921 秒（1.047×）。旧衰减概率：31.887→32.680 秒（**0.976×，变慢 2.5%**），推进只减 4.5%；建塔/拆塔/闪电各 0.954×/0.924×/0.988×。闪电与建塔的 4096 节点上限经常触顶，下一步测更高上限；数据 `training_history/adaptive_flat_prefix_const_decay_b16_20261129.json`。
+
+## 2026-11-29 20:58:45 — adaptive_flat_prefix_cap8192_b16
+
+- **commit**: `c044e64` (dirty: 7 files)
+- **exit**: 0，用时 165s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=8192 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --json training_history/adaptive_flat_prefix_cap8192_b16_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_205845_adaptive_flat_prefix_cap8192_b16/output.log`
+- **result**: 与 4096 节点基准同一 6 帧、每帧每概率重复 2 次，只把每决策前缀节点上限提高到 8192；缓存开关两侧 Q/选位/访问分配仍逐值一致。恒定概率总 wall 31.632→31.746 秒（0.996×，无提速），实际推进 120416→91378（−24.1%）；建塔候选 32/33：10.277→10.532 秒，拆塔候选 2：0.642→0.670 秒，闪电候选 271：20.712→20.544 秒。衰减概率总 wall 34.336→35.304 秒（0.973×）；增加节点上限未改善实际墙钟，下一步 profile 重复 clone、动作采样和叶值开销，不能只凭推进数判断瓶颈。数据 `training_history/adaptive_flat_prefix_cap8192_b16_20261129.json`。

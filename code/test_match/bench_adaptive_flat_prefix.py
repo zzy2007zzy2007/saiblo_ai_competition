@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import cProfile
 import json
 import os
+import pstats
 import sys
 from pathlib import Path
 
@@ -29,6 +31,8 @@ def main() -> None:
     ap.add_argument("--max-rounds", type=int, default=384)
     ap.add_argument("--per-class", type=int, default=2)
     ap.add_argument("--repeats", type=int, default=2)
+    ap.add_argument("--profile-frames", default="",
+                    help="Comma-separated frame indices to profile under constant probability")
     ap.add_argument("--json", required=True)
     args = ap.parse_args()
     os.environ["AZAI_PPO_V3_POS_SOURCE"] = "s1hp"
@@ -71,6 +75,46 @@ def main() -> None:
     select(frames[0][0], frames[0][1], frames[0][2], game_seed=args.seed,
            candidates=frames[0][3])
     os.environ["AZAI_PPO_V3_ADAPTIVE_B_PER_CAND"] = "16"
+
+    if args.profile_frames:
+        selected = [int(x) for x in args.profile_frames.split(",") if x.strip()]
+        profiles = []
+        for j in selected:
+            state, player, cls, cands = frames[j]
+            for arm in ("off", "on"):
+                os.environ["AZAI_FLAT_PROB_MODE"] = "const"
+                os.environ["AZAI_PPO_V3_ADAPTIVE_PREFIX"] = "1" if arm == "on" else "0"
+                set_random_game_seed(args.seed)
+                profiler = cProfile.Profile()
+                profiler.enable()
+                _op, detail = select(state, player, cls, game_seed=args.seed,
+                                     candidates=cands, return_detail=True)
+                profiler.disable()
+                stats = pstats.Stats(profiler)
+                calls = []
+                needles = ("clone", "advance_round", "apply_operation_list",
+                           "_flatroll_opp_action", "_leaf_values_with", "default_sim")
+                for (filename, lineno, name), (primitive, total, own, cum, _) in stats.stats.items():
+                    if any(word in name for word in needles):
+                        calls.append({"name": name, "file": Path(filename).name,
+                                      "calls": total, "self_s": own, "cum_s": cum})
+                calls.sort(key=lambda item: -item["cum_s"])
+                profiles.append({"frame": j, "round": int(state.round_index),
+                                 "cls": cls, "candidates": len(cands), "arm": arm,
+                                 "detail": detail, "calls": calls})
+                print(f"[profile] frame={j} cls={cls} m={len(cands)} arm={arm} "
+                      f"wall={detail['wall_s']:.3f}s "
+                      f"advances={detail['sim_rounds']} hits={detail['prefix_hits']} "
+                      f"nodes={detail['prefix_nodes']}", flush=True)
+                for call in calls[:18]:
+                    print(f"[profile]   {call['name']} ({call['file']}) "
+                          f"calls={call['calls']} self={call['self_s']:.3f}s "
+                          f"cum={call['cum_s']:.3f}s", flush=True)
+        dest = Path(args.json)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(profiles, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"[profile] wrote {dest}", flush=True)
+        return
 
     rows = []
     for j, (state, player, cls, cands) in enumerate(frames):
