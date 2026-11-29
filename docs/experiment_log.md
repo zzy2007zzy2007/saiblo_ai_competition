@@ -18339,3 +18339,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_200659_flat_prob_ppo_const02194_vs_decay_16/output.log`
 - **result**: 16/16 局有效、非法 0；A=恒定概率 `p=0.219418424`，B=原衰减概率 `exp(-r/3)`，双方同用 E3 PPO `iter0150` top-1 类菜单、旧叶值网、64×16 flat rollout 和前缀缓存，8 seed 双座位、8 局并发。A 9 胜 7 负（56.25%），Δhp(A−B)=+2.13；A 坐 P0 为 3/8、坐 P1 为 6/8。总 wall 38.9 分钟，平均单局 wall 27.83 分钟（8 路并发下，此数不是单臂搜索耗时）。未见明显强度损失，但样本很小，无法确认损失不超过预设 10 个百分点；提速证据仍限于先前 3 状态微基准（约 19% wall 节省），尚缺真实对局中逐决策的同状态测速。原始日志 `match_results/flat_prob_ppo_const02194_vs_decay_16/`；M48 truebase 中止批次的 3 局未混入。
+
+## 2026-11-29 20:54:48 — adaptive_flat_prefix_const_decay_b16
+
+- **commit**: `80e40d0` (dirty: 7 files)
+- **exit**: 0，用时 161s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --json training_history/adaptive_flat_prefix_const_decay_b16_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_205448_adaptive_flat_prefix_const_decay_b16/output.log`
+- **result**: E3 自对局 6 帧（建塔 2、拆塔 2、闪电 2；各重复 2 次），`B=16m, β=.25, cap=1024`，前缀节点上限 4096。每一帧相同概率下开/关缓存的 Q 最大误差 0、访问分配和所选动作完全相同。主口径恒定概率 `p=.219418424`：总耗时 31.710→30.579 秒（**1.037×，节省 3.6%**），实际推进 120416→92154 回合（−23.5%）。按类分别：建塔候选 32/33，10.211→10.041 秒（1.017×）；拆塔候选 2，0.648→0.617 秒（1.050×）；闪电候选 271，20.851→19.921 秒（1.047×）。旧衰减概率：31.887→32.680 秒（**0.976×，变慢 2.5%**），推进只减 4.5%；建塔/拆塔/闪电各 0.954×/0.924×/0.988×。闪电与建塔的 4096 节点上限经常触顶，下一步测更高上限；数据 `training_history/adaptive_flat_prefix_const_decay_b16_20261129.json`。
