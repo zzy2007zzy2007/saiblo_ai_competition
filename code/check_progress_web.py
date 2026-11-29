@@ -370,11 +370,15 @@ def _iter_wall(run: Path, rows: list) -> tuple[list, str | None]:
 
 
 def live_progress(run: Path) -> dict | None:
-    """采样阶段的实时进度 `<run>/live.json`（训练器每完成一局/一块就覆盖一次）。
+    """采样阶段的实时进度 `<run>/live.json`（训练器每完成一局/一块就覆盖一次，另有 10 s 心跳）。
 
     返回 `{phase, iter, done, total, elapsed_s, eta_s, decisions, ts, age_s}`；
-    文件不存在 / 读坏了 / `ts` 太旧（>90 s，说明训练已经不在采样了）⇒ `None`
-    （前端就不显示，而不是显示一个过期数字）。
+    不显示（返回 `None`）的条件：
+      * 文件不存在 / 读坏了；
+      * `phase == "idle"`（训练自己说"我这轮结束了"）；
+      * **超过 180 s 没更新**（训练停了 / 电脑睡了）。⚠️ 这个阈值必须明显大于"一块打局"的耗时：
+        64 局 / 8 workers、每局 40 s ⇒ 一块 4 局 ≈ 160 s，阈值太小会让卡片闪一下不见再冒出来
+        （用户实测到的问题）；训练器现在还有 10 s 心跳，正常情况下 age 不会超过 ~15 s。
     """
     p = run / "live.json"
     try:
@@ -384,10 +388,10 @@ def live_progress(run: Path) -> dict | None:
         return None
     if not isinstance(d, dict):
         return None
-    # "训练还在采样吗"看**文件最后一次被写的时间**（mtime）：写方每次完成一局都会覆盖一次，
-    # 所以超过 90 s 没变 = 早就采完了/训练停了 ⇒ 当作没有（不显示过期数字）。
+    if str(d.get("phase") or "") == "idle":
+        return None
     age = max(0.0, time.time() - st.st_mtime)
-    if age > 90:
+    if age > 180:
         return None
     out = {k: d.get(k) for k in ("phase", "iter", "done", "total", "elapsed_s", "eta_s",
                                  "decisions", "ts")}

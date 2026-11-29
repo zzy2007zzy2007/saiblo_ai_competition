@@ -4717,6 +4717,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"\n[train] 汇总：{json.dumps({k: v for k, v in summary.items() if k != 'ckpt_roundtrip'}, ensure_ascii=False)}",
           flush=True)
     print(f"[train] 日志 {jsonl}；summary {out_dir / 'summary.json'}", flush=True)
+    C.live_progress.clear(_live_path)      # 跑完就把实时进度删掉（看板立刻不显示那张卡）
     return 0 if n_fail == 0 else 1
 
 

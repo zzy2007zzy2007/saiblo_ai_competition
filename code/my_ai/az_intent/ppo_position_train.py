@@ -316,10 +316,7 @@ def main() -> int:
                 results[idx] = res
                 n_rows = len(res[0]) if res and res[0] else 0
                 trk.advance(1, n_rows)
-            del trk
-            live_progress.write(live, phase="update", iter=iteration, done=len(jobs),
-                                total=len(jobs),
-                                elapsed_s=None, eta_s=None)
+            trk.finish("update")        # 写 phase=update 并停掉心跳
             rows = [r for game_rows, _ in results for r in game_rows]
             metrics = update_position(net, optimizer, rows, gamma=args.gamma,
                                       aux_lam=args.aux_lambda,
@@ -350,6 +347,7 @@ def main() -> int:
                         "cuda_rng_states": (torch.cuda.get_rng_state_all()
                                             if args.device.startswith("cuda") else None),
                         "iter": iteration, "metrics": metrics}, out / f"iter{iteration:04d}.pt")
+    live_progress.clear(out / "live.json")      # 跑完就把实时进度删掉（看板立刻不显示那张卡）
     return 0
 
 

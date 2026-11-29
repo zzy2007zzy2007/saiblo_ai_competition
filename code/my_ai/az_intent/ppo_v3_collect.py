@@ -1637,11 +1637,12 @@ class ResidentPool:
             raise ValueError("seeds 为空")
         if self.out_dir:
             Path(self.out_dir).mkdir(parents=True, exist_ok=True)
-        # 开了实时进度（`live_path`）⇒ 把块切细到 **2×workers** 个：按 workers 切块时所有块几乎
-        # 同时结束，进度会是"0 卡 90% 的时间、然后一下跳到 100%"，没有意义。切细后每块 1~2 局，
-        # 进度大约每 10 s 动一次；代价只是多 pickle 几份 state_dict（每份 ~2 MB）。
+        # 开了实时进度（`live_path`）⇒ **一局一个 job**：按 workers 切块时所有块几乎同时结束，
+        # 进度会"0 卡 90% 的时间、然后一下跳到 100%"（用户实测：64 局/8 workers、每局 40 s ⇒
+        # 一块 4 局 = 160 s 才动一次）。一局一个 job 后大约每 40 s 动一次；
+        # 代价是多 pickle 几份 state_dict（每份 ~2 MB，64 局 ≈ 128 MB/iter，相对分钟级的打局可忽略）。
         # **不传 live_path 时切法一字不改**（老行为逐位不变）。
-        n_chunk = (min(len(seeds), 2 * self.workers) if live_path
+        n_chunk = (len(seeds) if live_path
                    else max(1, min(self.workers, len(seeds))))
         pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
         chunks = [pairs[i::n_chunk] for i in range(n_chunk)]      # 交错切分（局长差异小，够均衡）
@@ -1716,8 +1717,8 @@ class ResidentPool:
         if str(ipc) not in ("shm", "stream"):
             raise ValueError(f"ipc 只能是 ('shm','stream')，收到 {ipc!r}")
         bd = str(board_dtype).lower()
-        # 同 `collect()`：开实时进度就把块切细到 2×workers（太粗的话进度会"卡在 0 然后跳满"）
-        n_chunk = (min(len(seeds), 2 * self.workers) if live_path
+        # 同 `collect()`：开实时进度就一局一个 job（太粗的话进度会"卡在 0 然后跳满"）
+        n_chunk = (len(seeds) if live_path
                    else max(1, min(self.workers, len(seeds))))
         pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
         chunks = [pairs[i::n_chunk] for i in range(n_chunk)]
