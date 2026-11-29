@@ -18317,3 +18317,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_201900_e3_noq_iter50_vs_start_32/output.log`
 - **result**: 用户在启动后要求动作类改为 top-1；原 softmax 进程主动停止，未生成完整 32 局结果，不纳入棋力比较。后续用同一 seed 和位置配方另起 `argmax` 双臂测试。
+
+## 2026-11-29 20:20:41 — e3_noq_top1_iter50_vs_start_32
+
+- **commit**: `722e5bb` (dirty: 7 files)
+- **exit**: 0，用时 782s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --games 16 --seed0 8310000 --workers 2 --max-rounds 512 --pos-source s1hp --pos-downgrade-a s1hp --pos-downgrade-b s1hp --pos-upgrade-a s1hp --pos-upgrade-b s1hp --rng-mode actor --policy-mode-a argmax --policy-mode-b argmax --json match_results/e3_noq_top1_iter50_vs_start_32.json --tag e3_noq_top1_iter50_vs_start_32
+  ```
+- **output**: `training_history/runs/20261129_202041_e3_noq_top1_iter50_vs_start_32/output.log`
+- **result**: 32/32 局完成，C++ 引擎，非法 0；A=无 Q 续训 iter50、B=共同起点 iter150，双方合法类 top-1、s1hp 全位置类随机破平、16 seed 双座位、2 workers。A 17 胜 15 负，胜率 53.1%（Wilson 95% CI 36.4%–69.1%），Δhp(A−B)=+0.72±1.70(SE)；配对 6 个 A 双胜、5 个各胜一局、5 个 B 双胜。A 坐 0 位 7/16、坐 1 位 10/16；HOLD A 59.2%、B 61.1%，未塌成全 HOLD。总 wall 779.8 秒，单局 32.2–60.8 秒；无充分证据表明续训后 top-1 棋力提升。结果 `match_results/e3_noq_top1_iter50_vs_start_32.json`。
