@@ -18691,3 +18691,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261130_002042_adaptive_critic_beta5_batch_20261130/output.log`
 - **result**: β=5 的 HP 尺度探针在用户报告宿舍断电、电池供电时已经完成；系统随后显示 `BatteryStatus=1`、电量 63%。K1/K8/K32 墙钟 30.019/28.348/28.567s，但供电切换时点不明，**不用于速度比较或参数选择**。用户要求暂停后未再运行测速。原始数据 `training_history/adaptive_critic_beta5_batch_20261130.json` 留存供检查非时间指标。
+
+## 2026-11-30 07:44:45 — adaptive_ac_legacy_a_20261130
+
+- **commit**: `b0ef265` (dirty: 7 files)
+- **exit**: 0，用时 117s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=legacy AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --beta 0.25 --json training_history/adaptive_ac_legacy_a_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_074445_adaptive_ac_legacy_a_20261130/output.log`
+- **result**: 外接供电 `BatteryStatus=2`，6 个相同真实局面×2 重复，旧值网 β=.25；K1/K8/K32 累计选位 30.274/26.295/25.747s，实际推进 102,762/102,816/103,080 回合，K8/K32 均 0/12 改选。原始数据 `training_history/adaptive_ac_legacy_a_20261130.json`。
+
+## 2026-11-30 07:46:57 — adaptive_ac_critic025_20261130
+
+- **commit**: `b0ef265` (dirty: 8 files)
+- **exit**: 0，用时 77s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --beta 0.25 --json training_history/adaptive_ac_critic025_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_074657_adaptive_ac_critic025_20261130/output.log`
+- **result**: 外接供电，E3 iter50 critic 叶（`hp_diff(leaf)+γ^Δ·V(leaf)`），β=.25；K1/K8/K32 为 15.558/14.458/14.263s，同一网络内 K8/K32 相对 K1 省 7.1%/8.3%。实际推进 90,994/91,372/92,954 回合，K8/K32 在同一个闪电局面改选（2 次重复），最大 Q 差 0.1865/0.1763 HP。β=.25 是旧值网尺度，不是 critic 棋力最优参数。数据 `training_history/adaptive_ac_critic025_20261130.json`。
+
+## 2026-11-30 07:48:34 — adaptive_ac_legacy_b_20261130
+
+- **commit**: `b0ef265` (dirty: 8 files)
+- **exit**: 0，用时 115s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=legacy AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --beta 0.25 --json training_history/adaptive_ac_legacy_b_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_074834_adaptive_ac_legacy_b_20261130/output.log`
+- **result**: 外接供电，紧邻反向复测旧值网 β=.25：K1/K8/K32 为 30.266/26.552/26.003s，K1 与第一轮差 0.03%，跨进程漂移很小。两轮旧值网的同批 K1 平均 30.270s，供与夹在中间的 critic 结果比较。数据 `training_history/adaptive_ac_legacy_b_20261130.json`。
+
+## 2026-11-30 07:50:43 — adaptive_ac_critic5_20261130
+
+- **commit**: `b0ef265` (dirty: 8 files)
+- **exit**: 0，用时 76s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --beta 5 --json training_history/adaptive_ac_critic5_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_075043_adaptive_ac_critic5_20261130/output.log`
+- **result**: 外接供电，critic β=5 的尺度探针：K1/K8/K32 为 16.877/15.501/15.322s，同一网络内节省 8.2%/9.2%，K8→K32 额外仅省约 1.2%。K1 实际推进 99,484 回合，接近旧值网的 102,762；即使访问分配更接近，K1 仍比两轮旧值网平均的 30.270s 快约 44.2%。此 β 仅为旧值网 β=.25 按约 20 HP/单位粗换算，未经过棋力调优；6 个独立局面×2 次 K8/K32 均未改选，不能推出棋力等价。数据 `training_history/adaptive_ac_critic5_20261130.json`。
