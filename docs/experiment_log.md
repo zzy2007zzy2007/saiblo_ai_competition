@@ -18211,3 +18211,10 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_040044_adaptive_flat_b16_beta025_vs_uniform64_64/output.log`
 - **result**: 独立 seed 7600000–7600031 双座位 64 局，A=`adaptive_flat(16m,β=.25,cap1024)`，B=全合法高预算 `uniform_flat`；同一 E3 iter50 动作类网 softmax。A **31W–33L（48.44%）**，Δhp(A−B) **−0.83 ± 1.42 HP**（逐局 SE），P0 12/32、P1 19/32；非法 0、64/64 裁判结果。整批 13894 秒，逐局墙钟 1231–2036 秒。与先前独立 16 局合计 A **38W–42L（47.5%）**、Δhp **−0.625 HP**；点估计落在允许损失 10 个百分点的范围内，但区间仍跨 40%，不能证明严格非劣。结果 `match_results/adaptive_flat_b16_beta025_vs_uniform64_64.json`。
+
+## 2026-11-29 09:58:54 — ppo_e3_adaptive_b16_smoke
+
+- **commit**: `590e803`（启动时 dirty tracked 7 files）
+- **cmd**: `bash code/run_ppo_e3_adaptive_flat.sh smoke`（原由 `code/run_logged.sh ppo_e3_adaptive_b16_smoke` 启动）
+- **output**: `training_history/runs/20261129_095854_ppo_e3_adaptive_b16_smoke/output.log`
+- **result**: Python 训练进程完成并写出 `summary.json`、`train.jsonl` 和 `iter0001.pt`；会话中断使 `run_logged.sh` 包装器未自动追加此条，因此按原始输出补录。E3 iter50 续训起点、`adaptive_flat(16m,β=.25,cap1024)`、M48 旧叶值网；1 iter / 64 局 / 64,540 决策，**wall_iter 8932.8s = 2小时28分53秒**，其中采集 8908.9s、更新 19.3s。相比前一段 s1hp 中位 448.3s/iter 慢 **19.9×**；50 iter 线性外推约 **124 小时（5.2 天）**。PPO 6 项闸门全 PASS，非法 0，ratio@epoch0 最大偏差 1.19e-6，clip_frac 0.0211，KL 0.001959，entropy 0.3849，critic explained variance 0.2645；最低可用内存 3153 MB。探索 β=0、goal bias=0，因此旧 ckpt 缺 `explore_state` 的通用警告对本配方无奖励/偏置作用。**50 iter 未启动**：当前配方显著超出此前讨论的十小时级训练规模，且同预算均分对照未显示 PUCT 棋力优势。冒烟 checkpoint 只作诊断，不列关键 checkpoint。
