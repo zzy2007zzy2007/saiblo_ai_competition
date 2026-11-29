@@ -87,7 +87,34 @@ def load_split_models(ckpt_path: str):
     return policy_model, value_model
 
 
-def load_three_models(ckpt_path: str):
+def infer_stats_dim(ckpt_path: str) -> int | None:
+    """读 checkpoint 里**实际存的** stats 宽度（42 = 原版，66 = 带 fireable 块）。
+
+    为什么需要它（2026-11-07）：`model_kwargs_from_ckpt` 对老 ckpt 返回 `stats_dim=None`
+    ⇒ `create_model` 退回 `stats_dim_from_env()`，即**按当前进程的 `AZAI_FEAT_FIREABLE`**
+    定宽度。这在"主网也换 66 维 ckpt"时是对的，但对**旁挂的第二个网**（Q 网的冻结
+    encoder，见 `qnet_action.load_qnet_scorer`）就是错的 —— 那个网永远还是 42 维的
+    `posnet_A_k5_m32.pt`，在 `AZAI_FEAT_FIREABLE=1` 的进程里会被建成 66 维 ⇒
+    `load_state_dict` size mismatch 直接崩（首次 66 维端到端部署实测踩到）。
+
+    优先读 `ckpt["stats_dim"]`（新 ckpt 有），否则从 `stats_mlp.0.weight` 的第二维反推。
+    都没有（结构不认识）⇒ None（让调用方沿用旧行为）。
+    """
+    from my_ai.network import model_kwargs_from_ckpt
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    _d = model_kwargs_from_ckpt(ckpt).get("stats_dim")
+    if _d:
+        return int(_d)
+    for key in ("value_state", "pos_state", "class_state", "model_state"):
+        state = ckpt.get(key)
+        if isinstance(state, dict):
+            w = state.get("stats_mlp.0.weight")
+            if w is not None and getattr(w, "ndim", 0) == 2:
+                return int(w.shape[1])
+    return None
+
+
+def load_three_models(ckpt_path: str, stats_dim: int | None = None):
     """Load a 3-net checkpoint into (class_model, pos_model, value_model).
 
     Class net  -> ``head_logits`` (the class distribution; the frozen/anchored half)
@@ -97,12 +124,17 @@ def load_three_models(ckpt_path: str):
     All three are plain ``AntWarNetwork`` instances (which always build every head);
     only the head each one is responsible for is read.  Slimming them is a later step
     (docs/az_three_net_split_plan.md §3).
+
+    ``stats_dim``: 显式指定 stats 宽度（覆盖 ckpt/env）。默认 None ⇒ 旧行为（老 ckpt 按
+    `AZAI_FEAT_FIREABLE` 现读的环境宽度）。给 Q 网的 42 维 encoder 用（见 `infer_stats_dim`）。
     """
     from my_ai.network import create_model, model_kwargs_from_ckpt
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     if "class_state" not in ckpt or "pos_state" not in ckpt:
         raise ValueError("load_three_models: checkpoint lacks class_state/pos_state")
     _kw = model_kwargs_from_ckpt(ckpt)
+    if stats_dim is not None:
+        _kw["stats_dim"] = int(stats_dim)
     _vkw = dict(_kw)
     if "value_no_bn" in ckpt or "value_gn" in ckpt:
         _vkw["no_bn"] = bool(ckpt.get("value_no_bn", False))
@@ -335,7 +367,7 @@ def _example_legal_bundle(state, player, feat):
     正是"含建塔/升级/降级的混合局面"。
     """
     from SDK.utils.actions import ActionCatalog
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     cat = ActionCatalog(max_actions=96, feature_extractor=feat or FeatureExtractor(max_actions=96))
     b = cat.build(state, player)
     if not b:
@@ -361,7 +393,7 @@ def _lightning_ops(state, player: int, feat) -> list[tuple] | None:
     from SDK.backend.model import Operation
     from SDK.utils.actions import ActionCatalog
     from SDK.utils.constants import OperationType, SUPER_WEAPON_STATS, SuperWeaponType
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from SDK.utils.geometry import hex_distance
 
     cat = ActionCatalog(max_actions=96, feature_extractor=feat or FeatureExtractor(max_actions=96))
@@ -416,6 +448,51 @@ def _coin_rule_decision(state, player: int, feat, cd_near: int = 5,
     return None
 
 
+def _ant_kill_snapshot(state) -> tuple[dict, dict, int, int]:
+    """决策时刻的**击杀判定快照**：`(P0 蚁, P1 蚁, P0 基地血, P1 基地血)`。
+
+    每个蚁表 = `{ant_id: (kind, age)}`。只读、不 clone 状态（比 `state.clone()` 便宜得多，
+    且不持有引擎对象 ⇒ 对局内存/性能零影响）。
+    """
+    def _ants(p: int) -> dict:
+        return {int(a.ant_id): (int(a.kind), int(a.age)) for a in state.ants_of(p)}
+
+    return (_ants(0), _ants(1),
+            int(state.bases[0].hp), int(state.bases[1].hp))
+
+
+def _kills_from_snapshot(snap: tuple, after, victim: int) -> int:
+    """`victim` 方蚂蚁在「快照 → after」之间**被击杀**的数量（口径 = `sparse_ucb._kills_between`）。
+
+    照 `code/my_ai/az_intent/sparse_ucb.py:SparseUcbTree._kills_between` 的口径：
+
+        `消失 = 击杀 + 老死(工蚁 kind==0 且 age>=65) + 抵达基地(victim 基地血下降数)`
+        ⇒ `击杀 = len(消失) − 老死 − 抵达`（下界 0）
+
+    `victim` = 被数的一方（我方击杀敌方 ⇒ `victim = 1-player`；敌方击杀我方 ⇒ `victim = player`）。
+    不数"存活但受伤"，也不数"新生成的蚁"。
+    """
+    ants0, ants1, hp0, hp1 = snap
+    before = ants0 if int(victim) == 0 else ants1
+    if not before:
+        return 0
+    try:
+        after_ids = {int(a.ant_id) for a in after.ants_of(int(victim))}
+    except Exception:  # noqa: BLE001 —— 诊断计数器绝不能影响对局
+        return 0
+    vanished = [(k, ag) for aid, (k, ag) in before.items() if aid not in after_ids]
+    if not vanished:
+        return 0
+    old = sum(1 for (k, ag) in vanished if k == 0 and ag >= 65)
+    try:
+        hp_b = int(hp0 if int(victim) == 0 else hp1)
+        hp_a = int(after.bases[int(victim)].hp)
+        arrivals = max(0, hp_b - hp_a)
+    except Exception:  # noqa: BLE001
+        arrivals = 0
+    return max(0, len(vanished) - old - arrivals)
+
+
 def collect_game(net_fn, model, feature_extractor, mcts, seed, *,
                  max_rounds: int = 512, temp_rounds: int = 30,
                  progress_path: str | None = None,
@@ -468,10 +545,16 @@ def collect_game(net_fn, model, feature_extractor, mcts, seed, *,
             break
         temperature = 1.0 if round_idx < temp_rounds else 1e-6
         round_ops: list[list] = [[], []]
+        # A5（2026-11-13）：本回合各决策时刻的击杀判定快照 `(样本下标, 座位, 快照)`。
+        #   等本回合结算完（`advance_round()` 之后）再统一算 kills_me/kills_opp ⇒ 覆盖
+        #   "我方动作 + 对手动作 + 回合结算"的完整结果窗口（只算我方动作那一步时几乎恒 0）。
+        _kill_pend: list[tuple[int, int, tuple]] = []
         for player in (0, 1):
             if state.terminal:
                 break
             _t_dec = time.time()
+            # A5：此刻的局面快照（只读、不 clone；口径见 `_kills_from_snapshot`）
+            _kill_snap = _ant_kill_snapshot(state)
             # 采集成本读数：本决策时刻我方金币是否 ≥90（"够买闪电"的状态占比）
             if int(state.coins[player]) >= 90:
                 st["coins_ge90"] += 1
@@ -613,8 +696,18 @@ def collect_game(net_fn, model, feature_extractor, mcts, seed, *,
             ]
             round_ops[player] = [(int(o.op_type), o.arg0, o.arg1) for o in ops]
             state.apply_operation_list(player, ops)
+            # A5：把"本决策的样本下标 + 座位 + 判定快照"挂起，等回合结算后一起算
+            _kill_pend.append((len(samples) - 1, int(player), _kill_snap))
         if player == 1 and not state.terminal:
             state.advance_round()
+        # A5：本回合的逐决策击杀数（`after` = **回合结算后**的状态）
+        #   kills_me  = 我方击杀的敌方蚁数  = 敌方蚁消失数 − 老死 − 抵达我方基地
+        #   kills_opp = 敌方击杀的我方蚁数  = 同上换 victim
+        #   口径逐字照 `sparse_ucb.SparseUcbTree._kills_between`（见 `_kills_from_snapshot`）。
+        for _idx, _pl, _snap in _kill_pend:
+            if 0 <= _idx < len(samples):
+                samples[_idx]["kills_me"] = int(_kills_from_snapshot(_snap, state, 1 - _pl))
+                samples[_idx]["kills_opp"] = int(_kills_from_snapshot(_snap, state, _pl))
         # B：官方 replay 的每回合记录（完整 op 参数；空列表 = HOLD）。
         #   写的是**实际被执行**的 ops（含规则注入/随机注入的结果），所以重放出来的就是这一局。
         st["replay_steps"].append({
@@ -695,7 +788,7 @@ def _collect_and_save(seed: int, out_dir: str, ckpt_path: str, iterations: int,
                     mc_horizon: int = 100, mc_every: int = 1,
                     mc_root_only: int = 0, mc_bidir: int = 0) -> dict:
     torch.set_num_threads(1)  # avoid thread thrash across parallel workers
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.bundle_mcts import BundleMCTS
 
     feat = FeatureExtractor(max_actions=96)
@@ -846,6 +939,12 @@ def _collect_and_save(seed: int, out_dir: str, ckpt_path: str, iterations: int,
                                            dtype=_np.int8),
                 n_cand=_n_cand, chosen_idx=_ch_idx,
                 chosen_s1=_ch_s1, chosen_s2=_ch_s2, root_value=_root_v,
+                # A5（2026-11-13）：逐决策击杀数（口径 = `_kills_from_snapshot` /
+                #   `sparse_ucb._kills_between`：消失 − 老死 − 抵达，下界 0），shape (N,)
+                kills_me=_np.asarray([int(s.get("kills_me") or 0) for s in samples],
+                                     dtype=_np.int16),
+                kills_opp=_np.asarray([int(s.get("kills_opp") or 0) for s in samples],
+                                      dtype=_np.int16),
             )
             # 完整局面字段另存 JSONL（与 npz 逐条同序；含塔/蚁/效果/武器/金币/HP/死伤/回合）
             import json as _json
@@ -895,7 +994,10 @@ def _collect_and_save(seed: int, out_dir: str, ckpt_path: str, iterations: int,
     else:
         with open(path, "wb") as f:
             pickle.dump({"seed": seed, "samples": samples}, f)
-    print(f"  [collect] seed={seed} samples={len(samples)} -> {path.name}", flush=True)
+    print(f"  [collect] seed={seed} samples={len(samples)} "
+          f"kills_me={sum(int(s.get('kills_me') or 0) for s in samples)} "
+          f"kills_opp={sum(int(s.get('kills_opp') or 0) for s in samples)} -> {path.name}",
+          flush=True)
     _t = [float(x) for x in gst.get("times", [])]
     if _t:
         import statistics as _stat
@@ -1042,6 +1144,11 @@ def main() -> None:
     parser.add_argument("--max-rounds", type=int, default=512)
     parser.add_argument("--temp-rounds", type=int, default=30)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seeds", type=str, default="",
+                        help="**显式 seed 列表**（逗号或空格分隔，例如 `--seeds 9000400,9000401`）。"
+                             "给了就**忽略** `--seed/--games` 的 `seed*10000+g` 生成规则（`--games` 不再决定局数）；"
+                             "默认空 = 老行为逐位不变。用途：断点续采（跳过已有 npz 的 seed）+ "
+                             "与既有语料（如 collect_v2_s1 的 9000000-9000255）**精确不重叠**。")
     parser.add_argument("--native-engine", action="store_true",
                         help="use the C++ engine (native_game) instead of the Python SDK engine")
     parser.add_argument("--inject-example-prob", type=float, default=0.0,
@@ -1169,7 +1276,12 @@ def main() -> None:
                              "seed + 每回合双方完整 op 序列 + 终局），可用 code/test_match/verify_replay.py 逐位重放校验")
     args = parser.parse_args()
 
-    seeds = [args.seed * 10000 + g for g in range(args.games)]
+    seeds = ([int(x) for x in args.seeds.replace(",", " ").split()] if args.seeds.strip()
+             else [args.seed * 10000 + g for g in range(args.games)])
+    if args.seeds.strip():
+        args.games = len(seeds)
+    if not seeds:
+        raise SystemExit("--seeds/--games 指定了 0 局（检查参数）")
     print(f"[selfplay] collecting {args.games} games ({args.workers} workers, "
           f"{args.iterations} iters / depth {args.max_depth_rounds}) "
           f"[engine={'C++' if args.native_engine else 'python'}, c_puct={args.c_puct}, "

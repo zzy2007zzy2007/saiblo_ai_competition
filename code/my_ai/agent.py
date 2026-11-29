@@ -24,7 +24,7 @@ import numpy as np
 from AI.common import BaseAgent
 from SDK.backend.state import BackendState
 from SDK.utils.actions import ActionBundle
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 
 from my_ai.network import AntWarNetwork, create_zero_model
 from my_ai.decoder import decode_network_output

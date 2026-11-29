@@ -17,7 +17,7 @@ import numpy as np
 from my_ai.network import create_zero_model, create_tuned_model
 from my_ai.decoder import decode_network_output
 from SDK.backend import GameState
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 
 
 def test_zero_weights():

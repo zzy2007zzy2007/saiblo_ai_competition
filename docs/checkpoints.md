@@ -15,6 +15,8 @@
 
 | 文件 | 来源路径 | 大小 | 是什么 / 为什么留 |
 |---|---|---|---|
+| `ppo_position_e3_iter0150.pt` | `training_history/ppo_position_e3_150iter_20261128/iter0150.pt` | 671 KiB | 独立位置 PPO 首次 150 iter 长训的最终产物；固定 E3 类网，位置网从零训练。保存为后续位置策略评测基准，**强度尚未验证**。SHA256 `e1bbb6dedd9a8a83f7687899bf16e0f076a5c1265d002fbbdcf1755607e8ac9f`；详见 `docs/plan_ppo_independent_position_net_20261128.md` 和 `docs/experiment_log.md`。 |
+| ppo_e34c_c1_eta2x_m1500_iter0080.pt | 	raining_history/ppo_v3_e34c_c1_eta2x_m1500_100it/iter0080.pt | 387 KB | **E34c 臂（count 制退火 + η×2 + M=1500）的 iter0080**：ppo_v3_ckpt/1，rch=small/head-mlp 64/**pos-source s1hp**/gamma 0.995。用途：docs/match_sniper_vs_quickplus_20261127.md 的 SNIPER vs QUICK_PLUS 类偏置 A/B（部署镜像里 L2 不可达，见该文 §7） |
 | `posnet_A_k5_m32.pt` | `training_history/vprior/posnet_A_k5_m32.pt` | 6.5 MB | **钉死 ckpt**：当前协议的 `AZAI_CKPT`，**第一里程碑（M6c-ROOT）用的就是它**。血统见 `docs/next_step_survey_20261005.md` §1 |
 | `three_mix_r10p_vw_pol_frozen.pt` | `training_history/az_fixed/three_mix_r10p_vw_pol_frozen.pt` | 6.5 MB | **三网拆分 ckpt**（A 的直接上级：`make_three_net_ckpt.py` 从 `mix_r10p_vw_pol_frozen.pt` 复制"三网同源"而来）|
 | `valnet_A2.pt` | `training_history/inject_ex02/valnet_A2.pt` | 6.5 MB | **价值网**：`collect_value_prior.py` 采 `vp_A_k5_m32.npz` 时用它算 `adv`（npz 的 `ckpt_meta` 指向它）⇒ **复现 A 的标签需要它** |
@@ -26,6 +28,13 @@
 | `posnet_A1_km1_m32.pt` | `training_history/vprior/posnet_A1_km1_m32.pt` | 6.4 MB | **位置轴单变量臂①**（与 A **只差 `pos_state`**，`class_state`/`value_state` 逐张量相同）；按 `memory/project_az_posnet_v2_two_stage.md`，它的**非闪电通道是随机初始化**的对照臂 ⇒ "位置先验 vs 近似无先验"的现成材料 |
 | `posnet_B_km1.pt` | `training_history/vprior/posnet_B_km1.pt` | 6.4 MB | **位置轴单变量臂②**（同样只差 `pos_state`）⇒ 与 A / A1 构成**三臂单变量对照**（当年"判据待跑"，见同一份 memory）|
 | `posnet_r1.pt` | `training_history/vprior/posnet_r1.pt` | 6.4 MB | **位置先验线的"第一次可复现提升"**（打 `rule_v4` **21.1% → 35.2%**、复现 oracle 收益的 **86%**，见 `experiment_log.md` 的 `vprior_r1_eval`）——**A/A1/B 的祖先**，血统不可无 |
+| `posnet_A_k5_m32_fireable_m1.pt` | `training_history/fireable_v1/ckpt/S_m1.pt` | 6.8 MB | **66 维 stats（42+24 fireable）值网**：A 的零初始化扩宽 + 只训 stats 支路；值网自己长出了"cd==0 时 90 币台阶"（7.83×，cd==0 组 21.26×）。**必须配 `AZAI_FEAT_FIREABLE=1`**。见 §2.12 / `docs/fireable_retrain_20261107.md` |
+| `qmlp_leaf_stats42_search.pt` | `training_history/qmlp_leaf/model_qmlp_42+24_search.pt` | **105 KB** | **小 MLP Q 网（`stats42 + action24 → 128 → 128 → 1`，25,217 参数、无 board CNN）**，标签 = 搜索 Q（`leaf_mean`），留出 20 局 val R² = 0.9354 / 决策内 R²_内 = +0.2048。部署用法：`AZAI_QMLP_LEAF_K=λ`（+ `AZAI_QMLP_CKPT` 指它，默认就是本路径）⇒ 叶子 `+= λ × Σ 路径动作 Q`。见 `docs/qmlp_leaf_stats42_20261115.md` / `docs/plan_qmlp_leaf_20261115.md` |
+| `posnet_rng_smallgeo_20261117.pt` | `train_pos_rng.py --scopes scratch --small-ch 32 --small-conv 6 --geo-feats --geo-ver 2 --save-small`（全量 1375 dp 重训） | **235 KB** | **位置网 v3 的候选（E3 臂）**：**从零训的位置专用小 CNN（6 层 ×32 ch，58,584 参数）+ 12 张现算几何特征图**，标签 = `Δhp_us@32`（K=128）。留出（60 局按局 5 折 OOF）**捕获率中位 +0.364 / ρ +0.252 / top1 28.2%**，而 incumbent 是 **−0.119 / −0.060 / 9.1%**、head-only 臂是 +0.148 / +0.161 ⇒ **好 2.4×**。⚠️ 架构与 `pos_state` **不同** ⇒ 搜索侧要配 **geo wrapper** 才能用（见 §2.13 与 `docs/posnet_rng_train_20261115.md` §15） |
+| `ppo_m5_catalog_iter0200.pt` | `training_history/ppo_v3_m5_long/iter0200.pt` | 229 KB | **PPO v3 策略（catalog 位置训练，线性头）**：12,800 局；vs `rv4_pkg` **84.4%**、vs 亚军本体 **0/16** ⇒ 现役 PPO 谱系的最强基线（sha256 `5dc3da3c1dd5…`）|
+| `ppo_e3_s1hp_mlp_iter0150.pt` | `training_history/ppo_v3_e3_long/iter0150.pt` | 256 KB | **PPO v3 策略（s1hp 位置训练 + MLP 头 64）**：4,800 局（m5 的 37%）；vs `rv4_pkg` **85.9%**、vs 亚军 **0/16**；它的 **top-1 类菜单**打进 BASE **11/16 = 68.75%** ⇒ 目前唯一「镜像打赢 BASE」的候选（sha256 `189974efe038…`）|
+| `ppo_e1_s1hp_linear_iter0040.pt` | `training_history/ppo_v3_e1_s1hp_linear/iter0040.pt` | 230 KB | **e 谱系起点**（s1hp 训练，线性头，40 iter）；仅作谱系溯源（sha256 `47fc8e092550…`）|
+| `ppo_e2_s1hp_mlp_iter0040.pt` | `training_history/ppo_v3_e2_s1hp_mlp/iter0040.pt` | 256 KB | **E3 的父节点**（s1hp + MLP 头 64，40 iter）；E2 vs E1 = 62.5%（镜像，Δhp +0.62 不显著）（sha256 `94bc9a302a86…`）|
 
 > 上面"是什么"是按**文件名 + 预注册命名 + 用法**写的简要定位；细节看各自的 `docs/prereg_*.md`。
 >
@@ -52,6 +61,9 @@ ea9d1964e9f33bd54ab2f7fe8b3cdf7be6d218b928fa19bcf96c1b293f1072a1  gen_0120_model
 a790dad06d211c971aa0cd6d39babbc12f74cf6ee83b0eff216d744582772aa5  posnet_A1_km1_m32.pt
 4ec27094a23d52d6a5469d707490d5d3b133fb3661ad0c085f87cea15352dc8d  posnet_B_km1.pt
 fb2553e558fe6b201d2232680291b791505388655caf894e21991bbfd6c4c265  posnet_r1.pt
+c5d059c5cfacc9582ed15c1aef946c62cc85dcf27e4e37493d17501f8fd4984d  posnet_A_k5_m32_fireable_m1.pt
+fba555fc0cb68789facbc550668270f6c6cb29aa87bf00bafd06c9e0080a1c72  qmlp_leaf_stats42_search.pt
+e87a540183b2a1926e195acf13bba0249020170d3596246cc3cae22ae4842704  posnet_rng_smallgeo_20261117.pt
 EOF
 ```
 
@@ -314,3 +326,271 @@ ddeedc3d5f6db8fd19953f7b36d77125f1bd9121d5798106d1d672d4ef965b04  small32_3/lowq
 ```
 76dfa446ac16704ef85e4a5d71c28775438ee3a3bba7116883d33ce92f7ef315  small32_3/v_32_3_folded.pt
 ```
+
+### 2.8 `checkpoints/qnet_action_only_terminal.pt`（**动作-only 静态 Q 网** Q(a)，2026-11-06）
+
+| 文件 | 大小 | 是什么 |
+|---|---|---|
+| `checkpoints/qnet_action_only_terminal.pt` | **43,885 B** | **静态 Q(a)**：`24 → 64 → ReLU → 128 → ReLU → 1`（= `QActionNet` 去掉 `state_embed`，10,049 参数），**只吃 24 维动作多重集、不吃局面**。MSE 对 `label_terminal` 训（256 局 / 172,752 帧，Adam lr 1e-3，40 epoch，按局留出 20 局） |
+
+- 训练 + 全部分析：`code/test_match/train_qnet_action_only.py --train` / `--analyze`
+  （日志 `training_history/qnet_action/train_and_analyze.log`，
+  分析结果 `training_history/qnet_action/action_only_analysis.npz`，
+  run `training_history/runs/20261106_181132_qnet_action_only/`）
+- 读法：**这不是部署件**，是"把动作从局面里剥出来后 Q 还剩什么"的探针。留出局
+  R²=+0.0117（MSE 0.34395 vs 常数 0.34801）⇒ 动作多重集最多解释 ~1% 的终局方差；
+  它的 per-class 读数 ≈ E[terminal | 动作出现]（共现统计），与条件 `Q(s,a)` 的
+  ∂Q/∂a 相关性 r=+0.035、与"共现优势" r=+0.953 ⇒ **共线污染的度量尺**。
+  见 `docs/qnet_action_only_20261105.md`
+- 同一份脚本还有一个"软去局面化"对照臂（`Q(s,a)+λ‖∂Q/∂state_emb‖²`，λ=0/0.1/1/10），
+  ckpt 留在 `training_history/qnet_action/qnet_gp_lam{λ}.pt`、**不入库**（4 臂 ≈5 min 可复现，非部署件）。
+
+校验（2026-11-06 实测）：
+```
+0b723f776a4d63915cd10da16236fb527efaa155d348f9548f61434ffe7ac524  qnet_action_only_terminal.pt
+```
+
+
+### 2.9 `checkpoints/qnet_rollout_s1.pt`（**rollout 标签版条件 Q 网** `Q(s,a)`，2026-11-06）
+
+| 文件 | 大小 | 是什么 |
+|---|---|---|
+| `checkpoints/qnet_rollout_s1.pt` | **109,177 B** | **条件 Q(s,a)**：`state_emb(冻结 posnet_A_k5_m32 encoder, 128)` ⊕ `action_mlp(24→64)` → `q_head(192→128→1)`（26,433 参数）。**标签 = 每条候选自己的 `s1`（idle rollout 分）**，样本 = (决策点 × 候选) 共 2,143,202 条，Adam lr 3e-4、10 epoch、按局留出 20 局（取 val MSE 最优 @epoch 4） |
+
+- 训练 + 全部分析：`code/test_match/train_qnet_rollout_label.py --build/--train/--analyze`
+  （run `training_history/runs/20261106_190857_qnet_rollout_build/` 起、
+  结果 `training_history/qnet_rollout_label/analysis.{json,npz}`）
+- 读法：**不是部署件，是"rollout 分能不能当动作标签"的探针**。它和 `qnet_terminal.pt` 唯一的差别是标签
+  （+ 214 万 vs 17 万的样本量）：
+  **决策内（同局面换动作）相关 corr_pool=+0.415 vs terminal 的 +0.082，决策内 R² +17.1% vs ≈0
+  （编码天花板 51.9%）**；argmax 仍有 95% 落在 HOLD（标签 52%）⇒ 排序学到了、幅度与决策层没学到。
+  见 `docs/qnet_rollout_label_20261105.md`
+- 同族（**不入库**，各 ≈75 s 可复现）：`training_history/qnet_rollout_label/qnet_{rr_s2,rr_s1_center,
+  rr_s2_center,term_multi,rr_s1_chosen,rr_s2_chosen}.pt`（s2 标签 / 中心化标签 / terminal 控制臂 / 单样本消融臂）。
+
+校验（2026-11-06 实测）：
+```
+b42aee3aed55bd9b4e469dce4f20f53f28f068a092cfc14fb6b5d7fee2f24fb2  qnet_rollout_s1.pt
+```
+
+
+### 2.10 `checkpoints/qnet_terminal.pt`（**terminal 标签条件 Q 网 `Q(s,a)`，部署件**，2026-11-06）
+
+| 文件 | 大小 | 是什么 |
+|---|---|---|
+| `checkpoints/qnet_terminal.pt` | **109,085 B** | **terminal 标签的条件 Q 网**：`state_emb(冻结 posnet_A_k5_m32 encoder, 128)` ⊕ `action_mlp(24→64)` → `q_head(192→128→1)`。与 `qnet_rollout_s1.pt` **同架构**，唯一差别是标签（terminal `value_target` clip ±1 vs rollout 分）。**这是 s2 混合 / 类先验实验实际用的部署 Q 网**（`AZAI_QNET_CKPT=training_history/qnet_action/qnet_terminal.pt`，本文件是它的入库拷贝） |
+
+- 训练：`code/my_ai/az_intent/qnet_action.py --train --label-mode terminal`（256 局 / 172,752 帧，冻结值网 encoder，val MSE 0.20318 / r=+0.648）
+- 用途：`AZAI_QNET_S2_MIX=w`（阶段2 排序分混 Q 网值）+ `AZAI_QNET_CLASS_PRIOR=1`（bandit 类先验）。combo（类先验+s2混合）打 unified **14W-2L(87.5%)**；"经济平衡修复+Q网"（`AZAI_FORCE_SALVAGE_LIGHT=2` + `AZAI_CAND_LIGHT_HOLD_ONLY=1` + `AZAI_QNET_S2_MIX=0.3`）vs unified **93.8%**、vs mode2+lh 无 Q 网 **75.0%**（Q 网净效应 +7.81 HP）。见 `docs/qnet_prior_integration_20261102.md`、本轮经济平衡实验
+- 同族（不入库）：`training_history/qnet_action/qnet_kgeo50.pt` / `qnet_abs50.pt` / `qnet_relk50.pt`（其它标签臂）、`qnet_terminal_unfreeze.pt`（解冻 encoder 版）
+
+校验（2026-11-07 实测）：
+```
+ace2fc3b07816e32ec178c0acf41fd2a4f70920ab39eebc729276bd7aae3298c  qnet_terminal.pt
+```
+
+
+### 2.11 `checkpoints/qnet_rollout_rank_t1.pt`（**rollout 标签 + ranking loss 的条件 Q 网**，2026-11-07）
+
+| 文件 | 大小 | 是什么 |
+|---|---|---|
+| `checkpoints/qnet_rollout_rank_t1.pt` | **109,301 B** | **与 `qnet_rollout_s1.pt` 同架构**（`action_mlp(24→64)` + `q_head(192→128→1)`，26,433 参数，冻结 `posnet_A_k5_m32` encoder）；**唯一差别是损失**：标签 `s1 − 决策内均值`，损失 = **listwise softmax 交叉熵**（`target=softmax(y/τ)` vs `pred=softmax(Q/τ)`，**τ=1**），batch = 128 个决策点，15 epoch（取 val 成对排序准确率最优 @epoch 12） |
+
+- 训练 + 全部分析：`code/test_match/train_qnet_rollout_label.py --train-rank --rank-mode listwise --tau 1.0 --epochs 15`
+  （结果 `training_history/qnet_rollout_label/analysis_rank.{json,npz}`，
+   run `training_history/runs/20261107_093407_qnet_rollout_rank_list_t1.0/`）
+- 读法：**不是部署件，是"换损失函数有没有用"的探针**。相对 MSE 版（`qnet_rollout_s1.pt`）：
+  **决策内 corr_pool +0.422 vs +0.415（+1.8%）、R² 17.8% vs 17.1%、regret 0.631 vs 0.647 HP（配对 t=−4.0，seed1 复核 −0.017）**；
+  **幅度没变（0.44×，而且"幅度"本身是目标的自由规范 —— 所有臂的 CE 最优幅度都是 0.34–0.41）**；
+  argmax 仍 94.6% 落 HOLD（标签 52%）。**结论：ranking loss 只买到边角料，瓶颈在编码（位置）不在目标函数。**
+  见 `docs/qnet_rollout_ranking_loss_20261105.md`
+- 同族（**不入库**，各 ≈170 s 可复现）：`training_history/qnet_rollout_label/qnet_{rk_list_t0p02,rk_list_t0p05,
+  rk_list_t0p1,rk_list_t0p5,rk_list_t1_s1,rk_list_t4,rk_pair_m0p1,rk_list_t0p1_cap}.pt`
+  （τ 扫描 / seed1 复核 / pairwise margin=0.1 / 容量 ×2.6 对照）。
+
+校验（2026-11-07 实测）：
+```
+0e37fd361ba357872fbfb7732808ee7ca047f099c7fe14f3d149069690b91ece  qnet_rollout_rank_t1.pt
+```
+
+
+### 2.12 `checkpoints/posnet_A_k5_m32_fireable_m1.pt`（**66 维 stats（42+24 fireable）值网**，2026-11-07）
+
+| 文件 | 大小 | 是什么 |
+|---|---|---|
+| `checkpoints/posnet_A_k5_m32_fireable_m1.pt` | **6.76 MB** | `posnet_A_k5_m32` 的**零初始化扩宽 + 只训 stats 支路**版：三网 ckpt，`class_state`/`pos_state` 的 `stats_mlp.0.weight` 从 (64,42) 无损扩到 **(64,66)**（新 24 列**恒为 0** ⇒ 功能上与该两网原版**逐位等价**），`value_state` 用 `AZAI_FEAT_FIREABLE=1` 的 66 维输入重训过 |
+
+- 训练：`code/tools/train_value_stats_branch.py --mode 1 --epochs 60 --lr 3e-3`
+  （冻结 board 主干，只训 `stats_mlp + value_head` = 12,609 参数；256 局 terminal 标签，按局切 224/32；
+  最佳 epoch 5，val MAE **0.35129** vs 热启动 0.38587 vs 常数 0 基线 0.50232）
+- **用法硬约束**：必须同时 `AZAI_FEAT_FIREABLE=1`（编码端 66 维）才能喂这个网；开 0 会 shape mismatch（响亮失败）
+- 为什么留：**它是"值网自己学会 cd==0 时攒到 90 币"的证据** —— 90 币台阶 7.83×（cd==0 组 21.26× / 98% 局面，
+  cd>0 组 0.00×），ΔV(能放闪电) = +1.09 HP，`fireable[17]` 是 stats_mlp 里权范数最大的一列（2.30）。
+  见 `docs/fireable_retrain_20261107.md`。**不是部署件**（胜负 A/B 还没做，见该文 §7）
+- 同族（**不入库**，可复现）：`training_history/fireable_v1/ckpt/{A42,B66m1,C66m2,S_m0,S_m2}.pt`（对照臂 + 模式 2）
+
+校验（2026-11-07 实测）：
+```
+c5d059c5cfacc9582ed15c1aef946c62cc85dcf27e4e37493d17501f8fd4984d  posnet_A_k5_m32_fireable_m1.pt
+```
+
+
+## 2.13 `checkpoints/posnet_rng_smallgeo_20261117.pt`（2026-11-17，位置网 v3 的 **E3 臂**）
+
+- **来源**：`code/my_ai/az_intent/train_pos_rng.py --scopes scratch --small-ch 32 --small-conv 6 --geo-feats --geo-ver 2 --save-small checkpoints/posnet_rng_smallgeo_20261117.pt`
+  （数据 `training_history/pos_rng/chan60_k128.npz`：60 局 / 1375 dp / 12 格 / K=128；标签 `Δhp_us@32`；全量重训，无早停）
+- **架构**：`make_small_posnet(in_ch=28, ch=32, n_conv=6, geo_ch=12, dropout=0.1)` = 6 层 3×3 conv(32) + 1×1 → 24 通道，
+  **58,584 参数**；输入 = 28 通道 board **+ 12 张现算几何图**（`build_geo_v2`：到己/敌基地距离、到最近己/敌塔距离、
+  半径 2 己/敌塔数、己/敌信息素×1e4、沿「己基→敌基」轴投影、横向偏移、沿「己基→敌蚁质心」轴投影、半径 3 内敌蚁血量）
+- **口径**：类内 per-decision z-score + clip±3σ 的**软 listwise CE（τ=0.5）**、Adam lr 1e-3 / wd 1e-3 / cosine / 30 epoch / dropout 0.1
+- **留出读数**（60 局按局 5 折 OOF，12 格口径）：**捕获率中位 +0.364**（均值 +0.322）、**ρ 中位 +0.252**、top1 **28.2%**、
+  分位 0.750、HP 增益 **+0.238**；incumbent `posnet_A_k5_m32` 同口径是 **−0.119 / −0.060 / 9.1% / 0.458 / −0.030**；
+  配对 Δ 捕获率 **+0.345 [+0.289,+0.404]**、Δρ **+0.283 [+0.245,+0.325]**（按局 cluster bootstrap）
+- **in-sample**：ρ 0.600 / 捕获率 **1.000** / top1 87.6% ⇒ **容量足够、数据不足**（该扩数据，见 `docs/posnet_rng_train_20261115.md` §16）
+- ⚠️ **不是 drop-in ckpt**：架构与三网 ckpt 的 `pos_state` 不同 ⇒ 搜索侧必须配 **geo wrapper**
+  （在 pos 前向里从 `obs.board` 现算 12 张图，spec = `build_geo_v2`，单 dp <0.1 ms）＋一个读
+  `{"small_net":…, "arch":…, "geo_spec":…}` 的加载口。**在 ② 搜索内落点探针之前不要上镜像 A/B**
+- ✅ **wrapper 已就位（2026-11-17）**：`code/my_ai/az_intent/pos_small.py`（`load_pos_small` /
+  `make_pos_prior_fn`）+ 几何单一实现 `code/my_ai/az_intent/pos_geo.py`（训练/推理同一个函数对象，
+  `assert_geo_spec` 用本 ckpt 的 `geo_spec` 自检）。搜索接线 = `AZAI_POS_SMALL_CKPT=<path>`
+  （**默认空 = 零影响**，`code/test_match/probe_e3_zero_impact.py` 已逐位对拍）。
+  ⚠️ 实测几何单 dp **0.146 ms**（不是 <0.1 ms；相对一次 pos 前向 2.9 ms ≈5%），
+  见 `docs/e3_landing_probe_20261117.md` §7
+- ❌ **② 落点探针已做（2026-11-17）：没过闸门 ⇒ 不上镜像 A/B**。E3 的落点价值**没有**优于 incumbent，
+  闪电类上反向显著（`E3 − incumbent = −1.275 HP，95%CI [−2.070,−0.480]`，n=80 配对）；
+  建塔类 n.s. 且口径量不出（±0.5 HP）。机制：**训练语料的格标签只有建塔类** ⇒ E3 的闪电(17) 通道
+  从未被训练（实测该通道对终点血差的跨格 ρ≈−0.05，incumbent +0.31）。
+  详见 `docs/e3_landing_probe_20261117.md`
+- 同族（**不入库**）：`training_history/pos_rng/posnet_rng_k128_head_20261117.pt`（head-only 臂的三网 ckpt，已被本件取代）、
+  `training_history/pos_rng/arm{E1,E2,E3,E4,C,C2,G}.json`（逐臂读数）
+- 校验（2026-11-17 实测）：
+```
+e87a540183b2a1926e195acf13bba0249020170d3596246cc3cae22ae4842704  posnet_rng_smallgeo_20261117.pt
+```
+
+
+## 2.14 `checkpoints/v1_terminal_grafted.pt`（2026-11-12，**V₁ terminal 值网嫁接版**）
+
+> 补登记（2026-11-17）：此文件此前长期**未跟踪**，但被 `_value_ab_v1_vs_incumbent.sh` 直接引用 ⇒ 正式入库，
+> 避免脚本指向不存在的文件。
+
+- **来源**：`code/test_match/graft_value_state.py` 把 `training_history/value_retrain_v2/v1_terminal.pt`
+  （terminal 标签、256 局新数据重训）的 **`value_state` 嫁接**到现役 `posnet_A_k5_m32.pt`
+  ⇒ **class/pos/backbone 逐位 = 现役**（单变量 = 只换 value）
+- **用途**：镜像 A/B `value_v1_vs_incumbent_ab_20261111` 的 **A 臂**（B = 现役 `posnet_A_k5_m32.pt`）；
+  脚本 `code/test_match/_value_ab_v1_vs_incumbent.sh`
+- **战绩**：**A 胜率 58.3%（11W-5L）、Δhp(A−B) +4.7**（n=16；Wilson [0.444,0.858]、Δhp t95 [−4.0,+13.3] ⇒ **未显著**）；
+  行为：建塔 −14%、拆塔 −5%、升级 **+58%**、闪电 +21%、击杀 +12%
+  （`docs/audit_seat_and_lightning_k_20261112.md:25/65`、`docs/value_net_retrain_v2_td_bootstrap_20261108.md` §11）
+- ⚠️ **重要教训**：离线探针判 V₁ **更差**（塔价 +0.589→−0.094）而真实对局**更好** ⇒ **离线探针不能当棋力闸门**
+- 校验（2026-11-17 实测，size 6,749,771 B）：
+```
+5e5b7475098d159d21ab4fd2a0bb860c8be35fd56c49d293dc613fc56252d992  v1_terminal_grafted.pt
+```
+
+**同批已归档到备份盘（2026-11-17）**：`abs50_grafted.pt`（sha256 `88a0a2d8…`）、`kgeo50_grafted.pt`（`d8ce0682…`）
+已移到 `F:\2026智能体大赛_新2\checkpoints\`。二者是**已关闭的价值标签轴**产物
+（`abs50` A/B **0-8 / Δhp −15.25**、`kgeo50` **5-3 / +3.62 不显著**，见 `docs/overnight_plan_20261102.md:11`；
+整轴关闭见 `docs/project_history.md:236`）。仍被 `code/test_match/probe_anttower_pricing_fast.py` 的 `ARMS` 引用
+⇒ **重跑那个探针前需先从 F: 拷回**。
+
+
+## 类先验（`AZAI_CLS_PRIOR`，M20 同期，2026-11-19）
+
+**`checkpoints/ppo_cls_prior_tinycnn.pt`**（34,389 B）
+- **来源**：`code/test_match/distill_ppo_class_prior.py` 从 **PPO `training_history/ppo_v3_m5_long/iter0200.pt`**
+  蒸馏（数据 = `training_history/collect_v3_full` **192 局重放 = 131,248 决策**；目标 = teacher 在合法类上的 softmax）
+- **结构**：Conv(28→16,3×3)+ReLU → Conv(16→16,3×3)+ReLU → GAP → Linear(16+42→24) = **7,784 参数**
+- **离线读数**（holdout 25,820 决策 / 38 局）：top-1 **98.8%**（teacher 非 HOLD 的决策上 **99.1%**）、
+  KL(PPO‖它) **0.0028**；纯网络前向 0.178 ms/次
+- **用途**：`AZAI_CLS_PRIOR=tiny_cnn`（+ `AZAI_CLS_PRIOR_CKPT=` 指向本文件）
+- ⚠️ 每节点**真实**成本 1.2-2.7 ms（其中 0.8-1.3 ms 是 `encode_observation`）⇒ 在 48 候选的 flat 搜索里
+  约 **+30~63%/决策**，**上对局前要先摊薄棋盘编码**
+- 校验：`b5e6eb00d48937e4d0fe7a56cd95be9011b19b64e0b02ff2d6a9f32291d3a27d`
+- 详见 `docs/ppo_cls_prior_20261119.md`
+
+**`checkpoints/ppo_cls_prior_statsmlp_distilled.pt`**（103,317 B）
+- **来源**：同一个蒸馏脚本的 `--distill-prior-to stats_mlp`（同一份数据 / 同一个 teacher）
+- **结构**：42→128→128→24 + Sigmoid，**与 `sparse_ucb._StatsPriorNet` 逐字同形**（历史 ckpt 格式，`net.` 前缀）
+- **离线读数**：top-1 **96.9%**（非 HOLD **96.9%**）、KL **0.0159**；每调用 **0.057 ms**（**零额外编码**，
+  树里 `_prepare` 本来就算 `stats42`）
+- **用途**：**零代码接入**现役路 —— `AZAI_SPARSE_UCB_PRIOR_CKPT=checkpoints/ppo_cls_prior_statsmlp_distilled.pt`
+- **对照**：历史 `training_history/qnet_action/stats_mlp_bce_e30.pt` 在同一批数据上只有 top-1 **30.7%**
+  （teacher 非 HOLD 的决策上 **4.4%**）⇒ "先验没效"的定量解释是**它当年没被训成"复现策略"**，
+  不是 stats-only 的表达力不够
+- 校验：`4c40e4607a2d8a5e36755df19f7d5d48332c32ea179cc17a6504bd70b0a1670a`
+
+---
+
+## PPO v3 策略 ckpt（2026-11-22 补：之前**一直没入库**，是个真实漏洞）
+
+> **为什么现在补**：所有臂都用 `training_history/ppo_v3_*/iterXXXX.pt` 这种**路径**引用，
+> 而 `training_history/` 在 `.gitignore` 里 ⇒ 一旦清理，2026-11-21/22 的全部 PPO 实验**不可复现**。
+> 好在 PPO ckpt 只有 **230-256 KB**（62k 参数），入库成本极低。
+
+### 谱系
+```
+m3a_main/iter0040 ──(catalog, 200 iter×64)──► m5_long/iter0200        ← 现役 PPO 最强（rv4 84.4%）
+e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
+        └──(s1hp+MLP64, 150 iter×32)──► e3_long/iter0150            ← rv4 85.9%（只用了 m5 37% 数据）
+                                              └──(+critic vsep, 关Q奖励, 40 iter×32)──► e5a_critic_noq/iter0040
+```
+
+### `ppo_e5a_s1hp_mlp_vsep_iter0040.pt`（382 KB）
+
+- **来源**：`training_history/ppo_v3_e5a_critic_noq/iter0040.pt`
+- **是什么**：PPO v3 策略 + **独立骨干 critic（`critic=vsep`）**，**关掉 Q 网奖励（`aux_lambda=0`）**
+  续训 40 iter：`--arch small --pos-source s1hp --head-mlp 64 --critic vsep --aux-lambda 0
+  --resume ppo_v3_e3_long/iter0150.pt --iters 40 --games-per-iter 32 --gamma 0.98 --minibatch 4096`
+  ⇒ 1,280 局 / 1.27M 决策 / 8,509 s；可训 93,953 参数（策略 62,496 + critic 31,457）
+- **critic 读数**：`explained_var` 最后 10 iter **0.317**（iter0 0.0027）、`loss_v` 3.28→2.02
+- **实测**：
+  - 自对弈（同分布采样，32 局）：vs `ppo_e3_s1hp_mlp_iter0150.pt` **53.1%（17/32）**、
+    Δhp **+2.59 ± 2.11**（不显著）；
+  - **部署镜像（16 局）**：vs `az_bridge_ai_ppo_e3` **37.5%（6W-10L）**、**Δhp −8.56 ± 3.49（显著更差）**；
+    行为：非空操作 75.8 vs 93.8 次/局、HOLD 85.1% vs 81.5%、升级 0.25 vs 0.20 /100 决策
+- **用途**：① `--critic vsep` 续训通路的第一份可复现 ckpt（顺带修掉 `load_ckpt` 的 vsep 升级 bug）；
+  ② 可当 `AZAI_LEAF_SRC=critic` 的叶子评估器（EV 0.32；M52 用的是 M14-F 的 0.45）
+- 校验：`12ab15134f37dd52cc47841d066ba8d7126c32a832ad4e415325054776931612`
+- 详见 `docs/e5a_critic_noq_20261122.md`
+
+### `ppo_m5_catalog_iter0200.pt`（229 KB）
+
+- **来源**：`training_history/ppo_v3_m5_long/iter0200.pt`
+- **是什么**：PPO v3 策略（**catalog 位置训练**，线性头）。12,800 局（200 iter × 64）
+- **训练配置**：`--resume ppo_v3_m3a_main/iter0040.pt --iters 200 --games-per-iter 64 --gamma 0.98019867`（**未传 `--pos-source` ⇒ 默认 catalog**）
+- **实测**：vs rv4_pkg **84.4%**（历史 64 局）；vs 亚军本体 **0/16**（Δhp −26.38）
+- 校验：`5dc3da3c1dd59156cefa376a6240fa703b933b951fd52b35f3b5443d3be6bbfd`
+
+### `ppo_e3_s1hp_mlp_iter0150.pt`（256 KB）
+
+- **来源**：`training_history/ppo_v3_e3_long/iter0150.pt`
+- **是什么**：PPO v3 策略（**s1hp 位置训练 + MLP 头 64**）。4,800 局（150 iter × 32），**m5 的 37% 数据**
+- **训练配置**：`--arch small --pos-source s1hp --head-mlp 64 --resume ppo_v3_e2_s1hp_mlp/iter0040.pt --iters 150 --games-per-iter 32 --gamma 0.98`
+- **实测**：vs rv4_pkg **85.9%**（55/64，Δhp +11.39）；vs 亚军本体 **0/16**（Δhp −27.38）；禁拆 R=8 后 vs rv4 **32.8%**（自对弈陷阱）
+- 校验：`189974efe038edf2a15ebaf2a2f1e12cf392542793ab4ab21e685676b54d5707`
+
+### `ppo_e3_vsep_g99_tierandom_iter0050.pt`（383 KB）
+
+- **来源**：`training_history/ppo_e3_vsep_g99_tierandom_50x64_20261128/iter0050.pt`
+- **是什么**：从 E3/iter150 继续训练 50 iter 的 24 类策略，同时新增独立骨干 `vsep` critic（策略 62,496 参数 + critic 31,457 参数）。位置仍由 s1hp 决定，精确平局随机选。
+- **训练配置**：50 iter × 64 局、8 workers、`gamma=0.99`、`gae-lam=1.0`、`aux-lambda=0.1`、`seed=31`、`AZAI_S1HP_TIEBREAK=random`/seed53；约 317 万决策，全部 PPO 闸门通过。critic `explained_var` 最后 10 iter 均值 0.237。
+- **实测动作类强度**：固定 s1hp/相同平局规则，vs E3 起点各 64 局；双方 softmax 时 38/64、Δhp +2.09 ± 1.24；双方 top1 时 35/64、Δhp +1.27 ± 1.39。均为正向点估计，单批分辨率不足以证明稳定提升。critic 作为 M48 搜索叶值网的评测另记。
+- **实际升级**：50 iter 中 `BASIC→PRODUCER` 5,400 次，`PRODUCER→PRODUCER_FAST` 0 次。
+- SHA256：`40c81d81c23b948eb74cbfdc95dd8a934e5123c2b982b48a5241358f8deffcb6`
+
+### `ppo_e1_s1hp_linear_iter0040.pt`（230 KB）
+
+- **来源**：`training_history/ppo_v3_e1_s1hp_linear/iter0040.pt`
+- **是什么**：PPO v3 策略（s1hp 训练，线性头，40 iter）—— **e 谱系的起点**
+- **训练配置**：`--pos-source s1hp`（线性头），40 iter
+- **实测**：仅作谱系溯源；无独立外部读数
+- 校验：`47fc8e09255062cfd28bcf06c6fffff9178330ed0c34ce014952125515c02dbf`
+
+### `ppo_e2_s1hp_mlp_iter0040.pt`（256 KB）
+
+- **来源**：`training_history/ppo_v3_e2_s1hp_mlp/iter0040.pt`
+- **是什么**：PPO v3 策略（s1hp 训练，**MLP 头 64**，40 iter）—— E3 的父节点
+- **训练配置**：`--pos-source s1hp --head-mlp 64`，40 iter
+- **实测**：E2 vs E1 = 62.5%（镜像，Δhp +0.62 不显著）；其 churn 是 E1 的 2.2×（P(DOWN) 27.9% vs 12.4%）
+- 校验：`94bc9a302a864657afd2b0787e79d86b8b7e064061da3c78ead2c2bc1fd2d78e`

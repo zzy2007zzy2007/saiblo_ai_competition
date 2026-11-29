@@ -190,12 +190,23 @@ class GameTrace:
 
 def write_status(tag: str, *, total: int, done: int, wins: int, losses: int, invalid: int = 0,
                  started: float | None = None, inflight_rounds: list[int] | None = None,
-                 recent: list[str] | None = None) -> None:
-    """原子重写整批进度文件。任何异常都吞掉。"""
+                 recent: list[str] | None = None, running: int = 0, pending: int = 0) -> None:
+    """原子重写整批进度文件。任何异常都吞掉。
+
+    2026-11-20（审计 `docs/progress_stats_audit_20261120.md` §1）：
+    * `done` = **已结束**局数 = `W + L + 无效`（原来是 `W + L`，把无效局排除在进度之外）；
+    * `无效` = **已结束但判词不可用**的局数 —— **不含在跑的局**（旧实现把在跑的算成"无效"）；
+    * `running` / `pending` 非 0 时才追加 `在跑=N 未开始=M`（`done + 在跑 + 未开始 = total`）
+      ⇒ 全跑完的老批次 status.txt 与改动前**逐字相同**。
+    * `W` / `L` 是 **AI0 视角**（AI0 座位由 token 的 `r` 后缀定，胜负由 `winner_side` 定），
+      `hp` 是 `(P0 血, P1 血)`。
+    """
     try:
         d = _ensure_dir(tag)
         now = time.time()
         head = f"tag={tag}  total={total}  done={done}  W={wins} L={losses}  无效={invalid}"
+        if running or pending:
+            head += f"  在跑={running} 未开始={pending}"
         stamp = f"now={time.strftime('%H:%M:%S', time.localtime(now))}"
         if started:
             elapsed = (now - started) / 60.0

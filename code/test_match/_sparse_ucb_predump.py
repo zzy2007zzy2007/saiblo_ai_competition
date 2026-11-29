@@ -1,0 +1,761 @@
+"""**稀疏 UCB（PUCT）树 rollout** —— 把阶段 2 flat rollout 的"随机 churn"换成"稀疏 PUCT 走树"。
+
+设计文档：`docs/plan_sparse_ucb_rollout_20261107.md`（§2.1 回合顺序、§3.4 已定参数）。
+本模块**只被** `flat_rollout_greedy.FlatRolloutGreedy.search()` 在
+`AZAI_FLAT_SPARSE_UCB=1` 时惰性 import ⇒ 开关关着时**零影响**（连 import 都不发生）。
+
+## 它在算什么
+
+现役阶段 2（`rollout_mode="random"`）：候选 → 16 回合里**对手随机建塔/降级**（churn）→ 叶子 V 网，
+取 N 次均值。问题：随机 churn 会把"一次性效果"稀释掉（闪电清场后敌蚁/塔被 1:1 补回）。
+
+本模块：候选 → 只在**稀疏回合**（默认第 {1,4,8} 回合）"双方各出一手"，其余回合双方 **HOLD**
+（只 `advance_round`）→ 16 回合末叶子 V 网 → backprop 累积 `Q(s,a)=W/N`。
+选择规则 **PUCT**：
+
+    a* = argmax_a [ Q(s,a) + c_puct · P_mlp(a|s) · sqrt(N(s)) / (1 + N(s,a)) ]
+
+* `Q` = 子树累积（叶子 V 网 backprop 的均值），**不加 Q 网**（§3.2）；
+* `P_mlp` = stats-only 小 MLP（42 维 → 24 类，`training_history/qnet_action/stats_mlp_bce_e30.pt`）
+  的类输出，**只在合法类上归一化**（§3.1）；
+* 位置：合法格里**均匀随机**（v1）；
+* 对手：与我方**同一套** MLP + PUCT（自对弈式）——但**它最小化我方叶子值**（`OPP_MINIMAX=1`，
+  即 negamax；`=0` 会让对手"帮我方赢"，那是错的，只留作诊断旋钮）。
+
+## ⚠️ 回合内是**顺序决策**（§2.1），不是同时决策
+
+```
+回合开始 → P0 决策 → 执行（后手看到先手做了什么）→ P1 决策 → 执行 → 回合结算(advance_round)
+```
+
+⇒ 每个"决策回合"是**两层 ply**：`(r, P0)` → `(r, P1)`，树按这个顺序交替展开（`ply % 2`：
+0 = P0、1 = P1）。默认 3 个稀疏回合 = 6 层。**不做"同时动作"**（同时动作会让后手看不到先手，与规则不符）。
+
+`rounds_done` 记账（"已结算几个回合"，相对 rollout 窗口起点）：
+* 在 `(r, P0)` 节点上，先 `advance_round()` 把 `r-1-rounds_done` 个 HOLD 回合推进掉，再落 op
+  ⇒ 子节点 `rounds_done = r-1`（回合 r 还没结算）；
+* 在 `(r, P1)` 节点上，落 op 后 `advance_round()` ⇒ 子节点 `rounds_done = r`；
+* 叶子评估 = 从该节点起再 `advance_round()` 到 `horizon` 回合（剩下的稀疏回合按 HOLD 处理）⇒
+  叶子状态是"同样的 16 回合末"，和现役的叶子**同口径可比**。
+
+## 成本
+
+* 每条迭代 = 一次 PUCT 选路 + **1 个**新节点（clone + apply）+ 1 次叶子（tail advance + V 网）。
+* 内部节点**不加 Q 网**，只做 P/N/W 记账（§3.2）。
+* 🧠 叶子值按节点**缓存**（`_Node.leaf_v`）：引擎 `advance_round` 在不开 RNG-perturb 时是**确定性**的，
+  同一条路径的 tail 只会算出同一个叶子 ⇒ 重复访问只花记账时间。
+  ⚠️ 因此本模块**不消费引擎 RNG**；`AZAI_FLAT_RNG_PERTURB=1` 在稀疏臂里被忽略（调用方会打一行警告）。
+
+## env 开关（全部可配；默认值 = §3.4 已定参数）
+
+| env | 默认 | 说明 |
+|---|---|---|
+| `AZAI_FLAT_SPARSE_UCB` | `0` | **总开关**；`1` = 阶段 2 换成稀疏 PUCT（默认 0 ⇒ 现役逐位不变） |
+| `AZAI_SPARSE_UCB_ROUNDS` | `1,4,8` | 稀疏回合（**1-based**，相对 rollout 窗口；可扫 `1,2,4,8,12` / `1,8,16`） |
+| `AZAI_SPARSE_UCB_C_PUCT` | `1.0` | PUCT 探索常数 |
+| `AZAI_SPARSE_UCB_LEAF_CKPT` | 空=用调用方传入的值网（部署口径 = `posnet_A_k5_m32` 的 value_state）<br>`auto` = 按 `AZAI_FEAT_FIREABLE` 选 `checkpoints/posnet_A_k5_m32.pt`（42 维）或 `..._fireable_m1.pt`（66 维）<br>其它 = 显式 ckpt 路径 |
+| `AZAI_SPARSE_UCB_PRIOR_CKPT` | `training_history/qnet_action/stats_mlp_bce_e30.pt` | 类先验 MLP（42 维 stats → 24 类） |
+| `AZAI_SPARSE_UCB_PRIOR_MODE` | `prob` | `prob` = 用 MLP 输出（合法类上归一化）；`uniform` = 合法类均匀（诊断用） |
+| `AZAI_SPARSE_UCB_MASK` | `fireable` | 合法类来源：`fireable`（`fireable_features(mode=1)`）\| `classmask`（`decoder.make_class_mask`） |
+| `AZAI_SPARSE_UCB_OPP_MINIMAX` | `1` | `1` = 对手节点按 negamax 选（最小化我方叶子值）；`0` = 对手也最大化我方值（错，仅诊断） |
+| `AZAI_SPARSE_UCB_SEED` | 空=`AZAI_FLAT_SEED` | 位置采样的随机种子（同 seed ⇒ 完全可复现） |
+| `AZAI_SPARSE_UCB_TOPK` | `0` | **成本 mitigation a**：每个节点只保留先验最高的 k 个合法类（0 = 全部；建议 8~16） |
+| `AZAI_SPARSE_UCB_KEEP_HOLD` | `1` | topk 时**强制保留 HOLD**（否则树永远学不会"这一手该空过"） |
+
+## 用法
+
+    from my_ai.az_intent.sparse_ucb import config_from_env, SparseUcbTree
+    cfg = config_from_env(horizon=16)
+    tree = SparseUcbTree(root_state, root_player=0, horizon=16, cfg=cfg, seed=123,
+                         leaf_fn=lambda sts: value_of_states(sts))
+    out = tree.run(64)          # out["value"] = W/N（根）、out["root_children"] = 每类的 N/W/Q/P
+
+（`FlatRolloutGreedy._sparse_ucb_value()` 就是上面那几行的封装。）
+"""
+from __future__ import annotations
+
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+_REPO = Path(__file__).resolve().parents[3]          # code/my_ai/az_intent/ -> 仓库根
+for _p in (_REPO / "Ant-Game", _REPO / "code"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+__all__ = [
+    "DEFAULT_PRIOR_CKPT",
+    "DEFAULT_ROUNDS",
+    "LEAF_CKPT_42",
+    "LEAF_CKPT_66",
+    "N_CLASS",
+    "SparseUcbConfig",
+    "SparseUcbTree",
+    "class_legal_mask",
+    "config_from_env",
+    "load_prior_net",
+    "resolve_leaf_model",
+    "sample_op_for_class",
+    "sparse_ucb_enabled",
+]
+
+N_CLASS = 24                 # 0-15 塔型 / 16 降级 / 17-20 超武 / 21-22 基地 / 23 HOLD
+HOLD = 23
+DEFAULT_ROUNDS = (1, 4, 8)
+DEFAULT_PRIOR_CKPT = "training_history/qnet_action/stats_mlp_bce_e30.pt"
+LEAF_CKPT_42 = "checkpoints/posnet_A_k5_m32.pt"
+LEAF_CKPT_66 = "checkpoints/posnet_A_k5_m32_fireable_m1.pt"
+STATS_BASE_DIM = 42          # 先验 MLP 的输入宽度（SDK encode_stats；fireable 是追加在后面）
+
+_WARNED: set[str] = set()
+
+
+def _warn_once(key: str, msg: str) -> None:
+    if key in _WARNED:
+        return
+    _WARNED.add(key)
+    print(msg, flush=True)
+
+
+def _abs(path: str) -> Path:
+    p = Path(path)
+    return p if p.is_absolute() else (_REPO / p)
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return int(default)
+    try:
+        return int(float(raw))
+    except ValueError as exc:
+        raise ValueError(f"{name}={raw!r} 不是整数") from exc
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return float(default)
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name}={raw!r} 不是浮点数") from exc
+
+
+def sparse_ucb_enabled() -> bool:
+    """`AZAI_FLAT_SPARSE_UCB=1` ⇒ 阶段 2 走稀疏 PUCT。默认 0（现役逐位不变）。"""
+    return os.environ.get("AZAI_FLAT_SPARSE_UCB", "0").strip() == "1"
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 配置
+# ══════════════════════════════════════════════════════════════════════════
+
+
+class SparseUcbConfig:
+    """一次搜索用的稀疏 UCB 配置（env 解析结果；模型对象在 `run` 前由调用方绑好）。"""
+
+    __slots__ = ("rounds", "horizon", "c_puct", "prior_mode", "prior_ckpt", "leaf_ckpt",
+                 "mask_mode", "opp_minimax", "seed", "op_tries", "max_ply", "topk",
+                 "keep_hold", "_leaf_model", "_leaf_feat", "_leaf_src")
+
+    def __init__(self, *, rounds, horizon, c_puct=1.0, prior_mode="prob",
+                 prior_ckpt=DEFAULT_PRIOR_CKPT, leaf_ckpt="", mask_mode="fireable",
+                 opp_minimax=True, seed=0, op_tries=8, topk=0, keep_hold=True):
+        rounds = [int(r) for r in rounds]
+        if not rounds:
+            raise ValueError("AZAI_SPARSE_UCB_ROUNDS 解析成空列表")
+        if sorted(set(rounds)) != rounds:
+            rounds = sorted(set(rounds))
+        if rounds[0] < 1:
+            raise ValueError(f"AZAI_SPARSE_UCB_ROUNDS 必须 ≥1（1-based），得到 {rounds}")
+        if rounds[-1] > int(horizon):
+            _warn_once("rounds_clip",
+                       f"[sparse] ⚠️ 稀疏回合 {rounds} 超出 horizon={horizon} ⇒ 裁到 ≤horizon")
+            rounds = [r for r in rounds if r <= int(horizon)] or [1]
+        if prior_mode not in ("prob", "uniform"):
+            raise ValueError(f"AZAI_SPARSE_UCB_PRIOR_MODE 只支持 prob|uniform，得到 {prior_mode!r}")
+        if mask_mode not in ("fireable", "classmask"):
+            raise ValueError(f"AZAI_SPARSE_UCB_MASK 只支持 fireable|classmask，得到 {mask_mode!r}")
+        self.rounds = rounds
+        self.horizon = int(horizon)
+        self.c_puct = float(c_puct)
+        self.prior_mode = str(prior_mode)
+        self.prior_ckpt = str(prior_ckpt)
+        self.leaf_ckpt = str(leaf_ckpt)
+        self.mask_mode = str(mask_mode)
+        self.opp_minimax = bool(opp_minimax)
+        self.seed = int(seed)
+        self.op_tries = max(1, int(op_tries))
+        self.topk = max(0, int(topk))
+        self.keep_hold = bool(keep_hold)
+        self.max_ply = 2 * len(rounds)      # 每回合两层 ply（P0 先、P1 后）
+        self._leaf_model = None
+        self._leaf_feat = None
+        self._leaf_src = "?"
+
+    def describe(self) -> str:
+        _k = f"topk={self.topk}{'+HOLD' if self.keep_hold else ''} " if self.topk else ""
+        return (f"[sparse] rounds={self.rounds} c_puct={self.c_puct:.2f} "
+                f"{_k}prior={self.prior_mode}@{Path(self.prior_ckpt).name} "
+                f"mask={self.mask_mode} leaf={self._leaf_src} "
+                f"opp_minimax={int(self.opp_minimax)} seed={self.seed} horizon={self.horizon}")
+
+
+def config_from_env(*, horizon: int, seed: int | None = None, leaf_model=None,
+                    leaf_feat=None) -> SparseUcbConfig:
+    """从 env 建配置（不自查总开关；调用方自己看 `sparse_ucb_enabled()`）。"""
+    raw = os.environ.get("AZAI_SPARSE_UCB_ROUNDS", "").strip() or ",".join(str(r) for r in DEFAULT_ROUNDS)
+    try:
+        rounds = [int(x) for x in raw.replace(";", ",").split(",") if x.strip()]
+    except ValueError as exc:
+        raise ValueError(f"AZAI_SPARSE_UCB_ROUNDS={raw!r} 解析失败（要 '1,4,8' 这种）") from exc
+    if seed is None:
+        raw_seed = os.environ.get("AZAI_SPARSE_UCB_SEED", "").strip()
+        seed = int(raw_seed) if raw_seed else _env_int("AZAI_FLAT_SEED", 0)
+
+    cfg = SparseUcbConfig(
+        rounds=rounds,
+        horizon=int(horizon),
+        c_puct=_env_float("AZAI_SPARSE_UCB_C_PUCT", 1.0),
+        prior_mode=os.environ.get("AZAI_SPARSE_UCB_PRIOR_MODE", "prob").strip().lower() or "prob",
+        prior_ckpt=os.environ.get("AZAI_SPARSE_UCB_PRIOR_CKPT", "").strip() or DEFAULT_PRIOR_CKPT,
+        leaf_ckpt=os.environ.get("AZAI_SPARSE_UCB_LEAF_CKPT", "").strip(),
+        mask_mode=os.environ.get("AZAI_SPARSE_UCB_MASK", "fireable").strip().lower() or "fireable",
+        opp_minimax=_env_int("AZAI_SPARSE_UCB_OPP_MINIMAX", 1) != 0,
+        seed=int(seed),
+        op_tries=_env_int("AZAI_SPARSE_UCB_OP_TRIES", 8),
+        topk=_env_int("AZAI_SPARSE_UCB_TOPK", 0),
+        keep_hold=_env_int("AZAI_SPARSE_UCB_KEEP_HOLD", 1) != 0,
+    )
+    cfg._leaf_model, cfg._leaf_feat, cfg._leaf_src = resolve_leaf_model(
+        cfg.leaf_ckpt, leaf_model, leaf_feat)
+    return cfg
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 类先验 MLP（stats-only，42 → 24）：`training_history/qnet_action/stats_mlp_bce_e30.pt`
+# ══════════════════════════════════════════════════════════════════════════
+
+
+class _StatsPriorNet:
+    """`statsmlp_bce.py` 的 MLP：42 → 128 → 128 → 24，Sigmoid（权重文件名 `stats_mlp_bce_e30.pt`）。"""
+
+    def __init__(self, path: Path):
+        import torch
+        import torch.nn as nn
+
+        sd = torch.load(str(path), map_location="cpu", weights_only=False)
+        if isinstance(sd, dict) and "state_dict" in sd:
+            sd = sd["state_dict"]
+        # ckpt 是 `statsmlp_bce.py` 的 `MLP.state_dict()` ⇒ 键带 `net.` 前缀；这里统一去掉，
+        # 让 42→128→128→24 的 `nn.Sequential` 直接 `load_state_dict`。
+        if sd and all(k.startswith("net.") for k in sd):
+            sd = {k[len("net."):]: v for k, v in sd.items()}
+        w0 = sd["0.weight"]
+        in_dim, hid = int(w0.shape[1]), int(w0.shape[0])
+        w4 = sd["4.weight"]
+        out_dim = int(w4.shape[0])
+        if in_dim != STATS_BASE_DIM:
+            raise ValueError(f"先验 MLP 输入宽度 {in_dim} != {STATS_BASE_DIM}（{path}）")
+        if out_dim != N_CLASS:
+            raise ValueError(f"先验 MLP 输出宽度 {out_dim} != {N_CLASS}（{path}）")
+        net = nn.Sequential(nn.Linear(in_dim, hid), nn.ReLU(),
+                            nn.Linear(hid, hid), nn.ReLU(),
+                            nn.Linear(hid, out_dim), nn.Sigmoid())
+        net.load_state_dict(sd)
+        net.eval()
+        self.net = net
+        self.path = str(path)
+        self.in_dim = in_dim
+
+    def probs(self, stats: np.ndarray) -> np.ndarray:
+        """单条 42 维 stats → (24,) 类概率（sigmoid 输出，**未**在合法类上归一化）。"""
+        import torch
+        x = torch.from_numpy(np.asarray(stats[: self.in_dim], dtype=np.float32)).unsqueeze(0)
+        with torch.no_grad():
+            out = self.net(x)
+        return np.asarray(out.squeeze(0).cpu().numpy(), dtype=np.float64)
+
+
+_PRIOR_CACHE: dict[str, _StatsPriorNet] = {}
+
+
+def load_prior_net(path: str) -> _StatsPriorNet:
+    p = _abs(path)
+    key = str(p.resolve())
+    if key not in _PRIOR_CACHE:
+        if not p.exists():
+            raise FileNotFoundError(f"AZAI_SPARSE_UCB_PRIOR_CKPT 指向的文件不存在: {p}")
+        _PRIOR_CACHE[key] = _StatsPriorNet(p)
+    return _PRIOR_CACHE[key]
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 叶子值网（通用接口）："" = 用调用方的（部署 = posnet_A_k5_m32 的 value_state）
+#                        "auto" = 按 AZAI_FEAT_FIREABLE 选 42 维 / 66 维
+# ══════════════════════════════════════════════════════════════════════════
+
+_LEAF_CACHE: dict[str, tuple] = {}
+
+
+def _ckpt_stats_width(path: Path) -> int:
+    import torch
+    ck = torch.load(str(path), map_location="cpu", weights_only=False)
+    for key in ("value_state", "pos_state", "class_state"):
+        st = ck.get(key)
+        if isinstance(st, dict) and "stats_mlp.0.weight" in st:
+            return int(st["stats_mlp.0.weight"].shape[1])
+    raise ValueError(f"{path} 里找不到 stats_mlp.0.weight（认不出 stats 宽度）")
+
+
+def resolve_leaf_model(leaf_ckpt: str, caller_model, caller_feat) -> tuple:
+    """返回 `(value_model, feature_extractor, 来源标签)`。
+
+    * 空串（默认）⇒ **原样返回调用方的**（部署口径 = `posnet_A_k5_m32` 的 value_state，
+      逐位等于独立加载同一个 ckpt，但省一次加载）；
+    * `auto` ⇒ 按 `AZAI_FEAT_FIREABLE` 选 42 维 / 66 维入库 ckpt；
+    * 其它 ⇒ 显式路径（宽度必须与当前 `AZAI_FEAT_FIREABLE` 匹配，否则**报错**而不是静默错位）。
+    """
+    from my_ai.fireable_features import FIREABLE_DIM, fireable_mode
+
+    raw = (leaf_ckpt or "").strip()
+    if not raw or raw.lower() in ("caller", "current", "self"):
+        name = type(caller_model).__name__ if caller_model is not None else "None"
+        return caller_model, caller_feat, f"caller({name})"
+    if raw.lower() == "auto":
+        path = LEAF_CKPT_42 if fireable_mode() == 0 else LEAF_CKPT_66
+    else:
+        path = raw
+    p = _abs(path)
+    if not p.exists():
+        raise FileNotFoundError(f"AZAI_SPARSE_UCB_LEAF_CKPT 指向的文件不存在: {p}")
+    key = str(p.resolve())
+    if key in _LEAF_CACHE:
+        return _LEAF_CACHE[key]
+
+    width = _ckpt_stats_width(p)
+    expected = STATS_BASE_DIM + (FIREABLE_DIM if fireable_mode() > 0 else 0)
+    if width != expected:
+        raise ValueError(
+            f"叶子值网 {p.name} 要 {width} 维 stats，但当前 AZAI_FEAT_FIREABLE={fireable_mode()} "
+            f"⇒ 输入是 {expected} 维。请把两者对齐（42 维配 AZAI_FEAT_FIREABLE=0，"
+            f"66 维配 =1）")
+
+    from my_ai.az_intent.az_selfplay import load_three_models
+    from my_ai.fireable_features import FeatureExtractor
+    _c, _p, model = load_three_models(str(p), stats_dim=width)
+    model.eval()
+    feat = FeatureExtractor(max_actions=96)
+    out = (model, feat, f"ckpt({p.name},{width}d)")
+    _LEAF_CACHE[key] = out
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 合法类 + 单动作生成（位置 = 合法格里均匀随机，v1）
+# ══════════════════════════════════════════════════════════════════════════
+
+_BAN_CACHE: dict[str, list[int]] = {}
+
+
+def _banned_classes() -> list[int]:
+    """`AZAI_BAN_CLASSES`（逗号分隔）—— 与 `decoder.make_class_mask` 同一口径。"""
+    raw = os.environ.get("AZAI_BAN_CLASSES", "").strip()
+    if raw in _BAN_CACHE:
+        return _BAN_CACHE[raw]
+    out: list[int] = []
+    if raw:
+        for c in raw.split(","):
+            try:
+                out.append(int(c))
+            except ValueError:
+                _warn_once(f"ban:{c}",
+                           f"[sparse] ⚠️ 忽略非法类号 {c!r}（AZAI_BAN_CLASSES={raw!r}）")
+    _BAN_CACHE[raw] = out
+    return out
+
+
+def class_legal_mask(state, player: int, mode: str = "fireable") -> np.ndarray:
+    """(24,) bool：当前局面该玩家**此刻能执行**的类。
+
+    * `fireable`（默认，§3.4）= `my_ai.fireable_features.fireable_features(mode=1)`
+      —— "结构可用 ∧ 买得起"（含 EMP 禁建/禁降、升级要求直接父级、超武要求 cd==0）；
+    * `classmask` = `my_ai.decoder.make_class_mask`（粗口径 + 会应用 `AZAI_BAN_CLASSES`）。
+    """
+    player = int(player)
+    if mode == "classmask":
+        from my_ai.decoder import make_class_mask
+        return np.asarray(make_class_mask(state, player), dtype=bool)
+
+    try:
+        from my_ai.fireable_features import FIREABLE_DIM, fireable_features
+        f = np.asarray(fireable_features(state, player, 1), dtype=np.float64).reshape(-1)
+        if f.shape[0] != N_CLASS:
+            raise ValueError(f"fireable 宽度 {f.shape[0]} != {N_CLASS}")
+        legal = f > 0.0
+        if not legal.any():
+            # 理论上不可能（HOLD 恒可用、免费），落兜底
+            raise ValueError("fireable 全 0")
+    except Exception as exc:  # noqa: BLE001
+        _warn_once("fireable_fallback",
+                   f"[sparse] ⚠️ fireable_features 不可用（{type(exc).__name__}: {exc}）"
+                   "⇒ 退回 decoder.make_class_mask")
+        from my_ai.decoder import make_class_mask
+        return np.asarray(make_class_mask(state, player), dtype=bool)
+
+    for c in _banned_classes():
+        if 0 <= c < legal.shape[0]:
+            legal[c] = False
+    if not legal.any():
+        legal[HOLD] = True
+    return legal
+
+
+def _cells_valid() -> list[tuple[int, int]]:
+    """超武可落的格（与 `decoder.make_position_masks` 一致：非 VOID 的全部格）。"""
+    global _VALID_CELLS
+    if _VALID_CELLS is None:
+        from SDK.utils.constants import MAP_PROPERTY, MAP_SIZE, Terrain
+        _VALID_CELLS = [(x, y) for x in range(MAP_SIZE) for y in range(MAP_SIZE)
+                        if int(MAP_PROPERTY[x][y]) != int(Terrain.VOID)]
+    return _VALID_CELLS
+
+
+_VALID_CELLS: list[tuple[int, int]] | None = None
+
+
+def sample_op_for_class(state, player: int, ch: int, rng) -> list[tuple[int, int, int]] | None:
+    """给类 `ch` 造**一个** op（返回 `[(op_type, arg0, arg1)]`；HOLD = `[]`）。
+
+    * 位置（建塔/升级/降级/超武）：**合法格里均匀随机**（v1，§3.1）；
+    * 塔类口径（与 `fireable_features._class_costs` 的差异①一致）：**类 0 只负责"在空格上建"
+      （BASIC），类 1-15 只负责"把某座塔升到该类对应的塔型"**（要求目标是当前塔的**直接子级**）。
+      这与 `decoder._decode_tower_action` 的"塔类通道落在空格上就建 BASIC"不同 —— 那样同一类会
+      表达两种动作，和"每类一个 op"的先验语义冲突；见实现文档 §1.3。
+    * 返回 None ⇒ 该类此刻没有可造的 op（调用方按 HOLD 处理并计数）。
+    """
+    from SDK.utils.constants import (
+        HIGHLAND_CELLS, SUPER_WEAPON_STATS, TOWER_UPGRADE_TREE, OperationType, SuperWeaponType,
+    )
+
+    from my_ai.decoder import CHANNEL_TO_SUPER_WEAPON, CHANNEL_TO_TOWER_TYPE, SUPER_WEAPON_TO_OP_TYPE
+
+    player = int(player)
+    if ch == HOLD:
+        return []
+
+    if 0 <= ch <= 15:
+        towers = list(state.towers_of(player))
+        if ch == 0:
+            occupied = {(t.x, t.y) for t in towers}
+            cand = [(x, y) for (x, y) in HIGHLAND_CELLS[player] if (x, y) not in occupied]
+            if not cand:
+                return None
+            x, y = cand[int(rng.integers(len(cand)))]
+            return [(int(OperationType.BUILD_TOWER), int(x), int(y))]
+        target = CHANNEL_TO_TOWER_TYPE[ch]
+        cand = [t for t in towers if target in TOWER_UPGRADE_TREE.get(t.tower_type, ())]
+        if not cand:
+            return None
+        tw = cand[int(rng.integers(len(cand)))]
+        return [(int(OperationType.UPGRADE_TOWER), int(tw.tower_id), int(target))]
+
+    if ch == 16:
+        towers = list(state.towers_of(player))
+        if not towers:
+            return None
+        tw = towers[int(rng.integers(len(towers)))]
+        return [(int(OperationType.DOWNGRADE_TOWER), int(tw.tower_id), -1)]
+
+    if 17 <= ch <= 20:
+        sw = CHANNEL_TO_SUPER_WEAPON[ch]
+        cells = _cells_valid()
+        x, y = cells[int(rng.integers(len(cells)))]
+        return [(int(SUPER_WEAPON_TO_OP_TYPE[sw]), int(x), int(y))]
+
+    if ch == 21:
+        return [(int(OperationType.UPGRADE_GENERATION_SPEED), 0, 0)]
+    if ch == 22:
+        return [(int(OperationType.UPGRADE_GENERATED_ANT), 0, 0)]
+    return None
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# 树
+# ══════════════════════════════════════════════════════════════════════════
+
+
+class _Edge:
+    """一条 (class → op → child) 边。`W/N` 从 **root_player** 视角累积。"""
+
+    __slots__ = ("cls", "op", "n", "w", "child")
+
+    def __init__(self, cls: int, op):
+        self.cls = int(cls)
+        self.op = op            # [(op_type, arg0, arg1)]，[] = 该类退化成 HOLD
+        self.n = 0
+        self.w = 0.0
+        self.child: "_Node | None" = None
+
+    @property
+    def q(self) -> float:
+        return self.w / self.n if self.n else 0.0
+
+
+class _Node:
+    """一个局面节点。`ply` = 已经展开到第几层 ply（`ply//2` = 稀疏回合下标，`ply%2` = 0:P0/1:P1）。"""
+
+    __slots__ = ("state", "ply", "rounds_done", "mover", "classes", "priors", "edges",
+                 "n", "w", "leaf_v")
+
+    def __init__(self, state, ply: int, rounds_done: int, mover: int):
+        self.state = state
+        self.ply = int(ply)
+        self.rounds_done = int(rounds_done)
+        self.mover = int(mover)
+        self.classes: list[int] | None = None
+        self.priors: np.ndarray | None = None
+        self.edges: dict[int, _Edge] = {}
+        self.n = 0
+        self.w = 0.0
+        self.leaf_v: float | None = None
+
+
+class SparseUcbTree:
+    """一棵稀疏 PUCT 树（每个候选一棵；`run(n_iters)` 后丢掉）。
+
+    参数
+    ----
+    root_state : 候选已落子之后的状态（`FlatRolloutGreedy.search` 里的 `child`）；
+    root_player: 我方座位（叶子值/`Q` 的视角；**不会**被 mutate 到 state 上）；
+    horizon    : 回合窗口（= `AZAI_FLAT_HORIZON`）；
+    leaf_fn    : `states(list) -> np.ndarray`，**必须**与现役 `_leaf_values` 同口径
+                 （含 `AZAI_LEAF_COIN_ALPHA`、`value_tanh`、terminal 处理）；
+    seed       : 位置采样种子（同 seed ⇒ 完全可复现）。
+    """
+
+    def __init__(self, root_state, root_player: int, horizon: int, cfg: SparseUcbConfig,
+                 leaf_fn, seed: int = 0):
+        self.root_state = root_state
+        self.root_player = int(root_player)
+        self.horizon = int(horizon)
+        self.cfg = cfg
+        self.leaf_fn = leaf_fn
+        self.rng = np.random.default_rng(int(seed))
+        self._prior = None if cfg.prior_mode == "uniform" else load_prior_net(cfg.prior_ckpt)
+        # 记账（诊断/成本）
+        self.n_nodes = 0
+        self.n_advances = 0
+        self.n_leaf_evals = 0
+        self.n_illegal = 0
+        self.last_leaf_values: list[float] = []
+        # 分项耗时（秒；`perf_counter` 每次 ~0.1 µs，迭代量级 1e2 ⇒ 可忽略）
+        self.t = {"select": 0.0, "expand": 0.0, "tail_advance": 0.0, "leaf_net": 0.0}
+        self.t_begin = time.perf_counter()
+
+    # ── 选路 ────────────────────────────────────────────────────────────────
+    def _prepare(self, node: _Node) -> None:
+        """惰性算该节点的合法类 + 先验（**只在合法类上归一化**）。"""
+        if node.classes is not None:
+            return
+        legal = class_legal_mask(node.state, node.mover, self.cfg.mask_mode)
+        idx = np.nonzero(legal)[0]
+        if idx.size == 0:
+            idx = np.asarray([HOLD])
+        classes = [int(c) for c in idx]
+        if self.cfg.prior_mode == "uniform" or self._prior is None:
+            p = np.full(len(classes), 1.0 / len(classes), dtype=np.float64)
+        else:
+            stats = self._stats42(node.state, node.mover)
+            raw = np.asarray(self._prior.probs(stats)[classes], dtype=np.float64)
+            raw = np.maximum(raw, 0.0)
+            s = float(raw.sum())
+            p = raw / s if s > 1e-12 else np.full(len(classes), 1.0 / len(classes))
+
+        # ── 成本 mitigation a（`AZAI_SPARSE_UCB_TOPK`）：只保留先验最高的 k 个类 ──
+        if self.cfg.topk and len(classes) > self.cfg.topk:
+            order = np.argsort(-p, kind="stable")[: self.cfg.topk]
+            keep = [int(i) for i in order]
+            if self.cfg.keep_hold and HOLD in classes:
+                hold_i = classes.index(HOLD)
+                if hold_i not in keep:
+                    keep = keep[: self.cfg.topk - 1] + [hold_i]
+            classes = [classes[i] for i in keep]
+            p = np.asarray([p[i] for i in keep], dtype=np.float64)
+            s = float(p.sum())
+            p = p / s if s > 1e-12 else np.full(len(classes), 1.0 / len(classes))
+        node.classes = classes
+        node.priors = p
+
+    def _stats42(self, state, player: int) -> np.ndarray:
+        stats = np.asarray(self._feat.encode_stats(state, int(player)), dtype=np.float32)
+        return stats[: STATS_BASE_DIM]
+
+    @property
+    def _feat(self):
+        # 先验要的是 42 维原始 stats ⇒ 用 SDK 原版 extractor 的形态即可；
+        # 这里借 cfg 的叶子 extractor（fireable 打开时它返回 66 维，`_stats42` 会切回 42）。
+        return self.cfg._leaf_feat
+
+    def _select(self, node: _Node) -> int:
+        _t0 = time.perf_counter()
+        self._prepare(node)
+        sqrt_n = math.sqrt(max(0.0, float(node.n)))
+        sign = -1.0 if (self.cfg.opp_minimax and node.mover != self.root_player) else 1.0
+        best_cls = node.classes[0]
+        best = -math.inf
+        for i, c in enumerate(node.classes):
+            e = node.edges.get(c)
+            n_a = 0 if e is None else e.n
+            q = 0.0 if n_a == 0 else sign * e.q
+            sc = q + self.cfg.c_puct * float(node.priors[i]) * sqrt_n / (1.0 + n_a)
+            if sc > best:
+                best = sc
+                best_cls = c
+        self.t["select"] += time.perf_counter() - _t0
+        return int(best_cls)
+
+    # ── 动作生成 + 子节点 ───────────────────────────────────────────────────
+    def _make_op(self, node: _Node, cls: int) -> list:
+        """造一个 op 并**用引擎做合法性校验**（非法就换位置重试；用完仍非法 ⇒ 退化成 HOLD）。"""
+        from SDK.backend.model import Operation
+        from SDK.utils.constants import OperationType
+
+        for _ in range(self.cfg.op_tries):
+            ops = sample_op_for_class(node.state, node.mover, cls, self.rng)
+            if ops is None:
+                return []
+            if not ops:
+                return []
+            try:
+                op = Operation(OperationType(int(ops[0][0])), int(ops[0][1]), int(ops[0][2]))
+                if node.state.can_apply_operation(node.mover, op):
+                    return ops
+            except Exception:  # noqa: BLE001
+                pass
+        self.n_illegal += 1
+        return []
+
+    def _expand(self, node: _Node, edge: _Edge) -> _Node:
+        """按 §2.1 的回合顺序把 child 造出来：先推到回合 r 起点 → 落 op → （P1 才）结算。"""
+        from SDK.backend.model import Operation
+        from SDK.utils.constants import OperationType
+
+        _t0 = time.perf_counter()
+        r = int(self.cfg.rounds[node.ply // 2])          # 1-based 回合序号
+        st = node.state.clone()
+        adv = max(0, (r - 1) - node.rounds_done)
+        for _ in range(adv):
+            if st.terminal:
+                break
+            st.advance_round()
+            self.n_advances += 1
+        if edge.op:
+            try:
+                st.apply_operation_list(
+                    node.mover,
+                    [Operation(OperationType(int(t)), int(a0), int(a1))
+                     for (t, a0, a1) in edge.op])
+            except Exception:  # noqa: BLE001 —— 校验过仍失败：当 HOLD（不写进 last_illegal 会掩盖问题）
+                self.n_illegal += 1
+                st = node.state.clone()
+                for _ in range(adv):
+                    if st.terminal:
+                        break
+                    st.advance_round()
+                    self.n_advances += 1
+        rounds_done = r if node.mover == 1 else (r - 1)
+        if node.mover == 1 and not st.terminal:
+            st.advance_round()                            # P1 落子后本回合结算
+            self.n_advances += 1
+        child = _Node(st, node.ply + 1, rounds_done, 1 - node.mover)
+        self.n_nodes += 1
+        self.t["expand"] += time.perf_counter() - _t0
+        return child
+
+    # ── 叶子 ────────────────────────────────────────────────────────────────
+    def _leaf_value(self, node: _Node) -> float:
+        if node.leaf_v is not None:
+            return node.leaf_v
+        st = node.state
+        _t0 = time.perf_counter()
+        if not st.terminal:
+            st = node.state.clone()
+            for _ in range(max(0, self.horizon - node.rounds_done)):
+                if st.terminal:
+                    break
+                st.advance_round()
+                self.n_advances += 1
+        _t1 = time.perf_counter()
+        v = float(self.leaf_fn([st])[0])
+        self.t["tail_advance"] += _t1 - _t0
+        self.t["leaf_net"] += time.perf_counter() - _t1
+        node.leaf_v = v
+        self.n_leaf_evals += 1
+        self.last_leaf_values.append(v)
+        return v
+
+    # ── 主循环 ──────────────────────────────────────────────────────────────
+    def run(self, n_iters: int) -> dict:
+        root = _Node(self.root_state, 0, 0, 0)
+        iters = max(0, int(n_iters))
+        for _ in range(iters):
+            node = root
+            path: list[tuple[_Node, _Edge]] = []
+            while True:
+                if node.state.terminal or node.ply >= self.cfg.max_ply:
+                    break
+                cls = self._select(node)
+                edge = node.edges.get(cls)
+                if edge is not None and edge.child is not None:
+                    path.append((node, edge))
+                    node = edge.child
+                    continue
+                if edge is None:
+                    edge = _Edge(cls, self._make_op(node, cls))
+                    node.edges[cls] = edge
+                child = self._expand(node, edge)
+                edge.child = child
+                path.append((node, edge))
+                node = child
+                break
+            v = self._leaf_value(node)
+            for (parent, edge) in path:
+                parent.n += 1
+                parent.w += v
+                edge.n += 1
+                edge.w += v
+            node.n += 1
+            node.w += v
+
+        # 根节点每类读数（判据冒烟直接读它：闪电/建塔/降级/升级/HOLD 的 Q 与访问数）
+        root_desc = []
+        if root.classes is not None:
+            for i, c in enumerate(root.classes):
+                e = root.edges.get(c)
+                root_desc.append({
+                    "cls": int(c), "prior": float(root.priors[i]),
+                    "n": 0 if e is None else int(e.n),
+                    "w": 0.0 if e is None else float(e.w),
+                    "q": 0.0 if e is None else float(e.q),
+                    "op": None if e is None else [list(x) for x in e.op],
+                })
+        return {
+            "value": (root.w / root.n) if root.n else 0.0,
+            "iters": iters,
+            "root_n": int(root.n),
+            "root_classes": [] if root.classes is None else [int(c) for c in root.classes],
+            "root_children": root_desc,
+            "n_nodes": int(self.n_nodes),
+            "n_leaf_evals": int(self.n_leaf_evals),
+            "n_advances": int(self.n_advances),
+            "n_illegal": int(self.n_illegal),
+            "leaf_values": list(self.last_leaf_values),
+            "t": {k: float(v) for k, v in self.t.items()},
+            "t_total": float(time.perf_counter() - self.t_begin),
+        }

@@ -34,7 +34,7 @@ for _s in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-from SDK.utils.features import FeatureExtractor                      # noqa: E402
+from my_ai.fireable_features import FeatureExtractor                      # noqa: E402
 from SDK.backend.model import Operation                              # noqa: E402
 from SDK.utils.constants import OperationType                        # noqa: E402
 from my_ai.az_intent.game_state_facade import GameStateFacade        # noqa: E402

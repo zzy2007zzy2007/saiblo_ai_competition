@@ -47,7 +47,7 @@ def op_class_name(op_type: int) -> str:
 
 def main() -> None:
     from SDK.backend.engine import GameState
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import load_model_from_ckpt
     from my_ai.decoder import decode_network_output
 

@@ -40,7 +40,7 @@ def main() -> None:
     args = parser.parse_args()
 
     torch.set_num_threads(1)
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.decoder import decode_network_output
     from my_ai.az_intent.az_selfplay import make_initial_state, make_net_fn_from_ckpt
     from my_ai.az_intent.bundle_mcts import BundleMCTS

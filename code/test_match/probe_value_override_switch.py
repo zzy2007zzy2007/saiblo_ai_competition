@@ -41,7 +41,7 @@ from my_ai.az_intent import value_override as vo                          # noqa
 from my_ai.az_intent.az_selfplay import load_three_models                # noqa: E402
 from my_ai.az_intent.value_batch import make_batched_value_fn            # noqa: E402
 from my_ai.az_intent.game_state_facade import GameStateFacade            # noqa: E402
-from SDK.utils.features import FeatureExtractor                          # noqa: E402
+from my_ai.fireable_features import FeatureExtractor                          # noqa: E402
 
 
 def spearman(a, b) -> float:

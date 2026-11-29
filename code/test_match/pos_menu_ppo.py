@@ -1,0 +1,327 @@
+"""M30：`AZAI_POSPIN=ppo` —— **用 PPO 策略给阶段 1（类仲裁）出候选菜单**。
+
+## 为什么需要（架构）
+
+现役搜索管线是两段式：
+
+| 段 | 做什么 | 现役实现 |
+|---|---|---|
+| **阶段 1** | 决定"考虑哪些**类**（以及每个类的哪些**位置**）" | `AZAI_POSPIN=mc_quiet`（安静 rollout 仲裁，实测 **330 ms/决策**）|
+| **阶段 2** | 在候选菜单上打分选优 | `FlatRolloutGreedy` / `SparseUcbTree`（**本模块一行不碰**）|
+
+这个文件只替换**阶段 1 的菜单来源**：用 PPO 的类分布**top-k 类**（默认 1）在该类的
+位置候选上展开 top-K 格 / 候选塔，再加一个 HOLD。
+
+* 阶段 1 成本：PPO 前向 **~3 ms**（比 mc_quiet 的 330 ms 便宜两个数量级），
+  加上"建塔/闪电用 s1hp 打分"的 ~107/~67 ms（只在被选中的类是 0/17 时付）；
+* 阶段 2 **完全不动**（同一份 `candidate_fn` 通道，见 `bundle_mcts.py:648-669`）。
+
+## 复用而非重写
+
+* 类分布：与 `ppo_v3_ai.PpoDecider.__call__` 同一条前向（`default_feat` + `available_classes`
+  + `masked_log_softmax`）；
+* 位置候选：直接调 `ppo_v3_pos` 的现成函数
+  （`_bundles_for_class` / `score_cells_s1hp` / `_op_to_pos` / `make_build_op`），不另写一套；
+* ⚠️ 不做"位置层的 rollout/UCB"（那是被否掉的方案）：位置候选只是**候选**，由阶段 2 打分。
+
+## 缓存
+
+`candidate_fn` 在**每个被展开的树节点**上都会被调用；s1hp 建塔打分 107 ms ⇒ 不缓存会爆炸。
+按"局面指纹"（player/round/coins/塔数/蚂蚁数/base hp）缓存，命中率极高（HOLD 之后局面不变）。
+`AZAI_POSPIN_PPO_BUILD_SCORE=catalog` 可切到"不跑 s1hp"的快档（~3 ms/决策）。
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+import numpy as np
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+for _p in (_REPO_ROOT, _REPO_ROOT / "code", _REPO_ROOT / "Ant-Game"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+DEFAULT_CKPT = "training_history/ppo_v3_m5_long/iter0200.pt"
+
+
+def _env(name: str, default: str) -> str:
+    return os.environ.get(name, default)
+
+
+def _resolve(path: str) -> str:
+    """相对路径按**仓库根**解析（bridge 的 cwd 不一定是仓库根 —— 踩过）。"""
+    p = Path(str(path))
+    return str(p if p.is_absolute() else (_REPO_ROOT / p))
+
+
+def _fingerprint(state: Any, player: int) -> tuple:
+    """局面指纹（便宜、且**足够区分树里不同深度的节点**）。
+
+    ⚠️ **2026-11-20 血案**：最初只放 (player/round/coins/塔数/蚂蚁数/hp)，结果同一决策下的
+    "在建 A 格" 与 "在建 B 格" 两个兄弟节点**指纹相同** ⇒ 第二个节点拿到第一个节点的缓存菜单
+    ⇒ 菜单里的建塔格在那个局面已**被占** ⇒ 引擎判非法（两局 `verdict=illegal_strict`，实验作废）。
+    ⇒ 现在把**双方所有塔的 (x, y, 类型)** 也放进指纹（塔只有 0-3 座，成本可忽略）。
+    """
+    p = int(player)
+    try:
+        hp = (int(state.bases[0].hp), int(state.bases[1].hp))
+    except Exception:                                     # noqa: BLE001
+        hp = (-1, -1)
+    towers = []
+    for pl in (0, 1):
+        try:
+            towers.append(tuple(sorted((int(t.x), int(t.y), int(t.tower_type))
+                                       for t in state.towers_of(pl))))
+        except Exception:                                 # noqa: BLE001
+            towers.append(())
+    coins = np.asarray(state.coins)
+    return (p, int(getattr(state, "round_index", -1)),
+            int(coins[0]), int(coins[1]),
+            len(state.ants_of(p)), len(state.ants_of(1 - p)), hp,
+            towers[0], towers[1])
+
+
+class PpoMenu:
+    """把"局面 → 候选 bundle 列表"包起来（`bundle_mcts.candidate_fn` 的签名）。"""
+
+    def __init__(self, ckpt: str = DEFAULT_CKPT, *, topk_cls: int = 1, k_pos: int = 8,
+                 build_score: str = "s1hp", stats_dim: int | None = None,
+                 posnet_ckpt: str = "", posnet_classes: Sequence[int] = (0, 17)) -> None:
+        self.ckpt, self.topk_cls, self.k_pos = str(ckpt), int(topk_cls), int(k_pos)
+        self.build_score = str(build_score).strip().lower()
+        self._stats_dim = stats_dim
+        self._pol = None
+        self._posnet_ckpt = str(posnet_ckpt)
+        self._posnet_classes = frozenset(int(c) for c in posnet_classes)
+        self._posnet = None
+        self._feat = None
+        self._macro: tuple[int, ...] = ()
+        self._cache: dict[tuple, list] = {}
+        self.n_calls = self.n_hit = 0
+        self.n_empty = 0            # 菜单生成失败/为空的次数（**护栏**：应为 0）
+        self.n_filtered = 0         # 被 can_apply 第二道防线滤掉的候选数（**护栏**：应很小）
+        # **M47**（2026-11-22）：是否在菜单末尾补一个 HOLD 空束。
+        #   `AZAI_POSPIN_PPO_HOLD=0` ⇒ **不补**（阶段 2 只能执行 PPO 想的那一类，没有退路）。
+        #   动机：回放测（`docs/diag_ppo_argmax_vs_exec_20261122.md`）发现
+        #   阶段 2 否决了 **58.0%** 的 PPO 决定、其中 **93.9% 是"PPO 说卖塔、阶段 2 改成 HOLD"**
+        #   ⇒ 必须回答"M44 的 16/16 到底是 PPO 的功劳还是阶段 2 的功劳"。
+        #   ⚠️ 语义边界：不补 HOLD 后若其它候选**全被合法性过滤** ⇒ `bundles=[]` ⇒
+        #   上层**回退到原采样路径**（那条路照样能 HOLD）⇒ 必须看 `n_empty` 才知道测到了什么。
+        self.add_hold = (os.environ.get("AZAI_POSPIN_PPO_HOLD", "1").strip() != "0")
+        self.n_hold_added = 0       # 实际补了几次 HOLD（`add_hold=1` 时才是非零）
+        self.n_hold_top1 = 0        # **只**因为"PPO 自己 top-1 是 HOLD"而补的次数（仅 `add_hold=0` 时有意义）
+        self.t_ms: list[float] = []
+
+    # ── 懒加载（避免 import 期就吃 torch/ckpt）───────────────────────────────
+    def _load(self) -> None:
+        if self._pol is not None:
+            return
+        from my_ai.az_intent.ppo_v3_collect import default_feat, policy_spec, policy_stats_dim
+        from my_ai.az_intent.ppo_v3_train import load_ckpt
+
+        pol, _meta = load_ckpt(self.ckpt, device="cpu")
+        pol.eval()
+        spec = policy_spec(pol, ckpt_path=None)
+        self._pol = pol
+        self._feat = default_feat()
+        self._macro = tuple(int(c) for c in spec["macro"])
+        if self._stats_dim is None:
+            self._stats_dim = int(policy_stats_dim(pol))
+
+    # ── 类分布 ───────────────────────────────────────────────────────────────
+    def class_probs(self, state: Any, player: int) -> dict[int, float]:
+        """`{cls: prob}`（只在**可用类**上归一化；与 `ppo_v3_ai` 同一条前向）。"""
+        import torch
+
+        from my_ai.az_intent.ppo_v3 import masked_log_softmax
+        from my_ai.az_intent.ppo_v3_pos import available_classes
+
+        self._load()
+        av = available_classes(state, int(player), macro=self._macro)
+        mask = np.zeros(len(self._macro), dtype=bool)
+        for m_id, _c in av:
+            mask[int(m_id)] = True
+        if not mask.any():
+            return {}
+        obs = self._feat.encode_observation(state, int(player), np.zeros(96))
+        board = np.asarray(obs["board"], dtype=np.float32)
+        stats = np.asarray(obs["stats"], dtype=np.float32)
+        if stats.shape[0] != self._stats_dim:
+            raise RuntimeError(f"obs stats {stats.shape[0]} ≠ 策略期望 {self._stats_dim}")
+        with torch.no_grad():
+            logits = self._pol({"board": torch.from_numpy(board).unsqueeze(0),
+                                "stats": torch.from_numpy(stats).unsqueeze(0)})
+            logp = masked_log_softmax(logits.view(1, -1),
+                                     torch.from_numpy(mask).view(1, -1))[0]
+        probs = logp.exp().cpu().numpy()
+        return {int(c): float(probs[i]) for i, c in enumerate(self._macro) if mask[i]}
+
+    # ── 某类的**位置候选**（已过 can_apply）──────────────────────────────────
+    def positions(self, state: Any, player: int, cls: int) -> list[tuple[int, int, int]]:
+        from my_ai.az_intent import ppo_v3_pos as P
+
+        player, cls = int(player), int(cls)
+        if self._posnet_ckpt and cls in self._posnet_classes and cls < 21:
+            from my_ai.az_intent.ppo_position_train import legal_position_ops
+
+            if self._posnet is None:
+                self._posnet = P._PPOIndependentPosition(_resolve(self._posnet_ckpt))
+            candidates = legal_position_ops(state, player, cls)
+            if not candidates:
+                return []
+            self._load()
+            scores = self._posnet.action_map_state(state, player, self._feat)[cls]
+            cells = sorted(candidates, key=lambda xy: (-float(scores[xy]), xy[0], xy[1]))
+            return [P._op_to_pos(candidates[xy]) for xy in cells[:self.k_pos]]
+        out: list[tuple[int, int, int]] = []
+        if cls == P.BUILD_CLS or cls == 17:
+            if cls == P.BUILD_CLS and self.build_score == "catalog":
+                return self._catalog_positions(state, player, cls)
+            from my_ai.az_intent.light_s1hp import (make_build_op, order_cells_s1hp,
+                                                    s1hp_tiebreak, score_cells_s1hp)
+            from my_ai.decoder import make_position_masks
+
+            cells = np.asarray(make_position_masks(state, player)[cls], dtype=bool)
+            if not cells.any():
+                return []
+            if cls == P.BUILD_CLS:
+                scores = score_cells_s1hp(state, player, cells, horizon=P.S1HP_H,
+                                          make_op=make_build_op, prescreen=False)
+            else:
+                scores = score_cells_s1hp(state, player, cells, horizon=P.S1HP_H)
+            # **M51**：平局键（`AZAI_S1HP_TIEBREAK`，默认 `x` = 现状逐位不变）。
+            #   `random` ⇒ 同分（`==`）的那一段均匀随机；分数降序不变 ⇒ `[:k_pos]` 仍是最高分的 k 格。
+            if s1hp_tiebreak() == "random":
+                order = order_cells_s1hp(scores, state=state, player=player, cls=cls)
+            else:
+                order = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))
+            from SDK.backend.model import Operation
+            from SDK.utils.constants import OperationType
+
+            op_t = (OperationType.BUILD_TOWER if cls == P.BUILD_CLS
+                    else OperationType.USE_LIGHTNING_STORM)
+            for (x, y), _v in order[: self.k_pos]:
+                op = Operation(op_t, int(x), int(y))
+                if state.can_apply_operation(player, op):
+                    out.append((int(op_t), int(x), int(y)))
+            return out
+        if cls in P.BASE_UPGRADE_CLASSES:
+            from SDK.utils.constants import OperationType
+
+            op_t = (OperationType.UPGRADE_GENERATION_SPEED if cls == 21
+                    else OperationType.UPGRADE_GENERATED_ANT)
+            op = (int(op_t), -1, -1)
+            return [op] if state.can_apply_operation(
+                player, P._pos_to_operation(op)) else []
+        return self._catalog_positions(state, player, cls)
+
+    def _catalog_positions(self, state: Any, player: int,
+                           cls: int) -> list[tuple[int, int, int]]:
+        """其它类：用 catalog 的候选生成器打分取 top-K（**不**跑 build，不 rerank）。"""
+        from my_ai.az_intent import ppo_v3_pos as P
+
+        rows: list[tuple[float, tuple[int, int, int]]] = []
+        for bundle in P._bundles_for_class(state, int(player), int(cls)):
+            if not bundle.operations:
+                continue
+            op = bundle.operations[0]
+            if P._op_class(op) != int(cls):
+                continue
+            rows.append((float(bundle.score), P._op_to_pos(op)))
+        if not rows:                                       # 门槛把候选全筛掉 ⇒ 走合法性兜底
+            pos = P._pos_legal_fallback(state, int(player), int(cls))
+            return [] if pos is None else [pos]
+        rows.sort(key=lambda t: (-t[0], t[1][1], t[1][2]))
+        return [p for _s, p in rows[: self.k_pos]]
+
+    # ── candidate_fn ─────────────────────────────────────────────────────────
+    def __call__(self, state: Any, player: int, k: int = 1) -> list:
+        import time as _time
+
+        from my_ai.az_intent import ppo_v3_pos as P
+
+        t0 = _time.perf_counter()
+        self.n_calls += 1
+        key = _fingerprint(state, player)
+        if key in self._cache:
+            self.n_hit += 1
+            self.t_ms.append((_time.perf_counter() - t0) * 1000.0)
+            return self._cache[key]
+        top1_is_hold = False
+        try:
+            probs = self.class_probs(state, player)
+            top = sorted(probs.items(), key=lambda kv: -kv[1])[: max(1, self.topk_cls)]
+            bundles: list = []
+            for cls, _p in top:
+                # **2026-11-22**：若 PPO 的 top-1 就是 HOLD ⇒ 记下来，**在过滤之后**再追加空束
+                #   （不能在这里 append：下面的"第二道防线"会对 `b[0]` 取下标，空 tuple 会抛异常被滤掉）。
+                #   `AZAI_POSPIN_PPO_HOLD=0` 的语义是"**不额外追加** HOLD"，不是"连它自己想不动都不给"。
+                if int(cls) == P.HOLD_CLS:
+                    if int(cls) == int(top[0][0]):
+                        top1_is_hold = True
+                    continue
+                for pos in self.positions(state, player, int(cls))[: self.k_pos]:
+                    bundles.append((pos,))
+            # **第二道防线**：菜单里的每个 op 必须对**这个** `state` 合法
+            #   （缓存碰撞 / 兄弟节点串味 都会在这里被滤掉，绝不让非法 op 进阶段 2）
+            legal: list = []
+            for b in bundles:
+                try:
+                    op = P._pos_to_operation(b[0])
+                    if op is not None and state.can_apply_operation(int(player), op):
+                        legal.append(b)
+                except Exception:                          # noqa: BLE001
+                    continue
+            if len(legal) != len(bundles):
+                self.n_filtered += len(bundles) - len(legal)
+            bundles = legal
+            if (self.add_hold or top1_is_hold) and not any(len(b) == 0 for b in bundles):
+                # `add_hold=True`（默认）⇒ HOLD 恒在菜单里；
+                # `AZAI_POSPIN_PPO_HOLD=0` ⇒ **只在 PPO 自己 top-1 就是 HOLD 时**才给（否则不追加）
+                bundles.append(())
+                self.n_hold_added += 1
+                if top1_is_hold and not self.add_hold:
+                    self.n_hold_top1 += 1
+        except Exception as exc:                            # noqa: BLE001 —— fail-closed
+            print(f"[pospin=ppo] !! 菜单生成失败 ⇒ 交回原采样：{type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
+            bundles = []
+        if not bundles:
+            self.n_empty += 1
+        self._cache[key] = bundles
+        if len(self._cache) > 4096:
+            self._cache.clear()
+        self.t_ms.append((_time.perf_counter() - t0) * 1000.0)
+        return bundles
+
+    def summary(self) -> str:
+        if not self.t_ms:
+            return "pospin=ppo: 0 次调用"
+        a = np.asarray(self.t_ms, dtype=float)
+        return (f"pospin=ppo: 调用 {self.n_calls}（命中缓存 {self.n_hit}）；"
+                f"每次 p50 {np.percentile(a, 50):.2f} ms / p95 {np.percentile(a, 95):.2f} ms / "
+                f"max {a.max():.1f} ms；topk_cls={self.topk_cls} k_pos={self.k_pos} "
+                f"build_score={self.build_score} posnet={self._posnet_ckpt or 'off'}")
+
+
+def make_ppo_menu_fn(ckpt: str = "", **kw) -> Callable[..., list]:
+    """工厂：返回 `candidate_fn(state, player, k)`（模块级单例，便于跨决策缓存）。
+
+    2026-11-22：**默认 ckpt 已废除** —— `ckpt` 与 `AZAI_POSPIN_PPO_CKPT` 都没有 ⇒ `raise`
+    （原来回退到 m5 ⇒ "忘了设"会静默跑成另一个 ckpt 的实验）。
+    """
+    _raw = (_env("AZAI_POSPIN_PPO_CKPT", "") or ckpt or "").strip()
+    if not _raw:
+        raise RuntimeError(
+            "pos_menu_ppo: 必须显式给 ckpt（或 AZAI_POSPIN_PPO_CKPT）；默认值已废除。")
+    menu = PpoMenu(_resolve(_raw),
+                   topk_cls=int(_env("AZAI_POSPIN_PPO_TOPK", str(kw.pop("topk_cls", 1)))),
+                   k_pos=int(_env("AZAI_POSPIN_PPO_KPOS", str(kw.pop("k_pos", 8)))),
+                   build_score=_env("AZAI_POSPIN_PPO_BUILD_SCORE", "s1hp"),
+                   posnet_ckpt=_env("AZAI_POSPIN_PPO_POSNET_CKPT", ""),
+                   posnet_classes=tuple(int(s) for s in _env("AZAI_POSPIN_PPO_POSNET_CLASSES", "0,17").split(",") if s.strip()),
+                   **kw)
+    return menu

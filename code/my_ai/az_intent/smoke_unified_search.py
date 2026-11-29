@@ -18,7 +18,7 @@ for p in [_REPO / "code", _REPO / "code" / "cpp_engine", _REPO / "Ant-Game", _RE
 
 from SDK.backend.model import Operation  # noqa: E402
 from SDK.utils.constants import OperationType  # noqa: E402
-from SDK.utils.features import FeatureExtractor  # noqa: E402
+from my_ai.fireable_features import FeatureExtractor  # noqa: E402
 from my_ai.az_intent.az_selfplay import load_three_models, make_net_fn_from_ckpt  # noqa: E402
 from my_ai.az_intent.game_state_facade import GameStateFacade  # noqa: E402
 from my_ai.az_intent.unified_action_search import UnifiedActionSearch  # noqa: E402

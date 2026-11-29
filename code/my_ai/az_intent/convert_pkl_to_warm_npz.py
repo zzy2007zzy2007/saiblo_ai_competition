@@ -64,7 +64,7 @@ def main() -> None:
     args = parser.parse_args()
 
     from my_ai.az_intent.train import build_model
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     model = build_model("training_history/ga_ss_20260730_093908/gen_0120.pt")
     model.eval()
     feat = FeatureExtractor(max_actions=96)

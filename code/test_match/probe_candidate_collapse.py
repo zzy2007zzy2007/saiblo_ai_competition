@@ -203,7 +203,7 @@ def main() -> int:
 
     import torch
     torch.set_num_threads(4)
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt, load_three_models
     from my_ai.az_intent.value_batch import make_batched_value_fn
     from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy

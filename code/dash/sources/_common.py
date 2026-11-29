@@ -1,0 +1,828 @@
+"""各来源共用的路径常量 + 解析器（下划线开头 ⇒ 不会被注册表当成来源）。
+
+这里放的全部是**只读解析**：status.txt / 逐局 RESULT 行 / az_progress 尾巴 / H2H json /
+train.jsonl 尾巴 / experiment_log.md。所有落盘读取都过 `dash.cache`，按 (mtime,size) 缓存。
+
+### 口径（踩过坑的地方，页面上会再提示一遍）
+* **不要用 `status.txt` 里的 `W=/L=` 判胜负**：自对弈（我方 vs 我方）批次里它按"座位名"统计，
+  对 AI0 的胜负不一定成立 —— 历史上把 62.5% 报成 25% 就是这类错。
+  正确规则：`ai0_label = p1_label if token.endswith("r") else p0_label`；`AI0 赢 ⇔ winner == ai0_label`。
+* **只有 `verdict=engine` 才算有效局**（真正的引擎判胜负）；`hp_tiebreak / draw / timeout /
+  aborted / illegal_strict` 单列，别混进胜率。
+* `base_hp` 是 **`(P0, P1)` 顺序**，不是"(我方, 敌方)"。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+from .. import cache
+from .base import REPO
+
+HIST = REPO / "training_history"
+PROGRESS = HIST / "progress"
+RUNS_DIR = HIST / "runs"
+LADDER = REPO / "match_results" / "ladder_logs"
+MRES = REPO / "match_results"
+DOCS = REPO / "docs"
+EXP_LOG = DOCS / "experiment_log.md"
+
+#: "正在跑"判定：文件最近一次写入在这么多秒内 ⇒ running
+RUNNING_FAST_S = 120
+#: 超过这个还没写入 ⇒ 不再算 running（只标"空闲"）；2~10 分钟之间标"可能卡住"
+RUNNING_WINDOW_S = 600
+
+VALID_VERDICTS = ("engine",)
+INVALID_VERDICTS = ("hp_tiebreak", "draw", "timeout", "aborted", "illegal_strict")
+
+_KV = re.compile(r"([^\s=]+)=(\S+)")
+_DUR = re.compile(r"([0-9]+(?:\.[0-9]+)?)([smh])")
+_RUNLOG_TOKENS = re.compile(r"tokens=\[([^\]]*)\]")
+#: progress 目录名常带 `_20261120_203813` 时间后缀，但 ladder_logs 里的 TAG 目录没有
+_DIR_TS = re.compile(r"_\d{8}_\d{6}$")
+
+# `code/` 上 sys.path（`check_progress` / `check_progress_web` 都在那一层，别重写一份公式）
+_CODE = REPO / "code"
+if str(_CODE) not in __import__("sys").path:
+    __import__("sys").path.insert(0, str(_CODE))
+
+#: 升级类按**目标塔型**分组（basic = 0 级）：目标塔型 < 10 = **L1**（类 1/5/9 = HEAVY/QUICK/MORTAR），
+#: ≥ 10 = **L2**（类 2/3/4/6/7/8/10/11/12/14/15）。
+#: **类 13 是歧义类，单列、不计入 L1/L2**：24 类空间里没有 `BASIC→PRODUCER` 的独立通道，
+#: `ppo_v3_pos.tower_type_to_class()` 用 `m.setdefault(PRODUCER, 13)` 把 `PRODUCER(4)` 也映射成 13
+#: ⇒ 同一类号既可能是 `basic→PRODUCER`（L1，60 金）也可能是 `PRODUCER→PRODUCER_+`（L2，200 金）。
+#:
+#: **两个数据源口径不同**：训练侧 `class_hist` 只有类号 ⇒ 必然带一个"混合"列；
+#: 对局日志的 `UPGRADE_TOWER(tower_id, child_type)` 里 `child_type` 直接可判等级 ⇒ 不需要混合列。
+#: 2026-11-21 起 `train.jsonl` 另记 `upg_trans_hist`（`(父塔型, 子塔型)` 直方图）⇒ 新 run 可精确拆开。
+#: 依据：`Ant-Game/README.md` 塔表 + `SDK/utils/constants.py: TOWER_UPGRADE_TREE`
+#: + `SDK/backend/model.py: Tower.level`；口径的**唯一权威定义**在 `code/check_progress_web.py`
+#: 的 `UPGRADE1_CLASSES / UPGRADE2_CLASSES / AMBIG_CLASSES`。
+try:                                                      # noqa: SIM105
+    import check_progress_web as _cpw                      # noqa: E402
+    UPG1_CLASSES = tuple(_cpw.UPGRADE1_CLASSES)
+    UPG2_CLASSES = tuple(_cpw.UPGRADE2_CLASSES)
+    AMBIG_CLASSES = tuple(_cpw.AMBIG_CLASSES)
+    OTHER_CLASSES = tuple(_cpw.OTHER_CLASSES)
+except Exception:                                         # noqa: BLE001
+    UPG1_CLASSES = (1, 5, 9)
+    UPG2_CLASSES = (2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15)
+    AMBIG_CLASSES = (13,)
+    OTHER_CLASSES = (18, 19, 20, 21, 22)
+
+
+# --------------------------------------------------------------------------- 小工具
+def rel(p: Path | str) -> str:
+    """仓库相对路径（纯字符串运算，不做 resolve —— 几千次调用时 `Path.resolve()` 能吃掉 100 ms）。"""
+    try:
+        return Path(os.path.relpath(str(p), str(REPO))).as_posix()
+    except (ValueError, OSError):
+        return str(p)
+
+
+def age_of(path: Path | str) -> float | None:
+    try:
+        return time.time() - Path(path).stat().st_mtime
+    except OSError:
+        return None
+
+
+def mtime_of(path: Path | str) -> float | None:
+    try:
+        return Path(path).stat().st_mtime
+    except OSError:
+        return None
+
+
+def activity_state(age: float | None) -> str:
+    """按"最后一次写入有多久"给状态：**running(≤2min) / warn(2~10min，可能卡住) / stale(>10min)**。"""
+    if age is None:
+        return "stale"
+    if age <= RUNNING_FAST_S:
+        return "running"
+    return "warn" if age <= RUNNING_WINDOW_S else "stale"
+
+
+def state_from_age(age: float | None, done: bool = False) -> str:
+    if done:
+        return "done"
+    return activity_state(age)
+
+
+def fmt_dur(sec: float | None) -> str:
+    if sec is None or sec != sec or sec < 0:
+        return "—"
+    sec = int(sec)
+    if sec < 60:
+        return f"{sec}s"
+    if sec < 3600:
+        return f"{sec // 60}m{sec % 60:02d}s"
+    if sec < 86400:
+        return f"{sec // 3600}h{(sec % 3600) // 60:02d}m"
+    return f"{sec // 86400}d{(sec % 86400) // 3600:02d}h"
+
+
+def fmt_age(sec: float | None) -> str:
+    if sec is None:
+        return "—"
+    if sec < 60:
+        return f"{int(sec)}s 前"
+    if sec < 3600:
+        return f"{int(sec // 60)} 分钟前"
+    if sec < 86400:
+        return f"{sec / 3600:.1f} 小时前"
+    return f"{sec / 86400:.1f} 天前"
+
+
+def fmt_ts(ts: float | None, fmt: str = "%m-%d %H:%M") -> str:
+    if not ts:
+        return "—"
+    return time.strftime(fmt, time.localtime(ts))
+
+
+def fmt_eta(sec: float | None) -> str:
+    """ETA 文字：剩余时长 + 预计完成时刻。"""
+    if sec is None or sec != sec or sec <= 0 or sec > 10 * 86400:
+        return "—"
+    done = time.strftime("%H:%M", time.localtime(time.time() + sec))
+    return f"{fmt_dur(sec)}（约 {done}）"
+
+
+def short(s, n: int = 60) -> str:
+    s = "" if s is None else str(s)
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def _num(v, default=0.0) -> float:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    return f if f == f else default
+
+
+# --------------------------------------------------------------------------- status.txt
+def parse_status(path: Path) -> dict | None:
+    """`training_history/progress/<TAG>/status.txt`：
+
+        tag=M32...  total=16  done=16  W=4 L=12  无效=0
+        now=21:36:30  elapsed=58.3m  eta=0.0m
+        最近完成: 13 负 hp=(10, 10) (512 回合)
+
+    ⚠️ 这里读出来的 `W/L` 只用于**对照显示**（同名槽里的 `status_w/status_l`），不当真；
+    真正的胜负由逐局 `RESULT` 行重算（见 `ladder_games()`）。
+    """
+    txt = cache.get_text_cached(path)
+    if not txt:
+        return None
+    out: dict = {"tag": "", "dir": path.parent.name, "status_path": str(path),
+                 "status_mtime": mtime_of(path), "status_age_s": age_of(path),
+                 "total": None, "done": None, "status_w": None, "status_l": None,
+                 "invalid": None, "elapsed_s": None, "eta_s": None, "recent": []}
+    lines = [ln for ln in txt.splitlines() if ln.strip()]
+    if not lines:
+        return out
+    for k, v in _KV.findall(lines[0]):
+        if k == "tag":
+            out["tag"] = v
+        elif k == "total":
+            out["total"] = int(_num(v))
+        elif k == "done":
+            out["done"] = int(_num(v))
+        elif k in ("W",):
+            out["status_w"] = int(_num(v))
+        elif k in ("L",):
+            out["status_l"] = int(_num(v))
+        elif k in ("无效", "invalid", "bad"):
+            out["invalid"] = int(_num(v))
+    if len(lines) > 1:
+        for k, v in _KV.findall(lines[1]):
+            if k == "now":
+                out["now"] = v
+            elif k == "elapsed":
+                out["elapsed_s"] = _parse_dur(v)
+            elif k == "eta":
+                out["eta_s"] = _parse_dur(v)
+    for ln in lines[2:]:
+        if ln.startswith("最近完成") or ln.startswith("最近"):
+            out["recent"].append(ln)
+    total = out.get("total") or 0
+    done = out.get("done") or 0
+    out["inflight"] = max(0, total - done)
+    # 刚写完的 status.txt 就算"在跑"：刚启动的批次第一行可能还没有 total/done
+    out["running"] = bool((out.get("status_age_s") or 1e9) <= RUNNING_WINDOW_S
+                          and (not total or done < total))
+    return out
+
+
+def status_state(st: dict) -> str:
+    """一批次的人话状态（配合 2 分钟/10 分钟两个阈值）：
+
+    已完成 / 运行中（≤2min 有写入）/ 可能卡住（2~10min）/ 空闲（>10min）/ 无进度行
+    """
+    total, done = st.get("total"), st.get("done")
+    if total and done is not None and done >= total:
+        return "已完成"
+    age = st.get("last_write_age_s")
+    if age is None:
+        return "无进度行"
+    if age <= RUNNING_FAST_S:
+        return "运行中"
+    if age <= RUNNING_WINDOW_S:
+        return "可能卡住"
+    return "空闲"
+
+def _parse_dur(tok: str) -> float | None:
+    m = _DUR.fullmatch(tok.strip())
+    if not m:
+        return None
+    mult = {"s": 1.0, "m": 60.0, "h": 3600.0}[m.group(2)]
+    return float(m.group(1)) * mult
+
+
+# --------------------------------------------------------------------------- 逐局日志
+def parse_result_tail(path: Path) -> dict | None:
+    """只读逐局日志的最后 64 KB，找 `RESULT ...` 行并解析成 dict。"""
+    tail = cache.tail_bytes(Path(path), 65536)
+    hit = None
+    for line in tail.splitlines():
+        if line.strip().startswith("RESULT "):
+            hit = line.strip()
+    if hit is None:
+        return None
+    out: dict = {"result_line": hit}
+    for k, v in _KV.findall(hit):
+        out[k] = v
+    hp = out.get("base_hp")
+    if isinstance(hp, str) and "," in hp:
+        try:
+            out["hp_pair"] = [int(x) for x in hp.split(",")[:2]]
+        except ValueError:
+            out["hp_pair"] = None
+    return out
+
+
+def ai0_label_for(token: str, p0: str | None, p1: str | None) -> str | None:
+    """座位约定：token 以 `r` 结尾 ⇒ AI0 坐 p1 位；否则 AI0 坐 p0 位。"""
+    if token.endswith("r"):
+        return p1
+    return p0
+
+
+def verdict_bucket(verdict: str | None) -> str:
+    if verdict in VALID_VERDICTS:
+        return "有效"
+    if verdict is None:
+        return "无RESULT"
+    return "无效"
+
+
+def az_progress_tail(path: Path) -> dict | None:
+    """逐回合进度文件（`az_progress_seed<tok>.txt`）的最后一行 ⇒ 当前回合 / HP。"""
+    lines = cache.tail_lines(Path(path), 1, 4096)
+    if not lines:
+        return None
+    last = lines[-1]
+    out: dict = {"round": None, "hp0": None, "hp1": None, "terminal": False,
+                 "winner": None, "rounds": None, "hp": None, "raw": short(last, 100)}
+    if last.startswith("terminal"):
+        out["terminal"] = True
+        m = re.search(r"winner=(\d+)", last)
+        out["winner"] = int(m.group(1)) if m else None
+        m = re.search(r"rounds=(\d+)", last)
+        out["rounds"] = int(m.group(1)) if m else None
+        m = re.search(r"hp=\[(\d+),\s*(\d+)\]", last)
+        out["hp"] = [int(m.group(1)), int(m.group(2))] if m else None
+        return out
+    m = re.search(r"round=(\d+)", last)
+    if m:
+        out["round"] = int(m.group(1))
+    m = re.search(r"HP0=(\d+)", last)
+    if m:
+        out["hp0"] = int(m.group(1))
+    m = re.search(r"HP1=(\d+)", last)
+    if m:
+        out["hp1"] = int(m.group(1))
+    return out
+
+
+def _tokens_from_run_log(tag: str) -> tuple[list[str] | None, str]:
+    """`match_results/ladder_logs/<TAG>/_run.log` 里的 `tokens=[...]` ⇒ 这一批实际要跑哪些 token。"""
+    p = LADDER / tag / "_run.log"
+    if not p.is_file():
+        return None, ""
+    txt = cache.get_text_cached(p) or ""
+    m = _RUNLOG_TOKENS.search(txt)
+    if not m:
+        return None, ""
+    toks = [t.strip().strip("'\"") for t in m.group(1).split(",")]
+    toks = [t for t in toks if t]
+    return (toks, "_run.log") if toks else (None, "")
+
+
+def _max_rounds(tag: str) -> int | None:
+    """`[bridge] max_rounds=512`（在逐局日志的表头）⇒ 估算 ETA 用的"一局最多多少回合"。"""
+    d = LADDER / tag
+    if not d.is_dir():
+        return None
+    for e in cache.list_files(d, ".log", ttl=5.0)[:3]:
+        head = cache.cached("loghead", Path(e["path"]), lambda p: _read_head(p, 4096)) or ""
+        m = re.search(r"max_rounds=(\d+)", head)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def az_summary(progress_dir: Path | str, tag: str = "") -> dict:
+    """**没有 `status.txt` 的批次**：从 `az_progress_seed*.txt` 反推进度。
+
+    * `total`：优先 `ladder_logs/<TAG>/_run.log` 的 `tokens=[...]`；没有就退化成
+      "目录里出现过的 az_progress 文件数"（并给出 `tokens_source="files"`，UI 上要标注）；
+    * `done`  = 最后一行是 `terminal winner=...` 的局数；
+    * `inflight` = 有 `round=` 但没有 terminal 的局数；
+    * `eta`   ≈ 已完成局的平均墙钟（文件 mtime − 创建时间 ctime）× 剩余波次 / 并行数。
+    """
+    d = Path(progress_dir)
+    mine = [e for e in cache.list_files(d, ".txt", ttl=1.0)
+            if e["name"].startswith("az_progress_seed")]
+    games = []
+    for e in mine:
+        p = Path(e["path"])
+        g = cache.cached("azgame", p, az_progress_tail) or {}
+        tok = e["name"][len("az_progress_seed"):-len(".txt")]
+        games.append({
+            "token": tok, "path": str(p), "mtime": e["mtime"], "ctime": e.get("ctime"),
+            "terminal": bool(g.get("terminal")), "round": g.get("round"),
+            "rounds": g.get("rounds"), "winner": g.get("winner"), "hp": g.get("hp"),
+            "elapsed_s": (e["mtime"] - e["ctime"]) if e.get("ctime") else None,
+        })
+    done = [g for g in games if g["terminal"]]
+    inflight = [g for g in games if not g["terminal"]]
+    tokens, src = _tokens_from_run_log(tag) if tag else (None, "")
+    total = len(tokens) if tokens else len(games)
+    if tokens:
+        known = set(tokens)
+        unseen = [t for t in tokens if t not in {g["token"] for g in games}]
+    else:
+        known, unseen = set(), []
+    el = [g["elapsed_s"] for g in done if g["elapsed_s"] and g["elapsed_s"] > 0]
+    avg_s = (sum(el) / len(el)) if el else None
+    jobs = max(1, len(inflight) or len(games) or 1)
+    remain = max(0, total - len(done))
+    rounds_live = [g["round"] for g in inflight if g.get("round") is not None]
+    round_max = max(rounds_live) if rounds_live else None
+    round_target = _max_rounds(tag) if tag else None
+    eta_s = None
+    if avg_s and remain:
+        import math
+        eta_s = avg_s * math.ceil(remain / jobs)
+    elif round_max and round_target and round_target > round_max:
+        # 还没跑完任何一局：用"每回合墙钟 × 剩余回合"估（比按局数估靠谱）
+        per_round = [((g["elapsed_s"] or 0) / max(1, (g["round"] or 0) + 1))
+                     for g in inflight if g.get("elapsed_s") and g.get("round")]
+        if per_round:
+            eta_s = (sum(per_round) / len(per_round)) * (round_target - round_max)
+    return {
+        "n_files": len(games), "total": total, "done": len(done), "inflight": len(inflight),
+        "tokens": tokens, "tokens_source": src or ("files" if games else ""),
+        "not_started": len(unseen), "known": len(known),
+        "avg_game_s": avg_s, "jobs": jobs, "eta_s": eta_s,
+        "round_max": round_max, "round_target": round_target,
+        "round_live": rounds_live,
+        "last_mtime": max([g["mtime"] for g in games], default=None),
+        "games": games,
+    }
+
+
+def ladder_games(tag: str, limit: int | None = None) -> list[dict]:
+    """一个 TAG 的逐局结果（token 从文件名来，胜负按 AI0 口径重算）。"""
+    d = LADDER / tag
+    if not d.is_dir():
+        return []
+    files = [(e["name"][:-4], e["mtime"], Path(e["path"]))
+             for e in cache.list_files(d, ".log", ttl=5.0)]
+    files.sort(key=lambda x: x[1])
+    if limit:
+        files = files[-limit:]
+    out = []
+    for token, mt, p in files:
+        res = cache.cached("result", p, parse_result_tail)
+        g: dict = {"token": token, "log": str(p), "mtime": mt}
+        if res is None:
+            g.update({"verdict": None, "bucket": "无RESULT", "wrong": None,
+                      "p0": None, "p1": None, "ai0": None, "rounds": None, "hp": None,
+                      "winner": None})
+            out.append(g)
+            continue
+        p0, p1 = res.get("p0"), res.get("p1")
+        ai0 = ai0_label_for(token, p0, p1)
+        winner = res.get("winner")
+        wrong = None if (ai0 is None or winner is None) else (winner == ai0)
+        g.update({
+            "p0": p0, "p1": p1, "ai0": ai0,
+            "seat": "p1" if token.endswith("r") else "p0",
+            "verdict": res.get("verdict"),
+            "bucket": verdict_bucket(res.get("verdict")),
+            "wrong": wrong,
+            "winner": winner,
+            "winner_side": res.get("winner_side"),
+            "rounds": int(_num(res.get("rounds"), 0)) or None,
+            "hp": res.get("hp_pair"),
+            "hp_raw": res.get("base_hp"),
+            "illegal": res.get("illegal"),
+            "result_line": res.get("result_line"),
+        })
+        out.append(g)
+    return out
+
+
+def ladder_agg(games: list[dict]) -> dict:
+    """按口径汇总：只把 verdict=engine 算有效；hp 用 `(P0,P1)` 原样。"""
+    valid = [g for g in games if g.get("bucket") == "有效" and g.get("wrong") is not None]
+    w = sum(1 for g in valid if g["wrong"])
+    l = sum(1 for g in valid if g["wrong"] is False)
+    invalid = [g for g in games if g.get("bucket") == "无效"]
+    nores = [g for g in games if g.get("bucket") == "无RESULT"]
+    bad = {v: sum(1 for g in invalid if g.get("verdict") == v) for v in INVALID_VERDICTS}
+    bad = {k: v for k, v in bad.items() if v}
+    hp_ai0 = [g["hp"][0] if g["seat"] == "p0" else g["hp"][1] for g in valid if g.get("hp")]
+    hp_opp = [g["hp"][1] if g["seat"] == "p0" else g["hp"][0] for g in valid if g.get("hp")]
+    dhp = [a - b for a, b in zip(hp_ai0, hp_opp)]
+    return {
+        "games": len(games), "valid": len(valid), "wins": w, "losses": l,
+        "winrate": (w / len(valid)) if valid else None,
+        "invalid": len(invalid), "invalid_breakdown": bad,
+        "nores": len(nores),
+        "dhp_mean": (sum(dhp) / len(dhp)) if dhp else None,
+        "rounds_mean": (sum(g["rounds"] for g in valid if g.get("rounds"))
+                        / max(1, sum(1 for g in valid if g.get("rounds")))) if valid else None,
+    }
+
+
+def ladder_tags() -> list[tuple[str, float]]:
+    """所有 TAG（`match_results/ladder_logs/*`）按目录 mtime 倒序。"""
+    return cache.dir_listing(LADDER, ttl=10.0)
+
+
+def progress_tags() -> list[tuple[str, float]]:
+    """`training_history/progress/*` 全部目录（430 个）按 mtime 倒序 —— 只是目录列表，不解内容。"""
+    return cache.dir_listing(PROGRESS, ttl=10.0)
+
+
+def _dir_max_mtime(d: Path, ttl: float = 3.0) -> tuple[float | None, int]:
+    """目录里最新一个文件的 mtime + 文件数（判断"还在写"用）。
+
+    `status.txt` 不一定存在/不一定及时更新（有些批次从头到尾只写 az_progress），
+    目录 mtime 也只在**新建**文件时变（追加内容不改目录 mtime），所以要看文件的 mtime。
+    "最后写入"这种要跟眼前文件系统对齐的数字用 `ttl=1.0`。
+    """
+    files = cache.list_files(d, ttl=ttl)
+    if not files:
+        return None, 0
+    return max(f["mtime"] for f in files), len(files)
+
+
+def status_index(limit: int = 40) -> list[dict]:
+    """最近改动的 progress 目录（只 stat / 只看最近 `limit` 个）→ 解析出的 status.txt。
+
+    430 个目录里逐个读 status.txt 是不可接受的；按目录 mtime 取前 `limit` 个 + 每文件按
+    (mtime,size) 缓存 ⇒ 只有真正在写的那个批次会产生新的读取。
+    每个条目的 `running` 用**目录内最新一次写入**判定（见 `_dir_max_mtime`）。
+    """
+    out: list[dict] = []
+    now = time.time()
+    for name, mt in progress_tags()[:limit]:
+        d = PROGRESS / name
+        st = cache.cached("status", d / "status.txt", parse_status)
+        if st is None:
+            st = {"tag": "", "dir": name, "status_path": str(d / "status.txt"),
+                  "status_mtime": None, "status_age_s": None, "recent": [],
+                  "total": None, "done": None, "status_w": None, "status_l": None,
+                  "invalid": None, "elapsed_s": None, "eta_s": None, "missing": True}
+        else:
+            st = dict(st)
+        st["dir"] = name
+        st["dir_mtime"] = mt
+        # status.txt 第一行的 `tag=` 才是真 TAG（ladder_logs 用它建目录）；
+        # 还没写第一行时退回目录名，但要把 `_20261120_203813` 这种时间戳后缀去掉。
+        if not st.get("tag"):
+            st["tag"] = _DIR_TS.sub("", name)
+        tag = st["tag"]
+        # ① "最后写入" 要看**三处**的最新 mtime：status.txt、progress 目录里的文件（az_progress）、
+        #    以及 match_results/ladder_logs/<TAG>/*.log。TTL 只给 1 s —— 这个数必须跟眼前的
+        #    文件系统对得上（以前只看 status.txt，遇到没有 status.txt 的批次会落后好几分钟）。
+        fm, nf = _dir_max_mtime(d, ttl=1.0)
+        ldir = LADDER / tag
+        lm, nlog = _dir_max_mtime(ldir, ttl=1.0) if ldir.is_dir() else (None, 0)
+        st["files_mtime"] = fm
+        st["n_files"] = nf
+        st["logs_mtime"] = lm
+        st["n_logs"] = nlog
+        last = max([x for x in (st.get("status_mtime"), fm, lm) if x], default=None)
+        st["last_write_mtime"] = last
+        st["last_write_age_s"] = (now - last) if last else None
+
+        # ② 没有 status.txt（或它还没写 total/done）⇒ 从 az_progress_seed*.txt 反推
+        inferred = False
+        if st.get("total") is None or st.get("done") is None:
+            az = az_summary(d, tag)
+            if az["n_files"]:
+                inferred = True
+                st["az"] = {k: v for k, v in az.items() if k != "games"}
+                if st.get("total") is None:
+                    # status.txt 连 total 都没写 ⇒ done/in-flight 也一起用推断值，
+                    # 别出现"done 来自半行的 status、total 来自 az"的混搭（会算出 done>total 之类的鬼数）
+                    st["total"] = az["total"]
+                    st["done"] = az["done"]
+                elif st.get("done") is None:
+                    st["done"] = az["done"]
+                st["inflight"] = az["inflight"]
+                if st.get("eta_s") is None:
+                    st["eta_s"] = az["eta_s"]
+                st["tokens_source"] = az["tokens_source"]
+                st["not_started"] = az["not_started"]
+                st["round_max"] = az["round_max"]
+                st["round_target"] = az["round_target"]
+                if st.get("total"):
+                    st["pct"] = 100.0 * (st.get("done") or 0) / st["total"]
+        st["inferred"] = inferred
+
+        total, done = st.get("total"), st.get("done")
+        if st.get("inflight") is None:
+            st["inflight"] = max(0, (total or 0) - (done or 0)) if total else None
+        finished = bool(total and done is not None and done >= total)
+        st["finished"] = finished
+        # ③ running：>10 分钟没写入就不算跑；2~10 分钟之间是"可能卡住"（warn），
+        #    但仍然算在跑（页面上用黄色区分），10 分钟以上变灰。
+        st["state"] = state_from_age(st["last_write_age_s"], done=finished)
+        st["running"] = bool(st.get("state") == "running" and not finished)
+        st["active"] = bool(st.get("state") in ("running", "warn") and not finished)
+        if inferred and st["state"] == "stale" and not finished:
+            # 推断出来的 ETA 只在"还在写"时有意义；一个 20 小时没动的批次谈 ETA 是误导
+            st["eta_s"] = None
+            st["eta_note"] = "批次已停（>10 分钟无写入），推断的 ETA 不显示"
+        out.append(st)
+    return out
+
+
+def source_label(st: dict) -> str:
+    """这批进度是"真读数"还是"推断"——UI 上要标出来，别让人以为是 status.txt 写的。"""
+    if st.get("missing"):
+        return "az_progress（推断，无 status.txt）"
+    if st.get("inferred"):
+        src = (st.get("tokens_source") or "")
+        return "az_progress（推断，tokens 来自 %s）" % ("_run.log" if src == "_run.log" else "文件数")
+    return "status.txt"
+
+
+# --------------------------------------------------------------------------- H2H json
+def h2h_kind(d: dict) -> str:
+    if isinstance(d, dict) and "a_winrate" in d:
+        return "h2h"
+    if isinstance(d, dict) and "winrate" in d and "games" in d:
+        return "vs_rule"
+    return "other"
+
+
+def h2h_records() -> list[dict]:
+    """`match_results/*.json` 一行一个（按 mtime 倒序）。
+
+    两层缓存：目录列表 TTL 3 s（scandir 一次拿全）+ 每个文件的解析按 (mtime,size) 缓存；
+    再把整体 memo 3 s —— 一个 payload 里 cards/tables/series 会各要一次，别重复算。
+    """
+    return cache.memo("h2h_records", 3.0, _build_h2h_records)
+
+
+def _build_h2h_records() -> list[dict]:
+    out = []
+    for e in cache.list_files(MRES, ".json", ttl=3.0):
+        p = Path(e["path"])
+        d = cache.get_json_cached(p)
+        if not isinstance(d, dict):
+            continue
+        kind = h2h_kind(d)
+        rec = {"file": p.name, "rel": rel(p), "path": str(p), "mtime": e["mtime"], "kind": kind}
+        if kind == "h2h":
+            wil = d.get("wilson") or [None, None]
+            pair = d.get("pair") or {}
+            rec.update({
+                "a": d.get("ckpt_a"), "b": d.get("ckpt_b"),
+                "games": d.get("games"), "a_wins": d.get("a_wins"), "b_wins": d.get("b_wins"),
+                "draws": d.get("draws"), "winrate": d.get("a_winrate"),
+                "wilson_lo": wil[0] if len(wil) > 0 else None,
+                "wilson_hi": wil[1] if len(wil) > 1 else None,
+                "dhp_mean": d.get("dhp_mean"), "dhp_se": d.get("dhp_se"),
+                "sweeps_a": pair.get("a_sweeps"), "splits": pair.get("splits"),
+                "sweeps_b": pair.get("b_sweeps"), "undecided": pair.get("undecided"),
+                "n_seeds": pair.get("n_seeds"), "seeds": d.get("seeds"),
+                "pos_a": d.get("pos_a"), "pos_b": d.get("pos_b"),
+                "rng_mode": d.get("rng_mode"), "pos_source": d.get("pos_source"),
+                "engine": d.get("engine"), "wall_s": d.get("wall_s"),
+                "decisions": d.get("decisions"), "per_seed": d.get("per_seed"),
+            })
+        elif kind == "vs_rule":
+            wil = d.get("wilson") or [None, None]
+            rec.update({
+                "a": d.get("policy"), "b": d.get("tag"),
+                "games": d.get("games"), "a_wins": d.get("wins"), "b_wins": d.get("losses"),
+                "draws": d.get("draws"), "winrate": d.get("winrate"),
+                "wilson_lo": wil[0] if len(wil) > 0 else None,
+                "wilson_hi": wil[1] if len(wil) > 1 else None,
+                "dhp_mean": d.get("dhp_mean"), "dhp_se": d.get("dhp_se"),
+                "wall_s": d.get("wall_s"), "pos_source": d.get("pos_source"),
+            })
+        out.append(rec)
+    return out
+
+
+# --------------------------------------------------------------------------- PPO run
+try:                                          # 复用 check_progress 的口径（统计公式不另写一份）
+    import check_progress as cp               # noqa: E402,PLC0415
+except Exception:                             # noqa: BLE001
+    cp = None
+
+
+def ppo_runs() -> list[dict]:
+    """所有带 `train.jsonl` 的 run（mtime 倒序）：iter/总数/速度/ETA/状态。整体 memo 3 s。"""
+    return cache.memo("ppo_runs", 3.0, _build_ppo_runs)
+
+
+def _build_ppo_runs() -> list[dict]:
+    out = []
+    try:
+        cand = [p for p in HIST.iterdir() if p.is_dir() and (p / "train.jsonl").is_file()]
+    except OSError:
+        return []
+    cand.sort(key=lambda p: mtime_of(p / "train.jsonl") or 0, reverse=True)
+    for run in cand:
+        f = run / "train.jsonl"
+        rows = cache.cached("jsonl", f, cache.load_jsonl) or []
+        st = {"iters_done": len(rows), "eta_s": None, "speed_last": None, "per_iter_avg_s": None,
+              "age_s": age_of(f), "started_ts": None}
+        total = None
+        if rows:
+            try:
+                total = cp.resolve_total(run) if cp else None
+            except Exception:                 # noqa: BLE001
+                total = None
+            try:
+                if cp is not None:
+                    st = cp.stats(run, rows, total)
+            except Exception:                 # noqa: BLE001
+                pass
+        last = rows[-1] if rows else {}
+        kind = "position" if "n_position" in last and "by_class" in last else "class"
+        if kind == "position":
+            st = _position_run_stats(run, rows, total)
+        ch = last.get("class_hist") or [0] * 24
+        d = max(1, int(last.get("decisions", 1) or 1))
+        n_ckpt = _ckpt_count(run)
+        out.append({
+            "name": run.name, "dir": str(run), "rel": rel(run),
+            "kind": kind, "n_position": last.get("n_position"),
+            "ratio_epoch0_logerr": last.get("ratio_epoch0_logerr"),
+            "illegal": last.get("illegal"),
+            "rows": len(rows), "total": total, "iters_done": st.get("iters_done"),
+            "eta_s": st.get("eta_s"), "speed_last": st.get("speed_last"),
+            "speed_avg": st.get("speed_avg"), "per_iter_avg_s": st.get("per_iter_avg_s"),
+            "age_s": st.get("age_s"), "last_mtime": mtime_of(f),
+            "started_ts": st.get("started_ts"),
+            "decisions_total": st.get("decisions_total"),
+            "hold_pct": last.get("hold_pct"), "entropy": last.get("entropy"),
+            "loss_pi": last.get("loss_pi"), "clip_frac": last.get("clip_frac"),
+            "approx_kl": last.get("approx_kl"),
+            "build_pct": (100.0 * ch[0] / d) if ch else None,
+            "downgrade_pct": (100.0 * ch[16] / d) if len(ch) > 16 else None,
+            "upgrade_pct": (100.0 * sum(ch[1:16]) / d) if len(ch) > 16 else None,
+            # 升级% 按目标塔型拆：< 10 = L1（1/5/9）；≥ 10 = L2；类 13 = 歧义（一/二级混合）
+            "upgrade_l1_pct": (100.0 * sum(ch[i] for i in UPG1_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
+            "upgrade_l2_pct": (100.0 * sum(ch[i] for i in UPG2_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
+            "upgrade_ambig_pct": (100.0 * sum(ch[i] for i in AMBIG_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
+            "lightning_pct": (100.0 * ch[17] / d) if len(ch) > 17 else None,
+            # 其他动作（18 EMP / 19 偏转 / 20 急避 / 21 基地产速 / 22 基地产蚁）
+            "other_pct": (100.0 * sum(ch[i] for i in OTHER_CLASSES if i < len(ch)) / d) if len(ch) > 22 else None,
+            "games": last.get("games"), "decisions": last.get("decisions"),
+            "gates_pass": last.get("gates_pass"),
+            "n_ckpt": n_ckpt, "size_mb": (f.stat().st_size / 1e6) if f.exists() else None,
+            "state": state_from_age(st.get("age_s"),
+                                    done=bool(total and (st.get("iters_done") or 0) >= int(total))),
+        })
+    return out
+
+
+def _position_run_stats(run: Path, rows: list[dict], total: int | None) -> dict:
+    """Position logs lack class-PPO timing fields; use checkpoint mtimes for ETA."""
+    f = run / "train.jsonl"
+    done = int(rows[-1].get("iter", len(rows)))
+    checkpoints = sorted(run.glob("iter[0-9][0-9][0-9][0-9].pt"))
+    recent_ckpts = checkpoints[-11:]
+    intervals = [b.stat().st_mtime - a.stat().st_mtime
+                 for a, b in zip(recent_ckpts, recent_ckpts[1:])]
+    intervals = [v for v in intervals if v > 0]
+    avg = sum(intervals) / len(intervals) if intervals else None
+    latest = rows[-1]
+    speed = (int(latest.get("decisions", 0) or 0) / avg) if avg else None
+    return {"iters_done": done, "eta_s": avg * max(0, total - done) if avg and total else None,
+            "speed_last": speed, "speed_avg": speed, "per_iter_avg_s": avg,
+            "age_s": age_of(f), "started_ts": (checkpoints[0].stat().st_mtime - avg)
+            if checkpoints and avg else None,
+            "decisions_total": sum(int(r.get("decisions", 0) or 0) for r in rows)}
+
+
+def _ckpt_count(run: Path) -> int:
+    """run 目录下 `iter*.pt` 的个数。缓存 key 是**目录本身**的 (mtime,size) —— 新增 .pt 会改目录 mtime。"""
+    def _count(d: Path) -> int:
+        try:
+            return sum(1 for f in d.iterdir() if f.name.startswith("iter") and f.suffix == ".pt")
+        except OSError:
+            return 0
+    return cache.cached("ckptcount", run, _count) or 0
+
+
+# --------------------------------------------------------------------------- experiment_log.md
+_SEC = re.compile(r"^##\s+(.*)$")
+_FIELD = re.compile(r"^-\s+\*\*(commit|exit|cmd|output|result)\*\*:\s*(.*)$")
+
+
+def experiment_entries() -> list[dict]:
+    """`docs/experiment_log.md` 的 `## ` 小节 → [{time, name, commit, exit, result, output}]。"""
+    return cache.cached("explog", EXP_LOG, _parse_experiment_log) or []
+
+
+def _parse_experiment_log(path: Path) -> list[dict]:
+    txt = cache.get_text_cached(path)
+    if not txt:
+        return []
+    entries: list[dict] = []
+    cur: dict | None = None
+    field: str | None = None
+    for line in txt.splitlines():
+        m = _SEC.match(line)
+        if m:
+            if cur:
+                entries.append(cur)
+            title = m.group(1).strip()
+            cur = {"raw_title": title, "time": "", "name": title, "commit": "", "exit": "",
+                   "output": "", "result": "", "line": 0}
+            mm = re.match(r"^(\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d(?::\d\d)?)?)\s*[—-]?\s*(.*)$", title)
+            if mm:
+                cur["time"] = mm.group(1)
+                cur["name"] = mm.group(2).strip() or title
+            field = None
+            continue
+        if cur is None:
+            continue
+        fm = _FIELD.match(line)
+        if fm:
+            field = fm.group(1)
+            cur[field] = fm.group(2).strip()
+            continue
+        if field and line.startswith((" ", "\t", ">")) and line.strip():
+            cur[field] = (cur[field] + " " + line.strip()).strip() if cur[field] else line.strip()
+        elif line.strip() and not line.startswith(("```", "-", "|", ">", "###")):
+            if field in ("result", "cmd"):
+                cur[field] = (cur[field] + " " + line.strip()).strip()
+    if cur:
+        entries.append(cur)
+    for e in entries:
+        e["result"] = short(e.get("result") or "", 160)
+        e["commit"] = short(e.get("commit") or "", 60)
+    entries.reverse()                           # 新的在前
+    return entries
+
+
+def doc_pages() -> list[dict]:
+    """`docs/*.md`（按 mtime 倒序）：名字/时间/大小/首个标题。整体 memo 5 s。"""
+    return cache.memo("doc_pages", 5.0, _build_doc_pages)
+
+
+def _read_head(path: Path, n: int = 4096) -> str:
+    """只读文件前 n 字节（462 篇文档取"首标题"用，别整份读）。"""
+    try:
+        with Path(path).open("rb") as fh:
+            return fh.read(n).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _build_doc_pages() -> list[dict]:
+    out = []
+    for e in cache.list_files(DOCS, ".md", ttl=5.0):
+        p = Path(e["path"])
+        head = ""
+        txt = cache.cached("head", p, _read_head) or ""
+        for line in txt.splitlines():
+            if line.startswith("#"):
+                head = line.lstrip("#").strip()
+                break
+        out.append({"name": p.name, "rel": rel(p), "path": str(p), "mtime": e["mtime"],
+                    "size_kb": round(e["size"] / 1024, 1), "title": head})
+    return out
+
+
+def doc_text(path: Path | str, limit: int = 200_000) -> str:
+    txt = cache.get_text_cached(Path(path)) or ""
+    return txt if len(txt) <= limit else txt[:limit] + f"\n\n…（已截断，原文 {len(txt)} 字符）"

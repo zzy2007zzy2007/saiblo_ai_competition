@@ -60,7 +60,7 @@ def test_real(checkpoint: str) -> None:
     import torch
     torch.set_num_threads(4)
     from my_ai.network import create_model
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
 
     ckpt = torch.load(checkpoint, map_location="cpu", weights_only=False)
     num_heads = ckpt.get("num_heads", 3)

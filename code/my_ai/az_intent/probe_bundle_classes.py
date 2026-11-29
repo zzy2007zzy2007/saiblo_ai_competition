@@ -29,7 +29,7 @@ def main() -> int:
     import os
     os.environ.setdefault("AZAI_BAN_CLASSES", "17"); os.environ.setdefault("AZAI_BAN_OPS", "21")
     import torch
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import make_initial_state, make_net_fn_from_ckpt
     from my_ai.az_intent.bundle_mcts import BundleMCTS
 

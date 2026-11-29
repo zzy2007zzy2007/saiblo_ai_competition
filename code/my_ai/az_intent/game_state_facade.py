@@ -211,10 +211,13 @@ class GameStateFacade:
 
     @property
     def coins(self) -> list:
-        key = "coins"
-        if key not in self._cache:
-            self._cache[key] = [self._g.coin(0), self._g.coin(1)]
-        return self._cache[key]
+        """`[p0, p1]` 金币。
+
+        ⚠️ **不缓存**：以前这里缓存了列表，于是 `state.coins[0] = 400` 会**静默改缓存**
+        （读起来像 400，引擎里还是 50、`clone()` 后原形毕露）⇒ 探针/单测都可能基于假金币。
+        现在每次返回**新列表**（两个 int，成本可忽略），赋值只会改到临时对象，不会污染状态。
+        """
+        return [int(self._g.coin(0)), int(self._g.coin(1))]
 
     @property
     def ants(self) -> list:

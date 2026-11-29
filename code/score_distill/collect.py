@@ -32,7 +32,7 @@ def _worker(seed: int, out_dir: str) -> dict:
 
     from SDK.backend.engine import GameState
     from SDK.utils.constants import MAX_ROUND
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from AI.ai_example import AI as ExampleAI
     from my_ai.agent import NeuralAgent
     from my_ai.network import create_model

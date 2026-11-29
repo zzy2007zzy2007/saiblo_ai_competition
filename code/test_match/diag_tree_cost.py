@@ -23,7 +23,7 @@ import torch
 from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt, load_three_models
 from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy
 from my_ai.az_intent.game_state_facade import GameStateFacade
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 
 CONFIGS = [(0.3, 1.0), (1.0, 1.0), (1.0, 3.0), (0.6, 5.0)]
 

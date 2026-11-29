@@ -63,7 +63,7 @@ from my_ai.az_intent.bundle_mcts import BundleNode                              
 from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy                   # noqa: E402
 from my_ai.az_intent.game_state_facade import GameStateFacade                       # noqa: E402
 from my_ai.az_intent.value_override import load_override, describe                  # noqa: E402
-from SDK.utils.features import FeatureExtractor                                     # noqa: E402
+from my_ai.fireable_features import FeatureExtractor                                     # noqa: E402
 
 # ── 部署配置（与正在跑的 `rollout_strength` 实验的 `DECAY_C=1.0` 臂逐字一致）──────────
 FLAT_KW = dict(

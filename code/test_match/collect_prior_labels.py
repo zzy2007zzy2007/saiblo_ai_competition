@@ -26,7 +26,7 @@ import numpy as np
 
 from SDK.backend.model import Operation
 from SDK.utils.constants import OperationType
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt, load_three_models
 from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy
 from my_ai.az_intent.game_state_facade import GameStateFacade

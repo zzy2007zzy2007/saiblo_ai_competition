@@ -40,7 +40,7 @@ def bundle_desc(key: tuple) -> str:
 
 def main() -> None:
     from SDK.backend.engine import GameState
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from AI.ai_example import AI as ExampleAI
     from SDK.backend.model import Operation
     from SDK.utils.constants import OperationType

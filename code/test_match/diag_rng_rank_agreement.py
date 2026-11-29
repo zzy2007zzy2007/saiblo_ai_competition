@@ -32,7 +32,7 @@ from scipy.stats import spearmanr
 from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt, load_three_models
 from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy
 from my_ai.az_intent.game_state_facade import GameStateFacade
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 
 K, N, H = 48, 64, 16
 

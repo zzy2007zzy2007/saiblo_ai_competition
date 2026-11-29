@@ -35,7 +35,7 @@ from SDK.utils.constants import (  # noqa: E402
     OperationType,
     TowerType,
 )
-from SDK.utils.features import FeatureExtractor  # noqa: E402
+from my_ai.fireable_features import FeatureExtractor  # noqa: E402
 from my_ai.distill_top2.lure_value_eval import evaluate_terminal, eval_breakdown  # noqa: E402
 
 

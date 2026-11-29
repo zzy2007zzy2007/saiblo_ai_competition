@@ -15,7 +15,7 @@ for p in (_REPO, _CODE):
 import numpy as np
 from SDK.backend.engine import GameState
 from SDK.utils.constants import MAX_ROUND
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 from AI.ai_example import AI as ExampleAI
 
 from my_ai.decoder import (

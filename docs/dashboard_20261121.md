@@ -1,0 +1,883 @@
+# 统一进度看板（`code/dash.py`）— 用法 / 怎么加来源 / 口径 / 已知限制
+
+**时间**：2026-11-21
+**动机**（用户原话）：
+> "现在的各种测试、训练的进度日志似乎都很杂乱……PPO 我靠 `code/check_progress.py` 查进度，有些对局我靠 `training_history/progress` 这里的进度日志查进度，能不能搞一个统一的可视化入口？"
+> "可以网页搞一个模式/来源选择之类的，只要保证入口都在同一个地方我能找到就行"
+> "以及留一下来源的可扩展性的接口"
+
+**一句话**：`python code/dash.py` 一个入口，左栏选来源（总览 / PPO 训练 / 对局批次 / H2H 评估 / 实验日志），
+右栏看卡片 + 曲线 + 可排序可翻页的表格 + 底层文件路径；没浏览器就用 `python code/dash.py --list`。
+**加一个新来源 = 在 `code/dash/sources/` 里多加一个文件**，主程序一行都不用改。
+
+---
+
+## 1. 用法
+
+```bash
+# 网页（默认 http://127.0.0.1:8770/ ，自动开浏览器）
+python code/dash.py
+python code/dash.py --port 8801 --no-browser        # 换端口 / 不开浏览器
+python code/dash.py --refresh 0                     # 关掉页面自动刷新（默认 5s）
+python code/dash.py --check                         # 自检：五个来源各跑一遍，打印耗时
+
+# 纯文本总览（SSH / 手机 / 无浏览器环境）
+python code/dash.py --list
+python code/dash.py --list --source overview        # 只看一个来源
+python code/dash.py --list --rows 20                # 每个表最多 20 行（默认 12）
+python code/dash.py --list --watch 5                # 原地重绘，Ctrl+C 退出
+```
+
+页面 URL 支持 `?s=<来源>`、`?refresh=N`（0=关）、`#s=ladder&p_tag=M31_UCB_VS_FLAT`
+这种带参数定位；卡片上"训练中 / 批次中"直接点进去就是那一项的详情页。
+
+HTTP API（全只读）：
+
+| 路径 | 说明 |
+|---|---|
+| `GET /api/sources` | 来源列表（`name/title/order`）+ 缓存命中率 |
+| `GET /api/source?name=overview&p_tag=...` | 单个来源的 payload（cards/tables/series/texts/paths/notes/params） |
+| `GET /api/raw?path=<仓库内路径>&n=120` | 看底层文件前 120 行（只允许仓库内文件，最多 256 KB） |
+| `GET /api/ping` | 存活 + 缓存统计 |
+
+前端**单页零构建**：JS/CSS 全内联在返回的 HTML 里（在 `code/dash/server.py` 的 `PAGE` 字符串里），
+**不引用任何 CDN**，曲线是**内联 SVG 自绘**（折线/柱状），离线环境不会白屏。
+只用标准库 `http.server`，没有 flask/streamlit/echarts。
+
+---
+
+## 2. 页面结构
+
+```
+┌ 左栏（注册表自动生成）┐┌ 主区 ────────────────────────────────────────────┐
+│ 总览        overview ││ 标题 + 自动刷新间隔 + 立即刷新 + 上次刷新耗时       │
+│ PPO 训练    ppo_train││ 参数下拉（选 run / 选 TAG / 选文档）               │
+│ 对局批次    ladder   ││ 卡片（running=绿 / done=灰 / stale=黄）            │
+│ H2H 评估    h2h_eval ││ 曲线（内联 SVG）                                  │
+│ 实验日志/文档 docs_log││ 文本块（markdown 原文，可折叠）                    │
+└──────────────────────┘│ 表格（点表头排序 / 50 行一页 / 正则筛选）          │
+                        │ 原始路径（『看』预览前 120 行、『复制』）           │
+                        │ 口径提示（小字，防止以后的人读反）                │
+                        └───────────────────────────────────────────────────┘
+```
+
+刷新是**只重拉 JSON、不重载页面**（用 `setTimeout` 链，不是 `setInterval`，慢响应不会堆叠）；
+排序 / 翻页 / 筛选状态在自动刷新后保留（状态按 `来源#表序号` 存在 `S.tstate` 里）。
+
+---
+
+## 3. 五个首批来源
+
+| 来源 | 卡片 | 表 | 曲线 | 说明 |
+|---|---|---|---|---|
+| **总览** `overview` | "正在跑 N 训练 + M 批次" + 每个在跑的 run/批次一张卡 | ①正在训练的 run ②正在跑的对局批次（含『数据源』列） ③最近 10 条完成的实验 | — | 一屏看完"现在在跑什么 + 刚跑完什么" |
+| **PPO 训练** `ppo_train` | **整块嵌入原版面板**（见下） | 同上（`--list` 里仍然是 run 列表 + 最近 iter） | 同上 | **直接用原来的 PPO 面板**，数据走同一个 `check_progress.stats()` |
+| **对局批次** `ladder` | TAG 数 / 每个在跑的批次 / 选中批次的 AI0 胜负与 Δhp / 无效局 | ①最近 40 个 TAG（共 431 个目录，含『数据源』列） ②选中 TAG 的逐局结果（token/座位/胜负/verdict/回合/hp） | 每局 Δhp 柱状 + 每局回合数柱状 | 胜负从逐局 `RESULT` 重算，**不用 status.txt 的 W/L** |
+| **H2H 评估** `h2h_eval` | 结果文件数 / 显著赢 / 显著输 / 最近一次 | ①`match_results/*.json` 一行一个（84 条） ②选中文件的 per-seed | 同一对照组下的 A 胜率演变（15 次） | 同时收 `h2h`（镜像 A/B）和 `vs_rule`（打外部 AI）两类 json |
+| **实验日志/文档** `docs_log` | 文档数 / experiment_log 条目数 / 待填 result 数 / 最新实验 / 最新文档 | ①experiment_log 条目（993 条，可搜索） ②`docs/*.md`（463 篇，按 mtime） | — | 选中文档在"文本块"里原样渲染 markdown（不解析排版） |
+
+### 3.1 PPO 页 = 原版面板（不重写）
+
+第一版我把 PPO 做成了"12 张单指标小图 + 表"，和原来的
+`check_progress_web`（`http://127.0.0.1:8765/?run=...`，canvas 13 图 / 逐 iter 133 指标明细 /
+行数·时间窗 / 悬停比对 / 趋势斜率）差得远。现在改成**直接复用原版前端**：
+
+* 服务端多三条路由：`/ppo`（`code/progress_web/index.html`）、`/app.js`、`/style.css`，
+  外加原面板自己的 `/api/runs`、`/api/progress`（直接转给 `check_progress_web.payload_*`）；
+* `ppo_train` 来源实现了新的可选钩子 `view()`，返回一段 HTML：
+  `<iframe class="dashframe" src="/ppo?run=<选中的 run>">`；
+  前端发现 `payload.view` 非空就**只渲染这块**（不画通用卡片/表格/曲线），
+  `--list` 仍然用 cards/tables/series 输出文本；
+* iframe 的 `src` 只在"选了别的 run"时才变，所以看板 5 s 轮询**不会**重载面板；
+  面板自己按原版节奏（默认 3 s）刷新；
+* 因为两边都走 `check_progress.stats()`，**数字不可能对不上**。
+
+`view()` 是通用钩子：任何来源想要一块自定义视图（canvas / iframe / 特殊布局）都可以用，
+不用改主程序。
+
+**数字表里的升级% 已按目标塔型拆成三列**（`升L1%` / `升L2%` / `类13%`，`basic` 是 0 级）——
+这是改在原面板本体（`code/progress_web/app.js` + `check_progress_web.build_table`）里的，
+所以 `code/dash.py` 的 PPO 页和 `python code/check_progress_web.py`（8765）两边同时生效。
+分类维度是**目标塔型**（`<10` = L1，`≥10` = L2），**类 13 是歧义类**（同一类号可能是 L1 的
+`basic→Producer` 或 L2 的 `Producer→Producer+`），所以单列、不计入 L1/L2；三者之和 = 原来的 `升级%`。
+逐类映射表与依据见 §5.8。`check_progress.py` 的命令行表**没动**（仍显示合并后的升级%）。
+
+**点数字看桶内明细**（v1.6）：数字表里凡是"由多个类聚合出来"的百分比列
+（HOLD% / 建% / 拆% / 升L1% / 升L2% / 类13% / 闪% / 其他%）都是**可点的**（虚下划线 + hover 变蓝），
+点一下就在数字旁边弹一张小表：**该 iter、该桶里每个类各多少次、占决策多少、占这个桶多少**
+（0 次的类显示成灰行）；再点一下 / 点别处 / Esc / 滚动出视野就收起。
+这样"想看细节"和"表格别太宽"两边都满足：列数不变，明细按需弹出。
+实现是 `check_progress_web.payload_progress` 多带一个 `class_hist`（每 iter 的 24 类原始计数，
+和 `rows` 一一对应；**不是** 24 个新列，所以也不会污染"自定义指标"下拉），前端在
+`progress_web/app.js` 的 `BUCKETS` / `toggleBucketPop()` 里渲染。
+
+### 3.2 **点整行 ⇒ 该 iter 的详情窗**（v1.7）
+
+数字表里点**行的任意位置**（不是点那几个可点的数字列）⇒ 在弹出的窗口里看这个 iter 的
+"金币 / goal-bias / explore / 目标类"四块。**再点同一行 = 收起**；`Esc`、右上 `×`、
+**点窗口外面任意地方**（图表区、卡片、侧栏…）也自动关 —— 和"点数字"的小窗一致；
+点行内那几个可点的数字列会**先关掉这个窗**、只留桶内明细（两个浮层不叠着看）。
+窗口跟着那一行走、可以滚动，宽 560 px。
+
+![iter 详情窗（真实数据：`ppo_v3_e22b_prime_fshare` iter 9）](dashboard_rowdetail_20261126.png)
+
+里面有什么（**能算的都算，算不到就标"该 run 无此字段"**）：
+
+| 区块 | 内容 | 数据来源 |
+|---|---|---|
+| **① 金币** | `coins_p10 / p50 / p90`、`coins_ge90_pct`；有 `coins_hist` 时画 5 桶直方图（<50 / 50-100 / 100-150 / 150-200 / 200+），并标两条虚线：**⚡闪电门票 90**、**L2 二级塔门票 200** | `train.jsonl` 的 `coins_*`（直方图是新字段，见下） |
+| **② 目标条件探索（goal-bias）** | `p_eff`、`η_scale`、`c`、`w_sum`、门控（`gate_open` / `t_open` / `K₁=gate_min_hit` / `gate_min_draw`），`η_eff` 按目标类列出；折线 = **p_eff 与 η_scale 从 iter 0 到当前** | `train.jsonl` 的 `goal_bias_*` + `meta_rows`（`goal_bias_eta_eff`） |
+| **③ 低频动作奖励（explore）** | `β_eff`（实际 `explore_beta`）、`f` 模式 / `f_shift` / `scope`、`K₂=explore_beta_gate_min`、门控、`dose_std`（`explore_dose_std_env_pct`）、`dose_ratio`（`explore_dose_ratio_agg_pct`）；**两张折线**：β_eff 一张、剂量一张（剂量那张画 **目标带 [10, 25] 的两条虚线**） | `train.jsonl` 的 `explore_*` |
+| **④ 这一 iter 抽到的目标类** | 按**类名**显示局数（例：`none 17 · UP_QUICK 7 · UP_MORTAR 4 · UP_SNIPER 4`），最下一行注明来源与总局数 | 优先 `<run>/goal_bias_games.csv`（按 `iter` 分组数 `goal_name`）→ 退化成 `train.jsonl` 的 `goal_bias_group_cnt` |
+| **⑤ 每类累计释放次数 N** | 24 个类各一行：**`N`（累计释放）+ 本 iter 释放 `+n` + 当前 `f`**；`N=0` 的类标色（还没被释放过、`f` 还是满的），脚注写 `N=0` 有几个、`ΣN`、`f` 用的口径 | `train.jsonl` 的 `explore_counts`（**累计**，与 `<run>/explore_counts.csv` 的 `n_cum` 逐位一致）+ `explore_avail_counts`（累计可用）；`f` 用本 run 记的 `explore_f` / `explore_beta_eps` / `explore_f_shift` / `explore_f_m` **现算**（三套公式与 `ppo_v3_train.explore_f()` 同一份） |
+
+![iter 详情窗 ⑤（`ppo_v3_e22c_gauss500_k150` iter 15：`N` 与 `f` 逐类列出，`N=0` 的类标色）](dashboard_rowdetail_counts_20261126.png)
+
+> **`N` 就是"退火要用的那个值"**：explore 的 `f = 1/(max(0,N−K)+ε)`（或 `share` 的 `−N/ΣN`、
+> `gauss` 的 `exp(−(N/M)²)`）里那个 `N`，语义是**该类自己被真正执行（选中）的累计次数**（不是全局总和）。
+> 同一个数也决定"哪些类还没练够"（`N≤K ⇒ f=1/ε` 满力度）。② 里另外给了按目标类的
+> **抽到局数 / 命中次数**（`goal_bias_n_draw` / `goal_bias_n_hit`），goal-bias 的门控 `K₁` 就是拿命中次数比的。
+> 实测 `e22c` iter15：`ΣN=274,310`、`N=0` 的类 7 个（类 2/3/4/6/11/14/15），
+> 与 `explore_counts.csv` 的 `n_cum` 逐位一致（例：类 1 `N=2,219`、`f=0.952`＝`exp(−(2219/1e4)²)`）。
+
+**⚠️ 退火参数一律"只认 jsonl 里回显的值"，缺了就显示 `—`（v1.14 修的一个错）**：
+`f` 要用 `M1`（gauss）/ `ε`（inv）/ `ΣN`（share），`N/Mp` 要用 `Mp` —— 这些**都不许用默认值兜底**。
+
+```
+① `explore_f_M1`（新键）→ 兼容旧 `explore_f_m` / `explore_f_M`
+② 拿不到 M1 ⇒ 每类的 `f` 显示 `—`，脚注写"该 run 缺 explore_f_M1 ⇒ f 不算
+   （不拿默认值兜底：M=1e4 与真值 300 会差几十个数量级）"
+③ `anneal_Mp` 拿不到 ⇒ 不显示 `N/Mp`（脚注写"缺 anneal_Mp"），不用 150 兜底
+④ `explore_beta_eps`/`explore_eps` 拿不到 ⇒ inv 口径的 `f` 也显示 `—`
+```
+
+为什么必须这样：E33 的实际参数是 `--explore-f-M1 300`，但 jsonl 里只有 `explore_f="gauss"`、**没有 M1 的值**
+⇒ 旧版用 1e4 兜底 ⇒ 显示 `f(LIGHTNING, N=2784)=0.925`，而真值 `exp(−(2784/300)²)=4e-38 ≈ 0`；
+`f(UP_QUICK, N=3819)` 显示 0.864、真值 ≈0。**显示"不知道"远好于显示一个错的数量级。**
+
+![缺 M1 时 ⑤ 的降级（`_e33_constbeta_baseline`：`f=—` + 脚注说明；`N/Mp` 因为 anneal_Mp 有值所以照常显示）](dashboard_f_missing_M1_20261127.png)
+
+实测（喂入 `explore_f_M1=300` 后，同一份代码）：`LIGHTNING N=2,784 → f=4.0e-38`、
+`UP_SNIPER N=59 → f=0.962`、`UP_QUICK N=3,819 → f=4.2e-71` —— 与 `exp(−(N/300)²)` 手算一致。
+
+**怎么降级**（实测三个 run）：
+* `ppo_v3_e22b_prime_fshare`（goal-bias + explore + CSV 都有）⇒ 四块全出（除①的直方图，老 run 没记）。
+* `ppo_v3_e11b_goal_both_sides` ⇒ ②只有 `p_eff`（`η_scale/c/门控/K₁` 显示 `—`，title 写"该 run 无此字段"）、
+  ③只有 `β_eff/f/scope`，④正常（CSV 有，且里面有 `CTRL` 这个对照分组）。
+* `ppo_v3_e3_long`（早期臂，什么开关都没开）⇒ ①只有分位数、②③④整块写"该 run 无 … 字段"，**不报错**。
+
+![金币直方图（临时 1 iter smoke run，`coins_hist` 已落地；②③④ 因该 run 没开相应开关而整块降级）](dashboard_rowdetail_coins_20261126.png)
+
+> 上图那个 run 是 `_tmp_rowdet_coins`（1 iter × 2 局）—— 只为验 `coins_hist` 端到端，
+> 截完图就删了。实测 `coins_hist = [752, 252, 6, 0, 0]`，和 = 1010 = `decisions`。
+
+**为这个窗口加的字段**（都只是"多记/多带"，不改任何现有视图）：
+* `ppo_v3_collect`：每局多记 `coins_hist`（5 桶，`np.histogram` 的 count）；`ppo_v3_train` 逐 iter 求和。
+* `check_progress_web.payload_progress` 多带五样：`coins_hist`（每 iter 5 桶，老 run 为 `null`）、
+  `explore_counts` / `explore_avail`（每 iter 的 24 个**累计**次数，老 run 为 `null`）、
+  `goal_games`（CSV 按 iter 的目标类局数，带 `(mtime,size)` 缓存）、
+  `meta_rows`（每 iter 的字符串/字典型字段，如 `explore_f="share"`、`goal_bias_eta_eff={...}`——
+  这些字段本来就不会被 `build_table` 展平成数值列）。
+
+**和"点数字看桶内明细"不会打架**：可点数字那 8 列的 `click` 会 `stopPropagation()` 并 `return`，
+所以点数字只弹桶内明细、**不弹**行详情；点行内其它位置才弹行详情。
+
+### 3.3 **右下角图表里新增两张机制图**（v1.9）
+
+原来右下那排 canvas 图（耗时 / 吞吐 / 策略熵 / PPO 诊断 / 行为构成 / 局长度 / 奖励 / loss / 闸门 / 内存）
+后面多挂了 **3 张**机制状态图，和它们一样的操作（hover 看逐 iter、图例显示最新值、跟"行数/时间窗"联动）：
+
+| 面板 | 画什么 | 用到的列 |
+|---|---|---|
+| **目标条件探索 goal-bias（p_eff / η）** | `p_eff` 与 `η_scale` 随 iter 的退火曲线 | `goal_bias_p_eff`、`goal_bias_eta_scale` |
+| **低频动作奖励 explore（β_eff）** | 实际 `β_eff` 与 `ε_used` | `explore_beta`、`explore_beta_eps_used` |
+| **探索剂量 dose（%，目标带 10–25）** | `dose_ratio` 与 `dose_std` 两条线 + **目标带 10 / 25 两条虚线**（面板 def 里的 `band: [10,25]`，画完网格后叠上去） | `explore_dose_ratio_agg_pct`、`explore_dose_std_env_pct` |
+
+![右下新增的三张图（`ppo_v3_e22b_prime_fshare`，滚到图表区底部）](dashboard_panels_20261126.png)
+
+想看**退火**长什么样：换个 run 就有 —— `ppo_v3_e14_g099_goal_anneal` 的 goal 面板里
+`p_eff 0.5 → 0.047`、`η_scale 1.0 → 0.2` 两条衰减曲线（图例随最新 iter 更新）；同一张图里
+dose 面板因为该 run 没有 `explore_dose_*` 列而**自动隐藏**：
+
+![退火示例（`ppo_v3_e14_g099_goal_anneal`）](dashboard_panels_anneal_20261126.png)
+
+**没有这些列的 run 会自动隐藏这几块**（`hideEmptyPanels()`：某张图的列在 `state.IX` 里一个都没有
+⇒ 整块 `display:none`），所以早期臂不会多出三个"这些列没有数据"的空框 —— 实测
+`ppo_v3_e3_long` 只显示原来那 11 张，`ppo_v3_e22b_prime_fshare` 显示全部 14 张，
+`ppo_v3_e14_g099_goal_anneal` 显示 13 张（没有 dose）。`自定义指标` 那块永远留着（它有下拉框）。
+
+### 3.4 **「奖励 / 强度代理」多了一条「低频奖励/局」**（v1.13）
+
+原来那张图只有 `r_sum/局`、`|G|均值`、`伤害/局`、`金币 p50` 四条；现在加第 5 条
+**`低频奖励/局`（紫色，= `Σ|r_aux| ÷ 局数`）**，和 `r_sum/局` **同量纲**（都是"每局多少奖励"）⇒ 能直接比大小。
+
+![「奖励 / 强度代理」第 5 条线（`_e32r_reward_aborted`，hover 显示 β_eff / dose_std / Σ|r_aux|）](dashboard_reward_panel_20261127.png)
+
+**为什么是"换算"出来的**：仓库里 **107 个 run 一个都没有 `explore_r_aux_abs_sum` 这个键**
+（trainer 只记了 `explore_r_aux_abs_mean` / `explore_over_r` / `explore_r_true_abs_sum`），
+所以这条线按优先级算：
+
+```
+Σ|r_aux| = explore_r_aux_sum（带符号，若有）
+         → explore_r_aux_abs_sum（若有）
+         → explore_r_aux_abs_mean × decisions      ← 目前实际走这条
+         → explore_over_r × explore_r_true_abs_sum  ← 另一条换算，用来互校
+r_aux/局 = Σ|r_aux| / games
+```
+实测两条换算差 <0.5%（`e32r` iter25 = 315.4 vs 313.7；`e22c` = 691 vs 692）。
+量级与 `r_sum/局` 同阶（`e32r`：`r_aux/局` 9.84 vs `r_sum/局` −5.56）⇒ **不需要右轴**。
+
+**缺键的行为**（`series.need` + `seriesOf` 过滤）：没有上述任何 r_aux 键的 run（例 `_e32_noreward_aborted`、
+`ppo_v3_e3_long`）⇒ **这条线和它的图例项都不出现**，其余四条照旧；量级若差 3 个数量级才考虑右轴（本例不需要）。
+
+hover 时这张图的 tooltip 额外给：`β_eff`、`dose_std %`、`Σ|r_aux|`、`|r_aux|/决策`（缺键的行不占位）。
+实现：panel def 新增两个可选字段 `series[].fn / need` 与 `tipExtra`（`fn` = 派生线，`need` = 至少要有的键）。
+
+真实数据举例（2026-11-21 14:31 时）：
+
+* **总览**：`正在跑 0 训练 + 1 批次`；卡片 `批次 · M35_K2_PINK3 / 0/8（0%）/
+  in-flight 8 · ETA 53m48s（约 15:46）· 最后写入 1s 前 · 回合 184/512 · ⚠ az_progress（推断，无 status.txt）`。
+* **PPO 训练**：iframe 里就是原面板 —— 选中 `ppo_v3_e3_long`，进度 150/150 100%，决策数 4,615,762，
+  ckpt 15 个，局长度 953 决策/局；右侧 13 张 canvas 图（耗时/吞吐/熵/PPO 诊断/行为构成…），
+  左下"iter 明细"能看该 iter 的全部 137 个指标；数字表 iter 149 那行：
+  `HOLD 46.4 / 建 25.6 / 拆 24.9 / 升L1 0.31 / 升L2 0.00 / 类13 0.27 / 闪 2.52 / 其他 0.03`
+  （八项加起来 = 100，见 §5.8）。
+* **对局批次**：`M32_PPO_VS_TRUABASE` 16/16，逐局 16 个日志、有效 16、AI0 4W/12L = 25.0%、Δhp −5.12；
+  `M35_K2_PINK3` 0/8、in-flight 8、回合 187/512、数据源 `az_progress（推断，无 status.txt）`。
+* **H2H 评估**：`m34_e3_iter150.json` A 胜率 75.0%（24W/8L），Wilson [57.9, 86.7]%，Δhp +8.09±2.00，
+  配对 10/4/2/0，`pos_a=s1hp`；卡片"显著赢 24 份 / 显著输 16 份"。
+* **实验日志**：`m34_E3_long_150iter`（commit `465ae84` dirty 4 files，exit 0，用时 33382s，result 待填）。
+
+### 3.5 **位置 PPO 模式 + 「每 iter 耗时」**（v1.15）
+
+`ppo_position_train.py` 出来的 run（jsonl 里有 `n_position` / `by_class`）会走**另一套**表格与图表
+（`check_progress_web` 的 `build_table(kind="position")` + `app.js` 的 `POSITION_TABLE_COLS` / `POSITION_PANELS`）：
+
+| 数字表 | 位置更新/iter、位置%、位置熵、KL、clip、epoch0误差、非法、建塔/降级/闪电（位置样本数） |
+| 图表 | 位置更新/iter、**每 iter 耗时**、位置策略熵、位置 PPO 诊断、更新前 logp 对齐误差、主要通道位置样本数、局长度、自定义指标 |
+
+**新增「每 iter 耗时」**（数字表一列 + iter 明细一行 + 一张图）：
+
+```
+数字表：iter | 局 | 决策 | **每iter** | 位置更新 | 位置% | …      例：1m52s
+明细  ：wall_iter_s = 113.8   （列插在 decisions 后面，不会甩到 120 个 pos.* 列的末尾）
+图表  ：「每 iter 耗时 (s)」— 带趋势虚线与斜率（这次跑有个 11m14s 的尖峰 = 续训/停顿）
+```
+
+**数据从哪来**（`check_progress_web._iter_wall`，三条优先级，**没有默认值**）：
+
+| 优先级 | 来源 | 适用 | 精度 |
+|---|---|---|---|
+| ① | `train.jsonl` 的 `wall_iter_s` | 动作类分支的 `ppo_v3_train` 一直记这个 | 精确 |
+| ② | **相邻 `iter####.pt` 的 mtime 差值** | 位置分支目前不记耗时（`iter0001.pt`… 每 iter 一个 ckpt） | ±存盘时间（~0.5 s） |
+| ③ | 都没有 | 没存 ckpt 的 run | 显示 `—`（不猜） |
+
+表格下方注释会写明这次用的是哪种：`『每iter』= 相邻 ckpt 的 mtime 差值推算（该 run 的 train.jsonl 没记
+wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —`。
+
+**顺带的两个小优化**：
+
+1. **异常慢的 iter 高亮**（`td.slow`）：该 iter 耗时 > 当前显示行的**中位数 1.8×** 且差值 > 15 s ⇒ 橙色数字，
+   hover 写"比中位数（1m50s）慢 6.1×：可能是重启 / 续训 / 卡住"。这次的位置 run 就抓到 iter 5 = 11m14s（暂停/续训）。
+2. **列位置**：`wall_iter_s` 插在 `decisions` / `wall_train_s` 之后，而不是追加到末尾 —— 位置模式的
+   `pos.<类>.<字段>` 有 ~120 列，追加到末尾的话在"iter 明细"里要滚很久才看得到。
+
+![位置模式 + 每 iter 耗时（`ppo_position_e3_150iter_20261128`）](dashboard_position_iter_time_20261128.png)
+
+---
+
+### 3.6 **采样阶段实时进度（`live.json`）**（v1.16）
+
+一个 iter 的 rollout 要 1~2 分钟，这期间 `train.jsonl` 还没写、日志也是静的 ⇒ 看板只能干等
+（状态卡的"最后写入"会一路走到 2 分钟、看起来像卡住）。现在训练器**每完成一局/一块就覆盖一次**
+很小的 `<run>/live.json`，面板顶上多一张卡：
+
+```
+本轮 · iter 42 · 采样中
+13/32 局 · 41%          ← 进度条
+已 1m08s · 剩约 41s · 刚刚更新
+```
+
+![采样实时进度卡（`_tmp_live_shot3`，mid-rollout 快照）](dashboard_live_progress_20261129.png)
+
+| 字段 | 含义 |
+|---|---|
+| `phase` | `rollout`（打局中）/ `assemble`（采样完、组装写入）/ `update`（更新中）/ `idle` |
+| `iter` / `done` / `total` | 第几个 iter、已完成几局、本 iter 共几局 |
+| `elapsed_s` / `eta_s` | 本轮已用 / 按已完成局数线性外推的剩余（`done=0` 时 `eta=null`） |
+| `decisions` | 本轮已采的决策数（顺带给了"每局多少决策"） |
+
+**写方**（`code/my_ai/az_intent/live_progress.py`，只写旁路、异常一律吞掉、原子替换）：
+
+* 动作类：`ResidentPool.collect()` / `collect_prealloc()` 传了 `live_path` 就**把块切细到 2×workers**
+  （按 workers 切块时所有块几乎同时结束，进度会"卡 0 然后跳满"）；**不传 `live_path` 时切法一字不改**。
+  粒度 ≈ 每 10 s 动一次。
+* 位置模式（`ppo_position_train`）：本来就是"一局一个 job"，所以**每局**都会更新；
+  collect 完写 `phase=assemble`、更新阶段写 `phase=update`。
+* 训练开始时先删一次旧 `live.json`（免得上一次的残留被当成"正在跑"）。
+
+**读方**（`check_progress_web.live_progress()`）：文件 mtime 超过 **90 s** 没变 ⇒ 当作没有
+（训练早就采完了），前端就不显示这张卡；文件坏了/不存在也当作没有 —— **绝不 500**。
+老 run（训练器还没这功能）自然就没有这张卡，其它一切照旧。
+
+**顺带修的一个真 bug**：`ResidentPool._imap()` 在**单进程兜底**（`workers=1`，典型场景：进程预算被别的
+训练占满）时写的是 `iter([fn(j) for j in jobs])` —— 先把所有局跑完再返回 ⇒ 既拿不到实时进度，
+也会把"边算边写"的 stream 路径退化成"全算完再写"。改成惰性生成器 `(fn(j) for j in jobs)`。
+
+**验证**（`code/test_match/_live_progress_check.py`，可重复跑）：4 条断言全过 ——
+正常返回 / mtime 过 90 s ⇒ `null` / 坏 json ⇒ 200 且 `null` / 真跑 1 iter×4 局时
+`done` 出现 `0 → 2 → 4`（≥2 个正的中间值）。
+
+---
+
+## 4. 怎么加一个新来源（10 行）
+
+**新建 `code/dash/sources/my_thing.py`，就完了**——`sources/__init__.py` 用
+`pkgutil.iter_modules` 自动发现，`registry.py` 自动登记，侧栏自动多一项。主程序 `dash.py` /
+`server.py` / `registry.py` 一行都不用改。
+
+```python
+# code/dash/sources/my_thing.py
+from .base import BaseSource, Card, Table, register
+
+@register                      # ← 就这一行让它出现在侧栏
+class MyThing(BaseSource):
+    name = "my_thing"          # URL slug：/api/source?name=my_thing
+    title = "我的新来源"        # 侧栏显示名
+    order = 60                 # 侧栏排序（小的在前）
+
+    def cards(self) -> list[Card]:
+        return [Card("标题", "值", "小字副标题", state="running")]   # running/done/stale
+
+    def tables(self) -> list[Table]:
+        return [Table(["列A", "列B"], [["a", 1], ["b", 2]], title="我的表", note="小字说明")]
+
+    def raw_paths(self) -> list[str]:
+        return ["some/path/to/log"]
+```
+
+需要更多能力时**覆盖这几个可选钩子**（都有默认实现，不写也不会报错）：
+
+| 钩子 | 作用 |
+|---|---|
+| `series()` | 返回 `list[Series]`，前端画 SVG 折线（`kind="line"`）或柱状（`kind="bar"`） |
+| `params()` | 返回 `list[Param]`，前端渲染成下拉框；用户选了之后主程序会 `?p_tag=xxx` 传回来，覆盖 `configure()` 后从 `self.p["tag"]` 读 |
+| `notes()` | 页面底部的口径小字（**读数据的正确姿势写在这**） |
+| `texts()` | 返回 `list[Text]`，原样渲染成 `<pre>`（markdown 原文用） |
+| `view()` | 返回一段 HTML ⇒ 页面上**只**渲染这块（自定义面板：iframe / canvas / 特殊布局都行）。PPO 就是这么把原版面板塞进来的 |
+
+数据结构定义在 `code/dash/sources/base.py`（`Card / Table / Series / Text / Param / Source 协议 / register`），
+里面写清了每个字段的含义。文件名的开头如果是 `_`（例如 `_common.py`），**不会被当成来源**——那是给公共代码用的。
+
+> 已实测：临时加一个 `sources/dummy.py`（10 行），`--list` 立刻从 5 个来源变 6 个；删掉又回到 5 个。
+> 注意：**新增/删除来源文件后要重启 `code/dash.py`**（模块只在启动时 import 一次）。
+
+---
+
+## 5. 口径（踩过坑的地方，页面上每个来源底部也写了）
+
+1. **胜负不要读 `status.txt` 的 `W=/L=`。** 自对弈（我方 vs 我方）批次里它按"座位名"统计，
+   对"我方 AI0"的胜负不一定成立 —— 历史上把 **62.5% 报成 25%** 就是这类错。
+   正确规则：`ai0_label = p1_label if token.endswith("r") else p0_label`，`AI0 赢 ⇔ winner == ai0_label`。
+   *本仓库真实例子*：`M31_UCB_VS_FLAT` 的 `status.txt` 写 `W=4 L=12`（=25%），
+   但 16 个逐局 `RESULT` 按上面规则重算是 **AI0 10W/6L = 62.5%**。看板显示 62.5%，
+   同时把 status 的 `4/12` 放在"status_W/L（不可信）"列里对照。
+2. **只有 `verdict=engine` 才算有效局。** `hp_tiebreak / draw / timeout / aborted / illegal_strict`
+   单列（`无效` 列 + 卡片），不混进胜率。统计这批数据时 `verdict` 的分布是
+   `engine 2322 / hp_tiebreak 41 / aborted 32 / timeout 23 / illegal_strict 2`。
+3. **`base_hp` 是 `(P0, P1)` 顺序**，不是"(我方, 敌方)"。表里额外给了 `AI0 HP / 对手 HP / AI0-对手`
+   三列，并按座位换算，免得看反。
+4. **A / B 方向**：镜像 A/B 里 **A = 被测试/挑战臂，B = 现役/对照臂** ⇒ `a_winrate > 50%` 或
+   `dhp_mean(A−B) > 0` 表示挑战臂更好。`dhp_se` 是标准误（不是 95% 区间），要区间看 `wilson`。
+5. **"正在跑"的三档判定**（`_common.RUNNING_FAST_S / RUNNING_WINDOW_S`）：
+
+   | 距最后一次写入 | 状态 | 卡片颜色 |
+   |---|---|---|
+   | ≤ 2 分钟 | **运行中** | 绿 |
+   | 2 ~ 10 分钟 | **可能卡住**（仍算在跑，但提醒你去看一眼） | 黄 |
+   | > 10 分钟 | 空闲（`stale`，但照样显示"最后写入 xx 前"） | 灰 |
+
+   **"最后写入"取三处的最新 mtime**：`progress/<TAG>/status.txt`、同目录里的
+   `az_progress_seed*.txt`、以及 `match_results/ladder_logs/<TAG>/*.log`，并且这条走 **TTL=1 s**
+   的目录缓存（别的聚合可以慢几秒，这个数必须跟眼前文件系统对得上）。
+   训练侧看 `train.jsonl` 的 mtime。
+6. **没有 `status.txt` 的批次**（例：`M35_K2_PINK3`，那批从头到尾只写 `az_progress_seed*.txt`）
+   走**推断**路径（`_common.az_summary`）：
+
+   | 字段 | 怎么来 |
+   |---|---|
+   | `total` | 优先 `match_results/ladder_logs/<TAG>/_run.log` 里的 `tokens=[...]`；没有就退化成"目录里出现过的 az_progress 文件数"（UI 标 `tokens 来自 文件数`） |
+   | `done` | 最后一行是 `terminal winner=N hp=[..] rounds=..` 的局数 |
+   | `in-flight` | 有 `round=` 但没有 terminal 的局数 |
+   | 当前回合 | 每个进行中文件末行的 `round=(\d+)`；`round_target` 从日志表头的 `[bridge] max_rounds=512` 读 |
+   | `ETA` | 有已完成局 ⇒ 已完成局平均墙钟（mtime − 创建时间 ctime）× 剩余波次 / 并行数；一局都没完成 ⇒ **每回合墙钟 × (max_rounds − 当前最大 round)** |
+   | 批次已停（>10 分钟无写入）时 | 推断出来的 ETA 不显示（一个 20 小时没动的批次谈 ETA 是误导） |
+
+   这类批次的表格里有 **『数据源』列**：`status.txt` = 真读数；
+   `az_progress（推断，无 status.txt）` = 推断值，卡片上还会带 `⚠` 前缀。
+   **别把推断值当成 status.txt 的读数。**
+7. **PPO 的 iter/ETA 与 `check_progress.py` 是同一套算法**（直接 import 它的 `stats()`），
+   所以网页（原版面板）、`--list`、命令行三处数字一致。总 iter 数在跑完前来自
+   `training_history/runs/*/cmd.txt` 的 `--iters`。
+8. **升级% 拆成"升L1% / 升L2% / 类13%"三列**（`basic` = 0 级）。分类维度是**目标塔型**：
+
+   | 类号 | 目标塔型（`decoder.CHANNEL_TO_TOWER_TYPE`） | 目标塔型等级 | 归属 |
+   |---|---|---:|---|
+   | 0 | BASIC（建塔） | 0 | — |
+   | **1 / 5 / 9** | **HEAVY / QUICK / MORTAR** | 1（< 10） | **升L1%** |
+   | 2 / 3 / 4 / 6 / 7 / 8 / 10 / 11 / 12 / 14 / 15 | HEAVY+/ICE/BEWITCH · QUICK+/DOUBLE/SNIPER · MORTAR+/PULSE/MISSILE · SIEGE/MEDIC | 2（≥ 10） | **升L2%** |
+   | **13** | PRODUCER_FAST(41) **或** PRODUCER(4)（同一个类！） | 2 **或** 1 | **类13%（歧义，不计入 L1/L2）** |
+   | 16 | 降级 | — | — |
+   | 17 | 闪电 | — | — |
+   | **18 / 19 / 20 / 21 / 22** | EMP / 偏转 / 急避 / 基地产速 / 基地产蚁 | — | **其他%** |
+   | 23 | HOLD | — | — |
+
+   等级依据是**引擎自己的定义**（不是我们猜的）：
+   `Ant-Game/README.md` 塔表（`4 | Producer | 上级防御塔 = 0`）+ `SDK/utils/constants.py: TOWER_UPGRADE_TREE`
+   （`BASIC → (HEAVY, QUICK, MORTAR, PRODUCER)`）+ `SDK/backend/model.py: Tower.level`
+   （`BASIC→0；tower_type.value < 10 → 1；否则 2`，`PRODUCER=4` ⇒ 一级、`PRODUCER_FAST=41` ⇒ 二级）。
+
+   ⚠️ **`PRODUCER` 是一级塔，但它在 24 类空间里没有自己的通道**：`CHANNEL_TO_TOWER_TYPE`
+   的 1..15 只覆盖了 15 个升级目标，而升级跳转其实有 **16 个**（BASIC 的 4 个孩子 + 四个一级塔各自的
+   3 个孩子）⇒ 漏的是 `BASIC→PRODUCER`。`ppo_v3_pos.tower_type_to_class()` 用
+   `m.setdefault(PRODUCER, 13)` 把它并进类 13，所以 **类 13 既是 `basic→Producer`（L1，60 金）
+   又是 `Producer→Producer+`（L2，200 金）**，光看 `class_hist` 分不开 ⇒ 只能**单列成"歧义"**。
+   （14/15 只能从 Producer 升上去，是纯 L2。）
+   这个"少一个槽"的来龙去脉见 §11，**它是个真 bug（能力没丢，语义丢了）**。
+
+   **公式**（`ch` = `class_hist`，`d` = `decisions`）：
+   `升L1% = (ch[1]+ch[5]+ch[9])/d`、`升L2% = (ch[2,3,4,6,7,8,10,11,12,14,15] 之和)/d`、
+   `类13% = ch[13]/d`，**三者之和恰好等于** `升级% = sum(ch[1:16])/d`
+   （实测 `ppo_v3_e3_long` iter149：0.3088 + 0.0000 + 0.2727 = 0.5814 = 升级%；
+   `e6a` iter14：2.0855 + 0 + 1.1395 = 3.2250）。口径的**唯一实现**在
+   `code/check_progress_web.py: UPGRADE1_CLASSES / UPGRADE2_CLASSES / AMBIG_CLASSES / _class_pcts()`，
+   看板、`--list`、原面板都复用它。
+
+   **其他动作% = `ch[18..22]` / `d`**（EMP 18 / 偏转 19 / 急避 20 / 基地产速 21 / 基地产蚁 22）
+   —— 就是上面没单列的那 5 个类。于是这一排百分比**不重不漏地铺满 24 类**：
+
+   ```
+   HOLD% + 建%(0) + 拆%(16) + 升L1% + 升L2% + 类13%(13) + 闪%(17) + 其他%(18..22) == 100%
+   ```
+
+   实测 `e3_long` iter149：46.433 + 25.563 + 24.870 + 0.309 + 0.000 + 0.273 + 2.523 + 0.030
+   = **100.000**（其他 = `ch[18..22] = [0,4,5,0,0]` = 9/30442 = 0.030%，即 4 次偏转 + 5 次急避）；
+   `e6a` iter79：68.138 + 14.770 + 14.001 + 0.160 + 0 + 0.148 + 2.671 + 0.113 = **100.000**。
+   这条恒等式可以当"列没算错"的体检：以后任何人加列/改列，先看这八项加起来是不是 100%。
+
+   **要看桶里每个类各多少**：数字表里这些列都是**可点的**（虚下划线），点一下弹出该 iter 的逐类明细
+   （类号 / 名称 / 次数 / 占决策% / 占桶%），不用加列 —— 见 §3.1 的"点数字看桶内明细"。
+   实测 e3_long iter149 点 `升L1%`：`UP_HEAVY 27（28.7%）/ UP_QUICK 44（46.8%）/ UP_MORTAR 23（24.5%）`，
+   合计 94 次 = 0.309%；点 `其他%`：`DEFLECTOR 4 / EVASION 5`，合计 9 次 = 0.030%。
+
+   ### 8.1 **两个数据源的口径不一样，别混**（这次的坑就在这）
+
+   | 数据源 | 手上有什么 | 能拆到什么程度 |
+   |---|---|---|
+   | **训练侧 `train.jsonl: class_hist`** | 只有**类号**（0..23） | 类 13 天然歧义 ⇒ 只能 `L1 / L2 / 类13(歧义)` 三列 |
+   | **对局日志的 op**（`ladder_logs/*.log`、`RESULT` 前的 `[round N] ... -> [Operation(...)]`） | `UPGRADE_TOWER(tower_id, **child_type**)` 里的 `child_type` | **直接可判等级**（`<10`=L1、`≥10`=L2）⇒ 对局统计**不需要混合列**，给干净的 `升L1/升L2` 两列即可 |
+   | **新训练 run（2026-11-21 起）** | `upg_trans_hist`（`(父塔型, 子塔型)` 直方图）+ `upg_l1/upg_l2/upg_producer_root` | **精确拆开**，混合列可以退休（§11 的 B） |
+
+---
+
+## 6. 性能（430 个 progress 目录 / 2600+ 逐局日志 / 463 篇文档）
+
+* **所有文件读取按 `(path, mtime, size)` 缓存**（`code/dash/cache.py` 的 `cached()`）：
+  文件没变就直接用上次的解析结果。
+* **目录列表按 TTL 缓存**（`dir_entries/list_files`，默认 3~10 s），用 `os.scandir` 一次拿到
+  类型/mtime/size —— 不用对每个条目再 `stat`（`match_results/` 顶层有几千个条目，
+  逐个 `Path.is_file()` 能吃掉 100 ms）。**唯独"最后写入"走 TTL=1 s**（要跟眼前文件系统对齐）。
+* **`training_history/progress/` 的 431 个目录只 stat 最近改动的 40 个**（按目录 mtime 排序，
+  `_common.status_index(limit)`），其余折叠不读；表格里还写了一句"其余历史目录折叠"。
+* **逐局日志只读尾巴**（`tail_bytes(..., 64KB)` 里找 `RESULT` 行），`az_progress` 只读最后 4 KB
+  （为了拿 `terminal` 行放宽到 8 KB），日志表头只读 4 KB 找 `max_rounds`。
+* **聚合结果 memo**（3~5 s TTL）：`h2h_records / ppo_runs / doc_pages / experiment_entries`，
+  因为一个 payload 里 cards/tables/series 会各要一次。
+* **后台线程每 5 s 预热**"正在跑"的部分（总览 + 卡片），让 HTTP 走缓存。
+* **PPO 页是 iframe**：看板轮询时 `?light=1` 只要 view（**4 KB**，不再是 50 KB），
+  且 `view` 不变就不重建 DOM ⇒ iframe 不会每 5 s 重载。
+
+实测（`curl -w "%{time_total} %{size_download}"`，缓存热了以后，2026-11-21 14:52）：
+
+```
+overview   0.016 s   8.3 KB      ppo_train(light)  0.003 s   4.2 KB
+ladder     0.021 s  17.4 KB      h2h_eval          0.004 s  34.7 KB
+docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 1456 行表格）
+```
+
+冷启动（进程刚起来第一次）会慢一些：`overview` ~0.3 s（要解析 84 个 json）、
+`docs_log` ~0.3 s（要读 463 篇文档的首个标题，只读前 4 KB），之后就走缓存。
+
+内存占用：约 770~1600 个缓存条目（每个是解析后的 dict/str），量级几 MB，跟训练抢不了内存。
+
+---
+
+## 7. 已知限制
+
+* **没有"写入/清理"能力**：看板完全只读，不会去动 `training_history/`、`match_results/`。
+* **进不去的边界**：`/api/raw` 只允许仓库内文件（越界会被拒：`{"ok":false,"error":"只允许读仓库内的文件"}`），
+  且最多返回前 120 行 / 256 KB。
+* **history 折叠**：progress 只展示最近 40 个 TAG；要看更早的目录请直接 `python code/dash.py --list`
+  不行就去看文件（`training_history/progress/<TAG>/status.txt`）。`--rows` 只影响 `--list`。
+* **没有 `status.txt` 的批次走推断**（`M35_K2_PINK3`）：`done/total/in-flight/ETA/回合` 都是
+  从 `az_progress_seed*.txt` 反推的，**不是启动脚本写的数**；表格『数据源』列和卡片上的 `⚠`
+  就是为了提醒这点。`total` 没有 `_run.log` 的 `tokens=[...]` 时只能按"已启动的局数"算，
+  后面才启动的局会让分母变大（进度会"倒退"一下）。
+* **推断的 ETA 是投影**：用"每回合墙钟 × 剩余回合"或"已完成局平均墙钟 × 剩余波次 / 并行数"，
+  受局长分布影响，只能当量级参考；批次停了（>10 分钟无写入）就不显示。
+* **逐局表只看最近 64 个日志**（`TOP_LOGS*4`），更早的局请用原始路径去 grep。
+* **加/删来源文件后要重启服务**（import 只做一次）。前端 HTML 是 server.py 里的字符串，
+  改完也要重启（不是 HMR）。
+* **PPO 页是 iframe 嵌原版面板**：面板内部的"run 选择 / 刷新间隔"归面板自己管，
+  不会同步回看板的 `#?s=ppo_train&p_run=...`（你从看板下拉换 run 会重建 iframe；反过来不会）。
+  另外 iframe 里是原版 UI，和看板其余页面配色/字体略有差异 —— 这是为了"跟原来一模一样"的取舍。
+* **`check_progress_web.py` 本身没动**：`check_progress.py --web` 行为不变（已回归 `-n` 与 `--web`）。
+  看板只是把它的静态前端换个路由（`/ppo`）挂上去，并转发 `/api/runs`、`/api/progress`。
+* 页面没有鉴权，默认只绑 `127.0.0.1`；要给别的机器看就 `--host 0.0.0.0`（自己注意）。
+* 时间一律**本地时间**；mtime 是文件系统给的。
+
+### 为什么没有把 PPO 重写成看板原生图
+
+原版面板有 13 张 canvas 图（log 轴、趋势斜率、悬停对读）、133 个指标的逐 iter 明细、
+"点表格行改右侧明细"、行数/时间窗/主题/偏好持久化……重写一遍除了费事，还必然和原版漂移
+（而这正是用户抱怨"看起来不一样"的原因）。所以直接用 `view()` 钩子 iframe 复用，
+**一份实现、两处入口**，不会出现"两个面板两个数"。
+
+---
+
+## 8. 验收（自查记录，2026-11-21）
+
+1. ✅ `python code/dash.py --list` 无浏览器下打印总览（含"正在跑"），退出码 0。
+   实际输出（截取）：
+
+   ```
+   === 进度看板 · 纯文本总览 ===  2026-11-21 14:31:26
+   仓库 D:\2026智能体大赛_新2_distill
+   来源 5 个：总览[overview] · PPO 训练[ppo_train] · 对局批次[ladder] · H2H 评估[h2h_eval] · 实验日志/文档[docs_log]
+
+   ────────────────────────────────────────────────────────────────────────────
+   ■ 总览 [overview]
+   ────────────────────────────────────────────────────────────────────────────
+     ● 跑 正在跑                             0 训练 + 1 批次
+         PPO run 共 35 个 · 批次 TAG 共 431 个 · 评估结果 84 份
+     ● 跑 批次 · M35_K2_PINK3                0/8（0%）
+         in-flight 8 · ETA 53m49s（约 15:46）· 最后写入 5s 前 · 回合 184/512 · ⚠ az_progress（推断，无 status.txt）
+   ```
+
+2. ✅ `curl http://127.0.0.1:8770/api/sources` 返回五个来源：
+
+   ```json
+   {"sources": [{"name": "overview", "title": "总览", "order": 10},
+                {"name": "ppo_train", "title": "PPO 训练", "order": 20},
+                {"name": "ladder", "title": "对局批次", "order": 30},
+                {"name": "h2h_eval", "title": "H2H 评估", "order": 40},
+                {"name": "docs_log", "title": "实验日志/文档", "order": 50}],
+    "version": "1.0", "errors": [], "warnings": []}
+   ```
+
+3. ✅ 五个来源页都有真实数据（E3 run / M32 批次 / `m34_e3_iter150.json` / `experiment_log.md`），
+   浏览器实测每个来源都能打开、无 console 报错（举例见 §3）。
+4. ✅ 加一个新来源只新增一个文件：临时写 `code/dash/sources/dummy.py`（10 行），
+   `--check` 从 5 个变 6 个、`--list --source dummy` 有数据；删掉后回到 5 个。
+5. ✅ 没动 `code/check_progress.py`（`git diff` 里没有它）：`-n 3` 正常打印表，
+   `--web --port 8771 --no-open` 起来后 `/api/runs` 返回 35 个 run。
+6. ✅ 口径自检（临时目录里造 `status.txt`，不碰仓库数据）：
+   `running` 判定 30 s ⇒ running、1200 s ⇒ stale；`ai0_label("10r")→p1`、`ai0_label("10")→p0`；
+   `verdict_bucket`：`engine→有效`、`hp_tiebreak→无效`、缺行→`无RESULT`。
+7. ✅ 自动刷新：页面 `?refresh=5` 下 15 s 内 `stamp` 从 `14:27:20` 走到 `14:27:35`，
+   且点击过的排序（`实验名 ▼`）在刷新后保留（只重拉数据、不重载页面）。
+8. ✅ API 缓存命中时 4~21 ms（见 §6），满足 < 200 ms。
+9. ✅ **（v1.1 修）"最后写入"跟文件系统对齐**：`M35_K2_PINK3` 之前显示"3 分钟前"（只看了
+   `status.txt`，而这个批次根本没有 status.txt），现在取 status.txt + `az_progress_seed*.txt` +
+   `ladder_logs/<TAG>/*.log` 三处最新 mtime 且走 TTL=1 s，实测 **1~5 秒前**，与 `Get-ChildItem` 一致。
+10. ✅ **（v1.1 新增）没有 status.txt 的批次能算进度**：`M35_K2_PINK3` 现在显示
+    `0/8（0%）· in-flight 8 · ETA 53m49s（约 15:46）· 回合 184/512`，
+    『数据源』列标 `az_progress（推断，无 status.txt）`；`total` 取该目录出现过的 8 个
+    az_progress 文件（该批没有 `_run.log`，UI 上 `tokens_source=files`），
+    `done` 数 `terminal winner=` 行，`in-flight` 数 `round=` 行，ETA 用"每回合墙钟 × 剩余回合"。
+11. ✅ **（v1.1 新增）三档状态**：`≤2min=running(绿) / 2~10min=warn『可能卡住』(黄) / >10min=stale(灰)`。
+    自检（临时目录造 status.txt，cwd 外不碰仓库数据，`_tmp_state_test.py`）：mtime 30 s 前 ⇒ 运行中、
+    300 s ⇒ 可能卡住、1200 s ⇒ 空闲；`az_summary` 造 4 个文件（2 个 terminal、2 个 round=300）
+    ⇒ `done=2, inflight=2, total=4, round_max=300`，与预期一致。
+12. ✅ **（v1.1）PPO 页 = 原版面板**：`/ppo` 返回 `code/progress_web/index.html`，
+    `/api/runs` `/api/progress` 转发给 `check_progress_web`，看板里用 `view()` + iframe 嵌入；
+    浏览器实测卡片/数字表/iter 明细/13 张 canvas 图与原面板一致，run 下拉切 iframe 也正常。
+13. ✅ **（v1.2）升级% 拆成 升1级%/升2级%**：`/api/progress` 的 `cols` 里出现
+    `calc.upgrade1_pct / calc.upgrade2_pct`，页面数字表表头是 `… 拆% 升1级% 升2级% 闪% 闸门`，
+    "行为构成"图例是 `HOLD / 建 / 拆 / 升1级 / 升2级 / 闪`；实测 e3_long iter149：
+    `升1级=0.3088, 升2级=0.2727, 升级=0.5814`（1+2 = 合并值，纸笔核算也对得上：
+    class_hist 里 `ch[1]+ch[5]+ch[9]=94 → 94/30442=0.3088%`）。`check_progress.py -n` 未受影响。
+
+---
+
+## 9. 文件清单
+
+| 文件 | 行数 | 作用 |
+|---|---:|---|
+| `code/dash.py` | 187 | **唯一入口**：`--list` / `--watch` / `--check` / 起服务 |
+| `code/dash/__init__.py` | 9 | 包说明 + `REPO` |
+| `code/dash/cache.py` | 176 | `(path,mtime,size)` 缓存 / 目录列表 / 尾部读取 / memo |
+| `code/dash/registry.py` | 122 | 来源自动发现 + 实例管理 + `payload(light=)` + **按来源的锁**（防参数串台） |
+| `code/dash/server.py` | 754 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 + **NaN 防护** |
+| `code/dash/sources/base.py` | 160 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
+| `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
+| `code/dash/sources/_common.py` | 671 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
+| `code/dash/sources/overview.py` | 167 | 总览来源 |
+| `code/dash/sources/ppo_train.py` | 238 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
+| `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
+| `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
+| `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
+| `code/check_progress_web.py` | 541 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
+| `code/progress_web/app.js` | 1830 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
+| `code/test_match/_nan_guard_check.py` | 98 |
+| `code/test_match/_live_progress_check.py` | 94 |（v1.16）`live.json` 端到端回归（正常/过期/坏文件/真跑递增） |
+| `code/my_ai/az_intent/live_progress.py` | 68 |（v1.16）采样实时进度旁路文件（原子写、异常全吞） | （v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / E30 真 run） |
+| `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
+| `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
+| `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 / §11 附录 |
+
+## 10. 变更记录
+
+* **v1.16（2026-11-29，采样阶段实时进度）** 用户问"rollout 中间日志会实时打印已完成多少局吗"——
+  答案是**不会**（两个模式都是整批/整个 iter 跑完才打一行）。按选定的方案 B 做**旁路文件**而不是改日志：
+  训练器每完成一局/一块覆盖写 `<run>/live.json`（`code/my_ai/az_intent/live_progress.py`，
+  原子替换 + 异常全吞），面板顶上多一张卡 `本轮 · iter 42 · 采样中 | 13/32 局 · 41% | 已 1m08s · 剩约 41s`；见 §3.6。
+  - 动作类：`collect/collect_prealloc` 传 `live_path` 时把块切细到 `2×workers`（否则块几乎同时结束、
+    进度"卡 0 再跳满"）；不传时切法一字不改。位置模式本来就是每局一个 job ⇒ 每局更新。
+  - 读方按 **mtime 90 s** 判过期（训练停了就不显示旧数字），坏文件/老 run 一律当"没有"，不报错。
+  - 顺带修：`ResidentPool._imap()` 单进程兜底写成了 `iter([...])`（先全跑完）⇒ 改成惰性生成器；
+    这既让 workers=1 时也能实时，也修了 stream 写入路径的"先全算完再写"退化。
+  - 新增回归 `code/test_match/_live_progress_check.py`：4 条断言（正常 / 过期 / 坏文件 / 真跑时 done 递增）全过。
+* **v1.15（2026-11-28，位置 PPO 模式加「每 iter 耗时」）** 用户报"位置训练这个新模式的面板里看不到每 iter 耗时"。
+  - 数字表（位置：`iter 局 决策 **每iter** 位置更新 …`；动作类也加了 `每iter`）、iter 明细（`wall_iter_s`）、
+    以及位置模式新图「每 iter 耗时 (s)」三处都有；见 §3.5。
+  - 数据：`_iter_wall()` 按 `wall_iter_s`（jsonl 原生）→ **相邻 ckpt 的 mtime 差值**（位置分支目前不记耗时）
+    → `None` 的顺序取；**没有默认值**，拿不到就显示 `—`，并在表注里写明这次用的是哪一种。
+  - 顺带：**异常慢的 iter 高亮**（> 显示行中位数 1.8× 且差 > 15 s，橙色 + hover 说明），
+    这次的位置 run 抓到 iter 5 = 11m14s（中位 1m50s，6.1×，续训/停顿）；`wall_iter_s` 列插在 `decisions` 之后
+    （位置模式有 ~120 个 `pos.*` 列，追加到末尾在明细里要滚很久）。
+  - 回归：动作类 run（`ppo_v3_e3_long`）表格多一列 `每iter 3m22s`、8 桶之和仍 100、
+    `--check` / `--list` / `node --check` 全过。
+* **v1.14（2026-11-27，修「每类 f」用错默认 M）** ⑤ 里 `f` 原来把 M 默认成 `1e4`，而 E33 实际是
+  `--explore-f-M1 300`（jsonl 只回显 `explore_f="gauss"`、**没记 M1**）⇒ 显示 `f(LIGHTNING, N=2784)=0.925`，
+  真值 `4e-38`。改成：① 读 `explore_f_M1`（兼容旧 `explore_f_m`/`explore_f_M`）；
+  ② 拿不到 M1 ⇒ **该列 `f` 显示 `—`**，脚注写明"缺 explore_f_M1 ⇒ f 不算（不用默认值兜底）"；
+  ③ `anneal_Mp` 拿不到 ⇒ 不显示 `N/Mp`（不用 150 兜底），拿到就逐类显示 `N/Mp`（"练够"=1.0）；
+  ④ ε 也去掉了 `0.2` 的默认；`exploreF()` 改成参数缺失即返回 `null`。
+  喂 `M1=300` 复算：`LIGHTNING 4.0e-38`、`UP_SNIPER 0.962`、`UP_QUICK 4.2e-71`（与手算一致）。
+  回归：8 桶之和 100.000（E33/E34 都验了）、面板数不变、`node --check` / `--check` 通过。
+* **v1.13（2026-11-27，用户要在「奖励 / 强度代理」里加一条「低频奖励/局」）** 现有那张图（`r_sum/局`、
+  `|G|均值`、`伤害/局`、`金币 p50` 四条）加第 5 条 **`低频奖励/局` = `Σ|r_aux| ÷ games`**（紫色，与
+  `r_sum/局` 同量纲）。**关键发现**：仓库 **107 个 run 一个都没有 `explore_r_aux_abs_sum` 这个键**
+  ⇒ 这条线是**换算**的：`explore_r_aux_sum → r_aux_abs_sum → abs_mean×decisions → over_r×Σ|r_true|`
+  （实际走第 3 条，与第 4 条互校差 <0.5%）。缺键的 run 连**图例项**都不出现（`series.need`），
+  其余四条照旧。为此给 panel def 加了两个可选字段：`series[].fn`（派生线）/ `series[].need`（至少要有的键），
+  以及 `tipExtra`（tooltip 额外行：`β_eff` / `dose_std %` / `Σ|r_aux|` / `|r_aux|/决策`，缺键不占位）。
+  实测：`_e32r_reward_aborted` 图例 5 条（`低频奖励/局 53.63`）、tooltip 10 行；
+  `_e32_noreward_aborted` / `ppo_v3_e3_long` 图例 4 条（无该线、无该图例项）；8 桶之和仍 100.000。
+* **v1.12（2026-11-27，事故修复：`NaN` 把看板打成 500）** 症状：`ValueError: Out of range float values
+  are not JSON compliant` ⇒ E30 那一页整个 500。根因：count 模式下 trainer 仍在写**已废弃**的
+  `goal_bias_w_sum: NaN`，`json.dumps(..., allow_nan=False)` 一碰到就抛。修法（**读端兜住**，
+  不等 trainer 改，因为正在跑的 run 每个 iter 都写）：
+  - `check_progress_web.json_safe(obj)`：递归把 `NaN/±Inf → None`，两个 HTTP 服务的 `_json()` 都过它；
+  - `_ints(lst, n)`：`class_hist` / `coins_hist` / `explore_counts` / `explore_avail` 转 int 时
+    **非有限值当 0**（否则 `int(nan)` 又是一次 `ValueError: cannot convert float NaN to integer` ——
+    这是回归测试抓出来的第二处）；
+  - `meta_rows` 建的时候就 `json_safe` 一遍 ⇒ `goal_bias_w_sum` 这类字段显示 `—`（= 无此字段），
+    不整页报错；
+  - 回归脚本 `code/test_match/_nan_guard_check.py`：临时造一个含 NaN/Inf 的假 run（标量/dict/list/meta 四种位置），
+    跑 9 条断言（payload 无非法值、`dumps(allow_nan=False)` 不抛、四个 HTTP 端点 200、
+    E30 的 `/api/progress` 200 且 `goal_bias_w_sum` 变 `null`），打完自动删假 run。
+    实测 **9/9 PASS**；E30 页面正常打开（5 行、无 NaN 文本、面板齐全）。
+* **v1.11（2026-11-21 晚，用户要"详情窗里显示每一类的总释放次数"）** iter 详情窗加 **⑤ 每类累计释放次数 N**：
+  24 个类逐个显示 `N`（累计释放）+ 本 iter `+n` + 当前 `f`，`N=0` 的类标色，脚注给 `N=0` 个数 / `ΣN` / `f` 口径；
+  `f` 用本 run 记的 `explore_f`/`β_eps`/`f_shift`/`f_m` 现算（`inv` / `share` / `gauss` 三套，公式与
+  `ppo_v3_train.explore_f()` 一致）。② 里另外补了按目标类的 **抽到局数 / 命中次数**（`goal_bias_n_draw/hit`）。
+  数据侧：`payload_progress` 多带 `explore_counts` / `explore_avail`（都是 `train.jsonl` 里的**累计**值，
+  与 `<run>/explore_counts.csv` 的 `n_cum`/`n_avail_cum` 逐位一致，e22c iter15 已核对）。
+  顺带修一个真 bug：窗口的 `el.style.display` 之前写的是 `"block"`，把 CSS 里的 `.rdet{display:flex}`
+  内联覆盖掉了 ⇒ 内容超过 `max-height:90vh` 时**根本滚不动**（body 高度=内容高度、窗口外溢）。
+  改成 `"flex"` + `.rdet-body{min-height:0}` ⇒ 现在窗口内部正常滚动（实测 clientH 598 / scrollH 996）。
+* **v1.10（2026-11-21 晚，顺手修了一个真竞态）** `registry.payload()` 是"先 `configure(params)`
+  把参数塞进共享实例的 `self.p`，再调 `view()/cards()` 读它"，而 server 是多线程 + 后台还有 5 s 一次的
+  预热线程会拿**空参数**算同一个实例 ⇒ 两者交错时 `view()` 会拿到空参数、把 iframe 指到"最新的 run"
+  而不是 URL 里 `p_run` 指定的那个（表现：网页刚打开时 PPO 页偶尔显示别的 run、连带把我加的浮层刷掉）。
+  现在同一来源的 `configure → 读` 加了一把**按来源分的可重入锁**。
+  实测：3 线程（run=A / run=B / 空参数预热）各打 40/40/60 次，**旧版串台 2/80，新版 0/80**；
+  浏览器里连开 3 次 `#s=ppo_train&p_run=ppo_v3_e14_g099_goal_anneal`，iframe `src` 三次都正确。
+* **v1.9（2026-11-21 晚，用户要"goal-bias / explore 也画到右下那排图里"）** 右下 canvas 图区新增 3 张：
+  **目标条件探索 goal-bias（p_eff / η_scale）**、**低频动作奖励 explore（β_eff / ε_used）**、
+  **探索剂量 dose（%，dose_ratio / dose_std + 目标带 10–25 两条虚线）**；见 §3.3。
+  面板定义仍是一个数组（`PANELS`），新增可选字段 `band: [lo, hi]`（`drawPanel` 里画完网格后叠虚线 + 标数值）。
+  另加 `hideEmptyPanels()`：某张图要的列在这个 run 里一个都没有 ⇒ 整块隐藏（早期臂不再多三个空框；
+  实测 e3_long 显示 11 张、e22b 显示 14 张），`自定义指标` 那块永远留着。
+* **v1.8（2026-11-21 晚，用户要求"详情窗也点外面就关"）** iter 详情窗补上**点窗口外面自动关闭**
+  （和"点数字"的小窗一致）：图表区 / 卡片 / 侧栏… 任意非窗口区域一点就收；点窗内（看内容、拖滚动条）
+  不关；点行内可点数字 ⇒ 先关详情窗、只留桶内明细。实现用**事件对象本身**（`DET.skipEvt`）放行
+  "点表格行"那一次点击，不用计时器 ⇒ 同步连点也不会误判。
+  顺手修了个真 bug：`Esc` 原来只挂在"点数字"浮层的 `keydown` 上，而那个浮层**可能从没被创建过**
+  ⇒ 从没点过数字时 `Esc` 关不掉详情窗；现在详情窗自己挂 `keydown`。
+* **v1.7（2026-11-21 晚，用户要"点行 ⇒ iter 详情窗"）** 数字表里**点行的任意位置**弹出该 iter 的详情窗
+  （宽 560 px、可滚动、跟随该行；再点同一行 / `Esc` / `×` 关闭），内容见 §3.2：
+  ① 金币（p10/p50/p90 + ≥90 占比 + 5 桶直方图 + 90/200 两条门票虚线）② goal-bias 状态 + p_eff/η 折线
+  ③ explore 状态 + β/dose 折线（剂量那张带 [10,25] 目标带）④ 该 iter 抽到的目标类（按类名，CSV 优先）。
+  数据侧只"多记/多带"：`ppo_v3_collect` 每局多算 `coins_hist`（5 桶），`ppo_v3_train` 逐 iter 求和；
+  `payload_progress` 多带 `coins_hist` / `goal_games`（读 `goal_bias_games.csv`，带 mtime+size 缓存）/
+  `meta_rows`（字符串·字典型字段）。缺字段整块降级、不报错。与 v1.6 的"点数字"用 `stopPropagation` 隔离。
+* **v1.6（2026-11-21 晚，用户要"点数字看桶内明细"）** 数字表里 8 个聚合百分比列
+  （HOLD/建/拆/升L1/升L2/类13/闪/其他）都变成**可点**：点一下在数字旁边弹出该 iter 的逐类小表
+  （类号 / 名称 / 次数 / 占决策% / 占桶%），0 次的类显示灰行；再点/点别处/Esc/滚出视野就收起。
+  实现：`payload_progress` 多带 `class_hist`（每 iter 的 24 类原始计数，和 `rows` 对齐，**不新增列**
+  也不污染"自定义指标"下拉）；前端 `app.js` 的 `BUCKETS` + `toggleBucketPop/refreshBucketPop`，
+  `style.css` 加 `.bk`/`.bpop` 样式。浮层挂在 `body` 上（`position:fixed`）不被表格 `overflow` 裁掉，
+  面板 3 s 刷新时会**就地重算内容**而不是关掉；滚动时跟随锚点、锚点滚出视野才关。
+* **v1.5（2026-11-21 晚，用户要"再加一列其他动作%"）**
+  行为构成那一排现在**铺满 24 类**：新增 `其他% = ch[18..22]/d`（EMP 18 / 偏转 19 / 急避 20 /
+  基地产速 21 / 基地产蚁 22 —— 原来没单列的那 5 个类），面板列变成
+  `… 建% 拆% 升L1% 升L2% 类13% 闪% 其他% 闸门`，"行为构成"图也加一条 `其他`；
+  `--list` 的 run 列表 / iter 表 / 曲线同步（字段 `other_pct` / `calc.other_pct`）。
+  并写进 §5.8 一条**恒等式**：`HOLD + 建 + 拆 + 升L1 + 升L2 + 类13 + 闪 + 其他 == 100%`
+  （实测 e3_long iter149 = 100.000、e6a iter79 = 100.000）—— 以后加列先看这个。
+* **v1.4（2026-11-21 晚，用户/父会话定稿口径）**
+  1. **删掉"生产系"这个伪维度**：分类维度只能是**目标塔型等级**（L1/L2），生产只是其中一支。
+     面板列改成 `… 拆% 升L1% 升L2% 类13% 闪% 闸门`（`升L1%`=目标塔型<10、`升L2%`=≥10、
+     `类13%`=歧义单列且**不计入** L1/L2，三者之和 = 原 `升级%`）；`--list` / 曲线 / 行为构成图同步，
+     key 改成 `calc.upgrade_{l1,l2,ambig}_pct`。
+  2. **§5.8.1 写清两个数据源**：训练侧 `class_hist` 只有类号 ⇒ 必然带歧义列；
+     对局日志的 `UPGRADE_TOWER(tower_id, child_type)` 的 `child_type` 直接可判等级 ⇒ 不需要混合列。
+  3. **B 落地**（`upgrade_trans_hist`）：`ppo_v3_collect` 记 `(父塔型, 子塔型)` 直方图 + 三个互斥桶
+     `upg_l1/upg_l2/upg_producer_root` + 自检 `l1+producer_root+l2 == sum(class_hist[1:16])`；
+     `--no-upg-hist` 可关（关掉时 train.jsonl 键集合不变）；冒烟实测通过（见 §11 ⑦）。
+     C/D **暂缓**（会破历史 ckpt 兼容，而 E6a/E6b 对照正在跑）。
+  4. **更正一条旧结论**：E3 "二级升级 100% 是 PRODUCER_FAST" 是误读 ——
+     真相是 **E3 一次二级升级都没有**，那 83 次类 13 全是 `BASIC→PRODUCER`（L1，60 金）；
+     单个更强的说法：**我们的 AI 只把 BASIC 变成 Producer，从不升级到二级**（见 §11 ⑧）。
+* **v1.3（2026-11-21 晚，用户指出"Producer 也是一级塔"）** 修正 v1.2 的口径错误：
+  - v1.2 把类 13/14/15 全算成"升二级"，但 `PRODUCER(4)` 是**一级塔**（README 塔表 + `TOWER_UPGRADE_TREE`），
+    而且 24 类空间**没有** `BASIC→PRODUCER` 的独立通道 —— 它被 `tower_type_to_class()` 并进类 13。
+    所以类 13 = `basic→Producer`（一级）或 `Producer→Producer+`（二级），`class_hist` 分不开；
+  - 改成三个桶（当时叫 `升1级/升2级/生产系`，v1.4 又把"生产系"正名为"类13（歧义）"）；
+  - 附录 §11 记录了"为什么少一个通道"的完整证据链（这是个真 bug，能力没丢、语义丢了）。
+* **v1.2（2026-11-21 晚，按用户要求）** PPO 的 `升级%` 拆成 **`升1级%` / `升2级%`**（basic = 0 级）：
+  - `check_progress_web._class_pcts()` 新增 `calc.upgrade1_pct`（类 1/5/9）和 `calc.upgrade2_pct`
+    （其余 2..15），`build_table` 把它们加进列；依据见 §5.8（引擎 `Tower.level` + 通道表）；
+  - `progress_web/app.js`：数字表把 `升级%` 换成这两列（表头 hover 有解释），
+    "行为构成"对数轴图也拆成 `升1级 / 升2级` 两条线；表格下方小字注明口径；
+  - `code/dash`：`--list` 的 run 列表与 iter 表同样拆列，`ppo_train` 曲线列表去掉合并的
+    `upgrade_pct`、换成 `upgrade1_pct/upgrade2_pct`（`_common.UPG1_CLASSES/UPG2_CLASSES` 复用同一口径）；
+  - `check_progress.py` 命令行**没动**（仍显示合并后的升级%）。
+* **v1.1（2026-11-21 下午，按用户/父会话反馈修 3 个缺口）**
+  1. PPO 页改成**原版面板**（`view()` + iframe + `/ppo` 路由），不再是我自己写的 12 张单指标小图；
+  2. "最后写入"取 status.txt / az_progress / ladder_logs 三处最新 mtime，TTL 1 s（之前只看 status.txt，
+     没有它的批次会落后好几分钟）；
+  3. 没有 `status.txt` 的批次从 `az_progress_seed*.txt` **推断** done/in-flight/进度/ETA/回合，
+     UI 标『数据源 = az_progress（推断，无 status.txt）』（之前显示"进度未知"）；
+  4. "正在跑"改成三档：≤2 min 运行中 / 2~10 min 可能卡住（黄）/ >10 min 空闲（灰）。
+* **v1.0（2026-11-21 中午）** 首次落地：五个来源 + 注册表 + `--list` + 网页。
+
+---
+
+## 11. 附录：为什么 24 类空间少了一个"生产塔"通道（证据链）
+
+> 用户提问："PRODUCER 不在通道表是什么情况？不会是有 bug 吧"、"PPO 完全关掉了意图解码，
+> 理论上升级/其他动作和网络输出通道应该一一对应，不应该缺一个？" —— **对，这是个真 bug。**
+
+**① 需要一一对应的东西有多少个？**
+
+`TOWER_UPGRADE_TREE`（`Ant-Game/SDK/utils/constants.py:185`）：
+
+```
+BASIC    → HEAVY, QUICK, MORTAR, PRODUCER          （4 个一级塔，含 Producer）
+HEAVY    → HEAVY_PLUS, ICE, BEWITCH
+QUICK    → QUICK_PLUS, DOUBLE, SNIPER
+MORTAR   → MORTAR_PLUS, PULSE, MISSILE
+PRODUCER → PRODUCER_FAST, SIEGE, MEDIC
+```
+
+升级跳转（父类型 → 直接子类型）共 **4 + 3×4 = 16** 个。
+
+**② 类空间给了多少个槽？** 24 类里：1 个建塔（类 0）+ **15 个升级（类 1..15）** + 1 个降级 +
+4 个超武 + 2 个基地升级 + 1 个 HOLD = 24。⇒ **升级槽 15 < 升级跳转 16**，必然少一个。
+
+**③ 少的是哪个？** `decoder.CHANNEL_TO_TOWER_TYPE` 的 1..15 依次是
+`HEAVY, HEAVY_PLUS, ICE, BEWITCH, QUICK, QUICK_PLUS, DOUBLE, SNIPER, MORTAR, MORTAR_PLUS,
+PULSE, MISSILE, PRODUCER_FAST, PRODUCER_SIEGE, PRODUCER_MEDIC`
+—— 战斗三支都是"根 + 3 孩子"（4 个各占一格），生产支只剩"3 个孩子"，
+**根 `PRODUCER(4)` 没有槽**。所以缺的正是 `BASIC → PRODUCER`。
+
+**④ 现在怎么糊过去的？** `ppo_v3_pos.tower_type_to_class()`（`ppo_v3_pos.py:208`）：
+
+```python
+m = {int(t): int(c) for c, t in CHANNEL_TO_TOWER_TYPE.items()}
+m.setdefault(int(TowerType.PRODUCER), 13)   # PRODUCER 无位置网通道 ⇒ 归 13（官方同口径）
+```
+
+于是 **类 13 对应两个不同 op**：
+* 选中类 13 且落在我方 `BASIC` 塔上 ⇒ `direct_child_class(BASIC, 13)` 返回 `PRODUCER(4)`
+  ⇒ `UPGRADE_TOWER(tower_id, 4)` = **升一级塔（60 金）**；
+* 选中类 13 且落在 `PRODUCER` 塔上 ⇒ 返回 `PRODUCER_FAST(41)` ⇒ **升二级塔（200 金）**。
+
+`decode_action`/`rule_position` 的口径是"升级 = `(tower_id, **直接子类型**)`"（意图解码已关），
+所以关掉意图解码不但没有消除这个别名，反而把它变成了"同一个类号、取决于落在哪座塔上"。
+
+**⑤ 副作用清单**
+
+| 影响 | 说明 |
+|---|---|
+| **能力** | 没丢：`basic→Producer` 仍能执行（走类 13），PPO 也确实在造生产塔 |
+| **策略语义** | 丢了：模型**无法区分**"造一个生产塔"和"把生产塔升级"，两者共用一个 logit ⇒ 先验/熵/信用分配混在一起 |
+| **统计（旧 run）** | `class_hist[13]` 混合 L1/L2 ⇒ 本文档 §5.8 只能单列『类13（歧义）』；**新 run 已可精确拆开（见 ⑦ B）** |
+| **特征** | `fireable_features.FIREABLE_CHANNEL_TO_TOWER[13] = PRODUCER_FAST` ⇒ 成本/可负担特征按 200 金算、且要求 `41 ∈ TOWER_UPGRADE_TREE[塔型]` ⇒ 场上只有 BASIC 时它判**不可买**，而 `available_classes` 判**可用**（特征与可用性打架）。只在开 `AZAI_FEAT_FIREABLE` 时影响（现役 42 维特征没开） |
+| **可用性证据** | `docs/diag_upgrade_availability_20261122.md`：类 1/5/9/**13** 在 16 局里各出现 4009 次（=49.3%，**恒同时出现**，因为同一座 BASIC 塔同时解锁），而 14/15 **从未可用** —— 正是"13 被当成生产支入口"的直接证据 |
+
+**⑥ 修法菜单**
+
+| 方案 | 成本 | 后果 | 状态 |
+|---|---|---|---|
+| **A. 只做文档 + 统计单列** | 0 | 不改动作空间、旧 ckpt 全兼容；"造/升生产塔"仍共用 logit | ✅ 已做 |
+| **B. 采集端记真实跳转** | 小（只动 `ppo_v3_collect`/`ppo_v3_train`） | 从下个 run 起**精确**拆开 L1/L2，不动动作空间、**不破任何历史 ckpt** | ✅ **已落地（⑦）** |
+| **C. 修成真 1:1**（16 跳转 ↔ 16 槽） | 大 | 要么扩到 **25 类**（head 变宽 ⇒ 旧 ckpt 不能续训），要么把某个冷门类让给 `PRODUCER`（改旧 ckpt 15 号通道语义） | ⛔ 暂缓 |
+| **D. 按"父塔型"重编码** | 更大 | 最干净，但要重训 | ⛔ 暂缓 |
+
+> **C/D 为什么暂缓**：两者都会让**历史 ckpt 不能续训**，而现在正在做 E6a / E6b 的对照
+> （`ppo_v3_e6a_scratch_noexplore` 等臂还在跑），此刻换动作空间会把对照打断。等这批对照出结论再议。
+
+**⑦ B 已落地（2026-11-21，`code/my_ai/az_intent/ppo_v3_collect.py`）**
+
+* **记什么**：apply 之前读父塔型（`state.tower_by_id(op.arg0).tower_type`），
+  和 op 的 `arg1`（`child_type`）组成 `(父塔型, 子塔型)` 直方图 `upg_trans_hist`
+  （键 `"父:子"`，如 `"0:4"` = `BASIC→PRODUCER`）；每 iter 一行写进 `train.jsonl`。
+* **三桶计数**（互斥，便于和看板对齐）：
+  `upg_l1`（目标 < 10、且不是生产根）＋ `upg_producer_root`（`BASIC→PRODUCER`，就是被类 13 兼任的那一跳）
+  ＋ `upg_l2`（目标 ≥ 10）＝ `upg_cls_hits`（`sum(class_hist[1:16])`）。
+* **自检**：每局算 `upg_hist_mismatch = upg_cls_hits − (l1 + producer_root + l2)`，
+  iter 级累加；非零就打印 `⚠️ upg_trans_hist 自检失败`。**只统计、不改任何训练行为**。
+* **开关**：默认开；`--no-upg-hist` 关（写 `AZAI_UPG_HIST=0` 让 worker 继承）。
+  关掉时 `train.jsonl` **不出现** `upg_*` 键（键集合与老版本一致）。
+* **实测**（1 iter × 2 局冒烟，`training_history/_tmp_upghist_smoke`，验完已删）：
+
+  ```
+  upg_trans_hist = {'0:1': 1, '0:2': 8, '0:3': 6, '0:4': 5}
+  upg_l1 = 15   upg_producer_root = 5   upg_l2 = 0
+  自检: 15 + 5 + 0 = 20 = sum(class_hist[1:16]) = 1+8+6+5  ⇒ mismatch = 0
+  ```
+  `--no-upg-hist` 那一轮：`upg_*` 键 = `[]`，且两轮 `class_hist` 逐位相同（同 seed）⇒ 统计确实零副作用。
+
+**⑧ 一条要更正的旧结论（用户指出）**
+
+> 之前记的"E3 的二级升级 100% 是 PRODUCER_FAST"是**误读**。
+
+真相（用 B 的数据可直接验证，老 run 也能从 `class_hist` 反推）：
+* `e3_long` iter149：`升L1 = 0.3088%`、**`升L2 = 0.0000%`**、`类13 = 0.2727%`
+  ⇒ 那 83 次"类 13"**全是 `BASIC → PRODUCER`（L1，60 金）**，不是 `PRODUCER → PRODUCER+`。
+* 也就是说：**E3 一次二级（L1→L2）升级都没有**；真正的战斗塔二级升级（SNIPER/HEAVY+/…）是 **0**。
+* 更强的说法：**我们的 AI 只把 BASIC 变成 Producer，从不升级到二级。**
+  （`e6a` 也一样的形态：`升L2 = 0`；`docs/diag_upgrade_availability_20261122.md` 里"11 个二阶 `UP_*`
+  里只有 HEAVY 的 3 个孩子各可用 11 次、其余 8 个一次都没有"也指向"二阶在部署时基本不存在"。）
+
+> 结论：**这不是"我们看错了"，而是 `CHANNEL_TO_TOWER_TYPE` 只有 15 个升级槽却要覆盖 16 个跳转**
+> —— 枚举时把 `PRODUCER` 漏掉了，然后用 `setdefault(PRODUCER, 13)` 兜住。
+> 能力上没坏（生产塔造得出来），语义/统计/特征上有偏差。现在：
+> **新 run 用 `upg_trans_hist` 精确拆（B 已落地）**；老 run 只能 `L1 / L2 / 类13(歧义)` 三列；
+> 对局日志走 `child_type`，天生干净。

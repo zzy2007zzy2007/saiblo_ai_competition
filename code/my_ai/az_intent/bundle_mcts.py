@@ -318,6 +318,88 @@ def sample_bundle(
 # ─── Tree ───────────────────────────────────────────────────────────────────
 
 
+# ── **M33**：候选菜单**增广**（`AZAI_MENU_EXTRA=build,upgrade,light`，默认空 = 逐位不变）──
+#   背景（`docs/m33_menu_20261120.md`）：真 BASE 的菜单在**有塔的决策上 100% 没有建塔候选、
+#   100% 没有升级候选**（`MC_CELLS` 那组"已有塔格"解码出来是**降级**），
+#   而 50% 的决策只有 **1 个**候选 ⇒ 阶段 2 再准也没得选。
+#   这里在 `_expand` 的**末尾**往 `node.bundles` 追加显式候选（走和 `candidate_fn` 同一条
+#   建子节点代码），只加"类型 + 位置"明确的候选，不改既有候选。
+_MENU_COMPOSE: dict = {"n": 0, "added": 0, "kinds": {}}
+
+
+def menu_extra_spec() -> tuple[str, ...]:
+    """`AZAI_MENU_EXTRA` 的取值（逗号分隔）：`build` / `upgrade` / `light` / `downgrade`。"""
+    import os as _os33
+    raw = (_os33.environ.get("AZAI_MENU_EXTRA", "") or "").strip().lower()
+    return tuple(x.strip() for x in raw.split(",") if x.strip())
+
+
+def menu_extra_stats() -> dict:
+    return {"calls": _MENU_COMPOSE["n"], "added": _MENU_COMPOSE["added"],
+            "kinds": dict(_MENU_COMPOSE["kinds"])}
+
+
+def _menu_extra_bundles(node, per_kind: int = 4) -> list:
+    """生成本次要追加的 bundle 列表（`((op_type,arg0,arg1),)` 的列表）。**只读 node.state**。"""
+    spec = menu_extra_spec()
+    if not spec:
+        return []
+    from SDK.utils.constants import HIGHLAND_CELLS, OperationType
+    from my_ai.az_intent.ppo_v3_pos import (direct_child_class, TUPGRADE_CLASSES)
+
+    st, pl = node.state, int(node.player)
+    out: list = []
+
+    def _ok(op_type, a0, a1) -> bool:
+        try:
+            return bool(st.can_apply_operation(pl, Operation(OperationType(int(op_type)),
+                                                            int(a0), int(a1))))
+        except Exception:                                       # noqa: BLE001
+            return False
+
+    if "build" in spec:
+        n = 0
+        for (x, y) in HIGHLAND_CELLS[pl]:
+            if n >= per_kind:
+                break
+            if _ok(OperationType.BUILD_TOWER, x, y):
+                out.append(((int(OperationType.BUILD_TOWER), int(x), int(y)),))
+                n += 1
+    if "upgrade" in spec:
+        # ⚠️ **2026-11-21 修 bug**：原来走 `direct_child_class(tower_type, cls)` 反投影 24 类，
+        #   但 **Basic 塔**的子类型（HEAVY/QUICK/MORTAR/PRODUCER…）只有少数类是 1-15 的直接子类型
+        #   ⇒ 大概率全查不到 ⇒ "upgrade 没有生效"（自检：菜单无升级仍是 100%）。
+        #   正确做法：**直接遍历 `TOWER_UPGRADE_TREE[tower_type]` 的子类型**（引擎口径）。
+        from SDK.utils.constants import TOWER_UPGRADE_TREE
+        n = 0
+        for t in sorted(st.towers_of(pl), key=lambda t: int(t.tower_id)):
+            if n >= per_kind:
+                break
+            for child in TOWER_UPGRADE_TREE.get(t.tower_type, ()):
+                if _ok(OperationType.UPGRADE_TOWER, int(t.tower_id), int(child)):
+                    out.append(((int(OperationType.UPGRADE_TOWER), int(t.tower_id),
+                                 int(child)),))
+                    n += 1
+                    break
+    if "downgrade" in spec:
+        n = 0
+        for t in sorted(st.towers_of(pl), key=lambda t: int(t.tower_id)):
+            if n >= per_kind:
+                break
+            if _ok(OperationType.DOWNGRADE_TOWER, int(t.tower_id), -1):
+                out.append(((int(OperationType.DOWNGRADE_TOWER), int(t.tower_id), -1),))
+                n += 1
+    if "light" in spec:
+        n = 0
+        for (x, y) in HIGHLAND_CELLS[pl]:
+            if n >= per_kind:
+                break
+            if _ok(OperationType.USE_LIGHTNING_STORM, x, y):
+                out.append(((int(OperationType.USE_LIGHTNING_STORM), int(x), int(y)),))
+                n += 1
+    return out
+
+
 @dataclass(slots=True)
 class BundleNode:
     state: BackendState
@@ -430,7 +512,8 @@ class BundleMCTS:
     ) -> None:
         if search_mode not in ("joint", "class-only", "pos-only"):
             raise ValueError(f"unknown search_mode: {search_mode}")
-        if pos_pin not in ("argmax", "playable", "reserve", "reserve_up", "masked", "q", "mc_light", "mc_quiet"):
+        if pos_pin not in ("argmax", "playable", "reserve", "reserve_up", "masked", "q", "mc_light",
+                       "mc_quiet", "mc_quiet_ppo"):
             raise ValueError(f"unknown pos_pin: {pos_pin}")
         if cands_mode not in ("sample", "topk"):
             raise ValueError(f"unknown cands_mode: {cands_mode}")
@@ -706,7 +789,7 @@ class BundleMCTS:
                                                 base_pos_mask, node.state, node.player,
                                                 self.reserve_coins)
                           for hl in head_logits_list]
-            elif self.pos_pin == "mc_quiet":
+            elif self.pos_pin in ("mc_quiet", "mc_quiet_ppo"):
                 # 方法侧 M6b（见 code/my_ai/az_intent/mc_quiet.py）：**安静 rollout** 的蒙特卡洛类决策。
                 # M6（贪心 rollout）在确定性局面下原生崩溃（128 局里 32% INVALID）⇒ 换成"只打候选那一手、
                 # 之后谁都不出招地推进到终局"，成本 ~0.3–0.5 s/候选 ⇒ **每个回合都能比**。
@@ -844,6 +927,52 @@ class BundleMCTS:
                         _tail_fn = (None if _os.environ.get('AZAI_MC_TAIL', '') != 'value'
                                     else (lambda _s, _p: float(self.net_fn(_s, _p)['value'])))
                         _tail_mix = float(_os.environ.get('AZAI_MC_TAIL_MIX', '1.0'))
+                        # **M35 P3**：`pos_pin=mc_quiet_ppo` ⇒ 候选类 = **PPO 类分布的 top-k**
+                        #   （其余全不动：同一套 mc_quiet 打分、MC_CELLS、阶段 2、预算公式）。
+                        #   ⚠️ 已知不一致（写进文档）：mc_quiet 的候选是 (类×格)（一个类可出多个 op），
+                        #   而 PPO 训练时只有**单动作** ⇒ 这里换的只是"类范围/排序"，不是同一动作空间。
+                        # **M36 AZAI_MC_ALL_CLASSES=1**：cand_classes = **所有合法类**（含 HOLD/闪电）
+                        #   ⇒ 让 mc_quiet 用它自己的 quiet-rollout 给**全部合法类**排序
+                        #   （这才是它被设计出来的用途；现状只看到 _econ_rank[0] + 闪电 + HOLD）。
+                        #   代价：每决策 ~17 类 × 一次静默 rollout(0.3-0.5 s) ≈ 6-7 s ⇒ 只用于离线实验。
+                        if _os.environ.get("AZAI_MC_ALL_CLASSES", "0").strip() in ("1", "true", "True"):
+                            _allc = []
+                            for _mc in range(len(base_cls_mask)):
+                                if bool(base_cls_mask[_mc]):
+                                    _allc.append(int(_mc))
+                            if 23 not in _allc:
+                                _allc.append(23)          # HOLD 恒在（与 ALWAYS_HOLD 同语义）
+                            if 17 not in _allc and 0 <= 17 < len(base_cls_mask):
+                                pass                      # 闪电只在合法时进（由 mask 决定）
+                            if _allc:
+                                _cands = _allc
+                                self.mc_all_classes_taken = int(getattr(self, "mc_all_classes_taken", 0)) + 1
+                                self.mc_all_classes_n = len(_allc)
+                        if self.pos_pin == "mc_quiet_ppo":
+                            try:
+                                from my_ai.az_intent.ppo_cls_prior import (
+                                    excluded_would_rank, topk_classes)
+                                _k = int(_os.environ.get("AZAI_POSPIN_PPO_TOPK", "3") or 3)
+                                _ex = [x for x in (_os.environ.get(
+                                    "AZAI_POSPIN_PPO_EXCLUDE", "") or "").replace(";", ",").split(",")
+                                    if x.strip()]
+                                _ppo_c = topk_classes(node.state, int(node.player), _k, exclude=_ex)
+                                if _ppo_c:
+                                    _cands = [int(c) for c in _ppo_c]
+                                    self.mc_ppo_taken = int(getattr(self, "mc_ppo_taken", 0)) + 1
+                                    if _ex:
+                                        try:
+                                            _n_ex = excluded_would_rank(
+                                                node.state, int(node.player), _k, _ex)
+                                        except Exception:                  # noqa: BLE001
+                                            _n_ex = 0
+                                        self.mc_ppo_excl_hits = (
+                                            int(getattr(self, "mc_ppo_excl_hits", 0)) + int(_n_ex))
+                                        self.mc_ppo_excl_calls = (
+                                            int(getattr(self, "mc_ppo_excl_calls", 0)) + 1)
+                            except Exception as _exc:      # noqa: BLE001 —— fail-open：退回原候选
+                                print(f"[mc_quiet_ppo] PPO 类先验失败，退回原候选："
+                                      f"{type(_exc).__name__}: {_exc}", flush=True)
                         _c, _sc = mc_quiet_choose(node.state, node.player, _cands, _hl0, _AM,
                                                   base_cls_mask, base_pos_mask,
                                                   max_rounds=int(self.mc_horizon),
@@ -864,23 +993,44 @@ class BundleMCTS:
                             # 分差不足 ⇒ **不接管**：由类头 argmax 决定（= 该配置下的默认 pin），只埋点
                             raise _McSkip()
                         self.mc_taken += 1
-                        # ⚠️ 2026-10-22 修：**必须先判 'op' 候选再取 int(_c[0])**。
-                        #    原来 `_ccls = int(_c[0])` 写在前 ⇒ 当 _c = ('op', 12, tid, tgt) 时
-                        #    `int('op')` 抛 ValueError ⇒ 被下面的宽 except 吞掉 ⇒ 走 fallback ⇒
-                        #    **mc_last_explicit 永远为 None ⇒ 升级动作从落地以来一次都没被执行过**
-                        #    （实测：30 个真实中局里升级候选 27 次进菜单、中位排名 2.0、被选中 0 次）。
-                        if isinstance(_c, (tuple, list)) and len(_c) >= 2 and _c[0] == 'op':
-                            # 显式 op 候选（升级）：**class 通路表达不了它**（实测类 0-15 只会给建塔）
-                            # ⇒ 记下来，由 az_bridge_ai.decide() 直接把这个 op 当作本回合动作发出去。
-                            self.mc_last_explicit = (int(_c[1]), int(_c[2]), int(_c[3]))
-                            _ccls = 12
-                        else:
-                            self.mc_last_explicit = None
-                            # ⚠️ 2026-10-22 二次修：**这里必须给 _ccls 赋值**。
-                            #    上一版把它漏在 else 外面 ⇒ 非「升级」候选时 `pinned=[_ccls]*3`
-                            #    抛 NameError ⇒ 被宽 except 吞掉 ⇒ 仲裁整体失效，
-                            #    表现是"只会放闪电、建塔/降级全为 0"（实测 8 局 51 个 op 全是闪电）。
+                        # ── **M36 `AZAI_MC_LEGACY=1`：故意复现 2026-10-22 之前的解析路径** ─────
+                        #   原文抄自 `184d7b6^`（不是凭记忆重写）：
+                        #       _ccls = (int(_c[0]) if isinstance(_c, (tuple, list)) else int(_c))
+                        #       if isinstance(_c, (tuple, list)) and _c[0] == 'op':
+                        #           self.mc_last_explicit = (int(_c[1]), int(_c[2]), int(_c[3]))
+                        #           _ccls = 12
+                        #       else:
+                        #           self.mc_last_explicit = None
+                        #   ⇒ 当 `_c = ('op', 12, tid, tgt)` 时 `int('op')` 抛 ValueError ⇒
+                        #     被外层宽 except 吞掉 ⇒ `mc_last_explicit` **永远为 None** ⇒
+                        #     **升级动作从落地以来一次都没被执行过**（历史 30 局：进菜单 27 次、被选中 0 次）。
+                        #   ⚠️ 只用于**复现历史 / 对照**，不要用于新实验（见 docs/mc_quiet_legacy_20261121.md）。
+                        if _os.environ.get("AZAI_MC_LEGACY", "0").strip() in ("1", "true", "True"):
+                            self.legacy_taken = int(getattr(self, "legacy_taken", 0)) + 1
                             _ccls = (int(_c[0]) if isinstance(_c, (tuple, list)) else int(_c))
+                            if isinstance(_c, (tuple, list)) and _c[0] == 'op':
+                                self.mc_last_explicit = (int(_c[1]), int(_c[2]), int(_c[3]))
+                                _ccls = 12
+                            else:
+                                self.mc_last_explicit = None
+                        else:
+                            # ⚠️ 2026-10-22 修：**必须先判 'op' 候选再取 int(_c[0])**。
+                            #    原来 `_ccls = int(_c[0])` 写在前 ⇒ 当 _c = ('op', 12, tid, tgt) 时
+                            #    `int('op')` 抛 ValueError ⇒ 被下面的宽 except 吞掉 ⇒ 走 fallback ⇒
+                            #    **mc_last_explicit 永远为 None ⇒ 升级动作从落地以来一次都没被执行过**
+                            #    （实测：30 个真实中局里升级候选 27 次进菜单、中位排名 2.0、被选中 0 次）。
+                            if isinstance(_c, (tuple, list)) and len(_c) >= 2 and _c[0] == 'op':
+                                # 显式 op 候选（升级）：**class 通路表达不了它**（实测类 0-15 只会给建塔）
+                                # ⇒ 记下来，由 az_bridge_ai.decide() 直接把这个 op 当作本回合动作发出去。
+                                self.mc_last_explicit = (int(_c[1]), int(_c[2]), int(_c[3]))
+                                _ccls = 12
+                            else:
+                                self.mc_last_explicit = None
+                                # ⚠️ 2026-10-22 二次修：**这里必须给 _ccls 赋值**。
+                                #    上一版把它漏在 else 外面 ⇒ 非「升级」候选时 `pinned=[_ccls]*3`
+                                #    抛 NameError ⇒ 被宽 except 吞掉 ⇒ 仲裁整体失效，
+                                #    表现是"只会放闪电、建塔/降级全为 0"（实测 8 局 51 个 op 全是闪电）。
+                                _ccls = (int(_c[0]) if isinstance(_c, (tuple, list)) else int(_c))
                         pinned = [_ccls] * len(head_logits_list)
                         # 观测（可选，只读）：把这次 MC 的候选/分数/选择写成 JSONL
                         _dump = _os.environ.get("AZAI_MC_DUMP", "")
@@ -1112,6 +1262,30 @@ class BundleMCTS:
             )
             node.bundles.append(key)
             node.intent_counts.append(info["heads"])
+        # **M33**：菜单增广（`AZAI_MENU_EXTRA`；默认空 ⇒ 零开销、逐位不变）
+        _extra = _menu_extra_bundles(node)
+        if _extra:
+            _MENU_COMPOSE["n"] += 1
+            _seen = {tuple(b) for b in node.bundles}
+            _pri = 1.0 / float(len(node.bundles) + len(_extra))
+            for key in _extra:
+                if key in _seen:                       # 已在菜单里 ⇒ 不重复加
+                    continue
+                ops = [Operation(OperationType(int(x[0])), int(x[1]), int(x[2])) for x in key]
+                child_state = node.state.clone()
+                if ops:
+                    child_state.apply_operation_list(node.player, ops)
+                if node.player == 1:
+                    child_state.advance_round()
+                node.children.append(
+                    BundleNode(state=child_state, player=1 - node.player, prior=_pri))
+                node.bundles.append(key)
+                node.intent_counts.append([dict(), dict(), dict()])
+                _seen.add(key)
+                _MENU_COMPOSE["added"] += 1
+                _k = {11: "build", 12: "upgrade", 13: "downgrade", 21: "light"}.get(
+                    int(key[0][0]), str(int(key[0][0])))
+                _MENU_COMPOSE["kinds"][_k] = _MENU_COMPOSE["kinds"].get(_k, 0) + 1
         node.expanded = True
         return node.net_value
 

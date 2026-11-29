@@ -1,7 +1,7 @@
 # Launch Q-net bias A/B experiment detached (via WMI Win32_Process Create) so it
 # survives the agent turn. Keep this file PURE ASCII.
 param(
-    [string]$Mode = 'classprior',   # classprior | s2mix | combo | prioronly
+    [string]$Mode = 'classprior',   # classprior | s2mix | combo | prioronly | s1mix | pininj
     [string]$Seeds = '100 101',
     [int]$Jobs = 2,
     [string]$Qnets = 'terminal kgeo50',
@@ -37,6 +37,24 @@ if ($Mode -eq 'classprior') {
 } elseif ($Mode -eq 'prioronly') {
     $name = if ($Tag) { $Tag } else { 'qnet_prioronly_ab_small' }
     & $Bash code/run_logged.sh $name bash code/test_match/_qnet_prioronly_ab.sh *>> $marker
+} elseif ($Mode -eq 's1mix') {
+    $name = if ($Tag) { $Tag } else { 'qnet_s1mix_ab' }
+    & $Bash code/run_logged.sh $name bash code/test_match/_qnet_s1mix_ab.sh *>> $marker
+} elseif ($Mode -eq 'pininj') {
+    $name = if ($Tag) { $Tag } else { 'pin_inject_ab' }
+    & $Bash code/run_logged.sh $name bash code/test_match/_pin_inject_ab.sh *>> $marker
+} elseif ($Mode -eq 'fsalv') {
+    $name = if ($Tag) { $Tag } else { 'force_salvage_ab' }
+    & $Bash code/run_logged.sh $name bash code/test_match/_force_salvage_ab.sh *>> $marker
+} elseif ($Mode -eq 'usingle') {
+    $name = if ($Tag) { $Tag } else { 'unified_single_ab' }
+    & $Bash code/run_logged.sh $name bash code/test_match/_unified_single_ab.sh *>> $marker
+} elseif ($Mode -eq 'usingle_combo') {
+    $name = if ($Tag) { $Tag } else { 'unified_single_combo_ab' }
+    & $Bash code/run_logged.sh $name bash code/test_match/_unified_single_combo_ab.sh *>> $marker
+} elseif ($Mode -eq 'usingle_decomp') {
+    $name = if ($Tag) { $Tag } else { 'unified_single_decomp_ab' }
+    & $Bash code/run_logged.sh $name bash code/test_match/_unified_single_decomp_ab.sh *>> $marker
 } else {
     $env:W = $W
     $name = if ($Tag) { $Tag } else { 'qnet_s2mix_ab_small' }

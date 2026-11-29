@@ -18,7 +18,7 @@ for p in [ROOT / "code", ROOT / "code" / "cpp_engine", ROOT / "Ant-Game", ROOT /
 
 from SDK.backend.model import Operation                                   # noqa: E402
 from SDK.utils.constants import OperationType                             # noqa: E402
-from SDK.utils.features import FeatureExtractor                           # noqa: E402
+from my_ai.fireable_features import FeatureExtractor                           # noqa: E402
 from my_ai.az_intent.az_selfplay import load_three_models                 # noqa: E402
 from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy         # noqa: E402
 from my_ai.az_intent.game_state_facade import GameStateFacade            # noqa: E402

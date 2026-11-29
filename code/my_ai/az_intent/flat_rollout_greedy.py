@@ -173,6 +173,13 @@ class FlatRolloutGreedy(BundleMCTS):
         self.only_extra = False
         self.last_scores = None
         self.last_samples = None   # list[list[float]]：每候选每分支的分数（开关打开时记录）
+        # ── 稀疏 UCB 树读数（2026-11-07；`AZAI_FLAT_SPARSE_UCB=1` 才有内容）──────────
+        #   None（默认）⇒ 现役路径一个字节都不写；开开关时 = 每候选一份 `SparseUcbTree.run()`
+        #   的结果（`value` / `root_children`（每类 N/W/Q/P）/ `n_illegal` / `n_advances` …）。
+        self.last_sparse = None
+        self.last_sparse_times = None
+        # per-decision 形态的整棵树读数（默认 None；只有 `AZAI_SPARSE_UCB_PERDECISION=1` 才有）
+        self.last_perdec = None
         self.last_timing = {}
         self.last_rollouts = 0
         self.last_rounds = 0
@@ -213,6 +220,20 @@ class FlatRolloutGreedy(BundleMCTS):
             leaf_coin_mode = _os.environ.get("AZAI_LEAF_COIN_MODE", "linear")
         assert leaf_coin_mode in ("linear", "hinge90"), leaf_coin_mode
         self.leaf_coin_mode = str(leaf_coin_mode)
+        # ── 手调"蚂蚁/基地血"价值（2026-11-08）：`AZAI_LEAF_ANT_K` / `AZAI_LEAF_HP_K` ──
+        #   叶子值末尾加 `K_ANT·(我方蚁数−敌方蚁数) + K_HP·(我方基地血−敌方基地血)`。
+        #   **默认都是 0 ⇒ 与现役逐位一致**（下面那段 `if ... != 0.0` 不执行，零开销）。
+        #   推荐值见 `docs/perdecision_ant_value_tuning_20261107.md`：(0.005, 0.015) ≈ α2/β2。
+        self.leaf_ant_k = float(_os.environ.get("AZAI_LEAF_ANT_K", "0") or 0.0)
+        self.leaf_hp_k = float(_os.environ.get("AZAI_LEAF_HP_K", "0") or 0.0)
+        # ── **M52**：叶子评估器换成 PPO critic（`AZAI_LEAF_SRC=critic`；默认 `None` = 现役）──
+        #   由 `code/test_match/az_bridge_ai.py` 的 `build_engine` 在开关打开时挂上来
+        #   （`mcts.critic_leaf = load_critic_leaf(...)`）。**默认 None ⇒ `_leaf_values_with`
+        #   开头那个 `if` 恒 False ⇒ 数值路径与改动前逐位相同**（也不多设那两个上下文属性）。
+        #   语义见 `my_ai/az_intent/critic_leaf.py`：叶子分 = `hp_diff(leaf) + γ^Δ·V(leaf)`（HP 量纲）。
+        self.critic_leaf = None
+        self._critic_root_round = None    # 决策点的 round_index（算 γ^Δ 用；只在开关打开时写）
+        self._critic_hp_now = 0.0         # 决策点的原始 base_hp 差（HP；只在开关打开时写）
         # ── Q 网 s2 混合（2026-11-02，实验 B）：`AZAI_QNET_S2_MIX=w`（默认 0 ⇒ 零影响）──
         #   `qnet_scorer` 为 None 或 w=0 时，`search()` 里混合块一步都不执行。
         self.qnet_scorer = qnet_scorer
@@ -488,7 +509,23 @@ class FlatRolloutGreedy(BundleMCTS):
         2026-11-02：末尾**可选**加一项"己方金币"（`AZAI_LEAF_COIN_ALPHA`，默认 0 ⇒
         与改动前逐位一致）：`leaf_value = V(leaf) + α × (my_coins / 300)`。
         `my_coins/300` 与值网输入 stats[22]（`features.py:227 state.coins[player]/300.0`）同尺度。
+
+        2026-11-07：本体拆到 `_leaf_values_with(model, extractor, ...)`，本方法用 `self` 的两个对象
+        转调 ⇒ **默认路径逐位不变**；稀疏 UCB 臂（`AZAI_FLAT_SPARSE_UCB=1`）可以传入**另一个**
+        值网（`AZAI_SPARSE_UCB_LEAF_CKPT`）而共用同一套后处理（tanh / 金币项 / terminal）。
         """
+        return self._leaf_values_with(self.value_model, self.feature_extractor, states, root_player)
+
+    def _leaf_values_with(self, value_model, feature_extractor, states: list,
+                          root_player: int) -> np.ndarray:
+        """同 `_leaf_values`，但值网/extractor 由调用方给（稀疏 UCB 的叶子值网通用接口）。"""
+        # ── **M52**：叶子换成 PPO critic（默认 `self.critic_leaf is None` ⇒ 这一行不执行）──
+        #   ⚠️ 额外要求 `value_model is self.value_model`：稀疏 UCB 臂会传**另一个**值网
+        #   （`AZAI_SPARSE_UCB_LEAF_CKPT`），那条路径不该被 critic 劫持。
+        if self.critic_leaf is not None and value_model is self.value_model:
+            return self.critic_leaf.values(states, int(root_player),
+                                           root_round=self._critic_root_round,
+                                           hp_now=float(self._critic_hp_now))
         values = np.zeros(len(states), dtype=np.float64)
         pending, pending_index = [], []
         for index, state in enumerate(states):
@@ -512,15 +549,15 @@ class FlatRolloutGreedy(BundleMCTS):
                     chunk = pending[start:start + self.value_batch]
                     boards, stats = [], []
                     for state in chunk:
-                        obs = self.feature_extractor.encode_observation(state, root_player, zeros)
+                        obs = feature_extractor.encode_observation(state, root_player, zeros)
                         boards.append(obs["board"])
                         stats.append(obs["stats"])
                     board = torch.from_numpy(np.stack(boards)).float()
                     stat = torch.from_numpy(np.stack(stats)).float()
-                    if next(self.value_model.parameters()).is_cuda:
+                    if next(value_model.parameters()).is_cuda:
                         board, stat = board.cuda(), stat.cuda()
                     with torch.no_grad():
-                        raw = value_of(self.value_model(board, stat)).squeeze(-1)
+                        raw = value_of(value_model(board, stat)).squeeze(-1)
                     if self.value_tanh:
                         raw = torch.tanh(raw)
                     for offset, value in enumerate(raw.detach().cpu().numpy().tolist()):
@@ -533,7 +570,82 @@ class FlatRolloutGreedy(BundleMCTS):
             if self.leaf_coin_mode == "hinge90":
                 _coins = np.minimum(_coins, 90.0)     # 分段：≥90 封顶 ⇒ 放闪电不被惩罚
             values = values + self.leaf_coin_alpha * (_coins / 300.0)
+        # ── 手调"蚂蚁/基地血"价值（2026-11-08；默认 K=0 ⇒ 与现役逐位一致）──────────
+        #   `AZAI_LEAF_ANT_K`：v += K_ANT·(我方蚁数 − 敌方蚁数)
+        #   `AZAI_LEAF_HP_K` ：v += K_HP ·(我方基地血 − 敌方基地血)
+        #   系数来自 `docs/perdecision_ant_value_tuning_20261107.md` 的回归（1 只敌蚁 ≈ 0.0097 V，
+        #   1 点基地血 ≈ 0.0295 V；乘 2 就是 α=2/β=2）。只在**非终局**状态上加（终局已由
+        #   `_terminal_value` 给出 ±1，再加会污染）；同一决策内加常数不影响 argmax。
+        if self.leaf_ant_k != 0.0 or self.leaf_hp_k != 0.0:
+            _da, _dh = [], []
+            for index, st in enumerate(states):
+                if st.terminal:
+                    _da.append(0.0)
+                    _dh.append(0.0)
+                    continue
+                _p = int(root_player)
+                _q = 1 - _p
+                _da.append(float(len(list(st.ants_of(_p))) - len(list(st.ants_of(_q)))))
+                _dh.append(float(int(st.bases[_p].hp) - int(st.bases[_q].hp)))
+            values = (values
+                      + self.leaf_ant_k * np.asarray(_da, dtype=np.float64)
+                      + self.leaf_hp_k * np.asarray(_dh, dtype=np.float64))
         return values
+
+    # ── 稀疏 UCB 树 rollout（2026-11-07；`AZAI_FLAT_SPARSE_UCB=1`；默认 0 ⇒ 零影响）──
+    def _sparse_ucb_value(self, child, player: int, cfg, index: int, n_iters: int) -> dict:
+        """候选 `child` 的**稀疏 PUCT 树**打分（替代"16 回合对手随机 churn + 均值"）。
+
+        见 `docs/plan_sparse_ucb_rollout_20261107.md` 与本仓库
+        `code/my_ai/az_intent/sparse_ucb.py` 的模块 docstring。
+
+        * 叶子值口径与现役**完全一致**（同一个 `_leaf_values_with`：tanh / `AZAI_LEAF_COIN_ALPHA` /
+          terminal 处理），只是值网对象可由 `AZAI_SPARSE_UCB_LEAF_CKPT` 换；
+        * 种子 = f(rollout_seed, 决策序号, 候选序号) ⇒ 同一局同一配置**完全可复现**（与现役同风格）。
+        """
+        from my_ai.az_intent.sparse_ucb import SparseUcbTree
+
+        player = int(player)
+        _model, _feat = cfg._leaf_model, cfg._leaf_feat
+        seed = ((int(self.rollout_seed) * 1000003 + int(self._decision_idx)) * 100003
+                + int(index) * 101 + 700001)
+        tree = SparseUcbTree(
+            root_state=child,
+            root_player=player,
+            horizon=int(self.horizon),
+            cfg=cfg,
+            leaf_fn=lambda sts: self._leaf_values_with(_model, _feat, sts, player),
+            seed=seed,
+        )
+        return tree.run(int(n_iters))
+
+    def _sparse_ucb_perdecision(self, state, player: int, cfg, bundles: list,
+                                n_iters: int) -> dict:
+        """**per-decision** 形态：一棵树覆盖全部候选（根 = 决策点，根子 = 候选 bundle）。
+
+        `docs/plan_sparse_ucb_perdecision_20261107.md` §2：总迭代 = 候选数 × 每候选迭代数
+        （同成本），根上候选用 PUCT **动态分配**（有希望的候选多采）；每个候选子节点 =
+        施加该 bundle 后的局面 ⇒ 继续走现役稀疏 PUCT（rounds {1,4,8} / 对手 negamax / V 网叶子）。
+        返回的 `cand_q[i]` = 根上第 i 个候选边的 `W/N`（= 该候选的分）。
+        """
+        from my_ai.az_intent.sparse_ucb import SparseUcbTree
+
+        player = int(player)
+        _model, _feat = cfg._leaf_model, cfg._leaf_feat
+        seed = ((int(self.rollout_seed) * 1000003 + int(self._decision_idx)) * 100003
+                + 900001)
+        tree = SparseUcbTree(
+            root_state=state,
+            root_player=player,
+            horizon=int(self.horizon),
+            cfg=cfg,
+            leaf_fn=lambda sts: self._leaf_values_with(_model, _feat, sts, player),
+            seed=seed,
+            candidates=[list(b or ()) for b in bundles],
+        )
+        out = tree.run(int(n_iters))
+        out["cand_bundles"] = [list(b or ()) for b in bundles]
+        return out
 
     def _qnet_candidate_values(self, state, player: int, bundles: list) -> np.ndarray:
         """每条候选 bundle 的 Q(s, a_candidate)：动作多重集向量**直接前向**（不用偏导）。"""
@@ -643,6 +755,15 @@ class FlatRolloutGreedy(BundleMCTS):
         _t_expand = _time.perf_counter()
         root = BundleNode(state=state.clone(), player=player)
         self.last_root = root
+        # ── **M52**：critic 叶需要的"现在"（决策点）上下文 —— 只在开关打开时写 ─────────
+        #   `critic_root_round` = 决策点的 round_index（γ^Δ 的基准）；
+        #   `critic_hp_now`    = 决策点的**原始** base_hp 差（HP）。
+        #   ⚠️ 默认（`critic_leaf is None`）⇒ 这两行不执行 ⇒ 现役路径一个字节都不多写。
+        if getattr(self, "critic_leaf", None) is not None:
+            from my_ai.az_intent.critic_leaf import hp_diff as _hp_diff
+
+            self._critic_root_round = int(getattr(state, "round_index", 0))
+            self._critic_hp_now = float(_hp_diff(state, int(player)))
         # ⚠️ 必须和 BundleMCTS.search 一样挂上 `_mc_root`：
         #    `_expand` 里的 MC 类仲裁用 `_is_root = (self._mc_root is not None and node is self._mc_root)`
         #    做门控（`mc_root_only=1` 时只在根仲裁）。不设它 ⇒ 仲裁被静默跳过 ⇒
@@ -702,6 +823,61 @@ class FlatRolloutGreedy(BundleMCTS):
             except Exception:
                 _rctx = None
 
+        # ── 稀疏 UCB 树 rollout（2026-11-07，`AZAI_FLAT_SPARSE_UCB=1`）───────────────
+        #   把"每候选 N 条 × h 回合对手随机 churn"换成"每候选一棵稀疏 PUCT 树、N 次迭代"。
+        #   ⚠️ 默认（env = 0）⇒ 下面这块一个字节都不执行（连 import 都不发生）⇒ 现役逐位不变。
+        _sparse_on = _os.environ.get("AZAI_FLAT_SPARSE_UCB", "0").strip() == "1"
+        if not _sparse_on:
+            # 上一决策若开过稀疏臂 ⇒ 清掉读数（否则 `last_sparse` 会是陈旧值，误导诊断）
+            self.last_sparse = None
+            self.last_sparse_times = None
+        _sparse_cfg = None
+        _dump_ok = False
+        _dump_ctx = None
+        if _sparse_on:
+            from my_ai.az_intent.sparse_ucb import config_from_env as _sp_cfg_from_env
+            _sparse_cfg = _sp_cfg_from_env(horizon=int(self.horizon),
+                                           leaf_model=self.value_model,
+                                           leaf_feat=self.feature_extractor)
+            if self._rng_on:
+                print("[sparse] ⚠️ 稀疏 UCB 臂**不消费引擎 RNG**（叶子按节点缓存 ⇒ 要求确定性"
+                      "tail）⇒ AZAI_FLAT_RNG_PERTURB 在本臂被忽略", flush=True)
+            self.last_sparse = []
+            self.last_sparse_times = []
+            self.last_perdec = None      # 每次 search 前重置（per-decision 关掉时不留上次读数）
+            # ── 诊断 dump 的"这个决策点记不记"（2026-11-07；默认关 ⇒ 下面整块不执行）──────
+            if _sparse_cfg.dump:
+                from my_ai.az_intent.sparse_ucb import class_legal_mask as _clm
+                self._dump_seen = int(getattr(self, "_dump_seen", 0)) + 1
+                _can_light = bool(_clm(state, int(player), "fireable")[17])
+                # "能放但差钱"：能量已好（cd==0）但金币不够 90（= 闪电不可用）
+                _cd_light = int(state.weapon_cooldowns[int(player)][1])
+                _coins_me = int(state.coins[int(player)])
+                _needy = bool(_cd_light == 0 and _coins_me < 90)
+                if (self._dump_seen % max(1, _sparse_cfg.dump_every) == 0
+                        and int(getattr(state, "round_index", 0)) >= _sparse_cfg.dump_min_round
+                        and (not _sparse_cfg.dump_cd0 or _can_light)
+                        and (not getattr(_sparse_cfg, "dump_needy", False) or _needy)
+                        and (_sparse_cfg.dump_max <= 0
+                             or int(getattr(self, "_dump_written", 0)) < _sparse_cfg.dump_max)):
+                    _dump_ok = True
+                    _dump_ctx = {
+                        "decision_idx": int(self._decision_idx),
+                        "round": int(getattr(state, "round_index", -1)),
+                        "player": int(player),
+                        "root_state": {
+                            "round_index": int(getattr(state, "round_index", -1)),
+                            "coins": [int(x) for x in state.coins],
+                            "cd_light": [int(state.weapon_cooldowns[p][1]) for p in (0, 1)],
+                            "n_towers": [len(state.towers_of(p)) for p in (0, 1)],
+                            "n_ants": [len(state.ants_of(p)) for p in (0, 1)],
+                            "can_light": bool(_can_light),
+                            "base_hp": [int(b.hp) for b in state.bases],
+                            "terminal": bool(state.terminal),
+                        },
+                    }
+        _dump_outs: list = []      # 与 `children`/`bundles` 对齐；只在 `_dump_ok` 时填
+
         # 候选的子节点（与 BundleMCTS._expand 的约定一致：P1 的父节点要推进一回合）
         children = []
         for key in bundles:
@@ -734,7 +910,48 @@ class FlatRolloutGreedy(BundleMCTS):
         _reuse = None
         if getattr(self, "cand_mode", "pin") == "unified":
             _reuse = getattr(self, "_phase2_cache", None)
-        for index, child in enumerate(children):
+        # ── per-decision 形态（2026-11-08，`AZAI_SPARSE_UCB_PERDECISION=1`）──────────────
+        #   一棵树、根 = 决策点、根子 = 全部候选 bundle，总迭代 = 候选数 × 每候选迭代数
+        #   （= 现役 48×64 = 3072，**同成本**），根上 48 个候选用 PUCT **动态分配**。
+        #   默认 0 ⇒ `_perdec_done=False` ⇒ 下面循环与现役逐字相同。
+        _perdec_done = False
+        if (_sparse_cfg is not None and getattr(_sparse_cfg, "perdecision", False)
+                and n_cand > 0):
+            _ts0 = _time.perf_counter()
+            _out = self._sparse_ucb_perdecision(state, player, _sparse_cfg, bundles,
+                                                n_cand * n_rollouts)
+            self.last_sparse_times.append(_time.perf_counter() - _ts0)
+            self.last_sparse.append(_out)
+            # 未访问的候选 ⇒ NaN（= 不参与 argmax），不再写 0.0
+            _cq = _out.get("cand_q") or ()
+            for _i in range(n_cand):
+                _q = _cq[_i] if _i < len(_cq) else None
+                scores[_i] = float(_q) if _q is not None else float("nan")
+            total_rounds += int(_out["n_advances"])
+            if _dump_ok:
+                _dump_outs.append({"tree": _out.pop("tree", None),
+                                   "tree_p": _out.pop("tree_p", None)})
+            self.last_perdec = _out
+            _perdec_done = True
+        for index, child in enumerate([] if _perdec_done else children):
+            # ── 稀疏 UCB 臂：一棵 PUCT 树替代 N 条随机 churn（默认关 ⇒ 不执行）──────────
+            if _sparse_cfg is not None:
+                _ts0 = _time.perf_counter()
+                _out = self._sparse_ucb_value(child, player, _sparse_cfg, index, n_rollouts)
+                self.last_sparse_times.append(_time.perf_counter() - _ts0)
+                if _dump_ok:
+                    # dump 打开时 `run()` 会多带一份 `tree`（树结构）；拿出来存到 `_dump_outs`，
+                    # 不留在 `last_sparse` 里（否则诊断读数变胖、且多占内存）
+                    _dump_outs.append({"tree": _out.pop("tree", None),
+                                       "tree_p": _out.pop("tree_p", None)})
+                else:
+                    _dump_outs.append(None)
+                self.last_sparse.append(_out)
+                scores[index] = float(_out["value"])
+                total_rounds += int(_out["n_advances"])
+                if _REC_SAMPLES:
+                    _samples_buf[index] = [float(v) for v in _out.get("leaf_values", ())]
+                continue
             # 2026-10-23：前缀树记忆化（随机 rollout 专用）。
             #   随机 rollout 要大 N 才抹得平噪声，而朴素实现成本 ∝ N×H；
             #   树版按 (父节点, 本回合 ops) 复用状态：共享率 43%~94% ⇒ 省 21%~91%。
@@ -799,6 +1016,16 @@ class FlatRolloutGreedy(BundleMCTS):
         _t_after_rollout = _time.perf_counter()
         self.last_timing = {"expand_s": _t_after_expand - _t_expand,
                             "rollout_s": _t_after_rollout - _t_rollout}
+        # 稀疏 UCB 臂的成本读数（默认 None ⇒ 现役 last_timing 一个字节都不多）
+        if _sparse_cfg is not None:
+            self.last_timing["sparse_s"] = float(sum(self.last_sparse_times or (0.0,)))
+            self.last_timing["sparse_cfg"] = _sparse_cfg.describe()
+            self.last_timing["sparse_n_illegal"] = int(
+                sum(int(o.get("n_illegal", 0)) for o in (self.last_sparse or ())))
+            self.last_timing["sparse_n_nodes"] = int(
+                sum(int(o.get("n_nodes", 0)) for o in (self.last_sparse or ())))
+            self.last_timing["sparse_n_leaves"] = int(
+                sum(int(o.get("n_leaf_evals", 0)) for o in (self.last_sparse or ())))
         self.last_scores = scores
         if _REC_SAMPLES:
             self.last_samples = _samples_buf
@@ -815,6 +1042,12 @@ class FlatRolloutGreedy(BundleMCTS):
         if self.verbose:
             print(f"[flat] 候选 {n_cand} 个 × {n_rollouts} 次 × {self.horizon} 回合 "
                   f"= {total_rounds} 回合（约 {total_rounds * 62.7 / 1e6:.2f} s）", flush=True)
+            if _sparse_cfg is not None:
+                print(f"[sparse] {_sparse_cfg.describe()} | 每候选迭代 {n_rollouts} "
+                      f"节点 {self.last_timing['sparse_n_nodes']} "
+                      f"叶子 {self.last_timing['sparse_n_leaves']} "
+                      f"非法op {self.last_timing['sparse_n_illegal']} "
+                      f"耗时 {self.last_timing['sparse_s']:.2f}s", flush=True)
 
         # ── Q 网 s2 混合（2026-11-02，实验 B；`AZAI_QNET_S2_MIX=w`，默认 w=0 ⇒ 零影响）──
         #   每条候选：s2' = zscore(s2) + w × zscore(Q(s, a_candidate))；再按 s2' argmax。
@@ -842,6 +1075,43 @@ class FlatRolloutGreedy(BundleMCTS):
         policy = np.zeros(n_cand, dtype=np.float32)
         policy[best] = 1.0
         self.last_chosen_is_extra = bool(best >= n_net)
+        # ── 诊断 dump（2026-11-07；`AZAI_SPARSE_UCB_DUMP=1`；默认关 ⇒ 下面不执行）──────
+        #   只写文件，不改任何决策量（`best`/`scores`/返回值都不动）。
+        if _dump_ok and _sparse_cfg is not None and _dump_ctx is not None:
+            try:
+                from my_ai.az_intent.sparse_ucb import dump_decision as _dump_decision
+                if _perdec_done:
+                    # per-decision：根上 48 个候选的 Q/N 就是"候选访问分布" ⇒ 默认全落；
+                    # 树本体只有一份（挂在中选候选那条记录上，避免 48 份重复）。
+                    _idx = list(range(n_cand))
+                    _trees = [None] * n_cand
+                    if _dump_outs:
+                        _trees[int(best)] = _dump_outs[0]
+                    _outs = [None] * n_cand
+                    _cand_n = (self.last_perdec or {}).get("cand_n")
+                    # 叶子值分布（`AZAI_SPARSE_UCB_DUMP_LEAF_STATS=1` 才有；默认 None ⇒ 零影响）
+                    _cand_leaf = (self.last_perdec or {}).get("cand_leaf")
+                    _dump_decision(cfg=_sparse_cfg, ctx=_dump_ctx, chosen_index=int(best),
+                                   bundles=bundles, scores=scores, outs=_outs,
+                                   trees=_trees, n_iters=int(n_rollouts),
+                                   n_iters_total=int(n_cand * n_rollouts),
+                                   dump_indices=_idx, cand_n=_cand_n,
+                                   cand_leaf=_cand_leaf)
+                else:
+                    _idx = [int(best)]
+                    if _sparse_cfg.dump_cands in ("chosen+hold", "all"):
+                        _idx += [j for j, b in enumerate(bundles) if len(b or ()) == 0]
+                    if _sparse_cfg.dump_cands == "all":
+                        _idx = list(range(n_cand))
+                    _idx = sorted({j for j in _idx if 0 <= j < n_cand})
+                    _dump_decision(cfg=_sparse_cfg, ctx=_dump_ctx, chosen_index=int(best),
+                                   bundles=bundles, scores=scores, outs=self.last_sparse or [],
+                                   trees=_dump_outs, n_iters=int(n_rollouts),
+                                   dump_indices=_idx)
+                self._dump_written = int(getattr(self, "_dump_written", 0)) + 1
+            except Exception as _exc:  # noqa: BLE001 —— dump 绝不能影响对局
+                print(f"[sparse] ⚠️ dump 异常（已忽略）: {type(_exc).__name__}: {_exc}",
+                      flush=True)
         _ic = [] if _only_extra else list(root.intent_counts)
         if self.last_extra:
             # 长度必须与 `bundles` 对齐（额外候选没有网络 intent 计数 ⇒ 补空字典）

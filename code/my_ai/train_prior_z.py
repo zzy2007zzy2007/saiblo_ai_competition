@@ -120,6 +120,9 @@ def main() -> int:
     ap.add_argument("--epochs", type=int, default=8)
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--beta1", type=float, default=0.9, help="Adam β1（默认 0.9 = 历史行为）")
+    ap.add_argument("--beta2", type=float, default=0.999,
+                    help="Adam β2（默认 0.999 = 历史行为；弱信号塌缩时试 0.9，见 docs/beta2_collapse_audit_20261102.md）")
     ap.add_argument("--holdout", type=int, default=4)
     ap.add_argument("--unfreeze", default="trunk", choices=["head", "trunk"])
     ap.add_argument("--clip", type=float, default=3.0)
@@ -150,7 +153,8 @@ def main() -> int:
     print("  训练前:" + "  ".join(f"@{k}={100*a0[k][0]/max(1,a0[k][1]):.1f}%" for k in (1, 4, 24)), flush=True)
     for name, p in m.named_parameters():
         p.requires_grad = ("value_head" not in name) if args.unfreeze == "trunk" else ("action_map_conv" in name)
-    opt = torch.optim.Adam([p for p in m.parameters() if p.requires_grad], lr=args.lr)
+    opt = torch.optim.Adam([p for p in m.parameters() if p.requires_grad], lr=args.lr,
+                           betas=(args.beta1, args.beta2))
     print(f"  可训练参数 {sum(p.numel() for p in m.parameters() if p.requires_grad):,}", flush=True)
 
     n_ep = args.epochs

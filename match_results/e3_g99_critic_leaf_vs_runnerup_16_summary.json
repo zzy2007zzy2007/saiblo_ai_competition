@@ -1,0 +1,381 @@
+{
+ "layout": "ladder 布局（tag=E3_G99_CRITICLEAF_VS_RUNNERUP_16）：A 座位取自 label，16 局",
+ "n_all": 16,
+ "n_valid": 16,
+ "a_wins": 11,
+ "a_losses": 5,
+ "a_winrate": 68.75,
+ "verdicts": {
+  "engine": 16
+ },
+ "illegal_lines": 0,
+ "dhp_mean": 1.75,
+ "dhp_se": 4.442690626185893,
+ "by_seat": {
+  "0": {
+   "w": 3,
+   "n": 8
+  },
+  "1": {
+   "w": 8,
+   "n": 8
+  }
+ },
+ "build": {
+  "A": {
+   "builds": 786,
+   "games": 16,
+   "mean_dx": 2.150127226463104,
+   "dx_hist": {
+    "0": 145,
+    "1": 129,
+    "2": 165,
+    "3": 157,
+    "4": 190
+   },
+   "dx0_pct": 18.447837150127228,
+   "exp_h": 31.527009464187827,
+   "n_cells": 33,
+   "hot_pct": 4.961832061068702,
+   "x_hist": {
+    "4": 145,
+    "5": 129,
+    "6": 165,
+    "7": 157,
+    "8": 190
+   },
+   "raw_x_by_seat": {
+    "0": {
+     "4": 121,
+     "5": 76,
+     "6": 80,
+     "7": 40,
+     "8": 34
+    },
+    "1": {
+     "9": 116,
+     "10": 90,
+     "11": 112,
+     "12": 59,
+     "13": 44,
+     "14": 14
+    }
+   }
+  },
+  "B": {
+   "builds": 1181,
+   "games": 16,
+   "mean_dx": 2.124470787468247,
+   "dx_hist": {
+    "0": 188,
+    "1": 253,
+    "2": 272,
+    "3": 160,
+    "4": 308
+   },
+   "dx0_pct": 15.918712955122777,
+   "exp_h": 27.001629112784464,
+   "n_cells": 32,
+   "hot_pct": 8.806096528365792,
+   "x_hist": {
+    "4": 188,
+    "5": 253,
+    "6": 272,
+    "7": 160,
+    "8": 308
+   },
+   "raw_x_by_seat": {
+    "0": {
+     "4": 112,
+     "5": 117,
+     "6": 132,
+     "7": 88,
+     "8": 170
+    },
+    "1": {
+     "9": 80,
+     "10": 87,
+     "11": 76,
+     "12": 146,
+     "13": 122,
+     "14": 51
+    }
+   }
+  }
+ },
+ "latency": {},
+ "games": [
+  {
+   "token": "7",
+   "seed": 7,
+   "a_seat": 0,
+   "valid": true,
+   "a_win": false,
+   "dhp": -14,
+   "hp": {
+    "0": 11,
+    "1": 25
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "7r",
+   "seed": 7,
+   "a_seat": 1,
+   "valid": true,
+   "a_win": true,
+   "dhp": 21,
+   "hp": {
+    "0": 8,
+    "1": 29
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "8",
+   "seed": 8,
+   "a_seat": 0,
+   "valid": true,
+   "a_win": false,
+   "dhp": -19,
+   "hp": {
+    "0": 7,
+    "1": 26
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "8r",
+   "seed": 8,
+   "a_seat": 1,
+   "valid": true,
+   "a_win": true,
+   "dhp": 5,
+   "hp": {
+    "0": 20,
+    "1": 25
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "9",
+   "seed": 9,
+   "a_seat": 0,
+   "valid": true,
+   "a_win": false,
+   "dhp": -35,
+   "hp": {
+    "0": 0,
+    "1": 35
+   },
+   "rounds": 496,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "9r",
+   "seed": 9,
+   "a_seat": 1,
+   "valid": true,
+   "a_win": true,
+   "dhp": 1,
+   "hp": {
+    "0": 23,
+    "1": 24
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "10",
+   "seed": 10,
+   "a_seat": 0,
+   "valid": true,
+   "a_win": true,
+   "dhp": 0,
+   "hp": {
+    "0": 25,
+    "1": 25
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "10r",
+   "seed": 10,
+   "a_seat": 1,
+   "valid": true,
+   "a_win": true,
+   "dhp": 23,
+   "hp": {
+    "0": 3,
+    "1": 26
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "11",
+   "seed": 11,
+   "a_seat": 0,
+   "valid": true,
+   "a_win": false,
+   "dhp": -24,
+   "hp": {
+    "0": 2,
+    "1": 26
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "11r",
+   "seed": 11,
+   "a_seat": 1,
+   "valid": true,
+   "a_win": true,
+   "dhp": 28,
+   "hp": {
+    "0": 0,
+    "1": 28
+   },
+   "rounds": 482,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "12",
+   "seed": 12,
+   "a_seat": 0,
+   "valid": true,
+   "a_win": true,
+   "dhp": 3,
+   "hp": {
+    "0": 22,
+    "1": 19
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "12r",
+   "seed": 12,
+   "a_seat": 1,
+   "valid": true,
+   "a_win": true,
+   "dhp": 4,
+   "hp": {
+    "0": 22,
+    "1": 26
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "13",
+   "seed": 13,
+   "a_seat": 0,
+   "valid": true,
+   "a_win": true,
+   "dhp": 9,
+   "hp": {
+    "0": 25,
+    "1": 16
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "13r",
+   "seed": 13,
+   "a_seat": 1,
+   "valid": true,
+   "a_win": true,
+   "dhp": 22,
+   "hp": {
+    "0": 12,
+    "1": 34
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "14",
+   "seed": 14,
+   "a_seat": 0,
+   "valid": true,
+   "a_win": false,
+   "dhp": -3,
+   "hp": {
+    "0": 22,
+    "1": 25
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  },
+  {
+   "token": "14r",
+   "seed": 14,
+   "a_seat": 1,
+   "valid": true,
+   "a_win": true,
+   "dhp": 7,
+   "hp": {
+    "0": 20,
+    "1": 27
+   },
+   "rounds": 512,
+   "terminal": "True",
+   "verdict": "engine",
+   "illegal_lines": 0,
+   "lat": {}
+  }
+ ]
+}

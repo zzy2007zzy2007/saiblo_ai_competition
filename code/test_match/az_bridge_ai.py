@@ -31,6 +31,17 @@
                             （**空 = 关 = 完全走原逻辑**，不加载任何额外模型，行为逐位不变）。
                             见 `code/my_ai/az_intent/value_override.py`；产出该 ckpt 用
                             `code/test_match/fold_small_value_ckpt.py`（必须已折 y_std/y_mean）。
+  AZAI_LEAF_SRC=legacy|critic **叶子评估器的来源**（2026-11-22，M52；**默认空/legacy = 现役，
+                             行为逐位不变**）。`critic` ⇒ 用 PPO 的 critic（`V^π`，原始 HP 奖励训的）
+                             取代老值网，且叶子分改成语义对齐的
+                             `hp_now + γ^(leaf.round−root.round) · V(leaf)`（**HP 量纲**；
+                             legacy 的 `tanh` 输出 1.0 ≈ 终局血差 20 HP）。见
+                             `code/my_ai/az_intent/critic_leaf.py` 与 `docs/m52_criticleaf_20261122.md`。
+  AZAI_LEAF_CRITIC_CKPT=<path>  critic 所在 ckpt（默认 `training_history/ppo_v3_m14_g098_vsep/iter0080.pt`
+                             —— ⚠️ 任务书指定的 `ppo_v3_e3_long/iter0150.pt` 实测 `critic="none"`，
+                             **没有** value 头；本项只取 `policy.value_head`，加载不到就 raise）。
+  AZAI_LEAF_CRITIC_GAMMA=<f>  覆盖折扣因子（默认取 ckpt 的 `gamma`，M14 F 臂 = 0.98）。
+  AZAI_LEAF_CRITIC_HP_SCALE=<f> 换算系数：1 单位 critic 输出 = 多少 HP（默认 1.0 = 本来就是 HP）。
   AZAI_UPG_BUNDLES=<int>     **升级候选进束**（2026-10-28，默认 **0 = 完全关闭、行为逐位不变**）：
                              每回合把最多 N 条"合法且买得起"的单 op 升级 `((12, tower_id, target),)`
                              通过**已有的**额外候选通道 `set_extra_bundles`（注入/安慰剂同一条）塞进去，
@@ -310,6 +321,64 @@ def _log(msg: str) -> None:
 # 统计（模块级：收尾报告要在被 bridge kill 之前打出来）
 _ENGINE = {}   # 2026-10-22：模块级持有 mcts/model，供 _report 读取
 _OP_LABEL_WARNED = False   # 2026-10-22：op 标签解析失败只提示一次
+#: **M30**：阶段 1 = PPO 菜单时的持有者（由 `build_engine` 填；`decide()` 里数"从 ppo 来的决策"）。
+_M30: dict = {"menu": None}
+#: **M52**：critic 叶子评估器（`AZAI_LEAF_SRC=critic` 时的对象；默认 None ⇒ 收尾不多打一行）
+_LEAF: dict = {"obj": None}
+
+# ── **M33 通用护栏**："我以为在测的机制，必须证明它被读过" ────────────────────────
+#   背景：今天**三次**同类事故都是"配了但静默不生效" —— `AZAI_POSPIN` 在 `AZAI_MODE=joint`
+#   下是死参数（`bundle_mcts` 的 pos_pin 分支只在 `pos-only` 里读）、`AZAI_TCLASS` 同理、
+#   以及 `MODE=joint` 时 mc_quiet 的 `MC_CELLS` 根本不执行。`bundle_mcts` / flat 搜索对
+#   **不认识的取值/开关一律静默忽略** ⇒ 只能靠"事后证明机制真的被读到"。
+#
+#   用法：
+#     `AZAI_EXPECT_MECH=pospin,mc_cell` 声明本臂期望生效的机制 ⇒
+#       ① **启动即校验**（模式-参数矩阵：在当前 `AZAI_MODE`/其它开关下它**不可能**被读 ⇒ raise）；
+#       ② 逐回合落盘计数器（bridge 收尾常被硬杀，收尾行会丢）；
+#       ③ 收尾断言：期望的计数器必须 > 0，否则打 `[FATAL]` 并让 rc≠0。
+_MECH_MATRIX = {
+    # 机制 → 它在**当前配置下**是否可能被读到（做粗但正确的条件判断）
+    "pospin": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                         and e.get("AZAI_POSPIN", "argmax") not in ("", "argmax")),
+    # mc_cell = MC_CELLS 那组经济类解码出来的**格子候选**；mc_quiet_ppo 走**同一个分支**，
+    # 所以两者都算（M35：P3 就是 mc_quiet 分支 + PPO 类集，MC_CELLS 一样会读）。
+    "mc_cell": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                          and e.get("AZAI_POSPIN", "argmax") in ("mc_quiet", "mc_quiet_ppo")
+                          and int(e.get("AZAI_MC_CELLS", "0") or 0) > 0),
+    "sparse_ucb": lambda e: bool(e.get("AZAI_FLAT_SPARSE_UCB")),
+    "perdecision": lambda e: (bool(e.get("AZAI_FLAT_SPARSE_UCB"))
+                              and bool(e.get("AZAI_SPARSE_UCB_PERDECISION"))),
+    "cand_fn": lambda e: e.get("AZAI_POSPIN") == "ppo",
+    "tiebreak": lambda e: bool(e.get("AZAI_PPO_POS_TIEBREAK")),
+    # **M51**：s1hp 的平局键换成随机（`AZAI_S1HP_TIEBREAK=random`，默认 `x` = 现状逐位不变）。
+    #   武装条件只看 env：真正的"随机真的被走到"由 `light_s1hp.TIE_STATS['random_taken']` 证明。
+    "s1hp_tierandom": lambda e: (str(e.get("AZAI_S1HP_TIEBREAK", "x")).strip().lower()
+                                 == "random"),
+    # **M52**：叶子评估器换成 PPO critic（`AZAI_LEAF_SRC=critic`，默认空/legacy = 现役）。
+    #   武装条件只看 env；"critic 真的给叶子打过分数"由收尾行 `[leaf] 统计 n_states>0` 证明
+    #   （=0 会 FATAL）。
+    "leaf_critic": lambda e: (str(e.get("AZAI_LEAF_SRC", "")).strip().lower() == "critic"),
+    "menu_compose": lambda e: bool((e.get("AZAI_MENU_EXTRA") or "").strip()),
+    # **M36**：lways_hold = 把空束 () 恒加进候选（z_bridge_ai.py:716，默认 0 = 关）
+    "always_hold": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                               and bool(e.get("AZAI_ALWAYS_HOLD"))),
+    # **M36**：an_downgrade = 建龄 < R 的塔不许被拆（后置否决；`AZAI_BAN_DOWNGRADE_BUILDING`）
+    "ban_downgrade": lambda e: int(e.get("AZAI_BAN_DOWNGRADE_BUILDING", "0") or 0) > 0,
+    # **M36**：ll_classes = mc_quiet 对**全部合法类**排序（`AZAI_MC_ALL_CLASSES`）
+    "all_classes": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                               and e.get("AZAI_POSPIN") == "mc_quiet"
+                               and e.get("AZAI_MC_ALL_CLASSES") == "1"),
+    # **M35**：clsrange = 候选类的**范围/内容**被换掉（mc_quiet_ppo / PIN_K>1）
+    # **M35 P3b**：`clsrange_excl_hold` = PPO 的 top-k 里排除了 HOLD（类 23）
+    "clsrange_excl_hold": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                                     and e.get("AZAI_POSPIN") == "mc_quiet_ppo"
+                                     and bool((e.get("AZAI_POSPIN_PPO_EXCLUDE") or "").strip())),
+    "clsrange": lambda e: (e.get("AZAI_MODE", "joint") == "pos-only"
+                           and (e.get("AZAI_POSPIN") == "mc_quiet_ppo"
+                                or int(e.get("AZAI_PIN_K", "0") or 0) > 1)),
+}
+_MECH: dict = {"on": False, "armed": {}, "expect": (), "fatal": ""}
 STATS = {"rounds": 0, "mismatch": 0, "illegal": 0, "dec_max_s": 0.0, "dec_slow": 0, "dec_n": 0,
          "dec_times": []}   # 2026-10-26：每决策墙钟（算 p50/p95；只用于日志，不参与决策）
 # 2026-10-28（规则内口径）：**固定阈值**的超时计数。`dec_slow` 的阈值来自 `AZAI_SLOW_DECISION_SEC`
@@ -489,6 +558,34 @@ def _placebo_bundle(facade, player: int, dec_n: int, flat_seed: int,
     return (legal[kind],), kind
 
 # ── 亚军候选注入（2026-10-26；**开关式，默认关**；见 docs/oracle_inject_design.md）─────────
+def _oracle_extra_env() -> dict:
+    """给 oracle 子进程的 env 覆盖（`RunnerUpOracle.start_ai` 会 `os.environ.copy()` 再 update 这个 dict）。
+
+    两个来源（可叠加）：
+      · `AZAI_ORACLE_EXTRA_ENV`：`KEY=VAL|KEY=VAL|...`（用 `|` 分隔，避开 FLAT_ENV 的 `;` 分隔符；
+        VAL 可为空 = 清掉该键）。
+      · `AZAI_ORACLE_MODE=<mode>`：专用快捷开关——oracle 跑我们自己的 bridge（exe=az_bridge_ai.py）时，
+        把它的 `AZAI_CAND_MODE` 切成 `<mode>`（如 pin），并清掉注入相关键，防止 oracle 递归注入。
+    默认都空 ⇒ 返回 {}。
+    """
+    out: dict = {}
+    for _part in _env("AZAI_ORACLE_EXTRA_ENV", "").split("|"):
+        _part = _part.strip()
+        if not _part or "=" not in _part:
+            continue
+        _k, _v = _part.split("=", 1)
+        out[_k.strip()] = _v.strip()
+    _mode = _env("AZAI_ORACLE_MODE", "").strip()
+    if _mode:
+        out["AZAI_CAND_MODE"] = _mode
+        out["AZAI_ORACLE_INJECT"] = ""
+        out["AZAI_ORACLE_INJECT_B"] = ""
+        out["AZAI_ORACLE_PLACEBO"] = "0"
+        out["AZAI_ONLY_EXTRA"] = "0"
+        out["AZAI_ONLY_EXTRA_RANDOM"] = "0"
+    return out
+
+
 # `AZAI_ORACLE_INJECT` 为空 ⇒ 每条分支第一行就返回：**不 import 查询器、不起子进程、
 # 不加任何耗时**（零影响由 `code/test_match/probe_oracle_inject_zero_impact.py` 的哈希比对验证）。
 # 启用 ⇒ 每局按 (seed, player) 建一个常驻亚军会话，**每回合**喂「当前局面 + 对手操作块」
@@ -497,6 +594,7 @@ _ORACLE: dict = {
     "off": True,          # True = 不启用（默认）
     "obj": None,          # RunnerUpOracle（作废后置 None）
     "seed": 0, "player": 0, "exe": "", "timeout": 2.5,
+    "extra_env": {},      # 传给 RunnerUpOracle 子进程的 env 覆盖（AZAI_ORACLE_EXTRA_ENV）
     "asks": 0,            # 实际 ask 的回合数
     "ok": 0,              # 成功拿到回包
     "checked": 0,         # 2026-10-27：注入通道**逐条 can_apply 复核过**的 op 数（都应合法）
@@ -947,7 +1045,8 @@ def _oracle_rebuild_try(tag: str, st: dict, facade, why: str = "") -> bool:
             seed=int(st["seed"]), player=int(st["player"]), exe=str(st["exe"]),
             timeout=float(st["timeout"]),
             stderr_path=_oracle_stderr_path(tag, st, f"rebuild{kid}"),
-            verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))))
+            verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))),
+            extra_env=st.get("extra_env") or {})
         new._opp_ops.update(opp_ops)
         n, _dt = new.replay(hist, upto_round=rnd)
         st["obj"] = new
@@ -1000,7 +1099,8 @@ def _oracle_restart(tag: str, st: dict, facade) -> bool:
             seed=int(st["seed"]), player=int(st["player"]), exe=str(st["exe"]),
             timeout=float(st["timeout"]),
             stderr_path=_oracle_stderr_path(tag, st, f"restart{kid}"),
-            verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))))
+            verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))),
+            extra_env=st.get("extra_env") or {})
         st["obj"] = new
         st["restarts"] = kid
         st["relabel_off"] = int(facade.round_index)
@@ -1087,6 +1187,13 @@ def _report(*_args) -> None:
     if _AHOLD.get("on"):
         # 2026-10-29：HOLD 恒为候选（消融臂）的收尾读数
         _log(f"[ahold] 统计: {_ahold_stats_text()}")
+    if os.environ.get("AZAI_S1HP_TIEBREAK", "").strip().lower() == "random":        # **M51**：随机破平的关键计数（bridge 常硬杀 ⇒ 这条也在 atexit 通道上留一份）
+        try:
+            from my_ai.az_intent.light_s1hp import tie_stats as _tie_stats
+            _ts = _tie_stats()
+            _log("[s1hptie] (atexit) " + " ".join(f"{k}={v}" for k, v in _ts.items()))
+        except Exception:                    # noqa: BLE001
+            pass
     sys.stderr.flush()
 
 
@@ -1180,7 +1287,7 @@ def build_engine(seed: int, player: int):
         _q = str(_qp if _qp.is_absolute() else (Path(MVS.REPO_ROOT) / _qp).resolve())
         os.environ["AZAI_Q_CKPT"] = _q
 
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt
     from my_ai.az_intent.bundle_mcts import BundleMCTS
     from my_ai.az_intent.menu3_candidates import make_menu3_fn as _menu3_fn
@@ -1200,6 +1307,7 @@ def build_engine(seed: int, player: int):
         _qnet_scorer = load_qnet_scorer(_qnet_ckpt, feat, device="cpu")
         _log(f"qnet bias: loaded {_qnet_ckpt} "
              f"(class_prior={_env('AZAI_QNET_CLASS_PRIOR', '0')} "
+             f"s1_mix={_env('AZAI_QNET_S1_MIX', '0')} "
              f"s2_mix={_env('AZAI_QNET_S2_MIX', '0')})")
     model, net_fn = make_net_fn_from_ckpt(
         ckpt, feat,
@@ -1238,6 +1346,78 @@ def build_engine(seed: int, player: int):
         _, _, _vm = load_three_models(ckpt)
         ppf = _make_value_pos_prior(feat, _vm, mode=_pp)
         _log(f"pos_prior={_pp}（根节点位置先验已启用）")
+
+    # ── M30：阶段 1 的**菜单来源**（`AZAI_POSPIN=ppo`）─────────────────────────────
+    #   架构：`candidate_fn` 这条现成通道（`bundle_mcts.py:648-669`）**接管候选生成**并完全
+    #   跳过策略采样 ⇒ 阶段 2（FlatRolloutGreedy / SparseUcbTree）**一行不用改**。
+    #   `BundleMCTS` 本身不认识 "ppo" 这个 pos_pin ⇒ 内部落回 "argmax"
+    #   （此时 pos_pin 分支根本走不到，candidate_fn 已经短路了）。
+    #   默认 `mc_quiet`/`argmax` 等旧值 ⇒ 本分支不进 ⇒ 现役行为**逐位不变**。
+    # **M33**：机制护栏（`AZAI_EXPECT_MECH` / `AZAI_MECH_COUNTERS`）
+    _MECH["expect"] = tuple(x.strip() for x in _env("AZAI_EXPECT_MECH", "").split(",") if x.strip())
+    _MECH["on"] = bool(_MECH["expect"]) or _env("AZAI_MECH_COUNTERS", "0") == "1"
+    if _MECH["on"]:
+        _envs = dict(os.environ)
+        _MECH["armed"] = {k: bool(f(_envs)) for k, f in _MECH_MATRIX.items()}
+        _bad = [k for k in _MECH["expect"] if not _MECH["armed"].get(k, False)]
+        if _bad:
+            _MECH["fatal"] = (f"AZAI_EXPECT_MECH 里的 {_bad} 在当前配置下**不可能被读到**"
+                              f"（MODE={_envs.get('AZAI_MODE')} POSPIN={_envs.get('AZAI_POSPIN')} "
+                              f"MC_CELLS={_envs.get('AZAI_MC_CELLS')} "
+                              f"SPARSE_UCB={_envs.get('AZAI_FLAT_SPARSE_UCB')!r} "
+                              f"PERDECISION={_envs.get('AZAI_SPARSE_UCB_PERDECISION')!r}）"
+                              f"⇒ 这就是'配了但不生效'，实验会作废")
+            raise RuntimeError("[FATAL][mech] " + _MECH["fatal"])
+        _log("[mech] armed=" + repr({k: v for k, v in _MECH["armed"].items() if v})
+             + " expect=" + repr(_MECH["expect"]))
+    # **M51**：s1hp 位置层的**平局键**（无条件打印 ⇒ 两臂的启动日志都能看到用的是哪种）。
+    #   `x` = 现状（同分取 x 最小）；`random` = 同分里均匀随机（种子 = `AZAI_S1HP_TIEBREAK_SEED`
+    #   ⇒ `AZAI_FLAT_SEED` ⇒ 53 ⇒ 同 seed 对局可复现）。
+    from my_ai.az_intent.light_s1hp import s1hp_tiebreak as _s1hp_tiebreak
+    _log(f"[s1hp] S1HP_TIEBREAK={_s1hp_tiebreak()}（x = 同分取 x 最小 = 现状；"
+         f"random = 同分随机）seed={_env('AZAI_S1HP_TIEBREAK_SEED', '') or _env('AZAI_FLAT_SEED', '') or 53}")
+    _pospin_raw = _env("AZAI_POSPIN", "argmax")
+    # ⚠️ **硬断言**：`bundle_mcts.py` 的 pos_pin 只认 8 个旧值，**不认识的值静默落 else = argmax**
+    #   （`bundle_mcts.py:970` 附近的 else 分支）⇒ 拼错/没接上就**静默变成 argmax 臂**、实验作废。
+    #   所以这里把合法集合列全（含新增的 `ppo`），不认识就**直接 raise**。
+    _POSPIN_KNOWN = ("argmax", "playable", "reserve", "reserve_up", "masked", "q",
+                     "mc_light", "mc_quiet", "mc_quiet_ppo", "ppo")
+    if _pospin_raw not in _POSPIN_KNOWN:
+        raise RuntimeError(
+            f"AZAI_POSPIN={_pospin_raw!r} 不合法（合法：{'/'.join(_POSPIN_KNOWN)}）。"
+            f"注意 bundle_mcts 对未知值会**静默落 argmax** ⇒ 必须在这里拦住。")
+    _ppo_menu = None
+    _pospin_eff = _pospin_raw
+    if _pospin_raw == "ppo":
+        from pos_menu_ppo import make_ppo_menu_fn as _make_ppo_menu
+        # 2026-11-22：**废除默认 ckpt**（原来默认 m5 ⇒ 忘了设就静默跑成另一个 ckpt 的实验）
+        _ck = _env("AZAI_POSPIN_PPO_CKPT", "").strip()
+        if not _ck:
+            raise SystemExit(
+                "[FATAL][ckpt] AZAI_POSPIN=ppo 必须显式给 AZAI_POSPIN_PPO_CKPT"
+                "（默认值已废除；例：checkpoints/ppo_e3_s1hp_mlp_iter0150.pt）")
+        _log(f"[pospin=ppo] PPO 类先验 ckpt={_ck}")
+        _ppo_menu = _make_ppo_menu(_ck)
+        _pospin_eff = "argmax"
+        _M30["menu"] = _ppo_menu
+        _log("[pospin=ppo] 阶段 1 = PPO 类先验菜单（topk_cls="
+             + _env("AZAI_POSPIN_PPO_TOPK", "1") + ", k_pos="
+             + _env("AZAI_POSPIN_PPO_KPOS", "8") + ", build_score="
+             + _env("AZAI_POSPIN_PPO_BUILD_SCORE", "s1hp") + "）；阶段 2 不变")
+
+    # ── E3 小位置网（2026-11-17；`AZAI_POS_SMALL_CKPT=<path>`；**默认空 = 一个字节都不执行**）──
+    #   `checkpoints/posnet_rng_smallgeo_20261117.pt` = 58,584 参数的从零小 CNN + 12 张现算几何图
+    #   （`docs/checkpoints.md` §2.13）。它不是三网 ckpt ⇒ 只能走 `pos_prior_fn` 这条**现役注入点**
+    #   （消费方 `bundle_mcts.py:1061`：拿到 net_out 之后、sample_bundle 之前）。
+    #   语义：**只覆盖被钉类（joint 模式 = 全部合法类）的 pos 通道**，其余不动；只在根节点算一次。
+    #   ⚠️ 不设 env ⇒ `ppf` 原样（None 或上面那条）⇒ 现役路径逐位不变（已对拍，见
+    #   `code/test_match/probe_e3_zero_impact.py`）。
+    _ps_ckpt = _env("AZAI_POS_SMALL_CKPT", "")
+    if _ps_ckpt:
+        from my_ai.az_intent.pos_small import prior_from_env as _pos_small_prior
+        ppf = _pos_small_prior(feat, base=ppf)
+        _log(f"pos_small: E3 小位置网覆盖 pos 通道（{_ps_ckpt}；"
+             f"{getattr(ppf, 'pos_small', None)!r}）")
     _kw = dict(
         iterations=int(_env("AZAI_ITERS", "256")),
         max_depth_rounds=int(_env("AZAI_DEPTH", "4")),
@@ -1256,7 +1436,7 @@ def build_engine(seed: int, player: int):
         c_puct=float(_env("AZAI_C_PUCT", "1.25")),
         seed=seed,
         search_mode=_env("AZAI_MODE", "joint"),
-        pos_pin=_env("AZAI_POSPIN", "argmax"),
+        pos_pin=_pospin_eff,
         skip_single_candidate=bool(int(_env("AZAI_SKIP1", "0"))),
         # 「类探索」（只用于**采集**，默认 0 = 关）：见 docs/class_head_outcome_plan.md
         class_pin_random_prob=float(_env("AZAI_CLASSPIN_PROB", "0")),
@@ -1299,7 +1479,9 @@ def build_engine(seed: int, player: int):
         #   见 docs/why_effective_candidates_collapse_20261028.md（78% 的决策被钉在 HOLD ⇒ n_cand=1）。
         pin_k=int(_env("AZAI_PIN_K", "0")),
         # 方法侧 M5：3 候选菜单（AZAI_MENU3=1 时接管候选来源）
-        candidate_fn=(_menu3_fn(_menu3_holder) if int(_env("AZAI_MENU3", "0")) else None),
+        # M30：`AZAI_POSPIN=ppo` ⇒ 同一条通道被 **PPO 类先验菜单** 接管（阶段 2 一行不动）
+        candidate_fn=(_ppo_menu if _ppo_menu is not None
+                      else (_menu3_fn(_menu3_holder) if int(_env("AZAI_MENU3", "0")) else None)),
         pos_prior_fn=ppf,
     )
     # ── 控制实验（2026-10-21）：MC_SCORE=net 时给仲裁挂**批量值函数** ────────────────
@@ -1332,10 +1514,10 @@ def build_engine(seed: int, player: int):
     #   位置进阶段 2（见 docs/shape_pin_mode_20261102.md）。阶段 2 仍是 flat 一字不动。
     #   ⚠️ `pin` 时这里**只多读一个环境变量**，构造的仍是原来那行 `FlatRolloutGreedy(`。
     _cand_mode = _env("AZAI_CAND_MODE", "pin").strip().lower()
-    if _cand_mode not in ("pin", "unified", "shape_pin", "unified_noupg"):
+    if _cand_mode not in ("pin", "unified", "shape_pin", "unified_noupg", "unified_single"):
         _log(f"[cand] ⚠️ AZAI_CAND_MODE={_cand_mode!r} 不认识 ⇒ 按 pin（现役行为）处理")
         _cand_mode = "pin"
-    _is_unified_cand = _cand_mode in ("unified", "shape_pin", "unified_noupg")
+    _is_unified_cand = _cand_mode in ("unified", "shape_pin", "unified_noupg", "unified_single")
     if _is_unified_cand and _search_kind != "flat":
         _log(f"[cand] ⚠️ AZAI_CAND_MODE={_cand_mode} 只与 AZAI_SEARCH=flat 组合"
              f"（阶段 2 必须是现役 flat rollout）；当前 AZAI_SEARCH={_search_kind} ⇒ 忽略，按 pin 跑")
@@ -1363,7 +1545,11 @@ def build_engine(seed: int, player: int):
              f"tau={_env('AZAI_CAND_TAU','1.0')} steps={_env('AZAI_CAND_STEPS','12')} "
              f"steps_total={_env('AZAI_CAND_STEPS_TOTAL','0')} "
              f"decode={_env('AZAI_CAND_DECODE','legacy')} "
-             f"force_hold={_env('AZAI_CAND_FORCE_HOLD','1')} verbose={_env('AZAI_CAND_VERBOSE','0')}")
+             f"force_hold={_env('AZAI_CAND_FORCE_HOLD','1')} verbose={_env('AZAI_CAND_VERBOSE','0')}"
+             # 2026-11-14：decode shuffle + 不完整类组作废重采样（设计 §7）—— **仅开时**多打一段，
+             #   默认关 ⇒ 这行与改动前逐字相同。
+             + (f" resample=1(limit={_env('AZAI_CAND_RESAMPLE_LIMIT','8')})"
+                if _env('AZAI_CAND_RESAMPLE', '0').strip() == '1' else ''))
     if _search_kind == "flat":
         from my_ai.az_intent.az_selfplay import load_three_models
         from my_ai.az_intent.flat_rollout_greedy import FlatRolloutGreedy
@@ -1379,8 +1565,7 @@ def build_engine(seed: int, player: int):
         if _is_unified_cand:
             from my_ai.az_intent.unified_cand import make_unified_searcher_class
             _searcher_cls = make_unified_searcher_class()
-        mcts = _searcher_cls(
-            net_fn,
+        _flat_kw = dict(
             rollouts_per_candidate=int(_env("AZAI_FLAT_ROLLOUTS", "16")),
             horizon=int(_env("AZAI_FLAT_HORIZON", "64")),
             value_model=_value_model,
@@ -1400,16 +1585,50 @@ def build_engine(seed: int, player: int):
             rollout_decay_k=float(_env("AZAI_FLAT_DECAY_K", "3.0")),
             rollout_share_prefix=bool(int(_env("AZAI_FLAT_SHARE_PREFIX", "0"))),
             rollout_dedupe_weight=bool(int(_env("AZAI_FLAT_DEDUPE", "0"))),
-            **({} if not _is_unified_cand else {"cand_mode": _cand_mode}),
             qnet_scorer=_qnet_scorer,
+        )
+        mcts = _searcher_cls(
+            net_fn,
+            **_flat_kw,
+            **({} if not _is_unified_cand else {"cand_mode": _cand_mode}),
             **_kw,
         )
+        # ── **M52**：叶子评估器换成 PPO critic（`AZAI_LEAF_SRC=critic`；默认 legacy）────────
+        #   设计/量纲推导：`docs/plan_m52_criticleaf_20261122.md`、`my_ai/az_intent/critic_leaf.py`。
+        #   ⚠️ `AZAI_LEAF_SRC` **不设或=legacy** ⇒ 下面整块不执行（不 import、不加载模型、
+        #   不打日志）⇒ 现役行为**逐位不变**。
+        _leaf_src = _env("AZAI_LEAF_SRC", "").strip().lower()
+        if _leaf_src:
+            if _leaf_src not in ("legacy", "critic"):
+                _log(f"[leaf] ⚠️ AZAI_LEAF_SRC={_leaf_src!r} 不认识 ⇒ 按 legacy（现役行为）")
+                _leaf_src = "legacy"
+            if _leaf_src == "critic":
+                from my_ai.az_intent.critic_leaf import (DEFAULT_CRITIC_CKPT as _CL_DEF,
+                                                         load_critic_leaf as _load_cl)
+                _cl_ckpt = _env("AZAI_LEAF_CRITIC_CKPT", "") or _CL_DEF
+                _cl = _load_cl(_cl_ckpt, feat)
+                mcts.critic_leaf = _cl
+                _LEAF["obj"] = _cl
+                _log(_cl.describe())
+            else:
+                from my_ai.az_intent.critic_leaf import (DEFAULT_CRITIC_CKPT as _CL_DEF,
+                                                         LEGACY_HP_PER_UNIT as _CL_HP)
+                _log(f"[leaf] LEAF_SRC=legacy（老值网 + tanh，1.0 单位≈{_CL_HP:g} HP 终局血差；"
+                     f"critic 可用但未启用：AZAI_LEAF_CRITIC_CKPT={_env('AZAI_LEAF_CRITIC_CKPT', '') or _CL_DEF}）")
+        # 2026-11-03（pin 动作注入诊断，`AZAI_PIN_INJECT=1`）：同进程再建一个 pin 搜索器
+        #   （`FlatRolloutGreedy`，无 unified 候选生成），每个决策先跑它拿"pin 会选的动作组"，
+        #   作为额外候选注入 unified 的候选集（见 UnifiedCandFlatSearch.search 的钩子）。
+        #   同进程 ⇒ 直接用当前真实局面搜索，**没有独立 oracle 进程的影子分叉问题**。
+        if _is_unified_cand and _env("AZAI_PIN_INJECT", "0") == "1":
+            _pin = FlatRolloutGreedy(net_fn, **_flat_kw, **_kw)
+            mcts.pin_inject_searcher = _pin
+            _log("[pin-inject] 已构建同进程 pin 搜索器（每决策注入 pin 动作）")
         # ⚠️ pin 时这一行与改动前**逐字相同**（`cand_mode=` 只在 unified 下追加，免得日志也变）
         _log(f"engine=flat rollouts={_env('AZAI_FLAT_ROLLOUTS','16')} "
              f"horizon={_env('AZAI_FLAT_HORIZON','64')} "
              f"batch={_env('AZAI_FLAT_BATCH','32')} eval={_env('AZAI_FLAT_EVAL','net')} "
              f"rounds={_env('AZAI_FLAT_ROUNDS','39000')}"
-             + (f" cand_mode={_cand_mode}" if _cand_mode in ("unified", "shape_pin", "unified_noupg") else ""))
+             + (f" cand_mode={_cand_mode}" if _cand_mode in ("unified", "shape_pin", "unified_noupg", "unified_single") else ""))
     elif _search_kind == "unified":
         # **统一动作搜索**（2026-10-21）：不做类仲裁，直接枚举原子动作
         # （建塔/升级/降级/闪电/HOLD）逐个 rollout 打分，剩余预算复评 top-k。
@@ -1444,11 +1663,83 @@ def build_engine(seed: int, player: int):
              f"maxlight={_env('AZAI_UNI_MAXLIGHT','32')}")
     else:
         mcts = BundleMCTS(net_fn, **_kw)
+    # 2026-11-07：66 维（stats=42+24 fireable）端到端部署时**必须能一眼看出编码器宽度**，
+    #   否则"开了 AZAI_FEAT_FIREABLE 但 ckpt 还是 42 维"这类组合会静默跑成另一个实验。
+    #   ⚠️ 宽度只能从 `stats_dim_from_env()` 取：`model` 在 3 网 ckpt 时是 `ThreeNetPolicy`
+    #   门面（没有 `STATS_DIM`），`getattr(model,'STATS_DIM',42)` 会**永远打印 42**（第一版
+    #   就踩了这个坑，见 docs/fireable_vs_hardcode_ab_20261107.md §1.5）。
+    _stats_dim = 42
+    try:
+        from my_ai.network import stats_dim_from_env as _sdims
+        _stats_dim = int(_sdims())
+    except Exception:                         # noqa: BLE001  日志绝不能影响对局
+        pass
     _log(f"engine built: ckpt={ckpt} iters={_env('AZAI_ITERS','256')} "
          f"depth={_env('AZAI_DEPTH','4')} mode={_env('AZAI_MODE','joint')} "
          f"pospin={_env('AZAI_POSPIN','argmax')} t_class={_env('AZAI_TCLASS','0.5')} "
-         f"t_pos={_env('AZAI_TPOS','1.0')} temp={_env('AZAI_TEMP','1e-6')}")
+         f"t_pos={_env('AZAI_TPOS','1.0')} temp={_env('AZAI_TEMP','1e-6')} "
+         f"stats_dim={_stats_dim} fireable={_env('AZAI_FEAT_FIREABLE','0')}")
     return mcts, model, feat
+
+
+_BAN_DB: dict = {"R": 0, "born": {}, "seed": None, "vetoed": 0, "checked": 0, "calls": 0}
+
+
+def _ban_db_ready(env) -> int:
+    """`AZAI_BAN_DOWNGRADE_BUILDING=R`（**默认 0 = 完全不动**）⇒ 返回 R。
+
+    语义（与 M29 的 PPO 侧 ``AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING`` 对齐）：
+    **建龄 < R 回合的塔不许被拆**。这里实现成**后置否决**（搜索仍会提议，我们不发）：
+    搜索选中 ``DOWNGRADE_TOWER`` 且目标塔的建龄 < R ⇒ 本回合改成**空束**，并计数。
+    ⚠️ 与"候选过滤"的差别要写进文档：后置否决会浪费一次决策（本来可能有别的候选赢）。
+    """
+    r = int(env("AZAI_BAN_DOWNGRADE_BUILDING", "0") or 0)
+    if r <= 0:
+        return 0
+    if _BAN_DB["R"] != r:
+        _BAN_DB.update({"R": r, "born": {}, "seed": None, "vetoed": 0, "checked": 0, "calls": 0})
+    return r
+
+
+def _ban_db_observe(facade, stats: dict, env) -> None:
+    """每回合记一遍"塔 id → 首次出现的回合"（塔被拆/升级后 id 不变 ⇒ 建龄按**首次出现**算）。"""
+    r = _ban_db_ready(env)
+    if r <= 0:
+        return
+    rnd = int(stats.get("rounds", 0))
+    for pl in (0, 1):
+        try:
+            for t in facade.towers_of(int(pl)):
+                tid = (int(pl), int(t.tower_id))
+                _BAN_DB["born"].setdefault(tid, rnd)
+        except Exception:                                      # noqa: BLE001
+            continue
+
+
+def _ban_db_filter(ops: list, stats: dict, env) -> list:
+    """后置否决：`DOWNGRADE_TOWER` 且目标塔建龄 < R ⇒ 本回合空束（并计数）。"""
+    r = _ban_db_ready(env)
+    if r <= 0:
+        return ops
+    _BAN_DB["calls"] = int(_BAN_DB.get("calls", 0)) + 1
+    if not ops:
+        return ops
+    rnd = int(stats.get("rounds", 0))
+    kept = []
+    for o in ops:
+        if int(getattr(o, "op_type", -1)) == 13:               # DOWNGRADE_TOWER
+            _BAN_DB["checked"] += 1
+            born = None
+            for pl in (0, 1):
+                born = _BAN_DB["born"].get((pl, int(o.arg0)))
+                if born is not None:
+                    break
+            if born is not None and (rnd - born) < r:
+                _BAN_DB["vetoed"] += 1
+                stats["mech_ban_downgrade"] = int(stats.get("mech_ban_downgrade", 0)) + 1
+                continue
+        kept.append(o)
+    return kept
 
 
 def main() -> int:
@@ -1503,6 +1794,16 @@ def main() -> int:
         import numpy as np
         from my_ai.decoder import make_class_mask, make_position_masks
         obs = feat.encode_observation(facade, player, np.zeros(96))
+        # 2026-11-07：dump 记录是定长 `board(f16)+stats(42 f16)+...`（REC=20328B）。
+        # 打开 AZAI_FEAT_FIREABLE 后 stats 变 66 维 ⇒ 写进去会让所有记录错位
+        # （ingest 仍按 42 解析，静默产出垃圾训练数据）。**先拒绝，别静默损坏**。
+        n_stats = int(np.asarray(obs["stats"]).shape[0])
+        if n_stats != 42:
+            raise RuntimeError(
+                f"raw dump 记录格式写死 stats(42)，当前 obs['stats'] 是 {n_stats} 维"
+                "（AZAI_FEAT_FIREABLE 打开）。见 docs/fireable_features_20261107.md §4.1："
+                "先加宽 dump 格式/ingest，或关掉 AZAI_FEAT_FIREABLE 走 npz 路线采集。"
+            )
         pm = make_position_masks(facade, player, intent_decoding=True)
         cm = make_class_mask(facade, player, position_mask=pm, intent_decoding=True)
         chosen = [255, 255, 255]
@@ -1632,10 +1933,12 @@ def main() -> int:
             _mod = importlib.util.module_from_spec(_spec)
             assert _spec.loader is not None
             _spec.loader.exec_module(_mod)
+            _ORACLE["extra_env"] = _oracle_extra_env()
             _ORACLE["obj"] = _mod.RunnerUpOracle(
                 seed=int(seed), player=int(player), exe=str(_exe),
                 timeout=float(_ORACLE["timeout"]),
-                verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))))
+                verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))),
+                extra_env=_ORACLE["extra_env"])
             _ORACLE["mod"] = _mod            # 2026-10-29：重建时要再 `RunnerUpOracle(...)`
             _ORACLE["exe"] = str(_exe)
             _ORACLE["off"] = False
@@ -1929,10 +2232,12 @@ def main() -> int:
             # ⚠️ 显式给 stderr 路径：默认名只含 (seed, player, pid)，A/B 两会话会撞同一个文件
             _stderr = (Path(MVS.REPO_ROOT) / "match_results" / "oracle_logs"
                        / f"oracle_b_seed{int(seed)}_p{int(player)}_{os.getpid()}.stderr.log")
+            st["extra_env"] = _oracle_extra_env()
             st["obj"] = _mod.RunnerUpOracle(
                 seed=int(seed), player=int(player), exe=str(_exe),
                 timeout=float(st["timeout"]), stderr_path=_stderr,
-                verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))))
+                verbose=bool(int(_env("AZAI_ORACLE_DEBUG", "0"))),
+                extra_env=st["extra_env"])
             st["mod"] = _mod            # 2026-10-29：重建用
             st["exe"] = str(_exe)
             st["off"] = False
@@ -2628,6 +2933,62 @@ def main() -> int:
                     return _ops
             except Exception as _exc:  # noqa: BLE001
                 _log(f"🧪 强制升级异常: {type(_exc).__name__}: {_exc}")
+        # 🧪 强制拆塔凑90放闪电（`AZAI_FORCE_SALVAGE_LIGHT`，2026-11-03，默认 0 = 关）：
+        #   =1（旧）：当 cd==0 且 coins<90 时，强制降级(downgrade op13)拆塔直到 coins≥90，
+        #            再在**第一个高地格**放闪电（跳过搜索）——⚠️ 闪电位置是任意的，不是搜索选的。
+        #   =2（新）：只强制拆塔、**不放闪电**——下一回合金币够了，搜索自然决策放闪电（位置由搜索选）。
+        #   拆塔顺序：按 (等级降序, tower_id 升序)；每次降一级（level-1→Basic 满血退 ~54、
+        #   Basic→拆除退 ~13，见 docs/salvage_gold_stats_20261102.md §1.2）。
+        #   一回合最多 3 个 op（降级×2 + 闪电，与网络 3 头一致）；2 次降级仍 <90 就不放闪电（下回合继续拆）。
+        if _env("AZAI_FORCE_SALVAGE_LIGHT", "0") in ("1", "2"):
+            try:
+                from SDK.utils.constants import SUPER_WEAPON_STATS, SuperWeaponType, HIGHLAND_CELLS
+                _sw = int(SuperWeaponType.LIGHTNING_STORM)
+                _cost = int(SUPER_WEAPON_STATS[SuperWeaponType.LIGHTNING_STORM].cost)
+                _cd = int(facade.weapon_cooldowns[player][_sw])
+                _coins = int(facade.coins[player])
+                if _cd == 0 and _coins < _cost:
+                    # 拆塔顺序：按 (等级降序, tower_id 升序)——先拆价值最高的（level-1 满血退 ~54、
+                    # Basic 拆退 ~13）。⚠️ 游戏规则：**同一座塔一回合只能操作一次**
+                    # （`tower_already_used_in_round`），所以每座塔**只降一级**、逐个拆，直到 coins≥90。
+                    _tws = sorted(facade.towers_of(player),
+                                  key=lambda t: (-int(getattr(t, "level", 0)), int(t.tower_id)))
+                    _salvage: list = []
+                    _sim = facade.clone()
+                    _sim_coins = _coins
+                    for _t in _tws:
+                        if _sim_coins >= _cost:
+                            break
+                        try:
+                            _before = int(_sim.coins[player])
+                            _sim.apply_operation_list(
+                                player, [Operation(OperationType(int(13)), int(_t.tower_id), -1)])
+                            _refund = int(_sim.coins[player]) - _before
+                        except Exception:  # noqa: BLE001
+                            _refund = 0
+                        if _refund <= 0:
+                            continue
+                        _salvage.append(Operation(OperationType(int(13)), int(_t.tower_id), -1))
+                        _sim_coins += _refund
+                    if _sim_coins >= _cost and _salvage:
+                        if _env("AZAI_FORCE_SALVAGE_LIGHT", "0") == "2":
+                            # 模式 2：只强制拆塔、不放闪电——下一回合金币够了，搜索自然决策放闪电
+                            STATS["salvage_downs"] = int(STATS.get("salvage_downs", 0)) + len(_salvage)
+                            _log(f"[salvage] round={STATS['rounds']} downs={len(_salvage)} "
+                                 f"coins_before={_coins} coins_after={_sim_coins} lightning=0(mode2)")
+                            return _salvage
+                        _cells = list(HIGHLAND_CELLS[player])
+                        if _cells:
+                            _x, _y = _cells[0]
+                            _salvage.append(Operation(OperationType(int(21)), int(_x), int(_y)))
+                            STATS["salvage_light"] = int(STATS.get("salvage_light", 0)) + 1
+                            STATS["salvage_downs"] = int(STATS.get("salvage_downs", 0)) + len(_salvage) - 1
+                            _log(f"[salvage] round={STATS['rounds']} downs={len(_salvage)-1} "
+                                 f"coins_before={_coins} coins_after={_sim_coins} lightning=1")
+                            return _salvage
+                        _log(f"[salvage] round={STATS['rounds']} 无合法闪电落点 ⇒ 放弃")
+            except Exception as _exc:  # noqa: BLE001
+                _log(f"🧪 拆塔凑90 异常: {type(_exc).__name__}: {_exc}")
         # ⬆️ 升级候选（`AZAI_UPG_BUNDLES=N`；**默认 0 ⇒ 这一行立刻返回、行为逐位不变**）：
         #    必须在 `mcts.search()` **之前**塞进通道（`search()` 才读 `self.extra_bundles`）。
         _upg_step()
@@ -2635,6 +2996,13 @@ def main() -> int:
         from my_ai.az_intent.timing import T as _T
         with _T("search"):
             res = mcts.search(facade, player, temperature=temperature)
+        # **M30 护栏**：每一决策都必须真的走了 ppo 的候选菜单（`stage1_from_ppo` 应 == `dec_n`）。
+        if _M30.get("menu") is not None:
+            STATS["stage1_from_ppo"] = int(STATS.get("stage1_from_ppo", 0)) + 1
+        if _MECH["on"]:                      # **M33**：本决策里"可能被读到"的机制各 +1
+            for _mk, _mv in _MECH["armed"].items():
+                if _mv:
+                    STATS["mech_" + _mk] = int(STATS.get("mech_" + _mk, 0)) + 1
         # 2026-10-28（E4R）：`AZAI_ONLY_EXTRA_RANDOM=1` 时**不看分数**随机挑一个候选；
         #   默认（random=False）⇒ 原样返回，一个字节都不改。
         res = _only_extra_pick(res)
@@ -2722,6 +3090,9 @@ def main() -> int:
                      f"非法={[(b.get('idx'), b.get('op'), b.get('reason')) for b in _bad]} "
                      f"（累计丢弃 {STATS['filter_gate_dropped']}/{STATS['filter_gate_checks']} 次）")
                 ops = []
+        # **M36 BAN_DOWNGRADE_BUILDING**（默认 0 ⇒ 完全不动）：建龄 < R 的塔不许被拆
+        _ban_db_observe(facade, STATS, _env)
+        ops = _ban_db_filter(ops, STATS, _env)
         return ops
 
     def _legal_check(pl: int, ops: list, tag: str) -> list:
@@ -2856,6 +3227,15 @@ def main() -> int:
                 if _ONLY["on"]:
                     _log(f"[onlyextra] 累计: decided={_ONLY['decided']} ncand={_ONLY['ncand']} "
                          f"pick={_ONLY['pick']}")
+                # **M51**：s1hp 平局随机破平的**累计**（只在 random 模式打 ⇒ 默认零日志）。
+                #   必须周期打：bridge 收尾是 terminate()，收尾块常被硬杀（本批实测 8/16 局丢了
+                #   `[s1hptie]` 收尾行）⇒ 关键计数随对局落盘才拿得到。
+                if _env("AZAI_S1HP_TIEBREAK", "").strip().lower() == "random":
+                    try:
+                        from my_ai.az_intent.light_s1hp import tie_stats_text as _tie_text
+                        _log(f"[s1hptie] 累计: {_tie_text()}")
+                    except Exception:                    # noqa: BLE001
+                        pass
                 # 2026-10-28：双 oracle 的周期汇总（默认 rounds=0 ⇒ 不打；收尾那行常被 bridge 硬杀）
                 if _XOR["rounds"]:
                     _log(f"[xor-sum] {_xor_summary_text()}")
@@ -2924,7 +3304,21 @@ def main() -> int:
                      f"coins={list(facade.coins)} towers={len(facade.towers)} "
                      f"lv={[(t.x, t.y, int(getattr(t, 'level', -1)), int(t.tower_type)) for t in facade.towers_of(int(player))]} "
                      f"lv_opp={[(t.x, t.y, int(getattr(t, 'level', -1))) for t in facade.towers_of(1 - int(player))]} "
-                     f"mismatch={STATS['mismatch']} illegal={STATS['illegal']}")
+                     f"mismatch={STATS['mismatch']} illegal={STATS['illegal']} "
+                     + (("mech=" + ",".join(f"{k}:{int(STATS.get('mech_' + k, 0))}"
+                                            for k in _MECH["expect"]) + " ")
+                        if _MECH["on"] and _MECH["expect"] else "")
+                     # ⚠️ BAN_DB8 的 ban_vetoed/ban_checked **不放在 trace 行**：
+                     #   2026-11-21 实测加了这段后该臂在对局里第 1-2 回合**静默 EOF**
+                     #   （进程仍活着、无 traceback），换成 no-op 的 observe/filter 也不消失
+                     #   ⇒ 高度怀疑这段 trace 表达式；只保留退出时的 `[bandb]` 汇总行。
+                     + f"stage1_ppo={int(STATS.get('stage1_from_ppo', 0))} "
+                     f"dec_n={int(STATS.get('dec_n', 0))}"
+                     + (f" menu_calls={int(getattr(_M30['menu'], 'n_calls', -1))}"
+                        f" menu_empty={int(getattr(_M30['menu'], 'n_empty', -1))}"
+                        f" menu_hold={int(getattr(_M30['menu'], 'n_hold_added', -1))}"
+                        f" hold_enabled={int(bool(getattr(_M30['menu'], 'add_hold', True)))}"
+                        if _M30.get("menu") is not None else ""))
     except BrokenPipeError:
         _log("bridge 关掉了管道（正常收尾）")
     except Exception as exc:  # noqa: BLE001
@@ -2956,6 +3350,71 @@ def main() -> int:
     # 2026-10-27：非法操作自检汇总（**本进程自己发出去的那一手**；裁判侧另有一份，见 bridge 的
     # `illegal-summary`）。这里用 `illegal_total=` 措辞、且不加前缀大写 ILLEGAL。
     _log("非法操作自检汇总: " + ILLEGAL_STATS.summary(int(seed), False))
+    if _M30.get("menu") is not None:
+        _mn = _M30["menu"]
+        _n_ppo = int(STATS.get("stage1_from_ppo", 0))
+        _n_dec = int(STATS.get("dec_n", 0))
+        _bad = int(getattr(_mn, "n_empty", -1))
+        _log(f"[pospin=ppo] 阶段 1 核对: stage1_from_ppo={_n_ppo} dec_n={_n_dec} "
+             f"menu_empty={_bad} ⇒ {'✓ 全部决策都来自 ppo 菜单' if (_n_ppo == _n_dec and _bad <= 0) else '!! 不一致'}")
+        _log(_mn.summary())
+    # **M52**：critic 叶子的收尾读数（**只在 `AZAI_LEAF_SRC=critic` 时打** ⇒ 默认日志逐字不变）。
+    #   `n_states` = critic **真的**给多少个叶子打过分的正面证据（=0 ⇒ 机制没接上 ⇒ FATAL）。
+    _clobj = _LEAF.get("obj")
+    if _clobj is not None:
+        _n_st = int(getattr(_clobj, "n_states", 0))
+        _fs = float(getattr(_clobj, "forward_s", 0.0))
+        _log(f"[leaf] 统计: LEAF_SRC=critic ckpt={getattr(_clobj, 'ckpt', '?')} "
+             f"gamma={getattr(_clobj, 'gamma', float('nan')):.4f} "
+             f"n_states={_n_st} forward_s={_fs:.2f} "
+             f"dec_n={STATS.get('dec_n', 0)}"
+             + (f" ms/叶={1000.0 * _fs / _n_st:.3f}" if _n_st else ""))
+        if _n_st <= 0 and int(STATS.get("dec_n", 0)) > 0:
+            _MECH["fatal"] = ("AZAI_LEAF_SRC=critic 武装了但 n_states==0"
+                              "（critic 一次叶子分都没打过 ⇒ 钩子没接上）")
+            _log("[FATAL][mech] " + _MECH["fatal"])
+    # **M51**：s1hp 平局键的收尾读数（**只在 random 模式下打** ⇒ 默认路径日志逐字不变）。
+    #   `random_taken` = "真的在平局里随机挑过"的决策数（= 机制生效的**正面证据**）；
+    #   `flips` = 打乱后首位真换了的次数（≈ 随机键改掉了多少选点）。
+    if _env("AZAI_S1HP_TIEBREAK", "").strip().lower() == "random":
+        from my_ai.az_intent.light_s1hp import tie_stats as _tie_stats
+        _ts = _tie_stats()
+        _log(f"[s1hptie] S1HP_TIEBREAK=random calls={_ts['calls']} "
+             f"s1hp_tie_random_taken={_ts['random_taken']} tie_groups={_ts['tie_groups']} "
+             f"flips={_ts['flips']} n_items={_ts['n_items']}")
+        # 只有在"有足够多机会"时 `random_taken==0` 才是事故（单决策冒烟里本来就可能没有平局）
+        if int(_ts["random_taken"]) == 0 and int(_ts["calls"]) >= 10:
+            _MECH["fatal"] = (f"S1HP_TIEBREAK=random 武装了但 s1hp_tie_random_taken==0"
+                              f"（calls={_ts['calls']} 次打分里一次平局都没有 ⇒ 随机分支从未走到）")
+            _log("[FATAL][mech] " + _MECH["fatal"])
+    if _MECH["on"] and _MECH["expect"]:
+        _miss = [k for k in _MECH["expect"] if int(STATS.get("mech_" + k, 0)) <= 0]
+        _cnt = {k: int(STATS.get("mech_" + k, 0)) for k in _MECH["expect"]}
+        # **BAN_DB8 的真实生效断言**：`ban_downgrade` 只数"被咨询"，
+        # 若 `ban_checked == 0` ⇒ 过滤器一次都没被调用 ⇒ 机制没接上（rc=2）
+        if int(os.environ.get("AZAI_MC_ALL_CLASSES", "0") or 0) == 1:
+            _t = int(getattr(mcts, "mc_all_classes_taken", 0))
+            _n = int(getattr(mcts, "mc_all_classes_n", 0))
+            _log(f"[mcall] taken={_t} 每决策评估类数≈{_n}")
+            if _t == 0:
+                _MECH["fatal"] = "all_classes 武装了但 mc_all_classes_taken==0（全类分支从未走到）"
+        if int(os.environ.get("AZAI_BAN_DOWNGRADE_BUILDING", "0") or 0) > 0:
+            _bc = int(_BAN_DB.get("checked", 0))
+            _bv = int(_BAN_DB.get("vetoed", 0))
+            _bcall = int(_BAN_DB.get("calls", 0))
+            _log(f"[bandb] R={os.environ.get('AZAI_BAN_DOWNGRADE_BUILDING')} calls={_bcall} "
+                 f"checked={_bc} vetoed={_bv} "
+                 + (f"否决率={100.0 * _bv / _bc:.1f}%" if _bc else "（没有降级候选被检查）"))
+            if _bcall == 0:
+                _MECH["fatal"] = "ban_downgrade 武装了但 calls==0（过滤器从未被调用）"
+        if _miss:
+            _MECH["fatal"] = f"期望的机制从未被读到：{_miss}（counters={_cnt}）"
+            _log("[FATAL][mech] " + _MECH["fatal"])
+        else:
+            _log(f"[mech] ✓ 期望机制都被读到：{_cnt}（决定数={STATS.get('dec_n', 0)}）")
+    if int(_env("AZAI_MC_LEGACY", "0") or 0) == 1:
+        _log(f"[legacy] mc_legacy_taken={int(getattr(mcts, 'legacy_taken', 0))} "
+             f"（= MC 仲裁选中的次数；LEGACY 下这些走的是 2026-10-22 之前的解析路径）")
     _log(f"结束: rounds={STATS['rounds']} terminal={facade.terminal} winner={facade.winner} "
          f"hp={[b.hp for b in facade.bases]} mismatch={STATS['mismatch']} "
          f"illegal={STATS['illegal']} illegal_checked={STATS.get('illegal_checked', 0)} "
@@ -2963,6 +3422,8 @@ def main() -> int:
     # ⚠️ 显式在这里 dump：bridge 收尾时会**硬杀**子进程（Windows TerminateProcess ⇒ atexit/SIGTERM
     # 都不一定跑得到）⇒ 不能只靠 atexit（实测：只挂 atexit 时一个文件都没写出来）。
     _dump_value_data()
+    if _MECH.get("fatal"):          # **M33**：机制没生效 ⇒ 不假装成功
+        return 2
     return 0
 
 

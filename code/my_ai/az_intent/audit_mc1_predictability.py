@@ -47,7 +47,7 @@ def main() -> int:
 
     import torch
     from SDK.utils.constants import HIGHLAND_CELLS
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
 
     from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt
 

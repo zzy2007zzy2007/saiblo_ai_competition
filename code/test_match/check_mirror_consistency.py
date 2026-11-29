@@ -23,7 +23,7 @@ import torch
 
 from my_ai.az_intent.az_selfplay import load_three_models
 from my_ai.az_intent.game_state_facade import GameStateFacade
-from SDK.utils.features import FeatureExtractor
+from my_ai.fireable_features import FeatureExtractor
 
 CKPT = str(REPO / "checkpoints/posnet_A_k5_m32.pt")
 

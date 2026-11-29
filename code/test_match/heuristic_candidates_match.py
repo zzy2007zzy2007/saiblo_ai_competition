@@ -90,7 +90,7 @@ def _worker(job):
      ckpt_our, ckpt_opp) = job
     import torch
     torch.set_num_threads(1)
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from SDK.utils.actions import ActionCatalog
     from SDK.backend.model import Operation, OperationType
     from my_ai.az_intent.az_selfplay import load_three_models, make_initial_state

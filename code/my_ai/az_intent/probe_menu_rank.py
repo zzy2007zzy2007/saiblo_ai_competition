@@ -51,7 +51,7 @@ def main() -> int:
 
     import torch
     torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "8")))
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
 
     from my_ai.decoder import make_position_masks
     from my_ai.az_intent.az_selfplay import make_initial_state, make_net_fn_from_ckpt

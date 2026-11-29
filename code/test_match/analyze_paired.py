@@ -66,6 +66,11 @@ def _us_won_by_side(g: dict, us_is_p0: bool) -> bool:
             % (g.get("p0_label"),))
     return g["winner"] == (g["p0_label"] if us_is_p0 else g["p1_label"])
 
+def _ai0_label(g: dict, tok: str) -> str:
+    """AI0 的标签：`7` ⇒ p0 的标签，`7r` ⇒ p1 的标签（**只用于自检**，不用于判胜负）。"""
+    return g["p1_label"] if str(tok).endswith("r") else g["p0_label"]
+
+
 def parse_seeds(spec: str) -> list[int]:
     """`7-70` / `7,8,9` / `7-9,20` 都支持。"""
     out: list[int] = []
@@ -117,7 +122,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", required=True)
     ap.add_argument("--seeds", default="7-70")
-    ap.add_argument("--us-label", default=US_DEFAULT)
+    ap.add_argument("--us-label", default=None,
+                    help="我方(AI0)的标签，只做自检用；**默认 None = 从日志自动取**"
+                         "（旧默认写死 'az_bridge_ai'，在新薄壳标签 az_bridge_ai_* 上会断言崩掉）")
     ap.add_argument("--boot", type=int, default=10000)
     ap.add_argument("--boot-seed", type=int, default=20261005)
     ap.add_argument("--json", default=None)
@@ -145,11 +152,15 @@ def main() -> int:
             continue
         g = ladder.read_game(p, t)
         # 2026-10-18: store winner_side so wins can be judged by SIDE (see _us_won_by_side).
+        # 2026-11-20（审计 §2-F）：同时记 `has_result`，用来区分「还没结束（在跑）」与「真的坏」。
         try:
-            _m = re.search(r"winner_side=(\S+)", p.read_text(encoding="utf-8", errors="replace"))
+            _txt = p.read_text(encoding="utf-8", errors="replace")
+            _m = re.search(r"winner_side=(\S+)", _txt)
             g["winner_side"] = _m.group(1) if _m else None
+            g["has_result"] = "RESULT seed=" in _txt
         except Exception:
             g["winner_side"] = None
+            g["has_result"] = False
         games[t] = g
 
     # ---------- §4 有效性门槛 ----------
@@ -162,7 +173,12 @@ def main() -> int:
         if not g["winner"] or g["winner"] == "INVALID":
             # ⚠️ verdict=None 说明**这一行根本没被 RESULT_RE 解析**（字段缺失），与"真的无判词"不同 ——
             #    2026-10-06：INVALID 行曾因缺 engine_winner= 而永远解析失败，把超时局埋成"winner 缺失"。
-            if g["verdict"] is None:
+            if g["verdict"] is None and not g.get("has_result"):
+                # 2026-11-20（审计 §2-F）：**没有 RESULT 行** = 这一局还在跑/被硬杀，
+                # 与"有 RESULT 但判词无效"是两件事。以前都记成"无效"，在批次还没跑完时
+                # 看这个读数会以为 6 局坏了（M31 实例：那是 6 局在飞）。
+                why.append("没有 RESULT 行（还没结束/被中断 ⇒ 不是坏局）")
+            elif g["verdict"] is None:
                 why.append("winner 缺失/INVALID ⚠️(该行未被解析: 可能字段不全)")
             else:
                 why.append("winner 缺失/INVALID")
@@ -215,6 +231,8 @@ def main() -> int:
         pass
 
     # ---------- 配对分（主统计量）----------
+    # 2026-11-20（审计 §2-F）：`--us-label` 不传 ⇒ 按 AI0 的座位从日志自动取（整批应一致）。
+    us_expected = args.us_label or (_ai0_label(games[valid[0]], valid[0]) if valid else "")
     per_seed: dict[int, list[dict]] = collections.defaultdict(list)
     for t in valid:
         per_seed[int(re.match(r"(\d+)", t).group(1))].append(games[t])
@@ -231,7 +249,7 @@ def main() -> int:
             # token 不带 r ⇒ 我方(AI0)执 p0；带 r ⇒ 我方执 p1
             us_is_p0 = not g["token"].endswith("r")
             us_label = g["p0_label"] if us_is_p0 else g["p1_label"]
-            assert us_label == args.us_label, (g["token"], us_label, args.us_label)
+            assert us_label == us_expected, (g["token"], us_label, us_expected)
             if _us_won_by_side(g, us_is_p0):
                 sc += 0.5
             elif g["winner"] == "draw":
@@ -293,7 +311,8 @@ def main() -> int:
     opp_label = "?"
     for t in valid:
         g = games[t]
-        opp_label = g["p0_label"] if g["p1_label"] == args.us_label else g["p1_label"]
+        # 对手 = **AI0 的另一侧**（不能靠"谁不等于 us_label"猜：两臂同标签时恒取不到）
+        opp_label = g["p0_label"] if t.endswith("r") else g["p1_label"]
         break
 
     dead = [t for t in valid if games[t]["ops"]["p0"] + games[t]["ops"]["p1"] <= 2]

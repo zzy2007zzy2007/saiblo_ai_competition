@@ -113,6 +113,21 @@ class ResBlock(nn.Module):
         return x
 
 
+def stats_dim_from_env() -> int:
+    """Stats-vector width implied by the encoder switches.
+
+    Base = 42 (the SDK's ``encode_stats`` width).  When ``AZAI_FEAT_FIREABLE`` is
+    on, our wrapper ``my_ai.fireable_features.FeatureExtractor`` appends 24
+    fireable dims ⇒ 66 (``docs/fireable_features_20261107.md``).  Off = 42,
+    bit-identical to the incumbent nets.
+    """
+    try:
+        from my_ai.fireable_features import fireable_extra_dim
+        return 42 + int(fireable_extra_dim())
+    except Exception:  # pragma: no cover — my_ai/SDK not importable
+        return 42
+
+
 class AntWarNetwork(nn.Module):
     """Full neural network for Ant-Game.
 
@@ -125,6 +140,10 @@ class AntWarNetwork(nn.Module):
 
     ``num_heads`` controls how many policy heads are created (default 3).
     The forward method produces ``head1_logits, ..., headN_logits``.
+
+    ``stats_dim`` overrides the stats width (default: :func:`stats_dim_from_env`,
+    i.e. 42, or 66 with ``AZAI_FEAT_FIREABLE`` on).  Old checkpoints stay
+    42-wide and load unchanged when the switch is off.
     """
 
     NUM_CLASSES = 24  # 0-22 action classes + 23 = HOLD
@@ -135,8 +154,12 @@ class AntWarNetwork(nn.Module):
     def __init__(self, num_resblocks: int = 6, num_heads: int = 3,
                  latent_dim: int = 64, no_bn: bool = False,
                  gn: bool = False, gn_groups: int = 8,
-                 value_pool: str = "gap"):
+                 value_pool: str = "gap",
+                 stats_dim: int | None = None):
         super().__init__()
+        # instance attribute shadows the class default when a ckpt/experiment
+        # asks for a different width (fireable block etc.)
+        self.STATS_DIM = int(stats_dim) if stats_dim is not None else stats_dim_from_env()
         self.LATENT_DIM = latent_dim
         self.num_resblocks = num_resblocks
         self.num_heads = num_heads
@@ -357,7 +380,8 @@ class AntWarNetwork(nn.Module):
 def create_model(num_resblocks: int = 6, num_heads: int = 3,
                  latent_dim: int = 64, small: bool = False,
                  no_bn: bool = False, gn: bool = False,
-                 gn_groups: int = 8, value_pool: str = "gap") -> AntWarNetwork:
+                 gn_groups: int = 8, value_pool: str = "gap",
+                 stats_dim: int | None = None) -> AntWarNetwork:
     """Create a model.
 
     Args:
@@ -371,6 +395,8 @@ def create_model(num_resblocks: int = 6, num_heads: int = 3,
         gn_groups: number of channel groups for GroupNorm (default 8).
         value_pool: how the spatial map is summarised for the VALUE head
             ("gap" = original global average, default; see AntWarNetwork).
+        stats_dim: stats width override (default: 42, or 66 with
+            ``AZAI_FEAT_FIREABLE`` on — see stats_dim_from_env).
     """
     if small:
         latent_dim = 32
@@ -378,7 +404,8 @@ def create_model(num_resblocks: int = 6, num_heads: int = 3,
         num_heads = 1
     model = AntWarNetwork(num_resblocks=num_resblocks, num_heads=num_heads,
                           latent_dim=latent_dim, no_bn=no_bn, gn=gn,
-                          gn_groups=gn_groups, value_pool=value_pool)
+                          gn_groups=gn_groups, value_pool=value_pool,
+                          stats_dim=stats_dim)
     return model
 
 
@@ -395,12 +422,16 @@ def model_kwargs_from_ckpt(ckpt: dict) -> dict:
         "gn": ckpt.get("gn", False),
         "gn_groups": ckpt.get("gn_groups", 8),
         "value_pool": ckpt.get("value_pool", "gap"),
+        # None = derive from the current encoder env (42 off / 66 with fireable)
+        "stats_dim": ckpt.get("stats_dim", None),
     }
 
 
-def create_zero_model(num_resblocks: int = 6, num_heads: int = 3) -> AntWarNetwork:
+def create_zero_model(num_resblocks: int = 6, num_heads: int = 3,
+                      stats_dim: int | None = None) -> AntWarNetwork:
     """Create a model with all weights set to exactly zero (for testing)."""
-    model = AntWarNetwork(num_resblocks=num_resblocks, num_heads=num_heads)
+    model = AntWarNetwork(num_resblocks=num_resblocks, num_heads=num_heads,
+                          stats_dim=stats_dim)
     for p in model.parameters():
         nn.init.zeros_(p)
     # Need to set some non-zero biases to avoid dead ReLU in testing

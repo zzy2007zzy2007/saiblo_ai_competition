@@ -58,6 +58,9 @@ def main() -> int:
     ap.add_argument("--epochs", type=int, default=10)
     ap.add_argument("--batch-size", type=int, default=256)
     ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--beta1", type=float, default=0.9, help="AdamW β1（默认 0.9 = 历史行为）")
+    ap.add_argument("--beta2", type=float, default=0.999,
+                    help="AdamW β2（默认 0.999 = 历史行为；弱信号塌缩时试 0.9，见 docs/beta2_collapse_audit_20261102.md）")
     ap.add_argument("--val-games", type=int, default=500)
     ap.add_argument("--shard-games", type=int, default=5,
                     help="每片包含多少局；片是 I/O 与打乱的基本单位")
@@ -174,7 +177,8 @@ def main() -> int:
         model = ValueNetwork(latent_dim=a.width, num_resblocks=a.blocks).to(dev)
         log(f"[net] seed{seed} ValueNetwork(width={a.width}, blocks={a.blocks}) "
             f"params={model.count_parameters():,}")
-        opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
+        opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4,
+                                betas=(a.beta1, a.beta2))
         loss_fn = nn.MSELoss()
         best = -1e9; best_sd = None; best_ep = -1
         t0 = time.time()

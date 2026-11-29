@@ -84,7 +84,7 @@ def main() -> int:
 
     import torch
     torch.set_num_threads(1)
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import make_net_fn_from_ckpt
 
     z = np.load(args.npz, allow_pickle=True)

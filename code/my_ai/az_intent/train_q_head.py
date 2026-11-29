@@ -67,7 +67,7 @@ def main() -> int:
     stats = np.stack([np.asarray(r["stats"], dtype=np.float32) for r in rows])
 
     # ① 冻结主干 -> state_emb 缓存
-    from SDK.utils.features import FeatureExtractor
+    from my_ai.fireable_features import FeatureExtractor
     from my_ai.az_intent.az_selfplay import load_three_models
 
     class_model, _pos, _val = load_three_models(args.ckpt)
