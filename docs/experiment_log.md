@@ -18200,3 +18200,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_033741_adaptive_flat_b16_beta025_vs_s1hp_16/output.log`
 - **result**: E3 iter50 同网 softmax、8 seed 双座位 16 局，A 全合法动态位置、B 现用 s1hp 配方（建塔/闪电 s1hp，拆塔/升级 catalog）。A **15W–1L（93.75%）**，Δhp **+11.38 ± 2.02 HP**（逐局 SE），P0 7/8、P1 8/8；非法 0、16/16 裁判结果。整批 1054 秒、逐局 406–564 秒（8 并发）。结果强烈支持新位置搜索相对现用 s1hp 的实战价值，但不单独归因于动态预算分配，因为候选全集及拆塔/升级位置策略也改变。结果 `match_results/adaptive_flat_b16_beta025_vs_s1hp_16.json`。
+
+## 2026-11-29 04:00:44 — adaptive_flat_b16_beta025_vs_uniform64_64
+
+- **commit**: `7a59219` (dirty: 7 files)
+- **exit**: 0，用时 13900s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=0.25 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --ckpt-b checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --games 32 --workers 8 --max-rounds 512 --pos-a adaptive_flat --pos-b uniform_flat --policy-mode-a sample --policy-mode-b sample --rng-mode actor --seed0 7600000 --json match_results/adaptive_flat_b16_beta025_vs_uniform64_64.json --tag adaptive_b16_vs_uniform64_64
+  ```
+- **output**: `training_history/runs/20261129_040044_adaptive_flat_b16_beta025_vs_uniform64_64/output.log`
+- **result**: 独立 seed 7600000–7600031 双座位 64 局，A=`adaptive_flat(16m,β=.25,cap1024)`，B=全合法高预算 `uniform_flat`；同一 E3 iter50 动作类网 softmax。A **31W–33L（48.44%）**，Δhp(A−B) **−0.83 ± 1.42 HP**（逐局 SE），P0 12/32、P1 19/32；非法 0、64/64 裁判结果。整批 13894 秒，逐局墙钟 1231–2036 秒。与先前独立 16 局合计 A **38W–42L（47.5%）**、Δhp **−0.625 HP**；点估计落在允许损失 10 个百分点的范围内，但区间仍跨 40%，不能证明严格非劣。结果 `match_results/adaptive_flat_b16_beta025_vs_uniform64_64.json`。
