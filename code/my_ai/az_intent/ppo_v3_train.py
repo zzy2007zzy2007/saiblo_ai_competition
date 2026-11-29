@@ -4262,6 +4262,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    "sigma": None, "v_target_std": None,
                                    "loss_v_scaled": None, "vf_grad_ratio": None,
                                    "adv_mean_scaled": None, "adv_std_scaled": None}
+            log["class_adv_raw"] = []
             prof = None
             if not bool(args.collect_only):
                 t0 = time.perf_counter()
@@ -4407,6 +4408,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "vf_grad_ratio": log.get("vf_grad_ratio"),
                 "adv_std_scaled": log.get("adv_std_scaled"),
                 "adv_mean": log["adv_mean"], "adv_std": log["adv_std"],
+                "class_adv_raw": log.get("class_adv_raw", []),
                 #: **只用 r_env 算的 adv std**（剂量带护栏的分母；`critic=none` 时是 None）
                 "adv_std_env": log.get("adv_std_env"),
                 "adv_mean_seat0": log["adv_mean_seat0"], "adv_mean_seat1": log["adv_mean_seat1"],

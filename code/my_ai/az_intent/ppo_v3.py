@@ -733,6 +733,33 @@ def compute_gae(buf: "RolloutBuffer | dict[str, Any]", values: torch.Tensor,
             v_next = vi
     return out
 
+
+def class_advantage_summary(adv_raw: torch.Tensor, macro_id: torch.Tensor,
+                            macro_classes: Sequence[int]) -> list[dict[str, Any]]:
+    """Per executed class, summarize the advantage before batch normalization.
+
+    ``macro_id`` is an output slot; ``macro_classes`` maps slots to game class IDs.
+    Empty classes are omitted. The input advantage is in original reward units.
+    """
+    adv = torch.as_tensor(adv_raw, dtype=torch.float64).reshape(-1).cpu().numpy()
+    slots = torch.as_tensor(macro_id).reshape(-1).cpu().numpy()
+    if len(adv) != len(slots):
+        raise ValueError(f"advantage rows {len(adv)} != macro_id rows {len(slots)}")
+    result: list[dict[str, Any]] = []
+    for slot, class_id in enumerate(macro_classes):
+        sample = adv[slots == slot]
+        n = len(sample)
+        if not n:
+            continue
+        pos = int(np.count_nonzero(sample > 0))
+        neg = int(np.count_nonzero(sample < 0))
+        result.append({"class_id": int(class_id), "n": n,
+                       "mean": float(np.mean(sample)), "median": float(np.median(sample)),
+                       "positive": pos, "negative": neg, "zero": n - pos - neg,
+                       "positive_pct": 100.0 * pos / n,
+                       "negative_pct": 100.0 * neg / n})
+    return result
+
 # ─── 6. PPO 更新（B1 的正解写法） ──────────────────────────────────────────
 def check_logit_bonus_guard(buf: Any, logit_bonus: dict | None) -> None:
     """**变体 B / C / A1 的 on-policy 守卫**（`update()` 与自检**共用这一份实现**）。
@@ -919,6 +946,7 @@ class PPOTrainer:
         # ② 回报 / advantage：`critic=none` ⇒ 老路径（`A = G`，逐位不变）；
         #    `critic=vsmall` ⇒ V 统一算一次 → GAE(γ,λ)，价值目标 `R^λ = A + V`
         v_all = r_target = None
+        _adv_std_env = None
         sigma, ret_std = 1.0, None
         if critic_ == "none":
             g_eff = compute_returns({**cols, "reward": r_eff}, gamma=gamma, lam=lam)  # CPU float64
@@ -965,6 +993,8 @@ class PPOTrainer:
         # `adv_*` 报**原始单位**（= 归一化单位 × σ）⇒ 与对照臂（σ≡1）**可比**；
         # `adv_*_scaled` 是归一化单位（= 真正喂给 batch 归一化的那一份）
         g_eff_raw = g_eff * sigma
+        class_adv = class_advantage_summary(g_eff_raw, cols["macro_id"],
+                                            self.policy.macro_classes)
         log: dict[str, Any] = {
             "n": n, "epochs": int(epochs), "n_minibatch": int(minibatch), "applied": bool(apply),
             "head_stats": bool(getattr(self.policy, "head_stats", False)),
@@ -973,6 +1003,7 @@ class PPOTrainer:
             "board_dtype": str(getattr(buf, "board_dtype", "fp32")),
             "adv_mean": float(g_eff_raw.mean()),
             "adv_std": float(g_eff_raw.std(unbiased=False)),
+            "class_adv_raw": class_adv,
             #: **只用 `r_env`（不含 r_aux）算的 adv std**（HP 单位）。用途：剂量带护栏
             #: `100·r_aux_std / adv_std_env`。为什么不能拿 `adv_std` 当分母：r_aux 进了 return ⇒
             #: 它自己会把 `adv_std` 抬高 ⇒ 比值被自己的剂量"稀释"（E22 实测 β=4/8/12/20 全是 ~5%）。
