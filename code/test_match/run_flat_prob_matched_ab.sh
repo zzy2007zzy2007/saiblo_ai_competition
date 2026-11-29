@@ -9,6 +9,6 @@ B="$COMMON;AZAI_FLAT_PROB_MODE=decay"
 
 "$PY" -u code/test_match/ab_search_modes.py \
   --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 \
-  --jobs 4 --paired-sides --retry-invalid 1 --game-timeout-s 5400 \
+  --jobs 3 --paired-sides --retry-invalid 1 --game-timeout-s 5400 \
   --flat-env "$A" --mcts-env "$B" \
   --out-dir match_results/flat_prob_const02194_vs_decay_16

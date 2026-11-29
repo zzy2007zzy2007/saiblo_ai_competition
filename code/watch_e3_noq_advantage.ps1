@@ -29,9 +29,9 @@ if ($nRows -ne 50) {
 Write-Watch 'Training completed. Starting sequential replay probes.'
 
 foreach ($spec in @(@{ck=30; end=31; row=30}, @{ck=40; end=41; row=40})) {
-    # Leave room for the eight workers plus the Python coordinator. The three old
-    # interpreter processes present before this run are counted here too.
-    while (@(Get-Process python -ErrorAction SilentlyContinue).Count -gt 4) {
+    # Baseline is six resident Python processes (dashboard, keepawake, other
+    # legacy helpers); 8 workers + coordinator keeps the total at 15.
+    while (@(Get-Process python -ErrorAction SilentlyContinue).Count -gt 6) {
         Write-Watch 'Another Python job is active; postponing replay.'
         Start-Sleep -Seconds 60
     }
