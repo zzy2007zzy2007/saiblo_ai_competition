@@ -18416,3 +18416,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_214918_adaptive_flat_prefix_full_p010/output.log`
 - **result**: 恒定 `p=.10`、同 6 帧×2 重复、完整树不触顶；Q/访问分配/选位一致，`x+y=z`。推进 120416→65434（−45.7%），墙钟 31.101→28.837 秒（1.079×，节省 7.3%）；建塔 1.139×、拆塔 1.230×、闪电 1.046×。降低出招概率确实提高前缀复用并跨过部分 clone 成本，但也改变对手 rollout 模型，尚无棋力结论；数据 `training_history/adaptive_flat_prefix_full_p010_20261129.json`。
+
+## 2026-11-29 21:51:50 — adaptive_flat_prefix_full_p005
+
+- **commit**: `7056c24` (dirty: 7 files)
+- **exit**: 0，用时 84s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.05 --json training_history/adaptive_flat_prefix_full_p005_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_215150_adaptive_flat_prefix_full_p005/output.log`
+- **result**: 恒定 `p=.05`、E3 自对局同 6 帧×2 重复、完整树不触顶，Q/访问分配/选位在同一 p 的缓存开关两侧一致，`x+y=z`。推进 120416→46036（−61.8%），墙钟 **30.632→25.391 秒（1.206×，节省 17.1%）**；建塔 1.264×、拆塔 1.393×、闪电 1.175×。16 回合预期随机动作尝试仅 0.8 次（原 `.2194` 为 3.51 次），降低 p 改变了 rollout 对手模型，不能从此推断棋力；对原 p 的 6 帧中有 1 帧改选。数据 `training_history/adaptive_flat_prefix_full_p005_20261129.json`。
+
+## 2026-11-29 21:53:51 — adaptive_flat_prefix_depth8_p02194
+
+- **commit**: `7056c24` (dirty: 8 files)
+- **exit**: 0，用时 91s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_DEPTH=8 AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.219418424 --json training_history/adaptive_flat_prefix_depth8_p02194_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_215351_adaptive_flat_prefix_depth8_p02194/output.log`
+- **result**: 恒定 `p=.219418424`、同 6 帧×2 重复，只缓存深度前 8/16 层（上限 100000 未触顶）；同 p 的缓存开关两侧 Q/选位/访问分配一致。推进 120416→96346（−20.0%），墙钟 **31.756→31.460 秒（1.009×，节省 0.9%）**；建塔 1.032×、拆塔 1.073×、闪电 0.997×。在这批帧上不如只缓存连续静默前缀的 1.062×；数据 `training_history/adaptive_flat_prefix_depth8_p02194_20261129.json`。
+
+## 2026-11-29 21:55:56 — adaptive_flat_prefix_depth8_p010
+
+- **commit**: `7056c24` (dirty: 8 files)
+- **exit**: 0，用时 90s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_DEPTH=8 AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.10 --json training_history/adaptive_flat_prefix_depth8_p010_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_215556_adaptive_flat_prefix_depth8_p010/output.log`
+- **result**: 恒定 `p=.10`、同 6 帧×2 重复，只缓存深度前 8/16 层；Q/选位/访问分配一致。推进 120416→84640（−29.7%），墙钟 **31.239→29.053 秒（1.075×，节省 7.0%）**；建塔 1.103×、拆塔 1.148×、闪电 1.060×。与同 p 完整树 1.079× 接近，但每闪电帧缓存节点约 4267–4996，对比完整树约 11212–12744；能大幅降低节点内存需求。相对原 p 的 6 帧有 1 帧改选，强度未测；数据 `training_history/adaptive_flat_prefix_depth8_p010_20261129.json`。
