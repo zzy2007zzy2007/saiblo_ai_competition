@@ -127,12 +127,93 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     prefix_max_nodes = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES", "4096")) if prefix_on else 0
     if prefix_on and prefix_max_nodes < 1:
         raise ValueError("adaptive_flat prefix node cap must be positive")
+    sparse_raw = os.environ.get("AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS", "").strip()
+    sparse_rounds = tuple(sorted({int(x.strip()) - 1 for x in sparse_raw.split(",") if x.strip()})) if sparse_raw else ()
+    if any(r < 0 or r >= 16 for r in sparse_rounds):
+        raise ValueError("adaptive_flat sparse rounds must be 1-based within [1, 16]")
+    sparse_both = os.environ.get("AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH", "0") == "1"
+    if sparse_both and not sparse_rounds:
+        raise ValueError("adaptive_flat sparse both requires sparse rounds")
+    if sparse_rounds and prefix_on and prefix_mode != "full":
+        raise ValueError("adaptive_flat sparse prefix supports full mode only")
     # Root i is the state after candidate i.  Child ids are unique across all
     # candidates, so (parent id, opponent action) is an exact path key.
     nodes = list(bases) if prefix_on else []
-    edges: dict[tuple[int, tuple[int, int, int] | None], int] = {}
+    edges: dict[tuple[Any, ...], int] = {}
+    sparse_edge_rounds: dict[int, int] = {}
     prefix_hits = 0
     prefix_nodes = 0
+    sparse_ops = [0, 0]
+
+    def sparse_step(cur, sim, phase: str, side: int, action, advances: int):
+        """One cached action edge; a P1 edge also spans the following idle rounds."""
+        nonlocal rounds, logical_rounds, prefix_hits, prefix_nodes
+        st = nodes[cur] if cur is not None else sim
+        key = None
+        if cur is not None:
+            token = None if action is None else (int(action.op_type), int(action.arg0), int(action.arg1))
+            key = (cur, phase, token)
+            child = edges.get(key)
+            if child is not None:
+                prefix_hits += 1
+                logical_rounds += sparse_edge_rounds[child]
+                return child, None
+            sim = st.clone() if action is not None or advances else st
+        if action is not None:
+            try:
+                sim.apply_operation_list(side, [action])
+            except Exception:  # Same fail-as-HOLD behavior as the ordinary simulator.
+                pass
+        n_advanced = 0
+        for _ in range(advances):
+            if sim.terminal:
+                break
+            sim.advance_round()
+            n_advanced += 1
+        rounds += n_advanced
+        logical_rounds += n_advanced
+        if key is not None and prefix_nodes < prefix_max_nodes:
+            child = len(nodes)
+            nodes.append(sim)
+            edges[key] = child
+            sparse_edge_rounds[child] = n_advanced
+            prefix_nodes += 1
+            return child, None
+        return None, sim
+
+    def sparse_sim(op_index: int, sample: int):
+        nonlocal rounds, logical_rounds
+        sim = None if prefix_on else bases[op_index].clone()
+        cur = op_index if prefix_on else None
+        rng = np.random.default_rng(_seed(game_seed, round_index, pl, cls,
+                                          candidates[op_index], sample))
+        first = sparse_rounds[0]
+        if first:
+            cur, sim = sparse_step(cur, sim, "prelude", 0, None, first)
+        for j, r in enumerate(sparse_rounds):
+            st = nodes[cur] if cur is not None else sim
+            if st.terminal:
+                break
+            next_r = sparse_rounds[j + 1] if j + 1 < len(sparse_rounds) else 16
+            p = _flatroll_prob(r)
+            if sparse_both:
+                # The root candidate already supplied P0's move in round 1.
+                if not (pl == 0 and r == 0):
+                    a0 = _flatroll_opp_action(st, 0, rng, p, cells) if sample else None
+                    sparse_ops[0] += int(a0 is not None)
+                    cur, sim = sparse_step(cur, sim, "p0", 0, a0, 0)
+                st = nodes[cur] if cur is not None else sim
+                if st.terminal:
+                    break
+                a1 = _flatroll_opp_action(st, 1, rng, p, cells) if sample else None
+                sparse_ops[1] += int(a1 is not None)
+                cur, sim = sparse_step(cur, sim, "p1", 1, a1, next_r - r)
+            else:
+                side = 1 - pl
+                action = _flatroll_opp_action(st, side, rng, p, cells) if sample else None
+                sparse_ops[side] += int(action is not None)
+                cur, sim = sparse_step(cur, sim, "single", side, action, next_r - r)
+        return nodes[cur] if cur is not None else sim
 
     def default_sim(op_index: int, sample: int):
         nonlocal rounds, logical_rounds, prefix_hits, prefix_nodes
@@ -182,7 +263,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         ctx = _leaf_context()
         return ctx["evaluator"]._leaf_values_with(ctx["model"], ctx["feature"], leaves, pl)
 
-    get_leaf = default_sim if simulate is None else lambda i, k: simulate(candidates[i], k)
+    get_leaf = (sparse_sim if sparse_rounds else default_sim) if simulate is None else lambda i, k: simulate(candidates[i], k)
     get_values = default_eval if evaluate is None else lambda leaves: evaluate(leaves, pl)
     if uniform_flat:
         # High-budget reference: full legal set, equal random rollouts per
@@ -202,7 +283,8 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                   "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
                   "prefix_depth": prefix_depth,
                   "prefix_hits": prefix_hits,
-                  "prefix_nodes": prefix_nodes, "wall_s": elapsed}
+                  "prefix_nodes": prefix_nodes, "sparse_rounds": [r + 1 for r in sparse_rounds],
+                  "sparse_both": sparse_both, "sparse_ops": sparse_ops[:], "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
     if uniform_budget:
         quiet = np.asarray(get_values([get_leaf(i, 0) for i in range(m)]), dtype=np.float64)
@@ -226,7 +308,8 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                   "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
                   "prefix_depth": prefix_depth,
                   "prefix_hits": prefix_hits,
-                  "prefix_nodes": prefix_nodes, "wall_s": elapsed}
+                  "prefix_nodes": prefix_nodes, "sparse_rounds": [r + 1 for r in sparse_rounds],
+                  "sparse_both": sparse_both, "sparse_ops": sparse_ops[:], "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
     total = np.zeros(m, dtype=np.float64)
     visits = np.zeros(m, dtype=np.int64)
@@ -269,7 +352,8 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
               "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
               "prefix_depth": prefix_depth,
               "prefix_hits": prefix_hits,
-              "prefix_nodes": prefix_nodes, "wall_s": elapsed}
+              "prefix_nodes": prefix_nodes, "sparse_rounds": [r + 1 for r in sparse_rounds],
+              "sparse_both": sparse_both, "sparse_ops": sparse_ops[:], "wall_s": elapsed}
     if os.environ.get("AZAI_PPO_V3_ADAPTIVE_TRACE", "") == "1":
         import sys
         print(f"[adaptive_flat] p{pl} round={round_index} cls={cls} m={m} "

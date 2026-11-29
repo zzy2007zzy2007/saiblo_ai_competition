@@ -141,7 +141,7 @@ def main() -> None:
                 err = float(np.max(np.abs(np.asarray(off["q"]) - np.asarray(on["q"]))))
                 if (arms["off"]["op"] != arms["on"]["op"]
                         or off["random_visits"] != on["random_visits"] or err > 1e-7
-                        or on["sim_rounds"] + on["prefix_hits"] != off["sim_rounds"]):
+                        or on["logical_rounds"] != off["sim_rounds"]):
                     raise AssertionError(f"prefix changed result: frame={j} mode={prob_mode} "
                                          f"repeat={rep} q_error={err}")
                 row = {"frame": j, "repeat": rep, "round": int(state.round_index),
@@ -155,6 +155,7 @@ def main() -> None:
                       f"wall={off['wall_s']:.3f}->{on['wall_s']:.3f}s "
                       f"advances={off['sim_rounds']}->{on['sim_rounds']} "
                       f"hits={on['prefix_hits']} nodes={on['prefix_nodes']} "
+                      f"ops_p0p1={on['sparse_ops']} "
                       f"q_err={err:.2g}", flush=True)
     dest = Path(args.json)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -168,6 +169,7 @@ def main() -> None:
         print(f"[prefix] {mode} total_wall={before:.3f}->{after:.3f}s "
               f"speedup={before / after:.3f}x "
               f"advances={advances_before}->{advances_after} "
+              f"sparse_ops={[int(x) for x in np.sum([r['on']['detail']['sparse_ops'] for r in subset], axis=0)]} "
               f"saved={(1 - advances_after / advances_before) * 100:.1f}%", flush=True)
         for cls, name in ((0, "build"), (16, "downgrade"), (17, "lightning")):
             group = [r for r in subset if r["cls"] == cls]

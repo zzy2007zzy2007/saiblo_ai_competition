@@ -114,6 +114,39 @@ def main():
             os.environ.pop("AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE", None)
             os.environ.pop("AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES", None)
             os.environ.pop("AZAI_PPO_V3_ADAPTIVE_PREFIX_DEPTH", None)
+        try:
+            os.environ["AZAI_FLAT_PROB_MODE"] = "const"
+            os.environ["AZAI_FLAT_ACT_PROB"] = "1.0"
+            os.environ["AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES"] = "10000"
+            for schedule in ("1,4,8", "2,5"):
+                os.environ["AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS"] = schedule
+                for both in ("0", "1"):
+                    os.environ["AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH"] = both
+                    os.environ["AZAI_PPO_V3_ADAPTIVE_PREFIX"] = "0"
+                    plain_op, plain = select(state, player, 0, game_seed=11,
+                                             candidates=cands, return_detail=True)
+                    os.environ["AZAI_PPO_V3_ADAPTIVE_PREFIX"] = "1"
+                    tree_op, tree = select(state, player, 0, game_seed=11,
+                                           candidates=cands, return_detail=True)
+                    assert _op_to_pos(plain_op) == _op_to_pos(tree_op)
+                    assert np.allclose(plain["q"], tree["q"], atol=1e-7, rtol=0)
+                    assert plain["random_visits"] == tree["random_visits"]
+                    assert plain["sim_rounds"] == tree["logical_rounds"]
+                    assert tree["sim_rounds"] <= plain["sim_rounds"]
+                    assert tree["sparse_rounds"] == [int(x) for x in schedule.split(",")]
+                    assert tree["sparse_both"] == (both == "1")
+                    if both == "1":
+                        assert all(n > 0 for n in tree["sparse_ops"])
+                    print(f"p{player} sparse rounds={schedule} both={both} advances="
+                          f"{plain['sim_rounds']}->{tree['sim_rounds']} "
+                          f"ops={tree['sparse_ops']}")
+        finally:
+            for name in ("AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS",
+                         "AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH",
+                         "AZAI_FLAT_PROB_MODE", "AZAI_FLAT_ACT_PROB",
+                         "AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES",
+                         "AZAI_PPO_V3_ADAPTIVE_PREFIX"):
+                os.environ.pop(name, None)
         print(f"p{player} real m={len(cands)} selected={_op_to_pos(op)} "
               f"rounds={detail['sim_rounds']} wall={detail['wall_s']:.3f}s")
 
