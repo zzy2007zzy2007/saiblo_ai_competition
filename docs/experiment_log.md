@@ -18372,3 +18372,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_210352_adaptive_flat_prefix_profile_const/output.log`
 - **result**: 同一 E3 自对局的闪电（271 候选）、建塔（33）、拆塔（2）帧，恒定概率、`B=16m, β=.25`，`cProfile` 比较前缀开关。闪电原路径 `wall=5.506s`，其中叶值累计 `3.272s`、`advance_round` `1.838s`、clone `0.059s/1566次`；4096 上限完整树 `wall=5.289s`，叶值 `3.302s`、推进 `1.472s`、clone `0.209s/5332次`（推进 20720→15574）。建塔原路径叶值 `1.714s`、推进 `0.872s`、clone `0.020s/594次`；树版叶值 `1.736s`、推进 `0.679s`、clone `0.177s/4315次`。拆塔原路径叶值 `0.110s`、推进 `0.061s`；树版叶值 `0.108s`、推进 `0.045s`、clone `0.001→0.016s`。证明“省推进被多次 clone 和不变的叶值成本抵消”，不支持先前仓促的“推进不是瓶颈”判断；数据 `training_history/adaptive_flat_prefix_profile_const_20261129.json`。
+
+## 2026-11-29 21:08:37 — adaptive_flat_prefix_full_unbounded_b16
+
+- **commit**: `d07c41c` (dirty: 7 files)
+- **exit**: 0，用时 98s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 1 --json training_history/adaptive_flat_prefix_full_unbounded_b16_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_210837_adaptive_flat_prefix_full_unbounded_b16/output.log`
+- **result**: E3 自对局同 6 帧、`B=16m, β=.25`、每概率每帧 1 次；`PREFIX_MODE=full`，节点上限 100000，实际最多 20147，故与 M48 一样不触顶、每个访问过的路径节点都缓存。Q 最大误差 0、选位和访问分配一致。恒定概率推进 60208→45373（−24.6%），墙钟 **15.961→17.214 秒（0.927×，慢 7.9%）**；建塔/拆塔/闪电各 0.957×/0.892×/0.914×。衰减概率推进 −6.7%，墙钟 16.066→18.319 秒（0.877×，慢 14.0%）。完整树的新增 clone 和节点持有成本抵消推进节省；数据 `training_history/adaptive_flat_prefix_full_unbounded_b16_20261129.json`。
+
+## 2026-11-29 21:10:44 — adaptive_flat_prefix_quiet_b16
+
+- **commit**: `d07c41c` (dirty: 8 files)
+- **exit**: 0，用时 154s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=quiet AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --json training_history/adaptive_flat_prefix_quiet_b16_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_211044_adaptive_flat_prefix_quiet_b16/output.log`
+- **result**: 与 4096 初测相同 6 帧、每概率每帧重复 2 次，`PREFIX_MODE=quiet`、上限 100000（实际最多每候选 16 个静默节点，未触顶）。只缓存连续空动作前缀；首次随机动作后原地推进。Q 最大误差 0、选位和访问分配一致。恒定概率推进 120416→92508（−23.2%），墙钟 **31.566→29.732 秒（1.062×，节省 5.8%）**；建塔 32/33 候选 10.213→9.428 秒（1.083×），拆塔 2 候选 0.668→0.598 秒（1.118×），闪电 271 候选 20.685→19.706 秒（1.050×）。衰减概率推进仅 −2.7%，墙钟 31.870→32.890 秒（0.969×，慢 3.2%）。单 seed 6 帧微基准，不直接外推整个训练；数据 `training_history/adaptive_flat_prefix_quiet_b16_20261129.json`。
