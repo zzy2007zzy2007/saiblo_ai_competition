@@ -104,7 +104,9 @@ def main() -> None:
                 stats = pstats.Stats(profiler)
                 calls = []
                 needles = ("clone", "advance_round", "apply_operation_list",
-                           "_flatroll_opp_action", "_leaf_values_with", "default_sim")
+                           "_flatroll_opp_action", "_leaf_values_with", "default_sim",
+                           "encode_observation", "forward", "_call_impl",
+                           "pheromone_flat", "tower_snapshot", "ant_snapshot")
                 for (filename, lineno, name), (primitive, total, own, cum, _) in stats.stats.items():
                     if any(word in name for word in needles):
                         calls.append({"name": name, "file": Path(filename).name,

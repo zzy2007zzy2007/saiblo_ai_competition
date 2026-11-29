@@ -18526,3 +18526,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_224250_cpp_clone_ctor_search_new/output.log`
 - **result**: 独立优化版 `.pyd`、同一局面/配置：无缓存 7.428s、有缓存 6.976s，分别比现役快约 0.9% 和 2.2%。跨版本三帧选位、逐候选 Q、访问分配完全一致（Q 最大误差 0）。微基准大幅提速未等比例传到整次决策，说明这批配置的总耗时主要在其他环节。数据 `training_history/cpp_clone_ctor_search_new_20261129.json`。
+
+## 2026-11-29 23:01:21 — cpp_clone_search_profile
+
+- **commit**: `a3c216c` (dirty: 7 files)
+- **exit**: 0，用时 44s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 1 --repeats 1 --prob-modes const --const-prob 1.0 --profile-frames 0,1 --json training_history/cpp_clone_search_profile_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_230121_cpp_clone_search_profile/output.log`
+- **result**: 现役引擎、同闪电/建塔局面 profile。闪电 271 候选：无缓存叶值 3.245s、推进 1.902s、clone 0.060s；有缓存叶值 3.296s、推进 1.727s、clone 0.133s，推进调用 20991→18117，clone 调用 1566→3360。建塔 33 候选：无缓存叶值 1.685s、推进 0.872s、clone 0.020s；缓存叶值 1.721s、推进 0.649s、clone 0.044s。缓存省推进但增加 clone，叶值开销基本不变。数据 `training_history/cpp_clone_search_profile_20261129.json`。
+
+## 2026-11-29 23:02:38 — cpp_clone_leaf_profile
+
+- **commit**: `a3c216c` (dirty: 9 files)
+- **exit**: 0，用时 39s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 1 --repeats 1 --prob-modes const --const-prob 1.0 --profile-frames 0 --json training_history/cpp_clone_leaf_profile_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_230238_cpp_clone_leaf_profile/output.log`
+- **result**: 闪电局面细分叶值：缓存前/后 `_leaf_values_with` 3.247/3.251s；其中值网 `forward` 2.368/2.361s、`encode_observation` 0.829/0.836s；单独 `native_game.pheromone_flat` 约 0.008s。1295 叶子状态分 484 次叶值调用，网络有 496 次顶层 forward；动态分配保底阶段批量，后续每个 UCB 决策只评一个叶子，`value_batch=64` 的容量没有用满。数据 `training_history/cpp_clone_leaf_profile_20261129.json`。
+
+## 2026-11-29 23:03:37 — cpp_clone_leaf_profile_new
+
+- **commit**: `a3c216c` (dirty: 9 files)
+- **exit**: 0，用时 38s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 1 --repeats 1 --prob-modes const --const-prob 1.0 --profile-frames 0 --json training_history/cpp_clone_leaf_profile_new_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_230337_cpp_clone_leaf_profile_new/output.log`
+- **result**: 同闪电局面用优化版引擎：叶值 3.24s、推进 1.69–1.88s，基本不变；clone 无缓存 1566 次、0.023s（现役 0.058s），有缓存 3360 次、0.062s（现役 0.126s）。缓存总墙钟 5.310→5.208s，节省只有约 0.10s，与 clone 减少约 0.064s 一致；不能将单函数 5–6× 外推到整次决策。数据 `training_history/cpp_clone_leaf_profile_new_20261129.json`。
