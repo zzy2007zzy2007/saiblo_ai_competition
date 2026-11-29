@@ -18306,3 +18306,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_185958_flat_prob_const02194_vs_decay_16/output.log`
 - **result**: 用户确认测试应使用 PPO 网络选类，此批实际用 M48 `mc_quiet` 动作组，故主动中止，不作为 PPO 菜单的强度结论。中止前完成 3/16 局（A 恒定概率 2 胜 1 负），其余局未完成；原始日志保存在 `match_results/flat_prob_const02194_vs_decay_16/`。后续用 E3 PPO top-1 类菜单重开独立对局，不合并这 3 局。
+
+## 2026-11-29 20:19:00 — e3_noq_iter50_vs_start_32
+
+- **commit**: `e7340a6` (dirty: 7 files)
+- **exit**: 127，用时 69s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --games 16 --seed0 8310000 --workers 2 --max-rounds 512 --pos-source s1hp --pos-downgrade-a s1hp --pos-downgrade-b s1hp --pos-upgrade-a s1hp --pos-upgrade-b s1hp --rng-mode actor --policy-mode-a sample --policy-mode-b sample --json match_results/e3_noq_iter50_vs_start_32.json --tag e3_noq_iter50_vs_start_32
+  ```
+- **output**: `training_history/runs/20261129_201900_e3_noq_iter50_vs_start_32/output.log`
+- **result**: 用户在启动后要求动作类改为 top-1；原 softmax 进程主动停止，未生成完整 32 局结果，不纳入棋力比较。后续用同一 seed 和位置配方另起 `argmax` 双臂测试。
