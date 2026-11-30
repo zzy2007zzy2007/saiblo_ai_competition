@@ -1,0 +1,254 @@
+"""Compare Q and visit-count position distillation on completed PPO sidecars."""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import os
+import sys
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import torch
+
+
+ROOT = Path(__file__).resolve().parents[3]
+for item in (ROOT, ROOT / "Ant-Game", ROOT / "code"):
+    if str(item) not in sys.path:
+        sys.path.insert(0, str(item))
+
+from my_ai.az_intent.train_pos_rng import make_small_posnet  # noqa: E402
+
+SPATIAL_CLASSES = frozenset((0, 17, 18, 19, 20))
+FORMAT = "adaptive_position_distill/1"
+
+
+def manifest(data_dir: Path, train_iters: tuple[int, ...], val_iter: int) -> tuple[list[Path], list[Path]]:
+    by_iter = {}
+    for it in (*train_iters, val_iter):
+        files = sorted(data_dir.glob(f"iter{it:04d}_game*_seed*.npz"))
+        if len(files) != 64:
+            raise RuntimeError(f"iter {it}: expected 64 completed game files, found {len(files)}")
+        by_iter[it] = files
+    return [p for it in train_iters for p in by_iter[it]], by_iter[val_iter]
+
+
+def load_rows(files: list[Path], *, q_temperature: float, max_samples: int = 0) -> dict:
+    boards, classes, masks, qs, ns, tq, tn = [], [], [], [], [], [], []
+    selected, sizes, counters = [], [], Counter()
+    for path in files:
+        with np.load(path, allow_pickle=False) as z:
+            file_boards = z["board"]
+            cls = z["cls"]
+            offsets = z["offsets"]
+            ops = z["candidate_ops"]
+            q = z["q"]
+            visits = z["random_visits"]
+            file_selected = z["selected"]
+            if len(offsets) != len(cls) + 1 or offsets[-1] != len(ops) or len(q) != len(ops):
+                raise AssertionError(f"invalid offsets in {path}")
+            for i, c0 in enumerate(cls):
+                c = int(c0)
+                if c not in SPATIAL_CLASSES:
+                    counters[f"skipped_{c}"] += 1
+                    continue
+                lo, hi = int(offsets[i]), int(offsets[i + 1])
+                xy = np.asarray(ops[lo:hi, 1:3], dtype=np.int32)
+                if len(xy) < 2 or np.any(xy < 0) or np.any(xy >= 19):
+                    raise AssertionError(f"invalid spatial candidates in {path}, row {i}")
+                cells = xy[:, 0] * 19 + xy[:, 1]
+                if len(np.unique(cells)) != len(cells):
+                    raise AssertionError(f"duplicate spatial candidate in {path}, row {i}")
+                qi = np.asarray(q[lo:hi], dtype=np.float32)
+                ni = np.asarray(visits[lo:hi], dtype=np.float32) + 1.0
+                if not np.isfinite(qi).all() or np.any(ni < 1):
+                    raise AssertionError(f"invalid Q/N in {path}, row {i}")
+                qi0 = np.exp(np.clip((qi - qi.max()) / q_temperature, -80, 0))
+                qi0 /= qi0.sum()
+                ni /= ni.sum()
+                mask = np.zeros(361, dtype=np.bool_)
+                mask[cells] = True
+                qrow = np.full(361, -np.inf, dtype=np.float32)
+                qrow[cells] = qi
+                nrow = np.zeros(361, dtype=np.float32)
+                nrow[cells] = ni
+                qtarget = np.zeros(361, dtype=np.float32)
+                qtarget[cells] = qi0
+                boards.append(file_boards[i])
+                classes.append(c)
+                masks.append(mask)
+                qs.append(qrow)
+                ns.append(nrow)
+                tq.append(qtarget)
+                tn.append(nrow)
+                selected.append(int(cells[int(file_selected[i])]))
+                sizes.append(len(cells))
+                counters[c] += 1
+                if max_samples and len(boards) >= max_samples:
+                    break
+        if max_samples and len(boards) >= max_samples:
+            break
+    if not boards:
+        raise RuntimeError("no spatial position samples")
+    rows = {"board": np.stack(boards), "cls": np.asarray(classes, dtype=np.int64),
+            "mask": np.stack(masks), "q": np.stack(qs), "n": np.stack(ns),
+            "target_q": np.stack(tq), "target_n": np.stack(tn),
+            "selected": np.asarray(selected, dtype=np.int64),
+            "size": np.asarray(sizes, dtype=np.int16), "counts": dict(counters)}
+    if not np.allclose(rows["target_q"].sum(1), 1, atol=1e-5):
+        raise AssertionError("Q targets do not sum to 1")
+    if not np.allclose(rows["target_n"].sum(1), 1, atol=1e-5):
+        raise AssertionError("N targets do not sum to 1")
+    if not np.all(rows["mask"][np.arange(len(boards)), rows["selected"]]):
+        raise AssertionError("selected action is not a legal candidate")
+    return rows
+
+
+def batches(rows: dict, indices: np.ndarray, device: str, target_name: str) -> tuple:
+    board = torch.from_numpy(rows["board"][indices].astype(np.float32)).to(device)
+    cls = torch.from_numpy(rows["cls"][indices]).to(device)
+    mask = torch.from_numpy(rows["mask"][indices]).to(device)
+    target = torch.from_numpy(rows[f"target_{target_name}"][indices]).to(device)
+    return board, cls, mask, target
+
+
+def logits_for(net, board, cls, mask):
+    out = net(board)["action_map"][torch.arange(len(cls), device=board.device), cls]
+    return out.reshape(-1, 361).masked_fill(~mask, -1e9)
+
+
+def summarize(net, rows: dict, target_name: str, device: str, batch_size: int) -> dict:
+    net.eval()
+    all_pred, ce = [], []
+    with torch.no_grad():
+        for ix in np.array_split(np.arange(len(rows["cls"])),
+                                 max(1, int(np.ceil(len(rows["cls"]) / batch_size)))):
+            board, cls, mask, target = batches(rows, ix, device, target_name)
+            logp = torch.log_softmax(logits_for(net, board, cls, mask), dim=1)
+            all_pred.append(logp.argmax(1).cpu().numpy())
+            ce.append((-(target * logp).sum(1)).cpu().numpy())
+    pred = np.concatenate(all_pred)
+    loss = np.concatenate(ce)
+    oracle_q = rows["q"].max(1)
+    got_q = rows["q"][np.arange(len(pred)), pred]
+    q_argmax = rows["q"].argmax(1)
+    n_argmax = rows["n"].argmax(1)
+    random_q = np.where(rows["mask"], rows["q"], 0).sum(1) / rows["size"]
+    selected_q = rows["q"][np.arange(len(pred)), rows["selected"]]
+
+    def group(ix):
+        return {"n": int(ix.sum()), "teacher_ce": float(loss[ix].mean()),
+                "q_top1_pct": float((pred[ix] == q_argmax[ix]).mean() * 100),
+                "n_top1_pct": float((pred[ix] == n_argmax[ix]).mean() * 100),
+                "q_regret_mean": float((oracle_q[ix] - got_q[ix]).mean()),
+                "random_q_regret_mean": float((oracle_q[ix] - random_q[ix]).mean()),
+                "search_chosen_q_regret_mean": float((oracle_q[ix] - selected_q[ix]).mean())}
+    is_build = rows["cls"] == 0
+    is_super = np.isin(rows["cls"], [17, 18, 19, 20])
+    groups = {"all": group(np.ones(len(pred), dtype=bool)), "build": group(is_build),
+              "super": group(is_super)}
+    groups.update({str(c): group(rows["cls"] == c) for c in sorted(set(rows["cls"]))})
+    groups["balanced_ce"] = (groups["build"]["teacher_ce"] + groups["super"]["teacher_ce"]) / 2
+    return groups
+
+
+def training_indices(rows: dict, rng: np.random.Generator) -> np.ndarray:
+    build = np.flatnonzero(rows["cls"] == 0)
+    other = np.flatnonzero(rows["cls"] != 0)
+    if not len(build) or not len(other):
+        raise RuntimeError("class-balanced training needs build and superweapon samples")
+    half = len(rows["cls"]) // 2
+    chosen = np.concatenate((rng.choice(build, half, replace=True),
+                             rng.choice(other, len(rows["cls"]) - half, replace=True)))
+    rng.shuffle(chosen)
+    return chosen
+
+
+def train_arm(name: str, initial: dict, train: dict, val: dict, args, out_dir: Path) -> dict:
+    torch.manual_seed(args.seed)
+    net = make_small_posnet(in_ch=28, ch=32, n_conv=6, n_out=24, dropout=0.0).to(args.device)
+    net.load_state_dict(initial, strict=True)
+    opt = torch.optim.Adam(net.parameters(), lr=args.lr, betas=(0.9, 0.95))
+    rng = np.random.default_rng(args.seed + 119)
+    before = summarize(net, val, name, args.device, args.batch_size)
+    print(f"[{name}] epoch=0 val={json.dumps(before, ensure_ascii=False)}", flush=True)
+    best_ce, best_epoch, best_state, best_report = before["balanced_ce"], 0, copy.deepcopy(net.state_dict()), before
+    for epoch in range(1, args.epochs + 1):
+        order = training_indices(train, rng)
+        net.train()
+        loss_sum = 0.0
+        for ix in np.array_split(order, int(np.ceil(len(order) / args.batch_size))):
+            board, cls, mask, target = batches(train, ix, args.device, name)
+            logp = torch.log_softmax(logits_for(net, board, cls, mask), dim=1)
+            loss = -(target * logp).sum(1).mean()
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            opt.step()
+            loss_sum += float(loss.detach()) * len(ix)
+        report = summarize(net, val, name, args.device, args.batch_size)
+        print(f"[{name}] epoch={epoch} train_ce={loss_sum/len(order):.5f} "
+              f"val={json.dumps(report, ensure_ascii=False)}", flush=True)
+        if report["balanced_ce"] < best_ce:
+            best_ce, best_epoch, best_state, best_report = (report["balanced_ce"], epoch,
+                                                            copy.deepcopy(net.state_dict()), report)
+    path = out_dir / f"position_{name}.pt"
+    torch.save({"format": FORMAT, "target": name, "model_state": best_state,
+                "spec": {"in_ch": 28, "ch": 32, "n_conv": 6, "n_out": 24, "dropout": 0.0},
+                "best_epoch": best_epoch, "val": best_report,
+                "train_iters": list(args.train_iters), "val_iter": args.val_iter,
+                "q_temperature": args.q_temperature}, path)
+    return {"checkpoint": str(path), "best_epoch": best_epoch, "initial": before,
+            "best": best_report}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--data-dir", type=Path, required=True)
+    ap.add_argument("--out-dir", type=Path, required=True)
+    ap.add_argument("--train-iters", type=int, nargs="+", default=[1, 2, 3])
+    ap.add_argument("--val-iter", type=int, default=4)
+    ap.add_argument("--q-temperature", type=float, default=0.25)
+    ap.add_argument("--epochs", type=int, default=4)
+    ap.add_argument("--batch-size", type=int, default=128)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--seed", type=int, default=20261130)
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--max-samples", type=int, default=0, help="smoke only; per split")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    if args.q_temperature <= 0 or args.epochs < 1 or args.batch_size < 1:
+        ap.error("invalid temperature, epochs, or batch size")
+    if args.val_iter in args.train_iters:
+        ap.error("validation iter must be excluded from training")
+    args.train_iters = tuple(args.train_iters)
+    torch.set_num_threads(2)
+    os.environ["OMP_NUM_THREADS"] = "2"
+    tr_files, va_files = manifest(args.data_dir, args.train_iters, args.val_iter)
+    train = load_rows(tr_files, q_temperature=args.q_temperature, max_samples=args.max_samples)
+    val = load_rows(va_files, q_temperature=args.q_temperature, max_samples=args.max_samples)
+    print(f"[data] train_games={len(tr_files)} val_games={len(va_files)} "
+          f"train={len(train['cls'])} val={len(val['cls'])} "
+          f"train_counts={train['counts']} val_counts={val['counts']}", flush=True)
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    if args.dry_run:
+        return 0
+    torch.manual_seed(args.seed)
+    initial = copy.deepcopy(make_small_posnet(in_ch=28, ch=32, n_conv=6, n_out=24,
+                                               dropout=0.0).state_dict())
+    result = {"format": FORMAT, "data_dir": str(args.data_dir),
+              "train_iters": list(args.train_iters), "val_iter": args.val_iter,
+              "train_games": len(tr_files), "val_games": len(va_files),
+              "train_counts": train["counts"], "val_counts": val["counts"],
+              "q_temperature": args.q_temperature, "seed": args.seed, "arms": {}}
+    for name in ("q", "n"):
+        result["arms"][name] = train_arm(name, initial, train, val, args, args.out_dir)
+        (args.out_dir / "report.json").write_text(json.dumps(result, indent=2, ensure_ascii=False),
+                                                  encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
