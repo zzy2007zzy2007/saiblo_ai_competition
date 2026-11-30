@@ -18790,3 +18790,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261130_100021_adaptive_beta5_vs_m52_criticleaf_16_20261130/output.log`
 - **result**: A=全合法位置动态 flat、E3 iter50 critic 叶、K8、β5；B=历史 `az_bridge_ai_m52_criticleaf.py`（E3 iter150 top-1 类、s1hp 预选最多 8 格、每格固定 64 次 flat rollout、E3 iter50 critic 叶）。seed 7–14 换边 16 局、8 并发。**A 5/16，B 11/16**；A−B 最终血差均值 −3.6875 HP、逐局 SE 3.674 HP，平均 496.9 回合。A 先手 2/8、后手 3/8；各 seed 的 A 胜数依次为 1,0,1,1,1,0,0,1。全部 `verdict=engine`、非法 0、双方有大量实际动作，32 份归档 stderr 未见 traceback、FATAL 或 `error_hold>0`。B 日志证明 `AZAI_LEAF_CRITIC_CKPT` 为 E3 iter50，`hp_diff(leaf)+γ^Δ·V(leaf)` 且 `leaf_critic` 生效；A 日志证明 `adaptive_flat`、β5、K8 生效。耗时 1347s。本轮提示旧 M52 完整位置方案更强，但候选集、预算、随机 rollout 调度和实现框架均不同，不能把差距单独归因 β 或 K8；16 局不够精确估计真实胜率。
+
+## 2026-11-30 10:35:54 — ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130
+
+- **commit**: `e1e4fd1` (dirty: 7 files)
+- **exit**: 1，用时 4638s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=5 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source adaptive_flat --head-mlp 64 --critic vsep --gae-lam 1.0 --gamma 0.99 --aux-lambda 0 --resume checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --resume-allow-missing-explore-state 1 --iters 12 --iters-mode relative --games-per-iter 64 --workers 8 --max-rounds 512 --minibatch 4096 --ckpt-every 1 --seed 31 --device cuda --out-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130
+  ```
+- **output**: `training_history/runs/20261130_103554_ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/output.log`
+- **result**: 第 1 iter 完整完成：64 局、63,088 决策，rollout 3410.0s、PPO 更新 18.6s、总 3432.3s，六项 PPO 闸门全 PASS、非法 0，critic explained variance 0.2102、局长均值 492.9 决策/局。日志确认 `aux_lambda=0`、`aux_abs_sum=0`、`explore_beta=0`，`iter0001.pt` 已保存。第 2 iter 采集到 16/64 局时，因用户要求保存搜索 Q/访问分布，**主动精确终止**该进程（PID 56808 及其 8 个 worker），因此 run_logged exit=1；未完成的第 2 iter 没有 checkpoint 或训练更新，会从 `iter0001.pt` 用相同 seed 编号重采。旁路记录器与 `--iters-mode total` 无探索状态续训后备已在 commit `2dfb9cc` 实现、测试，后续单独 run_logged 记录。

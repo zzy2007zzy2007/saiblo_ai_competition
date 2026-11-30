@@ -15,3 +15,7 @@
 现有进程已导入代码，不能安全热启用记录。先完成并保存正在进行的 iter，再精确停止该训练进程；保留原日志与 checkpoint。给 `--iters-mode total` 增加从 checkpoint `iter` 字段恢复循环下标的后备路径（`explore_state=None` 且显式允许缺失时）；否则旧实现会从 iter0 重启，复用 seed 和覆盖 checkpoint。用 `iter000N.pt`、同一输出目录、`--iters 12 --iters-mode total`、相同训练配置并增加 sidecar 环境变量接续；校验新起点 N、下一轮 seed、checkpoint 序号，最终达到 `iter0012.pt`。停机前已完成的 iter 若要补齐蒸馏数据，训练结束后可从对应的上一个 checkpoint 按相同 seed 做 collect-only 重放，费用约一小时/iter；先保证后续迭代实时留存。
 
 训练完再决定蒸馏目标：原始 Q 有访问次数不均与选择偏差，先基于访问数分层检查噪声，再比较 Q 回归、同类内软排序或访问分布目标，并用独立游戏 seed 验证位置网棋力。
+
+## 实施与初验
+
+实现见 `code/my_ai/az_intent/ppo_v3_adaptive_distill.py`，收集器仅在环境变量 `AZAI_PPO_V3_ADAPTIVE_DISTILL_DIR` 非空时调用。固定建塔局面的记录开/关选位相同，33 个候选的 Q、静默分、访问数与预算、被选操作均对齐。64 回合真实采集冒烟有 128 行 PPO 决策、14 条需要选位置的样本，压缩 NPZ 为 29,146 B（约 2.1 KB/位置样本；后期复杂局面可能更大）。侧车元数据保存 β、K、critic checkpoint 等搜索配方。`--iters-mode total` 从无 `explore_state` 的 `iter0001.pt` 读取 `iter=1` 后备，零迭代干跑已验证不会回到 iter0。原跑在 iter1 完整 checkpoint 后中断，续跑从总 iter1 到 12，首轮旁路文件待真实检查。
