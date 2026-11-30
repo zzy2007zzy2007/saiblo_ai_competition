@@ -47,13 +47,20 @@ def random_hit_prob(m: int, k: int, n_best: int) -> float:
 
 def eval_net(ckpt_path: Path, rows: dict, *, device: str, batch_size: int) -> dict:
     blob = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    if blob.get("format") != "adaptive_position_distill/1":
+    fmt = blob.get("format")
+    if fmt == "adaptive_position_distill/1":
+        spec = blob["spec"]
+        target, best_epoch = blob["target"], blob["best_epoch"]
+    elif fmt == "ppo_independent_position/1":
+        spec = {"in_ch": 28, "ch": 32, "n_conv": 6, "n_out": 24, "dropout": 0.0}
+        target, best_epoch = "ppo_position", None
+    else:
         raise ValueError(f"unexpected checkpoint format: {ckpt_path}")
-    net = make_small_posnet(**blob["spec"]).to(device)
+    net = make_small_posnet(**spec).to(device)
     net.load_state_dict(blob["model_state"], strict=True)
     net.eval()
     n = len(rows["cls"])
-    ranked = np.empty((n, 24), dtype=np.int16)
+    ranked = np.empty((n, 361), dtype=np.int16)
     with torch.no_grad():
         for start in range(0, n, batch_size):
             stop = min(n, start + batch_size)
@@ -62,14 +69,17 @@ def eval_net(ckpt_path: Path, rows: dict, *, device: str, batch_size: int) -> di
             cls = torch.from_numpy(rows["cls"][ix]).to(device)
             mask = torch.from_numpy(rows["mask"][ix]).to(device)
             scores = logits_for(net, board, cls, mask).cpu().numpy()
-            ranked[ix] = np.argsort(-scores, axis=1)[:, :24]
+            ranked[ix] = np.argsort(-scores, axis=1)
     q = rows["q"]
     visits = rows["n"]
     sizes = rows["size"]
     q_best = q.max(axis=1)
     n_best = visits.max(axis=1)
-    sample = {k: {"q_hit": [], "n_hit": [], "q_regret": [],
-                  "random_q_hit": [], "random_n_hit": [], "random_q_regret": []}
+    q_best_rank = np.empty(n, dtype=np.int16)
+    q_top3_rank = np.empty(n, dtype=np.int16)
+    sample = {k: {"q_hit": [], "q_top3_hit": [], "n_hit": [], "q_regret": [],
+                  "random_q_hit": [], "random_q_top3_hit": [],
+                  "random_n_hit": [], "random_q_regret": []}
               for k in (1, 8, 24)}
     for i in range(n):
         valid_q = q[i, rows["mask"][i]]
@@ -77,22 +87,31 @@ def eval_net(ckpt_path: Path, rows: dict, *, device: str, batch_size: int) -> di
         m = int(sizes[i])
         qt = int((valid_q == q_best[i]).sum())
         nt = int((valid_n == n_best[i]).sum())
+        valid_cells = np.flatnonzero(rows["mask"][i])
+        teacher_top3 = valid_cells[np.argsort(-valid_q, kind="stable")[:3]]
+        model_rank = np.empty(361, dtype=np.int16)
+        model_rank[ranked[i]] = np.arange(1, 362, dtype=np.int16)
+        q_best_rank[i] = int(model_rank[valid_cells[valid_q == q_best[i]]].min())
+        q_top3_rank[i] = int(model_rank[teacher_top3].min())
         for k, cols in sample.items():
             kk = min(k, m)
             top = ranked[i, :kk]
             if not rows["mask"][i, top].all():
                 raise AssertionError("model top-K contains an illegal cell")
             cols["q_hit"].append(bool((q[i, top] == q_best[i]).any()))
+            cols["q_top3_hit"].append(bool(np.isin(top, teacher_top3).any()))
             cols["n_hit"].append(bool((visits[i, top] == n_best[i]).any()))
             cols["q_regret"].append(float(q_best[i] - q[i, top].max()))
             cols["random_q_hit"].append(random_hit_prob(m, kk, qt))
+            cols["random_q_top3_hit"].append(random_hit_prob(m, kk, len(teacher_top3)))
             cols["random_n_hit"].append(random_hit_prob(m, kk, nt))
             cols["random_q_regret"].append(float(q_best[i] - np.dot(
                 random_max_weights(m, kk), np.sort(valid_q).astype(np.float64))))
     groups = {"all": np.ones(n, dtype=bool), "build": rows["cls"] == 0,
               "lightning": rows["cls"] == 17,
               "other_super": np.isin(rows["cls"], [18, 19, 20])}
-    result = {"target": blob["target"], "best_epoch": blob["best_epoch"], "by_group": {}}
+    result = {"target": target, "best_epoch": best_epoch, "checkpoint": str(ckpt_path),
+              "by_group": {}}
     for name, mask in groups.items():
         if not mask.any():
             continue
@@ -100,6 +119,10 @@ def eval_net(ckpt_path: Path, rows: dict, *, device: str, batch_size: int) -> di
         for k, cols in sample.items():
             group[f"top{k}"] = {metric: float(np.mean(np.asarray(vals)[mask]))
                                  for metric, vals in cols.items()}
+        group["q_best_threshold_k"] = {str(t): int(np.quantile(q_best_rank[mask], t, method="higher"))
+                                      for t in (0.9, 0.95, 0.99)}
+        group["q_top3_threshold_k"] = {str(t): int(np.quantile(q_top3_rank[mask], t, method="higher"))
+                                      for t in (0.9, 0.95, 0.99)}
         result["by_group"][name] = group
     return result
 
@@ -109,6 +132,7 @@ def main() -> int:
     ap.add_argument("--data-dir", type=Path, required=True)
     ap.add_argument("--ckpt-q", type=Path, required=True)
     ap.add_argument("--ckpt-n", type=Path, required=True)
+    ap.add_argument("--ckpt-ppo", type=Path, default=None)
     ap.add_argument("--val-iter", type=int, default=4)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--device", default="cuda")
@@ -121,16 +145,22 @@ def main() -> int:
     rows = load_rows(files, q_temperature=0.25)
     out = {"val_iter": args.val_iter, "games": len(files), "samples": len(rows["cls"]),
            "arms": {}}
-    for name, ckpt in (("q", args.ckpt_q), ("n", args.ckpt_n)):
+    ckpts = [("q", args.ckpt_q), ("n", args.ckpt_n)]
+    if args.ckpt_ppo is not None:
+        ckpts.append(("ppo", args.ckpt_ppo))
+    for name, ckpt in ckpts:
         out["arms"][name] = eval_net(ckpt, rows, device=args.device, batch_size=args.batch_size)
         for group in ("build", "lightning"):
             g = out["arms"][name]["by_group"][group]
             print(f"[{name}] {group} n={g['n']} " + " ".join(
-                f"@{k} Q={g[f'top{k}']['q_hit']:.3f} N={g[f'top{k}']['n_hit']:.3f} "
+                f"@{k} Q={g[f'top{k}']['q_hit']:.3f} Q3={g[f'top{k}']['q_top3_hit']:.3f} "
+                f"N={g[f'top{k}']['n_hit']:.3f} "
                 f"Qreg={g[f'top{k}']['q_regret']:.3f} "
                 f"randomQ={g[f'top{k}']['random_q_hit']:.3f} "
                 f"randomReg={g[f'top{k}']['random_q_regret']:.3f}"
-                for k in (1, 8, 24)), flush=True)
+                for k in (1, 8, 24)) +
+                  f" QbestK={g['q_best_threshold_k']} Q3K={g['q_top3_threshold_k']}",
+                  flush=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
