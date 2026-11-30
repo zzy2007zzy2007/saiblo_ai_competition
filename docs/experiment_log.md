@@ -18757,3 +18757,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261130_091651_adaptive_critic_beta_visits_20261130/output.log`
 - **result**: 3 个独立游戏 seed，各采前/后期建塔、拆塔、闪电局面，合计 18 帧。E3 iter150 actor、E3 iter50 critic、K8、预算 `min(16m,1024)`、稀疏回合 `1,4,8`、全合法位置、const p=1；β=.25/1/2/5/10/20/40 各评一遍，并用同模拟器对每候选均分 64 次（闪电 271 格因总量上限各 11 次）作离线参考。完整逐格访问分布在 `training_history/adaptive_critic_beta_visits_20261130.json`，汇总在 `docs/plan_adaptive_critic_k8_vs_e3_criticleaf_20261130.md`。β=5 在闪电平均 93% 格仅保底 2 次，β=10 为 76%，β=20 为 47%；建塔 β=20 接近均匀且参考首位只重合 2/6，β=10 为 5/6。选 β=10、20 各与 β=5 做换边镜像对局。参考有 Monte Carlo 噪声，不能据此断言棋力。扫描用时 358s、exit 0。
+
+## 2026-11-30 09:25:40 — adaptive_critic_beta10_vs5_16_20261130
+
+- **commit**: `9ab891d` (dirty: 7 files)
+- **exit**: 0，用时 996s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=ADAPTIVE_CRITIC_BETA10_VS5_16_20261130 --jobs=8 --ai0=code/test_match/ppo_v3_adaptive_critic_k8_beta10_ai.py --ai1=code/test_match/ppo_v3_adaptive_critic_k8_ai.py 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261130_092540_adaptive_critic_beta10_vs5_16_20261130/output.log`
+- **result**: A=β10、B=β5，同 E3 iter150 top-1 actor 与 E3 iter50 critic、全合法位置、K8、预算和其他搜索参数相同；seed 7–14 换边 16 局、8 并发。**A 8/16，B 8/16**，A−B 最终血量差均值 +2.125 HP、逐局 SE 3.038 HP，平均 505.4 回合。全部 `verdict=engine`、非法 0、双方实际出招；32 个 SDK stderr 汇总均未见 `error_hold>0` 或 traceback。配对 seed 的 A 胜数依次为 0,2,2,0,1,0,1,2。β10 离线选位较接近参考，但本批无可辨棋力优势。
