@@ -75,14 +75,14 @@ def eval_net(ckpt_path: Path, rows: dict, *, device: str, batch_size: int) -> di
         valid_q = q[i, rows["mask"][i]]
         valid_n = visits[i, rows["mask"][i]]
         m = int(sizes[i])
-        qt = int(np.isclose(valid_q, q_best[i], atol=1e-6).sum())
+        qt = int((valid_q == q_best[i]).sum())
         nt = int((valid_n == n_best[i]).sum())
         for k, cols in sample.items():
             kk = min(k, m)
             top = ranked[i, :kk]
             if not rows["mask"][i, top].all():
                 raise AssertionError("model top-K contains an illegal cell")
-            cols["q_hit"].append(bool(np.isclose(q[i, top], q_best[i], atol=1e-6).any()))
+            cols["q_hit"].append(bool((q[i, top] == q_best[i]).any()))
             cols["n_hit"].append(bool((visits[i, top] == n_best[i]).any()))
             cols["q_regret"].append(float(q_best[i] - q[i, top].max()))
             cols["random_q_hit"].append(random_hit_prob(m, kk, qt))
