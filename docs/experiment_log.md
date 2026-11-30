@@ -18779,3 +18779,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261130_094230_adaptive_critic_beta20_vs5_16_20261130/output.log`
 - **result**: A=β20、B=β5，其余配置同上；seed 7–14 换边 16 局、8 并发。**A 6/16，B 10/16**，A−B 最终血差均值 −4.8125 HP、逐局 SE 4.117 HP，平均 489.9 回合。全部 `verdict=engine`、非法 0、双方实际出招；32 个 SDK stderr 汇总均未见 `error_hold>0` 或 traceback。配对 seed 的 A 胜数为 1,1,1,0,0,0,2,1。β20 未显示收益，连同 β10 8:8 结果，本轮保留 β5 作历史配置对照。
+
+## 2026-11-30 10:00:21 — adaptive_beta5_vs_m52_criticleaf_16_20261130
+
+- **commit**: `7ce9388` (dirty: 7 files)
+- **exit**: 0，用时 1347s
+- **cmd**:
+  ```bash
+  env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=ADAPTIVE_BETA5_VS_M52_CRITICLEAF_16_20261130 --jobs=8 --ai0=code/test_match/ppo_v3_adaptive_critic_k8_ai.py --ai1=code/test_match/az_bridge_ai_m52_criticleaf.py 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261130_100021_adaptive_beta5_vs_m52_criticleaf_16_20261130/output.log`
+- **result**: A=全合法位置动态 flat、E3 iter50 critic 叶、K8、β5；B=历史 `az_bridge_ai_m52_criticleaf.py`（E3 iter150 top-1 类、s1hp 预选最多 8 格、每格固定 64 次 flat rollout、E3 iter50 critic 叶）。seed 7–14 换边 16 局、8 并发。**A 5/16，B 11/16**；A−B 最终血差均值 −3.6875 HP、逐局 SE 3.674 HP，平均 496.9 回合。A 先手 2/8、后手 3/8；各 seed 的 A 胜数依次为 1,0,1,1,1,0,0,1。全部 `verdict=engine`、非法 0、双方有大量实际动作，32 份归档 stderr 未见 traceback、FATAL 或 `error_hold>0`。B 日志证明 `AZAI_LEAF_CRITIC_CKPT` 为 E3 iter50，`hp_diff(leaf)+γ^Δ·V(leaf)` 且 `leaf_critic` 生效；A 日志证明 `adaptive_flat`、β5、K8 生效。耗时 1347s。本轮提示旧 M52 完整位置方案更强，但候选集、预算、随机 rollout 调度和实现框架均不同，不能把差距单独归因 β 或 K8；16 局不够精确估计真实胜率。
