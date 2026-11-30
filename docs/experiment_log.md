@@ -18768,3 +18768,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261130_092540_adaptive_critic_beta10_vs5_16_20261130/output.log`
 - **result**: A=β10、B=β5，同 E3 iter150 top-1 actor 与 E3 iter50 critic、全合法位置、K8、预算和其他搜索参数相同；seed 7–14 换边 16 局、8 并发。**A 8/16，B 8/16**，A−B 最终血量差均值 +2.125 HP、逐局 SE 3.038 HP，平均 505.4 回合。全部 `verdict=engine`、非法 0、双方实际出招；32 个 SDK stderr 汇总均未见 `error_hold>0` 或 traceback。配对 seed 的 A 胜数依次为 0,2,2,0,1,0,1,2。β10 离线选位较接近参考，但本批无可辨棋力优势。
+
+## 2026-11-30 09:42:31 — adaptive_critic_beta20_vs5_16_20261130
+
+- **commit**: `9ab891d` (dirty: 8 files)
+- **exit**: 0，用时 977s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=ADAPTIVE_CRITIC_BETA20_VS5_16_20261130 --jobs=8 --ai0=code/test_match/ppo_v3_adaptive_critic_k8_beta20_ai.py --ai1=code/test_match/ppo_v3_adaptive_critic_k8_ai.py 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261130_094230_adaptive_critic_beta20_vs5_16_20261130/output.log`
+- **result**: A=β20、B=β5，其余配置同上；seed 7–14 换边 16 局、8 并发。**A 6/16，B 10/16**，A−B 最终血差均值 −4.8125 HP、逐局 SE 4.117 HP，平均 489.9 回合。全部 `verdict=engine`、非法 0、双方实际出招；32 个 SDK stderr 汇总均未见 `error_hold>0` 或 traceback。配对 seed 的 A 胜数为 1,1,1,0,0,0,2,1。β20 未显示收益，连同 β10 8:8 结果，本轮保留 β5 作历史配置对照。
