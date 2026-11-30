@@ -566,10 +566,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # ⚠️ 位置层来源必须在**任何** `ppo_v3_pos` 调用之前写进环境（`pos_source()` 每次现读）
     pos_src = (args.pos_source or _env("AZAI_PPO_POS_SOURCE", "catalog")).strip()
-    if pos_src not in ("catalog", "s1hp"):
-        _log(f"!! AZAI_PPO_POS_SOURCE={pos_src!r} 不认识（catalog|s1hp）")
+    if pos_src not in ("catalog", "s1hp", "adaptive_flat"):
+        _log(f"!! AZAI_PPO_POS_SOURCE={pos_src!r} 不认识（catalog|s1hp|adaptive_flat）")
         return 2
     os.environ["AZAI_PPO_V3_POS_SOURCE"] = pos_src
+    if pos_src == "adaptive_flat":
+        from my_ai.az_intent.ppo_v3_pos import set_random_game_seed
+        set_random_game_seed(seed)
     STATS["pos_source"] = pos_src
     temp = float(args.temp if args.temp is not None else _env("AZAI_PPO_TEMP", "0"))
     STATS["temp"] = temp
