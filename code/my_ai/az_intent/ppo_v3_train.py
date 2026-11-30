@@ -3789,16 +3789,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     #: **续训的 iter 起点**（`--iters-mode total` ⇒ 从 ckpt 的 `iters_done` 接着跑到 `--iters`；
     #: `relative`（默认）= 现行为：从 0 开始跑 `--iters` 个 iter ⇒ 与改动前逐位相同）
     _it_begin = 0
-    if str(args.iters_mode) == "total" and _resume_explore_state is not None:
-        _it_begin = int(_resume_explore_state.get("iters_done") or 0)
+    if str(args.iters_mode) == "total" and args.resume:
+        # Runs without explore/goal-bias deliberately save explore_state=None.
+        # Their checkpoint iter still identifies the next rollout seed and
+        # checkpoint index; restarting at zero would replay games and overwrite
+        # completed checkpoints.  Missing *active* exploration state remains
+        # guarded above by --resume-allow-missing-explore-state.
+        if _resume_explore_state is not None:
+            _it_begin = int(_resume_explore_state.get("iters_done") or 0)
+        elif resume_meta.get("iter") is not None:
+            _it_begin = int(resume_meta["iter"])
+            print(f"[train] `--iters-mode total`：无 explore_state，按 ckpt iter={_it_begin} "
+                  "恢复采集 seed 与 checkpoint 序号", flush=True)
+        else:
+            raise ValueError("--iters-mode total 续训需要 explore_state.iters_done 或 ckpt iter")
         print(f"[train] `--iters-mode total`：从 iter **{_it_begin}** 接着跑到 **{int(args.iters)}**"
-              f"（退火/门控的进度按**总进度** `t/T` 算 ⇒ 不会重来）", flush=True)
+              + ("（退火/门控按总进度接续）" if _resume_explore_state is not None
+                 else "（无活动探索状态；seed 与 checkpoint 序号接续）"), flush=True)
         if _it_begin >= int(args.iters):
             print(f"[train] ⚠️ ckpt 已完成 {_it_begin} iter ≥ 目标 {int(args.iters)} ⇒ 什么都不用跑",
                   flush=True)
-        _adv_env0 = (_resume_explore_state.get("adv_std_env_0")
-                     if _resume_explore_state.get("adv_std_env_0") is not None else _adv_env0)
-        _ex_t_open = _resume_explore_state.get("t_open1", _ex_t_open)
+        if _resume_explore_state is not None:
+            _adv_env0 = (_resume_explore_state.get("adv_std_env_0")
+                         if _resume_explore_state.get("adv_std_env_0") is not None else _adv_env0)
+            _ex_t_open = _resume_explore_state.get("t_open1", _ex_t_open)
     if args.collect_iter_index is not None:
         replay_it = int(args.collect_iter_index)
         if (not args.collect_only or not args.resume or replay_it < 0

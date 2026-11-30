@@ -1369,14 +1369,31 @@ def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_
     rows: list[dict] = []
     stats: list[dict] = []
     _rec_dir = os.environ.get("AZAI_S1HP_TIE_REC_DIR", "").strip()
+    _distill_dir = os.environ.get("AZAI_PPO_V3_ADAPTIVE_DISTILL_DIR", "").strip()
+    if _distill_dir:
+        from my_ai.az_intent.ppo_v3_adaptive_distill import position_decider, save_game
+        if os.environ.get("AZAI_PPO_V3_POS_SOURCE", "").strip() != "adaptive_flat":
+            raise ValueError("adaptive distill sidecars require adaptive_flat position source")
+    else:
+        position_decider = None
+        save_game = None
     if _rec_dir:
         Path(_rec_dir).mkdir(parents=True, exist_ok=True)
     for seed, gid in zip(seeds, game_ids):
         st: dict[str, Any] = {}
         n0 = len(rows)
-        rows.extend(collect_game_policy(pol, int(seed), max_rounds=int(max_rounds),
-                                       game_id=int(gid), feat=feat, aux=aux, stats_out=st,
-                                       board_dtype=board_dtype, logit_bonus=logit_bonus))
+        game_rows = collect_game_policy(pol, int(seed), max_rounds=int(max_rounds),
+                                        game_id=int(gid), feat=feat, aux=aux, stats_out=st,
+                                        board_dtype=board_dtype, logit_bonus=logit_bonus,
+                                        position_decider=position_decider)
+        if save_game is not None:
+            n_trace, n_bytes = save_game(game_rows, seed=int(seed), game_id=int(gid),
+                                         out_dir=_distill_dir)
+            st["adaptive_distill_samples"] = int(n_trace)
+            st["adaptive_distill_bytes"] = int(n_bytes)
+            print(f"[distill] iter={int(gid)//10000} game_id={gid} seed={seed} "
+                  f"samples={n_trace} bytes={n_bytes}", flush=True)
+        rows.extend(game_rows)
         st["n_rows"] = len(rows) - n0                     # **M13**：预分配要靠这个数
         _dump_tie_rec(st, int(seed), int(gid), _rec_dir)   # **E26**：平局明细（默认关 ⇒ 空转）
         stats.append(st)
