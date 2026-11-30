@@ -18746,3 +18746,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261130_080408_ppo_e3_adaptive_critic_k8_1iter_20261130/output.log`
 - **result**: 外接供电、64 局/8 worker/512 回合、E3 iter50 续训 1 iter 完成，进程 exit 0。全部合法位置动态搜索采用优化版 clone 引擎、稀疏 `1,4,8`、双方随机动作概率 1、full 前缀缓存、E3 γ=.99 critic 叶（`hp_diff(leaf)+γ^Δ·V(leaf)`）、β=5、叶值批量 K8。**63,088 决策，训练器总墙钟 3546.7s = 59分06.7秒**（`run_logged` 含启动/退出为 3563s）；采集 3522.6s、PPO 更新 18.7s，约 17.8 决策/秒。上次旧配置同起点 64 局为 8932.8s、64,540 决策；本次墙钟少 60.3%、决策吞吐 2.46×，但叶网、批量、稀疏回合、对手概率、前缀缓存及 clone 引擎同时变化，不能归因单项。PPO 六项闸门全部 PASS（ratio@epoch0 最大偏差 9.54e-7、clip_frac .02571、KL .002249、ratio_p99 1.2494、entropy .4052、非法 0）；HOLD 57.1%，critic explained variance 及其余指标见 `train.jsonl`。`iter0001.pt` 已写出（394,161 B），初始/新 checkpoint 对比策略与 critic 张量 L1 差分别 57.97/71.34，确认均更新。系统开跑及结束时 `BatteryStatus=2`，中途抽查也始终充电。此单 iter 只验证吞吐与训练管线，不证明 β=5 或 critic+K8 棋力。
+
+## 2026-11-30 09:16:51 — adaptive_critic_beta_visits_20261130
+
+- **commit**: `e6a67ab` (dirty: 7 files)
+- **exit**: 0，用时 358s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/scan_adaptive_beta_visits.py --seeds 7000003,7000013,7000023 --max-rounds 384 --per-class 2 --betas 0.25,1,2,5,10,20,40 --json training_history/adaptive_critic_beta_visits_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_091651_adaptive_critic_beta_visits_20261130/output.log`
+- **result**: 3 个独立游戏 seed，各采前/后期建塔、拆塔、闪电局面，合计 18 帧。E3 iter150 actor、E3 iter50 critic、K8、预算 `min(16m,1024)`、稀疏回合 `1,4,8`、全合法位置、const p=1；β=.25/1/2/5/10/20/40 各评一遍，并用同模拟器对每候选均分 64 次（闪电 271 格因总量上限各 11 次）作离线参考。完整逐格访问分布在 `training_history/adaptive_critic_beta_visits_20261130.json`，汇总在 `docs/plan_adaptive_critic_k8_vs_e3_criticleaf_20261130.md`。β=5 在闪电平均 93% 格仅保底 2 次，β=10 为 76%，β=20 为 47%；建塔 β=20 接近均匀且参考首位只重合 2/6，β=10 为 5/6。选 β=10、20 各与 β=5 做换边镜像对局。参考有 Monte Carlo 噪声，不能据此断言棋力。扫描用时 358s、exit 0。
