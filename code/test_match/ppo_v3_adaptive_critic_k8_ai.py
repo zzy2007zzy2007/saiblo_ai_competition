@@ -24,7 +24,7 @@ CONFIG = {
     "AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT": CRITIC,
     "AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH": "8",
     "AZAI_PPO_V3_ADAPTIVE_B_PER_CAND": "16",
-    "AZAI_PPO_V3_ADAPTIVE_BETA": "5",
+    "AZAI_PPO_V3_ADAPTIVE_BETA": os.environ.get("AZAI_ADAPTIVE_BETA_TEST", "5"),
     "AZAI_PPO_V3_ADAPTIVE_B_CAP": "1024",
     "AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS": "1,4,8",
     "AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH": "0",
@@ -36,7 +36,8 @@ CONFIG = {
 }
 os.environ.update(CONFIG)
 print(f"[arm] adaptive_critic_k8 policy={POLICY} critic={CRITIC} "
-      "class=top1 positions=all-legal beta=5 batch=8 sparse=1,4,8 "
+      f"class=top1 positions=all-legal beta={CONFIG['AZAI_PPO_V3_ADAPTIVE_BETA']} "
+      "batch=8 sparse=1,4,8 "
       "opponent_p=1 prefix=full", file=sys.stderr, flush=True)
 
 # The protocol adapter captures stdout.buffer during import; do not redirect
