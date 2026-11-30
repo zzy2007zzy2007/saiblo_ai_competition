@@ -18735,3 +18735,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261130_075043_adaptive_ac_critic5_20261130/output.log`
 - **result**: 外接供电，critic β=5 的尺度探针：K1/K8/K32 为 16.877/15.501/15.322s，同一网络内节省 8.2%/9.2%，K8→K32 额外仅省约 1.2%。K1 实际推进 99,484 回合，接近旧值网的 102,762；即使访问分配更接近，K1 仍比两轮旧值网平均的 30.270s 快约 44.2%。此 β 仅为旧值网 β=.25 按约 20 HP/单位粗换算，未经过棋力调优；6 个独立局面×2 次 K8/K32 均未改选，不能推出棋力等价。数据 `training_history/adaptive_ac_critic5_20261130.json`。
+
+## 2026-11-30 08:04:08 — ppo_e3_adaptive_critic_k8_1iter_20261130
+
+- **commit**: `edeb730` (dirty: 7 files)
+- **exit**: 0，用时 3563s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=5 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source adaptive_flat --head-mlp 64 --critic vsep --gae-lam 1.0 --gamma 0.99 --aux-lambda 0.1 --resume checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --resume-allow-missing-explore-state 1 --iters 1 --iters-mode relative --games-per-iter 64 --workers 8 --max-rounds 512 --minibatch 4096 --ckpt-every 1 --seed 31 --device cuda --out-dir training_history/ppo_e3_adaptive_critic_k8_smoke_20261130
+  ```
+- **output**: `training_history/runs/20261130_080408_ppo_e3_adaptive_critic_k8_1iter_20261130/output.log`
+- **result**: 外接供电、64 局/8 worker/512 回合、E3 iter50 续训 1 iter 完成，进程 exit 0。全部合法位置动态搜索采用优化版 clone 引擎、稀疏 `1,4,8`、双方随机动作概率 1、full 前缀缓存、E3 γ=.99 critic 叶（`hp_diff(leaf)+γ^Δ·V(leaf)`）、β=5、叶值批量 K8。**63,088 决策，训练器总墙钟 3546.7s = 59分06.7秒**（`run_logged` 含启动/退出为 3563s）；采集 3522.6s、PPO 更新 18.7s，约 17.8 决策/秒。上次旧配置同起点 64 局为 8932.8s、64,540 决策；本次墙钟少 60.3%、决策吞吐 2.46×，但叶网、批量、稀疏回合、对手概率、前缀缓存及 clone 引擎同时变化，不能归因单项。PPO 六项闸门全部 PASS（ratio@epoch0 最大偏差 9.54e-7、clip_frac .02571、KL .002249、ratio_p99 1.2494、entropy .4052、非法 0）；HOLD 57.1%，critic explained variance 及其余指标见 `train.jsonl`。`iter0001.pt` 已写出（394,161 B），初始/新 checkpoint 对比策略与 critic 张量 L1 差分别 57.97/71.34，确认均更新。系统开跑及结束时 `BatteryStatus=2`，中途抽查也始终充电。此单 iter 只验证吞吐与训练管线，不证明 β=5 或 critic+K8 棋力。

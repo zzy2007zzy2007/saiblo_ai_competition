@@ -83,3 +83,9 @@
 ## 64 局 PPO 单 iter 计时计划（2026-11-30）
 
 按用户要求只跑 1 个 iter 来测实际吞吐。E3 iter50 起点、原 PPO γ=.99 / `vsep` / GAE λ=1 / `aux-lambda=.1`、64 局、8 worker、512 回合、CUDA 更新不变；位置器为**全部合法位置**动态分配，`B=16m`/cap1024、稀疏回合 `1,4,8`、双方随机动作概率 1、full 前缀缓存 cap100000、优化版 clone 引擎、E3 iter50 critic 叶（叶子血差公式）、K8、β=5。β=5 只是按 HP 尺度的粗换算，此次目的只在计时和训练管线检查，不能据此判定棋力。输出独立目录 `training_history/ppo_e3_adaptive_critic_k8_smoke_20261130`，每 iter 留 checkpoint。用 `code/run_logged.sh` 记录命令与原始日志；完成后核对 `wall_iter`、采集/更新分解、决策数、非法动作、PPO 6 项闸门、checkpoint 与供电状态。仅此单个多进程任务，不同时开其他评测。
+
+### 实测
+
+64/64 局完成，63,088 决策，**总墙钟 3546.7s = 59分06.7秒/iter**；采集 3522.6s、更新 18.7s，约 17.8 决策/秒。上次同起点旧 adaptive flat 配置的单 iter 为 8932.8s、64,540 决策；本次总时间少 60.3%、按决策吞吐为 2.46×。这是**整个配方**的改善：叶子换 critic、K8、稀疏回合、对手动作概率、前缀缓存及 clone 引擎一起变化，不能把增益归因于其中某一项。若后续分布保持类似，50 iter 线性外推约 49 小时（约 2 天），但策略更新可能改变类分布和局长，不能当作时长保证。
+
+PPO 六项闸门全部通过：ratio@epoch0 最大偏差 9.54e-7、clip_frac .02571、approx_kl .002249、ratio_p99 1.2494、entropy .4052、非法动作 0；HOLD 57.1%，critic explained variance .2095。checkpoint `iter0001.pt` 已写出，策略和 critic 权重相对起点都有变化。开跑、期间抽查和结束时均为外接充电。此实验仅验证吞吐及训练管线；β=5 与 critic+K8 尚未做棋力验收。原始命令和日志见 `docs/experiment_log.md` 的 `ppo_e3_adaptive_critic_k8_1iter_20261130` 条目。
