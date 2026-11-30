@@ -18801,3 +18801,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261130_103554_ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/output.log`
 - **result**: 第 1 iter 完整完成：64 局、63,088 决策，rollout 3410.0s、PPO 更新 18.6s、总 3432.3s，六项 PPO 闸门全 PASS、非法 0，critic explained variance 0.2102、局长均值 492.9 决策/局。日志确认 `aux_lambda=0`、`aux_abs_sum=0`、`explore_beta=0`，`iter0001.pt` 已保存。第 2 iter 采集到 16/64 局时，因用户要求保存搜索 Q/访问分布，**主动精确终止**该进程（PID 56808 及其 8 个 worker），因此 run_logged exit=1；未完成的第 2 iter 没有 checkpoint 或训练更新，会从 `iter0001.pt` 用相同 seed 编号重采。旁路记录器与 `--iters-mode total` 无探索状态续训后备已在 commit `2dfb9cc` 实现、测试，后续单独 run_logged 记录。
+
+## 2026-11-30 11:53:41 — ppo_e3_adaptive_critic_k8_beta5_noq_distill_resume_20261130
+
+- **commit**: `2dfb9cc` (dirty: 8 files)
+- **exit**: 1，用时 19112s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=5 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=20000 AZAI_PPO_V3_ADAPTIVE_DISTILL_DIR=training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source adaptive_flat --head-mlp 64 --critic vsep --gae-lam 1.0 --gamma 0.99 --aux-lambda 0 --resume training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/iter0001.pt --resume-allow-missing-explore-state 1 --iters 12 --iters-mode total --games-per-iter 64 --workers 8 --max-rounds 512 --minibatch 4096 --ckpt-every 1 --seed 31 --device cuda --out-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130
+  ```
+- **output**: `training_history/runs/20261130_115341_ppo_e3_adaptive_critic_k8_beta5_noq_distill_resume_20261130/output.log`
+- **result**: 从 `iter0001.pt` 接续完成至 `iter0005.pt`（累计 5/12 iter），逐 iter checkpoint 均已落盘；iter 1–4 的位置搜索侧车共 256 局、69,850 条多候选样本。第 6 轮采样到 29/64 局时，PPO worker 报 `ArrayMemoryError`，进程 exit=1，未发生第 6 次参数更新。同期首次蒸馏读取冒烟脚本因逐样本访问 NPZ `board` 键、重复解压整局数组也报内存错误，很可能挤压了 worker 的内存；该读取代码已修正。29 个未完成轮的侧车移入 `distill_interrupted_iter5_20261130/` 保留排查，随后从完整 `iter0005.pt` 同 seed 重跑第 6 轮，见下一条 PPO 续跑记录。
+
+## 2026-11-30 17:13:57 — adaptive_position_q_vs_n_iter1to4_20261130
+
+- **commit**: `5143764` (dirty: 8 files)
+- **exit**: 0，用时 42s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --out-dir training_history/adaptive_position_q_vs_n_20261130 --train-iters 1 2 3 --val-iter 4 --epochs 4 --batch-size 128 --device cuda
+  ```
+- **output**: `training_history/runs/20261130_171357_adaptive_position_q_vs_n_iter1to4_20261130/output.log`
+- **result**: exit=0。iter 1–3 的 192 局训练、iter 4 的 64 局留出；可无歧义映射至 `(x,y)` 的建塔/超武训练 43,688 条、验证 15,316 条。两臂 4 epoch 最佳 CE 都在 epoch 4，故追加 12 epoch 收敛检查。4 epoch 留出：建塔 Q/N 的 Q top-1 5.28%/5.45%，但 Q 遗憾 1.214/1.205 HP，均差于随机合法格 1.097；闪电 Q/N 遗憾约 1.84/1.81，优于随机约 4.21。完整报告 `training_history/adaptive_position_q_vs_n_20261130/report.json`，解释见 `docs/adaptive_position_q_vs_n_20261130.md`。
+
+## 2026-11-30 17:16:51 — adaptive_position_q_vs_n_12epoch_20261130
+
+- **commit**: `5143764` (dirty: 9 files)
+- **exit**: 0，用时 171s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --out-dir training_history/adaptive_position_q_vs_n_12epoch_20261130 --train-iters 1 2 3 --val-iter 4 --epochs 12 --batch-size 128 --device cuda
+  ```
+- **output**: `training_history/runs/20261130_171651_adaptive_position_q_vs_n_12epoch_20261130/output.log`
+- **result**: exit=0，用相同迭代、数据拆分、初始权重与超参延长到 12 epoch，Q 臂按验证 CE 留 epoch 7，N 臂留 epoch 10。iter 4 留出建塔 13,636 条：Q/N 的 Q top-1 = 5.40%/6.29%，Q 遗憾 = 1.203/1.142 HP，仍差于随机合法格 1.097；闪电 1,673 条：Q/N top-1 = 2.75%/2.57%，Q 遗憾两者均 1.884 HP，优于随机 4.206。说明闪电存在可学粗信号，建塔尚不能替代搜索；没有真实对局棋力结论。报告及权重 `training_history/adaptive_position_q_vs_n_12epoch_20261130/`，详见 `docs/adaptive_position_q_vs_n_20261130.md`。
