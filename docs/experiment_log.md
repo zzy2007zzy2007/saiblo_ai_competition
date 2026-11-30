@@ -18856,3 +18856,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261130_172404_adaptive_position_q_vs_n_topk_exact_20261130/output.log`
 - **result**: exit=0。iter 4 留出集，网络只在该类合法格排序，最高 Q 同分精确等值均算命中，随机 K 格基线用组合概率精确求期望。建塔 Q/N 网 @8 = 36.4%/40.2%（随机 25.7%），@24 = 82.5%/83.8%（随机 73.8%）；闪电 @8 = 23.0%/23.6%（随机 3.6%），@24 = 50.9%/49.5%（随机 9.7%）。Q 遗憾同样显示预筛收益：N 网 K8 建塔 0.267 vs 随机 0.339 HP、闪电 0.637 vs 随机 1.735 HP。直接 top-1 选建塔仍弱，但前 K 格可考虑交给后续搜索。完整逐臂/逐类报告 `training_history/adaptive_position_q_vs_n_12epoch_20261130/topk_report.json`；结论见 `docs/adaptive_position_q_vs_n_20261130.md`。
+
+## 2026-11-30 21:10:55 — ppo_position_vs_search_teacher_iter4_20261130
+
+- **commit**: `132bd0b` (dirty: 7 files)
+- **exit**: 0，用时 11s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_adaptive_position_recall.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --ckpt-q training_history/adaptive_position_q_vs_n_12epoch_20261130/position_q.pt --ckpt-n training_history/adaptive_position_q_vs_n_12epoch_20261130/position_n.pt --ckpt-ppo checkpoints/ppo_position_e3_iter0150.pt --val-iter 4 --out training_history/adaptive_position_q_vs_n_12epoch_20261130/topk_three_nets_report.json --device cuda
+  ```
+- **output**: `training_history/runs/20261130_211055_ppo_position_vs_search_teacher_iter4_20261130/output.log`
+- **result**: exit=0。历史独立 PPO 位置网 `checkpoints/ppo_position_e3_iter0150.pt` 与 Q/N 蒸馏网在同一 iter 4 留出侧车、同一合法候选和搜索 Q 上评估。闪电 1,673 条：PPO 网最高 Q 格 @8/@24 为 17.2%/42.0%（Q 网 23.0%/50.9%，N 网 23.6%/49.5%）；Q 前 3 任一格 @8/@24 为 36.9%/70.2%（Q 网 44.9%/77.1%，N 网 45.2%/76.7%），达到 95% 所需 K=82（Q/N 网 61/63，随机 171）；前 8 格 Q 遗憾 0.805 HP（Q/N 0.655/0.637，随机 1.735）。建塔 PPO 网直接 top-1 Q 遗憾 0.984 HP，优于 Q/N 1.203/1.142，尽管 @8/@24 召回更低。结论是 PPO 网作为闪电搜索预筛好于随机、弱于两种蒸馏网；Q 对齐度不是对局棋力。完整 JSON `training_history/adaptive_position_q_vs_n_12epoch_20261130/topk_three_nets_report.json`，解读见 `docs/adaptive_position_q_vs_n_20261130.md`。
