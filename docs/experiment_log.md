@@ -18988,3 +18988,11 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261201_184217_adaptive_ppo_stats_both_vs_random_both_64_20261201/output.log`
 - **result**: 64/64 有效，A=双方模拟 1/4/8 回合用蒸馏 PPO stats-MLP 按合法类概率抽样、位置均匀随机，B=双方在同回合用旧手工随机建塔/拆塔；A **47 胜**、B 17 胜，A 坐 P0/P1 为 20/32、27/32，平均 Δhp(A−B)=+7.97。32 组配对 seed 为 A 双胜 16、各胜一局 15、A 双负 1；非法 0、mismatch 0、无重试。整批 6006 秒。详见 `docs/adaptive_ppo_stats_both_vs_random_both_20261201.md`。
+
+## 2026-12-01 20:32:33 — adaptive_ppo_stats_vs_m52_32_20261201
+
+- **commit**: `a5740b4`（由后台进程启动；父日志包装进程退出后未自动补 experiment_log）
+- **exit**: 未捕获；主调度器正常跑完并输出最终汇总
+- **cmd**: `cmd.txt` 见 `training_history/runs/20261201_203233_adaptive_ppo_stats_vs_m52_32_20261201/cmd.txt`
+- **output**: `training_history/runs/20261201_203233_adaptive_ppo_stats_vs_m52_32_20261201/output.log`
+- **result**: 16 seed 换边共 32 局，8 jobs，用时 58.9 分钟。31 个有效局中 A/C007 为 **15 胜 16 负（48.4%）**，平均 Δhp(A−B)=−0.29；A 执 P0 为 6/16，执 P1 有效局为 9/15。`seed8206015_p1` 重试 1 次仍为 `no_result`，不计胜负。本批同时采集 adaptive rollout 排名 trace；结论见 `docs/adaptive_ppo_stats_vs_m52_32_20261201.md` 与 `docs/adaptive_q_rank_stability_20261201.md`。
