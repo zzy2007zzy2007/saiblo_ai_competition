@@ -18977,3 +18977,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261201_165751_adaptive_both_matched_vs_opp148_64_20261201/output.log`
 - **result**: 64/64 有效。A=双方随机、P0 根首回合对手概率校正以保持每条随机轨迹 3 次触发门期望，37 胜；B=现役仅对手 1/4/8 回合 p=1，27 胜。A−B 终局血量差均值 +3.28125；A 在 P0/P1 分别 14/32、23/32；32 组 seed 中 A 双胜 11、各胜一局 15、A 双负 6。非法 0、mismatch 0、stderr 无错误回退；整批 4485 秒。见 `docs/adaptive_both_sides_matched_ab_20261201.md`。
+
+## 2026-12-01 18:42:17 — adaptive_ppo_stats_both_vs_random_both_64_20261201
+
+- **commit**: `0b161f0` (dirty: 7 files)
+- **exit**: 0，用时 6006s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8204000 8204001 8204002 8204003 8204004 8204005 8204006 8204007 8204008 8204009 8204010 8204011 8204012 8204013 8204014 8204015 8204016 8204017 8204018 8204019 8204020 8204021 8204022 8204023 8204024 8204025 8204026 8204027 8204028 8204029 8204030 8204031 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/adaptive_ppo_stats_both_vs_random_both_64_20261201 --retry-invalid 1 --game-timeout-s 5400 --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1
+  ```
+- **output**: `training_history/runs/20261201_184217_adaptive_ppo_stats_both_vs_random_both_64_20261201/output.log`
+- **result**: 64/64 有效，A=双方模拟 1/4/8 回合用蒸馏 PPO stats-MLP 按合法类概率抽样、位置均匀随机，B=双方在同回合用旧手工随机建塔/拆塔；A **47 胜**、B 17 胜，A 坐 P0/P1 为 20/32、27/32，平均 Δhp(A−B)=+7.97。32 组配对 seed 为 A 双胜 16、各胜一局 15、A 双负 1；非法 0、mismatch 0、无重试。整批 6006 秒。详见 `docs/adaptive_ppo_stats_both_vs_random_both_20261201.md`。

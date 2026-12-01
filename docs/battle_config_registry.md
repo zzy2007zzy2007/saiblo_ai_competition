@@ -1,0 +1,16 @@
+# 对战配置登记表
+
+从 2026-12-01 起维护。**一个编号对应一套行为固定的我方对战配置**；换 checkpoint、搜索预算、模拟动作策略或叶值口径就新增编号，不复用旧编号。表内只写辨识所需的差异，完整环境变量、版本、seed 和结果以所链实验日志/文档为准。`★` 标记关键基线或值得持续跟踪的候选。镜像 A/B 按 [AGENTS.md](../AGENTS.md) 约定：A 是挑战臂，B 是对照臂。
+
+| 编号 / 名称 | 标记 | 动作类；位置与模拟；叶值 | 已有对战与详细记录 |
+| --- | --- | --- | --- |
+| **C001 · M48-E3-旧叶** | ★ 历史基线 | E3 iter150 top-1；s1hp 至多 8 格 + 固定 64 次 flat，H16，对手随机衰减；M48 旧值网 | 对亚军同 seed 8/16；[M48 记录](plan_e3_critic_leaf_vs_runnerup_20261128.md) |
+| **C002 · M52-E3-critic-固定** | ★ 对亚军 11:5 参照 | 与 C001 同动作类和固定位置搜索；叶改 E3 γ=.99 iter50 critic，`hp_diff(leaf)+γ^ΔV(leaf)` | 对亚军 11/16；[完整配置与结果](plan_e3_critic_leaf_vs_runnerup_20261128.md)、[协议脚本](../code/test_match/az_bridge_ai_m52_criticleaf.py) |
+| **C003 · AF-对手148-β5K8** | ★ 动态基线 | E3 iter150 top-1；全合法位置，自适应 `min(16m,1024)`、β5/K8；模拟仅对手在 1/4/8 回合手工随机；E3 iter50 critic | 对 C002 为 5/16；[动态对照](plan_adaptive_critic_k8_vs_e3_criticleaf_20261130.md) |
+| **C004 · AF-对手全回合-p3/16** | 变体 | C003 改模拟为 16 回合各以 3/16 概率触发对手手工随机 | 对 C003 为 30/64；[记录](adaptive_all_rounds_prob_ab_20261201.md) |
+| **C005 · AF-双方148-p0.5** | 变体 | C003 改双方 1/4/8 回合手工随机，触发门次数期望匹配，仅 P0 根首回合对手 p=1 | 对 C003 为 37/64；[记录](adaptive_both_sides_matched_ab_20261201.md) |
+| **C006 · AF-双方148-手工p1** | 对照 | C003 改双方 1/4/8 回合均以 p=1 用手工随机建塔/拆塔 | 对 C007 为 17/64；[记录](adaptive_ppo_stats_both_vs_random_both_20261201.md) |
+| **C007 · AF-双方148-PPOstats** | ★ 当前候选 | C006 改模拟动作类为蒸馏 PPO stats42-MLP，在合法类按分数抽样，位置均匀随机；其余搜索同 C003 | 对 C006 为 **47/64**；[记录](adaptive_ppo_stats_both_vs_random_both_20261201.md)。待对 C002 打 32 局 |
+| **C008 · AF-对手148-PPOstats** | 中止试探 | C003 改仅对手的模拟动作类为蒸馏 PPO stats42-MLP，位置均匀随机 | 用户明确改为双方版本后停止，已完成局不混入 C007 统计；[计划修订](plan_adaptive_ppo_stats_rollout_20261201.md) |
+
+外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。
