@@ -18867,3 +18867,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261130_211055_ppo_position_vs_search_teacher_iter4_20261130/output.log`
 - **result**: exit=0。历史独立 PPO 位置网 `checkpoints/ppo_position_e3_iter0150.pt` 与 Q/N 蒸馏网在同一 iter 4 留出侧车、同一合法候选和搜索 Q 上评估。闪电 1,673 条：PPO 网最高 Q 格 @8/@24 为 17.2%/42.0%（Q 网 23.0%/50.9%，N 网 23.6%/49.5%）；Q 前 3 任一格 @8/@24 为 36.9%/70.2%（Q 网 44.9%/77.1%，N 网 45.2%/76.7%），达到 95% 所需 K=82（Q/N 网 61/63，随机 171）；前 8 格 Q 遗憾 0.805 HP（Q/N 0.655/0.637，随机 1.735）。建塔 PPO 网直接 top-1 Q 遗憾 0.984 HP，优于 Q/N 1.203/1.142，尽管 @8/@24 召回更低。结论是 PPO 网作为闪电搜索预筛好于随机、弱于两种蒸馏网；Q 对齐度不是对局棋力。完整 JSON `training_history/adaptive_position_q_vs_n_12epoch_20261130/topk_three_nets_report.json`，解读见 `docs/adaptive_position_q_vs_n_20261130.md`。
+
+## 2026-12-01 10:54:16 — adaptive_critic_k8_beta5_profile_20261201
+
+- **commit**: `88b16ef` (dirty: 7 files)
+- **exit**: 0，用时 58s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_PPO_V3_POS_MAX_MS=20000 AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --const-prob 1 --beta 5 --profile-frames 0,1,2,3,4,5 --json training_history/adaptive_critic_k8_beta5_profile_20261201.json
+  ```
+- **output**: `training_history/runs/20261201_105416_adaptive_critic_k8_beta5_profile_20261201/output.log`
+- **result**: exit=0。E3 iter50 轨迹抽取建塔/拆塔/闪电各 2 个真实局面，当前 critic+K8/β5、稀疏 1/4/8、full 前缀 on 配方的 6 次搜索墙钟合计 10.622s。cProfile 外层 `advance_round` 6.319s（59.5%）；`CriticLeaf.values` 全部 3.380s（31.8%），其中 `encode_observation` 2.818s（26.5%）、网络 `forward_value` 0.467s（4.4%）；`clone` 0.265s（2.5%）。嵌套项不可相加。闪电单独推进/critic 为 61.0%/30.0%。绝对时间可能受同时运行的 PPO 8 workers 干扰，本结果是 6 局面采样，不是整轮 PPO 的精确分解。原始 `training_history/adaptive_critic_k8_beta5_profile_20261201.json`；分析见 `docs/adaptive_critic_k8_time_breakdown_20261201.md`。
