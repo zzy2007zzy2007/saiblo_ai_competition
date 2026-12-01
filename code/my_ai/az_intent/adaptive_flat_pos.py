@@ -7,8 +7,10 @@ operations within that class; it never inserts HOLD or changes PPO log-probabili
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -447,6 +449,40 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     total += initial
     visits += 1
 
+    rank_diag = os.environ.get("AZAI_PPO_V3_ADAPTIVE_RANK_TRACE", "0") == "1"
+    rank_rows = [] if rank_diag and return_detail else None
+    prev_order = None
+    last_top1_change = 0
+    last_top3_change = 0
+    last_full_change = 0
+    top1_changes = []
+
+    def rank_snapshot():
+        nonlocal prev_order, last_top1_change, last_top3_change, last_full_change
+        if not rank_diag:
+            return
+        now = total / visits
+        order = tuple(sorted(range(m), key=lambda j: (-float(now[j]),
+                            int(candidates[j].op_type), int(candidates[j].arg0),
+                            int(candidates[j].arg1))))
+        random_done = int(visits.sum()) - m
+        top3 = tuple(sorted(order[:3]))
+        if prev_order is not None:
+            if order[0] != prev_order[0]:
+                last_top1_change = random_done
+                top1_changes.append([random_done, int(order[0])])
+            if top3 != tuple(sorted(prev_order[:3])):
+                last_top3_change = random_done
+            if order != prev_order:
+                last_full_change = random_done
+        prev_order = order
+        if rank_rows is not None:
+            rank_rows.append({"random_done": random_done, "top1": int(order[0]),
+                              "top3": list(top3), "rank": list(order),
+                              "q_gap": float(now[order[0]] - now[order[1]])})
+
+    rank_snapshot()  # Quiet first evaluation for every candidate.
+
     # Guaranteed random visits: deterministic candidate and sample order.
     leaves = [get_leaf(i, k) for k in (1, 2) for i in range(m)]
     warm = np.asarray(get_values(leaves), dtype=np.float64)
@@ -454,6 +490,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         raise ValueError("adaptive_flat warmup leaf values invalid")
     total += warm[:m] + warm[m:]
     visits += 2
+    rank_snapshot()  # Guaranteed two random visits per candidate.
     if eval_batch == 1:
         # Preserve the original sequential PUCT allocation exactly.
         for _ in range(b - 2 * m):
@@ -467,6 +504,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                 raise ValueError("adaptive_flat random leaf value invalid")
             total[i] += value
             visits[i] += 1
+            rank_snapshot()
     else:
         remaining = b - 2 * m
         while remaining:
@@ -493,10 +531,24 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
             for i, value in zip(indices, values):
                 total[i] += float(value)
                 visits[i] += 1
+            rank_snapshot()
             remaining -= len(indices)
     q = total / visits
     i = _best(q, candidates)
     elapsed = time.perf_counter() - t0
+    if rank_diag:
+        payload = {"seed": int(game_seed), "round": round_index, "side": pl,
+                   "cls": int(cls), "candidates": m, "random": b,
+                   "batch": eval_batch, "source": sparse_action_source,
+                   "both": sparse_both, "selected": i,
+                   "last_top1_change": last_top1_change,
+                   "last_top3_change": last_top3_change,
+                   "last_full_change": last_full_change,
+                   "top1_changes": top1_changes,
+                   "q_gap": float(q[prev_order[0]] - q[prev_order[1]]),
+                   "wall_s": elapsed}
+        print("[adaptive_rank] " + json.dumps(payload, separators=(",", ":")),
+              file=sys.stderr, flush=True)
     _STATS["calls"] += 1
     _STATS["candidates"] += m
     _STATS["quiet"] += m if initial_source == "quiet_leaf" else 0
@@ -519,8 +571,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
               "sparse_cls_counts": sparse_cls_counts,
               "eval_batch": eval_batch, "eval_calls": eval_calls,
               "eval_leaves": eval_leaves, "wall_s": elapsed}
+    if rank_rows is not None:
+        detail["rank_trace"] = rank_rows
     if os.environ.get("AZAI_PPO_V3_ADAPTIVE_TRACE", "") == "1":
-        import sys
         print(f"[adaptive_flat] p{pl} round={round_index} cls={cls} m={m} "
               f"B={b} beta={beta:g} best={i} Q={q[i]:+.4f} "
               f"visits={visits[i]} sim_rounds={rounds}/{logical_rounds} "
