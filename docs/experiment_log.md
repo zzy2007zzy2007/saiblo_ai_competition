@@ -18966,3 +18966,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261201_154231_adaptive_allround_p01875_vs_sparse148_64_20261201/output.log`
 - **result**: 64/64 有效；A=全 16 模拟回合对手以 p=3/16 随机，30 胜；B=仅 1/4/8 回合 p=1，34 胜。A−B 终局血量差均值 −0.53125；A 在 P0/P1 分别 11/32、19/32；32 组配对 seed 中 A 双胜 7、各胜一局 16、A 双负 9。非法 0、mismatch 0，整批 4294 秒。见 `docs/adaptive_all_rounds_prob_ab_20261201.md`。
+
+## 2026-12-01 16:57:51 — adaptive_both_matched_vs_opp148_64_20261201
+
+- **commit**: `dd56e57` (dirty: 7 files)
+- **exit**: 0，用时 4485s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8202000 8202001 8202002 8202003 8202004 8202005 8202006 8202007 8202008 8202009 8202010 8202011 8202012 8202013 8202014 8202015 8202016 8202017 8202018 8202019 8202020 8202021 8202022 8202023 8202024 8202025 8202026 8202027 8202028 8202029 8202030 8202031 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/adaptive_both_matched_vs_opp148_64_20261201 --retry-invalid 1 --game-timeout-s 5400 --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROOT_OPP_PROB=1;AZAI_FLAT_ACT_PROB=0.5 --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0;AZAI_FLAT_ACT_PROB=1
+  ```
+- **output**: `training_history/runs/20261201_165751_adaptive_both_matched_vs_opp148_64_20261201/output.log`
+- **result**: 64/64 有效。A=双方随机、P0 根首回合对手概率校正以保持每条随机轨迹 3 次触发门期望，37 胜；B=现役仅对手 1/4/8 回合 p=1，27 胜。A−B 终局血量差均值 +3.28125；A 在 P0/P1 分别 14/32、23/32；32 组 seed 中 A 双胜 11、各胜一局 15、A 双负 6。非法 0、mismatch 0、stderr 无错误回退；整批 4485 秒。见 `docs/adaptive_both_sides_matched_ab_20261201.md`。
