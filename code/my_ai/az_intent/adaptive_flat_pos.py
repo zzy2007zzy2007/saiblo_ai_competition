@@ -153,9 +153,10 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
            uniform_budget: bool = False, prior_scores=None):
     """Choose one legal operation; optional callbacks support deterministic tests.
 
-    `simulate(op, sample)` returns a leaf state.  Sample 0 is quiet; positive
-    samples are random opponent rollouts.  `evaluate(states, player)` returns
-    leaf values in M48 tanh units.
+    `simulate(op, sample)` returns a leaf state.  Sample 0 supplies the quiet
+    initial leaf when no `prior_scores` are passed; positive samples are random
+    opponent rollouts.  `evaluate(states, player)` returns leaf values in M48
+    tanh units.
     """
     if not candidates:
         raise ValueError("adaptive_flat received no legal candidates")

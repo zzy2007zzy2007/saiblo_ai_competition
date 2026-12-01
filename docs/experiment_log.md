@@ -18878,3 +18878,58 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261201_105416_adaptive_critic_k8_beta5_profile_20261201/output.log`
 - **result**: exit=0。E3 iter50 轨迹抽取建塔/拆塔/闪电各 2 个真实局面，当前 critic+K8/β5、稀疏 1/4/8、full 前缀 on 配方的 6 次搜索墙钟合计 10.622s。cProfile 外层 `advance_round` 6.319s（59.5%）；`CriticLeaf.values` 全部 3.380s（31.8%），其中 `encode_observation` 2.818s（26.5%）、网络 `forward_value` 0.467s（4.4%）；`clone` 0.265s（2.5%）。嵌套项不可相加。闪电单独推进/critic 为 61.0%/30.0%。绝对时间可能受同时运行的 PPO 8 workers 干扰，本结果是 6 局面采样，不是整轮 PPO 的精确分解。原始 `training_history/adaptive_critic_k8_beta5_profile_20261201.json`；分析见 `docs/adaptive_critic_k8_time_breakdown_20261201.md`。
+
+## 2026-11-30 17:15:21 — ppo_e3_adaptive_critic_k8_beta5_noq_distill_resume5_20261130
+
+- **commit**: `5143764` (dirty: 8 files)
+- **exit**: 0，用时 67061s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=5 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=20000 AZAI_PPO_V3_ADAPTIVE_DISTILL_DIR=training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source adaptive_flat --head-mlp 64 --critic vsep --gae-lam 1.0 --gamma 0.99 --aux-lambda 0 --resume training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/iter0005.pt --resume-allow-missing-explore-state 1 --iters 12 --iters-mode total --games-per-iter 64 --workers 8 --max-rounds 512 --minibatch 4096 --ckpt-every 1 --seed 31 --device cuda --out-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130
+  ```
+- **output**: `training_history/runs/20261130_171521_ppo_e3_adaptive_critic_k8_beta5_noq_distill_resume5_20261130/output.log`
+- **result**: exit=0 且 iter 12 完成；共得到 iter 1–12 的 12 个 PPO checkpoint。iter 1–11 各 64 局侧车，共 704 局搜索位置数据；iter 0 早于侧车采集接入，没有数据。iter 11 重启后完成，详细训练历史与侧车位于 `training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/`。
+
+## 2026-12-01 13:31:35 — adaptive_position_q_vs_n_expanded_20261201
+
+- **commit**: `af443b8` (dirty: 13 files)
+- **exit**: 0，用时 259s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --out-dir training_history/adaptive_position_q_vs_n_expanded_20261201 --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --epochs 12 --batch-size 128 --device cuda
+  ```
+- **output**: `training_history/runs/20261201_133135_adaptive_position_q_vs_n_expanded_20261201/output.log`
+- **result**: exit=0，用 512 局（iter 1–8）训练 Q/N 位置网，并以 192 局（iter 9–11）留出。建塔/闪电训练样本分别 107,493/12,798，验证样本 45,764/4,634。12 epoch 后 Q/N 最佳 checkpoint 和报告保存在 `training_history/adaptive_position_q_vs_n_expanded_20261201/`；完整结论见 `docs/adaptive_position_prior_ab_20261201.md`。
+
+## 2026-12-01 13:36:01 — adaptive_position_expanded_eval_20261201
+
+- **commit**: `af443b8` (dirty: 13 files)
+- **exit**: 0，用时 28s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_adaptive_position_recall.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --ckpt-q training_history/adaptive_position_q_vs_n_expanded_20261201/position_q.pt --ckpt-n training_history/adaptive_position_q_vs_n_expanded_20261201/position_n.pt --ckpt-ppo checkpoints/ppo_position_e3_iter0150.pt --val-iters 9 10 11 --out training_history/adaptive_position_q_vs_n_expanded_20261201/eval.json --device cuda
+  ```
+- **output**: `training_history/runs/20261201_133601_adaptive_position_expanded_eval_20261201/output.log`
+- **result**: exit=0，在 iter 9–11 的 50,517 个位置决策上评估新 Q/N 与历史 PPO 位置网。新 Q 闪电最佳格 @8/@24=25.3%/53.0%，前三任一格 @8/@24=46.9%/78.8%，95% 前三召回 K=57；新 N 对应 24.6%/51.8%、46.3%/78.0%、K=58。完整数据在 `training_history/adaptive_position_q_vs_n_expanded_20261201/eval.json`。
+
+## 2026-12-01 13:37:11 — adaptive_position_expanded_prev_eval_20261201
+
+- **commit**: `af443b8` (dirty: 13 files)
+- **exit**: 0，用时 39s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_adaptive_position_recall.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --ckpt-q training_history/adaptive_position_q_vs_n_expanded_20261201/position_q.pt --ckpt-n training_history/adaptive_position_q_vs_n_expanded_20261201/position_n.pt --ckpt-prev-q training_history/adaptive_position_q_vs_n_12epoch_20261130/position_q.pt --ckpt-prev-n training_history/adaptive_position_q_vs_n_12epoch_20261130/position_n.pt --ckpt-ppo checkpoints/ppo_position_e3_iter0150.pt --val-iters 9 10 11 --out training_history/adaptive_position_q_vs_n_expanded_20261201/eval_all.json --device cuda
+  ```
+- **output**: `training_history/runs/20261201_133711_adaptive_position_expanded_prev_eval_20261201/output.log`
+- **result**: exit=0，在相同留出集比较新 Q/N、旧 Q/N 和历史 PPO 网。相对旧 Q，新的闪电前三任一格命中 @8/@24 从 44.7%/76.7% 到 46.9%/78.8%，95% 前三召回 K 从 58 降至 57；建塔 K=8 Q 遗憾从 0.299 降至 0.269 HP。提升幅度小，且是搜索教师对齐指标，不等于真实对局强度。结果见 `training_history/adaptive_position_q_vs_n_expanded_20261201/eval_all.json`。
+
+## 2026-12-01 13:42:29 — adaptive_position_prior_ab_20261201
+
+- **commit**: `af443b8` (dirty: 14 files)
+- **exit**: 0，用时 1794s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/adaptive_position_prior_ab_20261201 --resume --retry-invalid 1 --game-timeout-s 5400 --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_PRIOR_CKPT=training_history/adaptive_position_q_vs_n_expanded_20261201/position_q.pt --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_FLAT_ACT_PROB=1
+  ```
+- **output**: `training_history/runs/20261201_134229_adaptive_position_prior_ab_20261201/output.log`
+- **result**: exit=0，16 个 seed 换边共 32 局，8 jobs；全部 `verdict=engine`，无效局/非法操作/mismatch 均为 0。先验臂 A 为 16W/16L，平均 ΔHP(A−B)=−0.125，平均 497.6 回合；每 seed 双胜 A/B 各 3 个，另 10 个 seed 各赢一局。当前 32 局没有显示明显棋力差异，误差仍宽。逐局日志 `training_history/adaptive_position_prior_ab_20261201/`；结论见 `docs/adaptive_position_prior_ab_20261201.md`。
