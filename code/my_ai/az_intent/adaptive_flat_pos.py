@@ -207,6 +207,10 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     sparse_both = os.environ.get("AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH", "0") == "1"
     if sparse_both and not sparse_rounds:
         raise ValueError("adaptive_flat sparse both requires sparse rounds")
+    root_opp_prob_raw = os.environ.get("AZAI_PPO_V3_ADAPTIVE_SPARSE_ROOT_OPP_PROB", "").strip()
+    root_opp_prob = float(root_opp_prob_raw) if root_opp_prob_raw else None
+    if root_opp_prob is not None and (not math.isfinite(root_opp_prob) or not 0 <= root_opp_prob <= 1):
+        raise ValueError("adaptive_flat sparse root opponent probability must be in [0, 1]")
     if sparse_rounds and prefix_on and prefix_mode != "full":
         raise ValueError("adaptive_flat sparse prefix supports full mode only")
     # Root i is the state after candidate i.  Child ids are unique across all
@@ -278,7 +282,11 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                 st = nodes[cur] if cur is not None else sim
                 if st.terminal:
                     break
-                a1 = _flatroll_opp_action(st, 1, rng, p, cells) if sample else None
+                # P0 already played the root candidate in the first rollout
+                # round, so only P1 has a random-action gate there.  An
+                # optional override can match the old one-opponent budget.
+                p1 = root_opp_prob if pl == 0 and r == 0 and root_opp_prob is not None else p
+                a1 = _flatroll_opp_action(st, 1, rng, p1, cells) if sample else None
                 sparse_ops[1] += int(a1 is not None)
                 cur, sim = sparse_step(cur, sim, "p1", 1, a1, next_r - r)
             else:
@@ -367,6 +375,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                   "prefix_hits": prefix_hits,
                   "prefix_nodes": prefix_nodes, "sparse_rounds": [r + 1 for r in sparse_rounds],
                   "sparse_both": sparse_both, "sparse_ops": sparse_ops[:],
+                  "sparse_root_opp_prob": root_opp_prob,
                   "eval_batch": eval_batch, "eval_calls": eval_calls,
                   "eval_leaves": eval_leaves, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
@@ -394,6 +403,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                   "prefix_hits": prefix_hits,
                   "prefix_nodes": prefix_nodes, "sparse_rounds": [r + 1 for r in sparse_rounds],
                   "sparse_both": sparse_both, "sparse_ops": sparse_ops[:],
+                  "sparse_root_opp_prob": root_opp_prob,
                   "eval_batch": eval_batch, "eval_calls": eval_calls,
                   "eval_leaves": eval_leaves, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
@@ -476,6 +486,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
               "prefix_hits": prefix_hits,
               "prefix_nodes": prefix_nodes, "sparse_rounds": [r + 1 for r in sparse_rounds],
               "sparse_both": sparse_both, "sparse_ops": sparse_ops[:],
+              "sparse_root_opp_prob": root_opp_prob,
               "eval_batch": eval_batch, "eval_calls": eval_calls,
               "eval_leaves": eval_leaves, "wall_s": elapsed}
     if os.environ.get("AZAI_PPO_V3_ADAPTIVE_TRACE", "") == "1":
