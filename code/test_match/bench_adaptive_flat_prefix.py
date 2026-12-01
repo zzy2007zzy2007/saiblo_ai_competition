@@ -35,6 +35,8 @@ def main() -> None:
     ap.add_argument("--per-class", type=int, default=2)
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--const-prob", type=float, default=0.219418424)
+    ap.add_argument("--beta", type=float, default=0.25,
+                    help="Adaptive allocation beta (default preserves historical benchmark)")
     ap.add_argument("--prob-modes", default="const,decay",
                     help="Comma-separated rollout probability modes")
     ap.add_argument("--profile-frames", default="",
@@ -48,7 +50,7 @@ def main() -> None:
         raise ValueError("prob-modes must contain const and/or decay")
     os.environ["AZAI_PPO_V3_POS_SOURCE"] = "s1hp"
     os.environ["AZAI_PPO_V3_ADAPTIVE_B_PER_CAND"] = "16"
-    os.environ["AZAI_PPO_V3_ADAPTIVE_BETA"] = "0.25"
+    os.environ["AZAI_PPO_V3_ADAPTIVE_BETA"] = str(args.beta)
     os.environ["AZAI_PPO_V3_ADAPTIVE_B_CAP"] = "1024"
     os.environ["AZAI_FLAT_ACT_PROB"] = str(args.const_prob)
     os.environ["AZAI_FLAT_DECAY_C"] = "1.0"
@@ -105,7 +107,7 @@ def main() -> None:
                 calls = []
                 needles = ("clone", "advance_round", "apply_operation_list",
                            "_flatroll_opp_action", "_leaf_values_with", "default_sim",
-                           "encode_observation", "forward", "_call_impl",
+                           "encode_observation", "forward", "_call_impl", "values",
                            "pheromone_flat", "tower_snapshot", "ant_snapshot")
                 for (filename, lineno, name), (primitive, total, own, cum, _) in stats.stats.items():
                     if any(word in name for word in needles):
