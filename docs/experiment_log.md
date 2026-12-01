@@ -18944,3 +18944,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261201_142133_s1hp_hp_vs_critic_timing_20261201/output.log`
 - **result**: exit=0。E3 seed 7000003 中建塔/闪电各 3 个真实决策点，每点交错测 3 次，相同 H32 静默模拟，E3 critic iter50 批量评估（batch64）。完整决策中位耗时：建塔 HP 103.3→critic 120.2 ms（1.164×），闪电 71.7→83.6 ms（1.167×）。critic 叶值推理中位分别增加 16.2/12.1 ms。原始 JSON `training_history/s1hp_hp_vs_critic_timing_20261201.json`，解释见 `docs/s1hp_critic_timing_20261201.md`。
+
+## 2026-12-01 14:54:05 — s1hp_critic_vs_hp_64_20261201
+
+- **commit**: `e7cbbcf` (dirty: 7 files)
+- **exit**: 0，用时 440s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8200000 8200001 8200002 8200003 8200004 8200005 8200006 8200007 8200008 8200009 8200010 8200011 8200012 8200013 8200014 8200015 8200016 8200017 8200018 8200019 8200020 8200021 8200022 8200023 8200024 8200025 8200026 8200027 8200028 8200029 8200030 8200031 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/s1hp_critic_vs_hp_64_20261201 --retry-invalid 1 --game-timeout-s 5400 --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_S1HP_TIEBREAK=random;AZAI_S1HP_TIEBREAK_SEED=53;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_LEAF_SOURCE=critic;AZAI_S1HP_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_S1HP_TIEBREAK=random;AZAI_S1HP_TIEBREAK_SEED=53;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_LEAF_SOURCE=hp
+  ```
+- **output**: `training_history/runs/20261201_145405_s1hp_critic_vs_hp_64_20261201/output.log`
+- **result**: 64/64 有效，A=E3 critic 叶值 42 胜、B=HP 叶值 22 胜（65.6%）；A 在 p0/p1 分别 18/32、24/32。32 个配对 seed 中 A 双胜 14、各胜一局 14、A 双负 4；平均终局血量差 A−B=+4.89，非法动作 0。详见 `docs/s1hp_critic_vs_hp_64_20261201.md`。
