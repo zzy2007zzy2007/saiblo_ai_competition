@@ -133,21 +133,30 @@ def main() -> int:
     ap.add_argument("--ckpt-q", type=Path, required=True)
     ap.add_argument("--ckpt-n", type=Path, required=True)
     ap.add_argument("--ckpt-ppo", type=Path, default=None)
-    ap.add_argument("--val-iter", type=int, default=4)
+    ap.add_argument("--ckpt-prev-q", type=Path, default=None)
+    ap.add_argument("--ckpt-prev-n", type=Path, default=None)
+    ap.add_argument("--val-iters", type=int, nargs="+", default=[4])
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--batch-size", type=int, default=256)
     args = ap.parse_args()
     torch.set_num_threads(2)
-    files = sorted(args.data_dir.glob(f"iter{args.val_iter:04d}_game*_seed*.npz"))
-    if len(files) != 64:
-        raise RuntimeError(f"validation iter {args.val_iter}: expected 64 files, found {len(files)}")
+    files = []
+    for it in args.val_iters:
+        it_files = sorted(args.data_dir.glob(f"iter{it:04d}_game*_seed*.npz"))
+        if len(it_files) != 64:
+            raise RuntimeError(f"validation iter {it}: expected 64 files, found {len(it_files)}")
+        files.extend(it_files)
     rows = load_rows(files, q_temperature=0.25)
-    out = {"val_iter": args.val_iter, "games": len(files), "samples": len(rows["cls"]),
+    out = {"val_iters": args.val_iters, "games": len(files), "samples": len(rows["cls"]),
            "arms": {}}
     ckpts = [("q", args.ckpt_q), ("n", args.ckpt_n)]
     if args.ckpt_ppo is not None:
         ckpts.append(("ppo", args.ckpt_ppo))
+    if args.ckpt_prev_q is not None:
+        ckpts.append(("prev_q", args.ckpt_prev_q))
+    if args.ckpt_prev_n is not None:
+        ckpts.append(("prev_n", args.ckpt_prev_n))
     for name, ckpt in ckpts:
         out["arms"][name] = eval_net(ckpt, rows, device=args.device, batch_size=args.batch_size)
         for group in ("build", "lightning"):

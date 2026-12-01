@@ -42,6 +42,7 @@ def position_decider(state: Any, player: int, cls: int, av: Any, macro: Any,
             "candidates": [_op_to_pos(op) for op in candidates],
             "q": detail["q"],
             "quiet": detail["quiet"],
+            "initial_source": detail.get("initial_source", "quiet_leaf"),
             "random_visits": detail["random_visits"],
             "selected": picked,
             "random_budget": int(detail["random"]),
@@ -73,6 +74,7 @@ def save_game(rows: list[dict], *, seed: int, game_id: int,
     candidates, q_values, quiet_values, visits = [], [], [], []
     selected = []
     budgets = []
+    initial_sources = []
     for row, tr in zip(chosen_rows, traces):
         ops = np.asarray(tr["candidates"], dtype=np.int32).reshape(-1, 3)
         m = len(ops)
@@ -94,6 +96,7 @@ def save_game(rows: list[dict], *, seed: int, game_id: int,
         visits.append(n)
         selected.append(pick)
         budgets.append(int(tr["random_budget"]))
+        initial_sources.append(str(tr.get("initial_source", "quiet_leaf")))
         offsets.append(offsets[-1] + m)
 
     out = Path(out_dir)
@@ -118,7 +121,8 @@ def save_game(rows: list[dict], *, seed: int, game_id: int,
             "prefix_max_nodes": os.environ.get("AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES", "4096"),
             "flat_prob_mode": os.environ.get("AZAI_FLAT_PROB_MODE", "decay"),
             "flat_act_prob": os.environ.get("AZAI_FLAT_ACT_PROB", ""),
-            "q_semantics": "mean(quiet_leaf, random_leaves) in HP units; total_visits=1+random_visits",
+            "initial_source_env": os.environ.get("AZAI_PPO_V3_ADAPTIVE_PRIOR_CKPT", ""),
+            "q_semantics": "mean(initial_score, random_leaves) in HP units; initial_source identifies quiet_leaf or centered position prior; total_visits=1+random_visits",
         }
         with tmp.open("wb") as fh:
             np.savez_compressed(
@@ -141,6 +145,7 @@ def save_game(rows: list[dict], *, seed: int, game_id: int,
                 candidate_ops=np.concatenate(candidates),
                 q=np.concatenate(q_values),
                 quiet=np.concatenate(quiet_values),
+                initial_source=np.asarray(initial_sources, dtype="U16"),
                 random_visits=np.concatenate(visits),
             )
         os.replace(tmp, path)

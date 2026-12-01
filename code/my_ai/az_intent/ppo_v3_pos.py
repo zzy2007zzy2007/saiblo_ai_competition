@@ -1583,15 +1583,17 @@ def _pos_rollout(state: Any, player: int, cls: int) -> tuple[int, int, int] | No
 POS_FN: dict[int, Callable[..., Any]] = {}
 
 def _pos_adaptive_family(state: Any, player: int, cls: int, mode: str) -> tuple[int, int, int] | None:
-    from my_ai.az_intent.adaptive_flat_pos import select
+    from my_ai.az_intent.adaptive_flat_pos import _position_prior, select
 
     candidates = [op for op in _random_candidate_ops(state, player, cls)
                   if state.can_apply_operation(player, op)]
     if not candidates:
         return _pos_legal_fallback(state, player, cls)
+    prior = (_position_prior(state, player, cls, candidates)
+             if mode == "adaptive_flat" else None)
     chosen = select(state, player, cls, game_seed=random_game_seed(),
                     candidates=candidates, uniform_flat=mode == "uniform_flat",
-                    uniform_budget=mode == "uniform_budget")
+                    uniform_budget=mode == "uniform_budget", prior_scores=prior)
     return _op_to_pos(chosen)
 
 def rule_position(state: Any, player: int, cls: int,

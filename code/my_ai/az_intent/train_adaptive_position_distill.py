@@ -25,14 +25,16 @@ SPATIAL_CLASSES = frozenset((0, 17, 18, 19, 20))
 FORMAT = "adaptive_position_distill/1"
 
 
-def manifest(data_dir: Path, train_iters: tuple[int, ...], val_iter: int) -> tuple[list[Path], list[Path]]:
+def manifest(data_dir: Path, train_iters: tuple[int, ...],
+             val_iters: tuple[int, ...]) -> tuple[list[Path], list[Path]]:
     by_iter = {}
-    for it in (*train_iters, val_iter):
+    for it in (*train_iters, *val_iters):
         files = sorted(data_dir.glob(f"iter{it:04d}_game*_seed*.npz"))
         if len(files) != 64:
             raise RuntimeError(f"iter {it}: expected 64 completed game files, found {len(files)}")
         by_iter[it] = files
-    return [p for it in train_iters for p in by_iter[it]], by_iter[val_iter]
+    return ([p for it in train_iters for p in by_iter[it]],
+            [p for it in val_iters for p in by_iter[it]])
 
 
 def load_rows(files: list[Path], *, q_temperature: float, max_samples: int = 0) -> dict:
@@ -198,7 +200,7 @@ def train_arm(name: str, initial: dict, train: dict, val: dict, args, out_dir: P
     torch.save({"format": FORMAT, "target": name, "model_state": best_state,
                 "spec": {"in_ch": 28, "ch": 32, "n_conv": 6, "n_out": 24, "dropout": 0.0},
                 "best_epoch": best_epoch, "val": best_report,
-                "train_iters": list(args.train_iters), "val_iter": args.val_iter,
+                "train_iters": list(args.train_iters), "val_iters": list(args.val_iters),
                 "q_temperature": args.q_temperature}, path)
     return {"checkpoint": str(path), "best_epoch": best_epoch, "initial": before,
             "best": best_report}
@@ -209,7 +211,7 @@ def main() -> int:
     ap.add_argument("--data-dir", type=Path, required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--train-iters", type=int, nargs="+", default=[1, 2, 3])
-    ap.add_argument("--val-iter", type=int, default=4)
+    ap.add_argument("--val-iters", type=int, nargs="+", default=[4])
     ap.add_argument("--q-temperature", type=float, default=0.25)
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--batch-size", type=int, default=128)
@@ -221,12 +223,13 @@ def main() -> int:
     args = ap.parse_args()
     if args.q_temperature <= 0 or args.epochs < 1 or args.batch_size < 1:
         ap.error("invalid temperature, epochs, or batch size")
-    if args.val_iter in args.train_iters:
-        ap.error("validation iter must be excluded from training")
+    if set(args.val_iters) & set(args.train_iters):
+        ap.error("validation iters must be excluded from training")
     args.train_iters = tuple(args.train_iters)
+    args.val_iters = tuple(args.val_iters)
     torch.set_num_threads(2)
     os.environ["OMP_NUM_THREADS"] = "2"
-    tr_files, va_files = manifest(args.data_dir, args.train_iters, args.val_iter)
+    tr_files, va_files = manifest(args.data_dir, args.train_iters, args.val_iters)
     train = load_rows(tr_files, q_temperature=args.q_temperature, max_samples=args.max_samples)
     val = load_rows(va_files, q_temperature=args.q_temperature, max_samples=args.max_samples)
     print(f"[data] train_games={len(tr_files)} val_games={len(va_files)} "
@@ -239,7 +242,7 @@ def main() -> int:
     initial = copy.deepcopy(make_small_posnet(in_ch=28, ch=32, n_conv=6, n_out=24,
                                                dropout=0.0).state_dict())
     result = {"format": FORMAT, "data_dir": str(args.data_dir),
-              "train_iters": list(args.train_iters), "val_iter": args.val_iter,
+              "train_iters": list(args.train_iters), "val_iters": list(args.val_iters),
               "train_games": len(tr_files), "val_games": len(va_files),
               "train_counts": train["counts"], "val_counts": val["counts"],
               "q_temperature": args.q_temperature, "seed": args.seed, "arms": {}}

@@ -19,8 +19,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[3]
 _LEAF: dict[str, Any] = {}
 _CRITIC: dict[str, Any] = {}
+_POSITION_PRIOR: dict[str, Any] = {}
 _STATS = {"calls": 0, "candidates": 0, "quiet": 0, "random": 0,
-          "sim_rounds": 0, "wall_s": 0.0}
+          "prior": 0, "sim_rounds": 0, "wall_s": 0.0}
 
 
 def _leaf_context():
@@ -97,10 +98,59 @@ def _best(scores: np.ndarray, ops: list[Any]) -> int:
                int(ops[i].op_type), int(ops[i].arg0), int(ops[i].arg1)))
 
 
+def _position_prior(state: Any, player: int, cls: int,
+                    candidates: list[Any]) -> np.ndarray | None:
+    """Return relative HP priors for direct-cell classes supported by training."""
+    raw = os.environ.get("AZAI_PPO_V3_ADAPTIVE_PRIOR_CKPT", "").strip()
+    if not raw or int(cls) not in (0, 17):
+        return None
+    import torch
+    from my_ai.az_intent.ppo_v3_collect import default_feat
+    from my_ai.az_intent.train_pos_rng import make_small_posnet
+
+    path = Path(raw)
+    if not path.is_absolute():
+        path = ROOT / path
+    key = str(path.resolve())
+    ctx = _POSITION_PRIOR.get(key)
+    if ctx is None:
+        blob = torch.load(key, map_location="cpu", weights_only=False)
+        if blob.get("format") != "adaptive_position_distill/1" or blob.get("target") != "q":
+            raise ValueError(f"adaptive position prior needs Q-distilled checkpoint: {path}")
+        spec = dict(blob["spec"])
+        if (spec.get("in_ch"), spec.get("ch"), spec.get("n_conv"),
+                spec.get("n_out"), spec.get("dropout")) != (28, 32, 6, 24, 0.0):
+            raise ValueError(f"unsupported adaptive prior architecture in {path}: {spec}")
+        model = make_small_posnet(**spec)
+        model.load_state_dict(blob["model_state"], strict=True)
+        model.eval().requires_grad_(False)
+        ctx = {"model": model, "temperature": float(blob.get("q_temperature", 0.25)),
+               "feature": default_feat()}
+        _POSITION_PRIOR[key] = ctx
+        import sys
+        print(f"[adaptive_prior] loaded {key} target=q temperature="
+              f"{ctx['temperature']:g} classes=0,17", file=sys.stderr, flush=True)
+    obs = ctx["feature"].encode_observation(state, int(player),
+                                            np.zeros(96, dtype=np.float32))
+    board = np.asarray(obs["board"], dtype=np.float32)
+    with torch.no_grad():
+        maps = ctx["model"](torch.from_numpy(board)[None])["action_map"][0, int(cls)].numpy()
+    scores = []
+    for op in candidates:
+        x, y = int(op.arg0), int(op.arg1)
+        if not (0 <= x < 19 and 0 <= y < 19):
+            raise ValueError(f"class {cls} prior cannot map operation to a cell: {op}")
+        scores.append(float(maps[x, y]))
+    scores = np.asarray(scores, dtype=np.float64)
+    if scores.shape != (len(candidates),) or not np.isfinite(scores).all():
+        raise ValueError("adaptive position prior produced invalid candidate scores")
+    return (scores - scores.mean()) * ctx["temperature"]
+
+
 def select(state: Any, player: int, cls: int, *, game_seed: int,
            candidates: list[Any], simulate=None, evaluate=None,
            return_detail: bool = False, uniform_flat: bool = False,
-           uniform_budget: bool = False):
+           uniform_budget: bool = False, prior_scores=None):
     """Choose one legal operation; optional callbacks support deterministic tests.
 
     `simulate(op, sample)` returns a leaf state.  Sample 0 is quiet; positive
@@ -348,10 +398,15 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         return (candidates[i], detail) if return_detail else candidates[i]
     total = np.zeros(m, dtype=np.float64)
     visits = np.zeros(m, dtype=np.int64)
-    quiet = np.asarray(get_values([get_leaf(i, 0) for i in range(m)]), dtype=np.float64)
-    if quiet.shape != (m,) or not np.all(np.isfinite(quiet)):
-        raise ValueError("adaptive_flat quiet leaf values invalid")
-    total += quiet
+    if prior_scores is None:
+        initial = np.asarray(get_values([get_leaf(i, 0) for i in range(m)]), dtype=np.float64)
+        initial_source = "quiet_leaf"
+    else:
+        initial = np.asarray(prior_scores, dtype=np.float64)
+        initial_source = "position_prior"
+    if initial.shape != (m,) or not np.all(np.isfinite(initial)):
+        raise ValueError(f"adaptive_flat {initial_source} values invalid")
+    total += initial
     visits += 1
 
     # Guaranteed random visits: deterministic candidate and sample order.
@@ -406,11 +461,13 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     elapsed = time.perf_counter() - t0
     _STATS["calls"] += 1
     _STATS["candidates"] += m
-    _STATS["quiet"] += m
+    _STATS["quiet"] += m if initial_source == "quiet_leaf" else 0
+    _STATS["prior"] += m if initial_source == "position_prior" else 0
     _STATS["random"] += b
     _STATS["sim_rounds"] += rounds
     _STATS["wall_s"] += elapsed
-    detail = {"candidates": m, "random": b, "quiet": quiet.tolist(),
+    detail = {"candidates": m, "random": b, "quiet": initial.tolist(),
+              "initial_source": initial_source,
               "random_visits": (visits - 1).tolist(), "q": q.tolist(),
               "selected": i, "sim_rounds": rounds,
               "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
