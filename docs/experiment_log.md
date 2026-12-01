@@ -18933,3 +18933,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261201_134229_adaptive_position_prior_ab_20261201/output.log`
 - **result**: exit=0，16 个 seed 换边共 32 局，8 jobs；全部 `verdict=engine`，无效局/非法操作/mismatch 均为 0。先验臂 A 为 16W/16L，平均 ΔHP(A−B)=−0.125，平均 497.6 回合；每 seed 双胜 A/B 各 3 个，另 10 个 seed 各赢一局。当前 32 局没有显示明显棋力差异，误差仍宽。逐局日志 `training_history/adaptive_position_prior_ab_20261201/`；结论见 `docs/adaptive_position_prior_ab_20261201.md`。
+
+## 2026-12-01 14:21:33 — s1hp_hp_vs_critic_timing_20261201
+
+- **commit**: `419b9b7` (dirty: 7 files)
+- **exit**: 0，用时 35s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_s1hp_critic_leaf.py --seed 7000003 --max-rounds 384 --per-class 3 --repeats 3 --horizon 32 --out training_history/s1hp_hp_vs_critic_timing_20261201.json
+  ```
+- **output**: `training_history/runs/20261201_142133_s1hp_hp_vs_critic_timing_20261201/output.log`
+- **result**: exit=0。E3 seed 7000003 中建塔/闪电各 3 个真实决策点，每点交错测 3 次，相同 H32 静默模拟，E3 critic iter50 批量评估（batch64）。完整决策中位耗时：建塔 HP 103.3→critic 120.2 ms（1.164×），闪电 71.7→83.6 ms（1.167×）。critic 叶值推理中位分别增加 16.2/12.1 ms。原始 JSON `training_history/s1hp_hp_vs_critic_timing_20261201.json`，解释见 `docs/s1hp_critic_timing_20261201.md`。
