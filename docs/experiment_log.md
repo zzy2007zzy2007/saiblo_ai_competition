@@ -18996,3 +18996,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
 - **cmd**: `cmd.txt` 见 `training_history/runs/20261201_203233_adaptive_ppo_stats_vs_m52_32_20261201/cmd.txt`
 - **output**: `training_history/runs/20261201_203233_adaptive_ppo_stats_vs_m52_32_20261201/output.log`
 - **result**: 16 seed 换边共 32 局，8 jobs，用时 58.9 分钟。31 个有效局中 A/C007 为 **15 胜 16 负（48.4%）**，平均 Δhp(A−B)=−0.29；A 执 P0 为 6/16，执 P1 有效局为 9/15。`seed8206015_p1` 重试 1 次仍为 `no_result`，不计胜负。本批同时采集 adaptive rollout 排名 trace；结论见 `docs/adaptive_ppo_stats_vs_m52_32_20261201.md` 与 `docs/adaptive_q_rank_stability_20261201.md`。
+
+## 2026-12-01 22:45:38 — c002_m52_runnerup_recheck_16_20261201
+
+- **commit**: `f67f17f` (dirty: 7 files)
+- **exit**: 0，用时 2870s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3.py --ai code/test_match/az_bridge_ai_m52_criticleaf.py --ai-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --opponent runnerup --games 16 --jobs 8 --seed-base 7 --tag c002_m52_runnerup_recheck_16_20261201 --jsonl match_results/ppo_eval/c002_m52_runnerup_recheck_16_20261201.jsonl --timeout-s 1200
+  ```
+- **output**: `training_history/runs/20261201_224538_c002_m52_runnerup_recheck_16_20261201/output.log`
+- **result**: 16/16 有效，M52 对亚军 **11 胜 5 负**，平均 Δhp=+1.75，非法动作 0；复现了 2026-11-28 的 11:5 结果。
+
+## 2026-12-02 10:26:10 — adaptive_rollout_trace_c007_selfplay_8_20261202
+
+- **commit**: `6c92f20` (dirty: 8 files)
+- **exit**: 0，用时 15s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 27 28 29 30 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample;AZAI_PPO_V3_ADAPTIVE_ROLLOUT_LOG_DIR=training_history/adaptive_rollout_trace_c007_selfplay_8_20261202 --out-dir training_history/adaptive_rollout_trace_c007_selfplay_8_20261202 --retry-invalid 1 --game-timeout-s 5400
+  ```
+- **output**: `training_history/runs/20261202_102610_adaptive_rollout_trace_c007_selfplay_8_20261202/output.log`
+- **result**: 无效批次：8/8 局都在第 0 回合以 EOF/aborted 结束，因为只给 A 侧传了 C007 环境，B 侧继承了脚本默认 MCTS 环境；没有产生 trace 样本。已在下一批给两侧显式传入相同 C007 环境并成功重跑。
+
+## 2026-12-02 10:27:05 — adaptive_rollout_trace_c007_selfplay8b_20261202
+
+- **commit**: `6c92f20` (dirty: 8 files)
+- **exit**: 0，用时 1156s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 31 32 33 34 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample;AZAI_PPO_V3_ADAPTIVE_ROLLOUT_LOG_DIR=training_history/adaptive_rollout_trace_c007_selfplay8b_20261202 --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample;AZAI_PPO_V3_ADAPTIVE_ROLLOUT_LOG_DIR=training_history/adaptive_rollout_trace_c007_selfplay8b_20261202 --out-dir training_history/adaptive_rollout_trace_c007_selfplay8b_20261202 --retry-invalid 1 --game-timeout-s 5400
+  ```
+- **output**: `training_history/runs/20261202_102705_adaptive_rollout_trace_c007_selfplay8b_20261202/output.log`
+- **result**: 8/8 局有效，seed 31–34 换边、全部 512 回合；这是相同 C007 配置自对弈，不用于棋力结论。共记录 2,153 个位置决策和 1,120,336 次随机 rollout，trace 约 90.2 MB；每条决策的候选数、初始分数向量和 rollout 数均通过汇总器一致性检查。最终 Q top1 在静默排名中的中位数：建塔第 5（p75=14，p90=23）、拆塔第 1（p75/p90=2）、闪电第 3（p75=10，p90=30）。完整分析见 `docs/adaptive_rollout_quiet_rank_20261202.md`，机器汇总见 `training_history/adaptive_rollout_trace_c007_selfplay8b_20261202/summary.json`。
