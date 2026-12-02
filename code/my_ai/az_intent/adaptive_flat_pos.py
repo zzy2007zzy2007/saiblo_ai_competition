@@ -450,6 +450,8 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     visits += 1
 
     rank_diag = os.environ.get("AZAI_PPO_V3_ADAPTIVE_RANK_TRACE", "0") == "1"
+    rollout_trace_dir = os.environ.get("AZAI_PPO_V3_ADAPTIVE_ROLLOUT_LOG_DIR", "").strip()
+    rollout_trace = [] if rollout_trace_dir else None
     rank_rows = [] if rank_diag and return_detail else None
     prev_order = None
     last_top1_change = 0
@@ -488,6 +490,16 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     warm = np.asarray(get_values(leaves), dtype=np.float64)
     if warm.shape != (2 * m,) or not np.all(np.isfinite(warm)):
         raise ValueError("adaptive_flat warmup leaf values invalid")
+    if rollout_trace is not None:
+        for sample in (1, 2):
+            offset = (sample - 1) * m
+            for candidate_index in range(m):
+                rollout_trace.append({
+                    "candidate": candidate_index,
+                    "sample": sample,
+                    "stage": "guaranteed_visit",
+                    "score": float(warm[offset + candidate_index]),
+                })
     total += warm[:m] + warm[m:]
     visits += 2
     rank_snapshot()  # Guaranteed two random visits per candidate.
@@ -502,6 +514,9 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
             value = float(np.asarray(get_values([get_leaf(i, sample)]), dtype=np.float64)[0])
             if not math.isfinite(value):
                 raise ValueError("adaptive_flat random leaf value invalid")
+            if rollout_trace is not None:
+                rollout_trace.append({"candidate": i, "sample": sample,
+                                      "stage": "ucb", "score": value})
             total[i] += value
             visits[i] += 1
             rank_snapshot()
@@ -529,6 +544,10 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
             if values.shape != (len(indices),) or not np.all(np.isfinite(values)):
                 raise ValueError("adaptive_flat batched leaf values invalid")
             for i, value in zip(indices, values):
+                if rollout_trace is not None:
+                    rollout_trace.append({"candidate": i,
+                                          "sample": int(visits[i]),
+                                          "stage": "ucb", "score": float(value)})
                 total[i] += float(value)
                 visits[i] += 1
             rank_snapshot()
@@ -536,6 +555,45 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     q = total / visits
     i = _best(q, candidates)
     elapsed = time.perf_counter() - t0
+    if rollout_trace_dir:
+        initial_order = sorted(range(m), key=lambda j: (-float(initial[j]),
+                              int(candidates[j].op_type), int(candidates[j].arg0),
+                              int(candidates[j].arg1)))
+        final_q_order = sorted(range(m), key=lambda j: (-float(q[j]),
+                              int(candidates[j].op_type), int(candidates[j].arg0),
+                              int(candidates[j].arg1)))
+        trace_row = {
+            "seed": int(game_seed), "round": round_index, "side": pl,
+            "cls": int(cls), "candidate_count": m, "random_budget": b,
+            "batch": eval_batch, "beta": beta,
+            "initial_source": initial_source,
+            "candidates": [{"id": j, "op_type": int(op.op_type),
+                            "arg0": int(op.arg0), "arg1": int(op.arg1)}
+                           for j, op in enumerate(candidates)],
+            "initial_scores": [float(x) for x in initial],
+            "rollouts": rollout_trace,
+            "final_q": [float(x) for x in q],
+            "visits": [int(x) for x in visits],
+            "initial_top1": int(initial_order[0]),
+            "final_top1": int(i),
+            "final_top1_initial_rank": int(initial_order.index(i) + 1),
+            "final_top1_initial_score": float(initial[i]),
+            "initial_top1_final_rank": int(final_q_order.index(initial_order[0]) + 1),
+            "selected_q": float(q[i]), "wall_s": elapsed,
+        }
+        try:
+            trace_dir = Path(rollout_trace_dir)
+            if not trace_dir.is_absolute():
+                trace_dir = ROOT / trace_dir
+            trace_dir.mkdir(parents=True, exist_ok=True)
+            trace_path = trace_dir / f"seed{int(game_seed)}_p{pl}.jsonl"
+            with trace_path.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(trace_row, separators=(",", ":"),
+                                    allow_nan=False) + "\n")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[adaptive_rollout_log] write failed seed={game_seed} "
+                  f"side={pl} round={round_index}: {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
     if rank_diag:
         payload = {"seed": int(game_seed), "round": round_index, "side": pl,
                    "cls": int(cls), "candidates": m, "random": b,
