@@ -19051,3 +19051,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261202_143922_ppo_hybrid_cuda_rope_smoke_20261202/output.log`
 - **result**: 通过：CUDA RTX 5060 Laptop GPU（2 线程），2 个 worker 采集 2 局 × 最多 24 回合，共 96 决策；共享内存预分配指纹核对 2/2 通过，fp16 board。epoch0 `ratio_dev_max` CPU=1.19e-7、CUDA=9.54e-7（闸门 <1e-5）；clip_frac=0、approx_kl=1.19e-4、ratio_p99=1.035、entropy=0.790、非法动作 0，其余适用闸门通过。checkpoint 往返 logits 逐位相同；另在 CPU 上重新加载 `iter0001.pt`，核对 arch=hybrid、M=16、RoPE、critic=vsep、fp16 board spec。`test_ppo_v3.py T17` 的旧 small 架构回归通过。此为短 smoke（每局最多 24 回合），不作为强度评测；旧版固定 probe 因缺 hybrid 实体字段被跳过。
+
+## 2026-12-02 14:51:45 — ppo_hybrid_b3_catalog_32g50i_20261202
+
+- **commit**: `105e491` (dirty: 7 files)
+- **exit**: 1，用时 1s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u -m my_ai.az_intent.ppo_v3_train --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 0.95 --aux-lambda 0 --iters 50 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 128 --epochs 4 --ckpt-every 5 --pos-source catalog --seed 20261202 --out-dir training_history/ppo_hybrid_b3_catalog_32g50i_20261202
+  ```
+- **output**: `training_history/runs/20261202_145145_ppo_hybrid_b3_catalog_32g50i_20261202/output.log`
+- **result**: 未开始训练，1 秒后退出（exit 1）：`python -m my_ai.az_intent.ppo_v3_train` 从仓库根目录找不到 `my_ai`（包在 `code/` 下）。改用脚本路径重启；该次没有占用 GPU 或采集对局。
+
+## 2026-12-02 14:52:49 — ppo_hybrid_b3_catalog_32g50i_20261202_retry1
+
+- **commit**: `105e491` (dirty: 8 files)
+- **exit**: 0，用时 2643s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 0.95 --aux-lambda 0 --iters 50 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 128 --epochs 4 --ckpt-every 5 --pos-source catalog --seed 20261202 --out-dir training_history/ppo_hybrid_b3_catalog_32g50i_20261202
+  ```
+- **output**: `training_history/runs/20261202_145249_ppo_hybrid_b3_catalog_32g50i_20261202_retry1/output.log`
+- **result**: 完成 50/50 iter，1,213,028 决策，exit 0，用时 2,643s；6 workers，CUDA RTX 5060，`gamma=0.99 / gae_lam=0.95`，32 局/iter。所有适用 PPO 闸门通过、非法动作 0；最终训练摘要记录 hold_pct=86.1%（其比较闸门为 N/A），`ratio_dev_max_epoch0`=1.43e-6；末 iter CUDA 专项 logp 漂移 `ratio_dev_max_epoch0_device`=5.14e-5，CPU 复算闸门仍通过。完整 JSONL 与 5 iter 间隔 checkpoint 在 `training_history/ppo_hybrid_b3_catalog_32g50i_20261202/`。旧版固定 probe 因缺 hybrid entities 跳过。
