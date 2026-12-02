@@ -19073,3 +19073,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261202_145249_ppo_hybrid_b3_catalog_32g50i_20261202_retry1/output.log`
 - **result**: 完成 50/50 iter，1,213,028 决策，exit 0，用时 2,643s；6 workers，CUDA RTX 5060，`gamma=0.99 / gae_lam=0.95`，32 局/iter。所有适用 PPO 闸门通过、非法动作 0；最终训练摘要记录 hold_pct=86.1%（其比较闸门为 N/A），`ratio_dev_max_epoch0`=1.43e-6；末 iter CUDA 专项 logp 漂移 `ratio_dev_max_epoch0_device`=5.14e-5，CPU 复算闸门仍通过。完整 JSONL 与 5 iter 间隔 checkpoint 在 `training_history/ppo_hybrid_b3_catalog_32g50i_20261202/`。旧版固定 probe 因缺 hybrid entities 跳过。
+
+## 2026-12-02 15:40:03 — ppo_hybrid_b3_catalog_lam1_32g50i_20261202
+
+- **commit**: `105e491` (dirty: 8 files)
+- **exit**: 0，用时 2581s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters 50 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 128 --epochs 4 --ckpt-every 5 --pos-source catalog --seed 20261202 --out-dir training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202
+  ```
+- **output**: `training_history/runs/20261202_154003_ppo_hybrid_b3_catalog_lam1_32g50i_20261202/output.log`
+- **result**: 完成 50/50 iter，1,150,406 决策，exit 0，用时 2,581s；6 workers，CUDA RTX 5060，`gamma=0.99 / gae_lam=1.0`，32 局/iter。所有适用 PPO 闸门通过、非法动作 0；最终训练摘要 hold_pct=79.84%（比较闸门 N/A），CPU epoch0 ratio 偏差 `9.54e-7`，CUDA 专项偏差 `5.91e-5`，approx_kl=0.00235、clip_frac=0.0184、ratio_p99=1.192、entropy=0.455。完整 JSONL 与 5 iter 间隔 checkpoint 在 `training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202/`；旧版固定 probe 因缺 hybrid entities 跳过。
+
+## 2026-12-02 16:36:26 — ppo_hybrid_minibatch_benchmark_20261202
+
+- **commit**: `e23e942` (dirty: 8 files)
+- **exit**: 0，用时 161s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_ppo_hybrid_minibatches.py --ckpt training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202/iter0050.pt --out-dir training_history/ppo_hybrid_minibatch_benchmark_20261202 --games 32 --workers 6 --max-rounds 512 --seed 20261202 --iter-index 50 --trainer-seed 940501 --batch-sizes 128,512,1024,2048,4096
+  ```
+- **output**: `training_history/runs/20261202_163626_ppo_hybrid_minibatch_benchmark_20261202/output.log`
+- **result**: 32 局真实 C++ rollout（27,624 决策、实体数 max/p95=18/14，终局 32/32、非法 0）由 lambda=1 `iter0050.pt` 一次采集并由五组共享；每组从相同 checkpoint 重载，Adam 重置，单 epoch。minibatch 128/512/1024/2048/4096 的同步 update 用时依次 7.83/6.66/6.66/6.57/72.00s，吞吐 3,529/4,150/4,150/4,207/384 决策/s；峰值 allocated/reserved 为 1.53/1.65、2.12/2.52、3.14/3.80、5.17/6.39、9.23/11.55GB。均无 OOM；4096 的峰值超过 8.15GB 显卡容量且吞吐掉约 9.2×（推测 WDDM 内存超额/分页）。各组 approx_kl ≤0.00110、clip_frac ≤0.00971；细表、优化步数和 exact masked KL 见 `docs/plan_ppo_hybrid_minibatch_benchmark_20261202.md` 及 `training_history/ppo_hybrid_minibatch_benchmark_20261202/benchmark.json`。共享 fp16 buffer（1.032GB）与原始输出也保留在该目录/对应 run 目录。
