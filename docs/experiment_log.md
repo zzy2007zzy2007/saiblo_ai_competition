@@ -19029,3 +19029,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261202_102705_adaptive_rollout_trace_c007_selfplay8b_20261202/output.log`
 - **result**: 8/8 局有效，seed 31–34 换边、全部 512 回合；这是相同 C007 配置自对弈，不用于棋力结论。共记录 2,153 个位置决策和 1,120,336 次随机 rollout，trace 约 90.2 MB；每条决策的候选数、初始分数向量和 rollout 数均通过汇总器一致性检查。最终 Q top1 在静默排名中的中位数：建塔第 5（p75=14，p90=23）、拆塔第 1（p75/p90=2）、闪电第 3（p75=10，p90=30）。完整分析见 `docs/adaptive_rollout_quiet_rank_20261202.md`，机器汇总见 `training_history/adaptive_rollout_trace_c007_selfplay8b_20261202/summary.json`。
+
+## 2026-12-02 12:05:24 — c009_vs_c007_64_20261202
+
+- **commit**: `0fb7b76` (dirty: 7 files)
+- **exit**: 0，用时 8460s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample;AZAI_PPO_V3_ADAPTIVE_QUIET_TOPK=16;AZAI_PPO_V3_ADAPTIVE_QUIET_TOPK_BUDGET=full --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample --out-dir training_history/c009_vs_c007_64_20261202 --retry-invalid 1 --game-timeout-s 5400
+  ```
+- **output**: `training_history/runs/20261202_120524_c009_vs_c007_64_20261202/output.log`
+- **result**: _待填_
+
+## 2026-12-02 14:39:22 — ppo_hybrid_cuda_rope_smoke_20261202
+
+- **commit**: `b3deb91` (dirty: 8 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -m my_ai.az_intent.ppo_v3_train --arch hybrid --hybrid-m 16 --hybrid-rope --train-scope full --critic vsep --gamma 0.99 --gae-lam 0.95 --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --max-rounds 24 --threads 2 --device cuda --board-dtype fp16 --minibatch 24 --epochs 1 --ckpt-every 1 --ckpt-roundtrip --pos-source s1hp --out-dir training_history/ppo_hybrid_cuda_rope_smoke_20261202
+  ```
+- **output**: `training_history/runs/20261202_143922_ppo_hybrid_cuda_rope_smoke_20261202/output.log`
+- **result**: 通过：CUDA RTX 5060 Laptop GPU（2 线程），2 个 worker 采集 2 局 × 最多 24 回合，共 96 决策；共享内存预分配指纹核对 2/2 通过，fp16 board。epoch0 `ratio_dev_max` CPU=1.19e-7、CUDA=9.54e-7（闸门 <1e-5）；clip_frac=0、approx_kl=1.19e-4、ratio_p99=1.035、entropy=0.790、非法动作 0，其余适用闸门通过。checkpoint 往返 logits 逐位相同；另在 CPU 上重新加载 `iter0001.pt`，核对 arch=hybrid、M=16、RoPE、critic=vsep、fp16 board spec。`test_ppo_v3.py T17` 的旧 small 架构回归通过。此为短 smoke（每局最多 24 回合），不作为强度评测；旧版固定 probe 因缺 hybrid 实体字段被跳过。

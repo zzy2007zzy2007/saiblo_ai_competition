@@ -1,6 +1,6 @@
 # 交替 CNN／注意力的实体棋盘网络方案（2026-12-01）
 
-> 状态：已实现 PPO 动作类 actor，进入冒烟验证。独立 PPO critic 沿用现有 CNN。
+> 状态：已实现 PPO 动作类 actor，CPU 与 CUDA 短局冒烟通过。独立 PPO critic 沿用现有 CNN。
 
 ## 1. 目标与现状
 
@@ -113,3 +113,9 @@ CNN 负责格子间的局部更新。相距较远的格子可以经由任一非�
 ## 7. 当前建议
 
 第一轮从 actor 开始，按 **B1→B1R→B2→B3** 做对照。以共享二维位置嵌入和 `M=0` 为起点，保持两次融合及固定的 271 格坐标映射，再分别测试二维 RoPE 和 16 个中介 token。critic 是否采用同结构，由 actor 的强度和真实调用链时延决定。
+
+## 8. 实现验证（2026-12-02）
+
+- CPU 基准配置（`M=0`，无 RoPE）采集两局各 24 回合，共 96 次决策。更新前 ratio 最大偏差为 `1.19e-7`，checkpoint 往返的 logits 完全一致。
+- CUDA 配置（`M=16`、二维 RoPE、fp16 board、独立 `vsep` critic）用 2 个 worker 采集 96 次决策，共享内存指纹核对 2/2。更新前 ratio 最大偏差为 CPU `1.19e-7`、CUDA `9.54e-7`。checkpoint 往返的 logits 完全一致，也在 CPU 上成功加载。旧 small actor 的 T17 回归通过。[完整命令与结果](experiment_log.md#2026-12-02-143922--ppo_hybrid_cuda_rope_smoke_20261202)
+- 旧固定探针缺少实体字段，hybrid 训练时跳过该探针。短局冒烟覆盖输入、采集、更新和存档，正式棋力、吞吐和长训练稳定性仍待测。
