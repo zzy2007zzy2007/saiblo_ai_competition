@@ -16,5 +16,7 @@
 | **C010 · H-B3-L095-M128** | ★ 训练配方基线 | hybrid B3 action-class argmax；catalog 位置与共享 step_decision；无搜索、无叶值；GAE λ=.95, minibatch 128 final iter50 | [配方与镜像评测](plan_ppo_hybrid_recipe_mirror_20261202.md)；C011 对 C010：A 32/64、Δhp 0；C012 对 C010：A 32/64、Δhp 0 |
 | **C011 · H-B3-L100-M128** | 挑战臂 | 与 C010 同 hybrid B3/catalog/argmax；GAE λ=1.0, minibatch 128 final iter50 | [配方与镜像评测](plan_ppo_hybrid_recipe_mirror_20261202.md)；C011 对 C010：A 32/64、Δhp 0；C012 对 C011：A 32/64、Δhp 0 |
 | **C012 · H-B3-L100-M2048** | 挑战臂 | 与 C011 同 hybrid B3/catalog/argmax；minibatch 2048 final iter50 | [配方与镜像评测](plan_ppo_hybrid_recipe_mirror_20261202.md)；C012 对 C010：A 32/64、Δhp 0；C012 对 C011：A 32/64、Δhp 0 |
+| **C013 · H-B3-L100-M1024-S1HP-I100** | 挑战臂 | hybrid B3 argmax；BUILD/LIGHTNING s1hp H32，upgrade/downgrade catalog；GAE λ=1, minibatch 1024；continued final iter100 | [C013 vs C014 protocol](plan_ppo_hybrid_s1hp_resume_m1024_vs_m2048_20261202.md)；vs C014: 36W/28L, Δhp +1.81; P0 11/32, P1 25/32 |
+| **C014 · H-B3-L100-M2048-S1HP-I50** | 对照臂 | C012 iter50 权重，评测位置由 catalog 改为 BUILD/LIGHTNING s1hp H32、upgrade/downgrade catalog；argmax | [C013 vs C014 protocol](plan_ppo_hybrid_s1hp_resume_m1024_vs_m2048_20261202.md)；vs C013: 28W/36L, Δhp −1.81 |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。

@@ -19150,3 +19150,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261202_190252_ppo_hybrid_b3_s1hp_resume_C012_iter50to100_mb2048_32g_20261202/output.log`
 - **result**: 按后续实验的 checkpoint handoff 要求，在保存并严格加载 `iter0060.pt` 后停止（`taskkill /PID 32076 /T /F` 仅作用于该训练进程及 6 个 rollout workers；run_logged exit 1 是有意中断）。从 C012 `iter0050.pt` 续训后，零基 iter50–59 的 10 个更新已保存到 iter0055/iter0060 checkpoint，共 309,134 决策，全部 gate 通过。零基 iter60 另完成 31,810 决策且 6 个 gate 通过，但尚无 iter0065 checkpoint；该未保存更新不会进入后续续训。停止时 iter61 rollout 已收集 32 局/31,404 决策，处于 assemble，尚未更新。`iter0060.pt` 重新加载校验：hybrid/full/vsep，γ=.99，GAE λ=1，fp16；无 opt_state 或 explore_state（因此新续训段 Adam 重置，aux β=0、没有活动探索状态）。
+
+## 2026-12-02 20:48:09 — ppo_hybrid_b3_s1hp_resume_C012_iter60to100_mb1024_32g_20261202
+
+- **commit**: `8c126cf` (dirty: 8 files)
+- **exit**: 0，用时 9500s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 100 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 1024 --epochs 4 --ckpt-every 5 --pos-source s1hp --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_s1hp_resume_mb2048_32g_total100_20261202/iter0060.pt --out-dir training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202
+  ```
+- **output**: `training_history/runs/20261202_204809_ppo_hybrid_b3_s1hp_resume_C012_iter60to100_mb1024_32g_20261202/output.log`
+- **result**: 40/40 续训更新（全局零基 iter60–99）完成，累计 1,251,090 个决策，PPO gate 0 次失败；最终 `iter0100.pt` 严格加载为 hybrid M0/no-RoPE/full/vsep、γ=.99、GAE λ=1、fp16 board、`pos_source=s1hp`。续训从缺少 optimizer/explore state 的 iter0060 接手，因此 Adam 在该段重置。详见 [C013 vs C014 protocol](plan_ppo_hybrid_s1hp_resume_m1024_vs_m2048_20261202.md)。
+
+## 2026-12-02 23:39:54 — ppo_hybrid_C013_s1hp_iter100_vs_C014_s1hp_iter50_64g_20261202
+
+- **commit**: `23f9583` (dirty: 9 files)
+- **exit**: 0，用时 470s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20261303 20261304 20261305 20261306 20261307 20261308 20261309 20261310 20261311 20261312 20261313 20261314 20261315 20261316 20261317 20261318 20261319 20261320 20261321 20261322 20261323 20261324 20261325 20261326 20261327 20261328 20261329 20261330 20261331 20261332 20261333 20261334 --jobs 4 --paired-sides --retry-invalid 1 --game-timeout-s 5400 --out-dir training_history/ppo_hybrid_C013_s1hp_iter100_vs_C014_s1hp_iter50_64g_20261202 --ai-script code/test_match/ppo_v3_ai.py --flat-env=AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0;AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING=0;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000 --mcts-env=AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0;AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING=0;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000
+  ```
+- **output**: `training_history/runs/20261202_233954_ppo_hybrid_C013_s1hp_iter100_vs_C014_s1hp_iter50_64g_20261202/output.log`
+- **result**: 64/64 局有效（32 seeds × 换边），C013(A) W/D/L=36/0/28，平均 hp(A−B)=+1.8125（paired SE .9775）；4 个 seed A 双胜、28 个 seed 各赢一局、0 个 seed B 双胜。A 在 P0 11/32、P1 25/32；两边各 32 局，非法操作 0；exit 0，用时 470s。配置差异、seat split 与解释见 [C013 vs C014 protocol](plan_ppo_hybrid_s1hp_resume_m1024_vs_m2048_20261202.md)。
