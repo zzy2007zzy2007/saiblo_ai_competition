@@ -19095,3 +19095,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261202_163626_ppo_hybrid_minibatch_benchmark_20261202/output.log`
 - **result**: 32 局真实 C++ rollout（27,624 决策、实体数 max/p95=18/14，终局 32/32、非法 0）由 lambda=1 `iter0050.pt` 一次采集并由五组共享；每组从相同 checkpoint 重载，Adam 重置，单 epoch。minibatch 128/512/1024/2048/4096 的同步 update 用时依次 7.83/6.66/6.66/6.57/72.00s，吞吐 3,529/4,150/4,150/4,207/384 决策/s；峰值 allocated/reserved 为 1.53/1.65、2.12/2.52、3.14/3.80、5.17/6.39、9.23/11.55GB。均无 OOM；4096 的峰值超过 8.15GB 显卡容量且吞吐掉约 9.2×（推测 WDDM 内存超额/分页）。各组 approx_kl ≤0.00110、clip_frac ≤0.00971；细表、优化步数和 exact masked KL 见 `docs/plan_ppo_hybrid_minibatch_benchmark_20261202.md` 及 `training_history/ppo_hybrid_minibatch_benchmark_20261202/benchmark.json`。共享 fp16 buffer（1.032GB）与原始输出也保留在该目录/对应 run 目录。
+
+## 2026-12-02 16:46:48 — ppo_hybrid_b3_catalog_mb2048_32g50i_20261202
+
+- **commit**: `05aa107` (dirty: 7 files)
+- **exit**: 0，用时 5023s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters 50 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 2048 --epochs 4 --ckpt-every 5 --pos-source catalog --seed 20261202 --out-dir training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202
+  ```
+- **output**: `training_history/runs/20261202_164648_ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/output.log`
+- **result**: 完成 50/50 iter，1,114,328 决策；CUDA RTX 5060、6 workers。`summary.json` 记 wall 5000.7s（run_logged 总时长 5023s），所有迭代 gate 通过。最终 iter49：26,254 决策，approx_kl=0.00102、clip_frac=0.00669、ratio_p99=1.191；epoch0 最大 CPU/CUDA ratio 偏差分别为 `4.77e-7` / `2.00e-5`。最终 checkpoint `training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0050.pt`。
+
+## 2026-12-02 18:25:20 — ppo_hybrid_C011_lam1_m128_vs_C010_lam095_m128_64g_20261202
+
+- **commit**: `e37819d` (dirty: 8 files)
+- **exit**: 0，用时 464s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20261203 20261204 20261205 20261206 20261207 20261208 20261209 20261210 20261211 20261212 20261213 20261214 20261215 20261216 20261217 20261218 20261219 20261220 20261221 20261222 20261223 20261224 20261225 20261226 20261227 20261228 20261229 20261230 20261231 20261232 20261233 20261234 --jobs 2 --paired-sides --retry-invalid 1 --out-dir training_history/ppo_hybrid_recipe_mirror_20261202/C011_vs_C010 --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1 --mcts-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1
+  ```
+- **output**: `training_history/runs/20261202_182520_ppo_hybrid_C011_lam1_m128_vs_C010_lam095_m128_64g_20261202/output.log`
+- **result**: 64/64 局有效（32 seeds × 换边），C011(A) W/D/L=32/0/32、平均 hp(A−B)=0.00，exit 0 用时 464s。三个 arm 均为 PPO 类 argmax、catalog 位置、CPU 单线程；没有 adapter error_hold/decode_fail/illegal。每个 seed 的两次换边对局 `原文=` 操作轨迹完全相同（32/32 seeds、27,880/27,880 行相同；776 条非 HOLD 操作），因此本批测得三者的确定性 top-1 行为等价。详细结果见 [recipe mirror plan](plan_ppo_hybrid_recipe_mirror_20261202.md) 和对应目录。
+
+## 2026-12-02 18:35:04 — ppo_hybrid_C012_lam1_m2048_vs_C010_lam095_m128_64g_20261202
+
+- **commit**: `e37819d` (dirty: 8 files)
+- **exit**: 0，用时 455s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20261203 20261204 20261205 20261206 20261207 20261208 20261209 20261210 20261211 20261212 20261213 20261214 20261215 20261216 20261217 20261218 20261219 20261220 20261221 20261222 20261223 20261224 20261225 20261226 20261227 20261228 20261229 20261230 20261231 20261232 20261233 20261234 --jobs 2 --paired-sides --retry-invalid 1 --out-dir training_history/ppo_hybrid_recipe_mirror_20261202/C012_vs_C010 --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1 --mcts-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1
+  ```
+- **output**: `training_history/runs/20261202_183504_ppo_hybrid_C012_lam1_m2048_vs_C010_lam095_m128_64g_20261202/output.log`
+- **result**: 64/64 局有效（32 seeds × 换边），C012(A) W/D/L=32/0/32、平均 hp(A−B)=0.00，exit 0 用时 455s。没有 adapter error_hold/decode_fail/illegal。两次换边的实际 `原文=` 操作轨迹逐行相同（32/32 seeds、27,880/27,880 行；776 条非 HOLD 操作），见 [recipe mirror plan](plan_ppo_hybrid_recipe_mirror_20261202.md)。
+
+## 2026-12-02 18:43:52 — ppo_hybrid_C012_lam1_m2048_vs_C011_lam1_m128_64g_20261202
+
+- **commit**: `e37819d` (dirty: 8 files)
+- **exit**: 0，用时 457s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20261203 20261204 20261205 20261206 20261207 20261208 20261209 20261210 20261211 20261212 20261213 20261214 20261215 20261216 20261217 20261218 20261219 20261220 20261221 20261222 20261223 20261224 20261225 20261226 20261227 20261228 20261229 20261230 20261231 20261232 20261233 20261234 --jobs 2 --paired-sides --retry-invalid 1 --out-dir training_history/ppo_hybrid_recipe_mirror_20261202/C012_vs_C011 --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1 --mcts-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1
+  ```
+- **output**: `training_history/runs/20261202_184351_ppo_hybrid_C012_lam1_m2048_vs_C011_lam1_m128_64g_20261202/output.log`
+- **result**: 64/64 局有效（32 seeds × 换边），C012(A) W/D/L=32/0/32、平均 hp(A−B)=0.00，exit 0 用时 457s。没有 adapter error_hold/decode_fail/illegal。两次换边的实际 `原文=` 操作轨迹逐行相同（32/32 seeds、27,880/27,880 行；776 条非 HOLD 操作），见 [recipe mirror plan](plan_ppo_hybrid_recipe_mirror_20261202.md)。

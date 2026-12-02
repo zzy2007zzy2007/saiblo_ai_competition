@@ -29,3 +29,15 @@ Run each pairing sequentially through `code/run_logged.sh`, with `--paired-sides
 ## Known limits
 
 This is a recipe comparison from one trained checkpoint per recipe, not a multi-seed estimate of training variance. Class selection is top-1, but position selection uses the shared deterministic catalog heuristic, so results isolate the learned class policy under that placement interface.
+
+## Results
+
+All three pairings completed 64/64 valid engine games with no retries or adapter `error_hold`, `decode_fail`, or illegal actions. Each challenge arm recorded 32 wins, 0 draws, 32 losses, and mean hp(A−B)=0.00. Thus none of the recipe arms won under the paired-seat protocol.
+
+| Pair (A vs B) | Run | Valid | A W/D/L | Mean hp(A−B) | Duration |
+| --- | --- | ---: | ---: | ---: | ---: |
+| C011 vs C010 | [`20261202_182520`](../training_history/runs/20261202_182520_ppo_hybrid_C011_lam1_m128_vs_C010_lam095_m128_64g_20261202/output.log) | 64/64 | 32/0/32 | 0.00 | 464s |
+| C012 vs C010 | [`20261202_183504`](../training_history/runs/20261202_183504_ppo_hybrid_C012_lam1_m2048_vs_C010_lam095_m128_64g_20261202/output.log) | 64/64 | 32/0/32 | 0.00 | 455s |
+| C012 vs C011 | [`20261202_184351`](../training_history/runs/20261202_184351_ppo_hybrid_C012_lam1_m2048_vs_C011_lam1_m128_64g_20261202/output.log) | 64/64 | 32/0/32 | 0.00 | 457s |
+
+For each comparison, the two swapped-seat game logs had identical action traces for all 32 seeds: 27,880/27,880 `原文=` lines matched, including 776 non-HOLD actions. This is consistent with deterministic top-1 equivalence despite different learned logits. A direct shared-state check of C010 and C011 on 256 decisions from a real C++ rollout found identical legal class argmaxes and catalog operations, with max legal-logit difference 5.54 and mean KL 0.0302; their score distributions differ while top-1 actions match. Treat the win/draw/loss and HP result as a tie under this action interface, not evidence that the underlying policies or value estimates are identical.
