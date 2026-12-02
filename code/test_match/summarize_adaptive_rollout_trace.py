@@ -47,7 +47,8 @@ def main() -> int:
     for cls in sorted({int(row["cls"]) for row in rows}):
         subset = [r for r in rows if int(r["cls"]) == cls]
         ranks = [float(r["final_top1_initial_rank"]) for r in subset]
-        initial_top1_final_ranks = [float(r["initial_top1_final_rank"]) for r in subset]
+        initial_top1_final_ranks = [float(r["initial_top1_final_rank"]) for r in subset
+                                     if r.get("initial_top1_final_rank") is not None]
         by_class[str(cls)] = {
             "name": CLASS_NAMES.get(cls, f"CLASS_{cls}"),
             "decisions": len(subset),

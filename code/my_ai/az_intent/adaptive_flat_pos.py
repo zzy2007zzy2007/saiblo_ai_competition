@@ -95,6 +95,19 @@ def _budget(m: int) -> int:
     return min(per_candidate * m, max_random)
 
 
+def _quiet_topk_budget(m: int, k: int, mode: str) -> int:
+    """Random rollout budget after quiet screening (mode: full|short)."""
+    per_candidate = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_B_PER_CAND", "8"))
+    absolute = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_B_CAP", "1024"))
+    max_random = min(absolute, 49152 // 16 - m)
+    scale = m if mode == "full" else k
+    budget = min(per_candidate * scale, max_random)
+    if budget < 2 * k:
+        raise ValueError(f"quiet top-k budget cannot provide two random visits: "
+                         f"m={m}, k={k}, mode={mode}, budget={budget}")
+    return budget
+
+
 def _best(scores: np.ndarray, ops: list[Any]) -> int:
     return min(range(len(ops)), key=lambda i: (-float(scores[i]),
                int(ops[i].op_type), int(ops[i].arg0), int(ops[i].arg1)))
@@ -170,8 +183,16 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
 
     t0 = time.perf_counter()
     m, pl = len(candidates), int(player)
+    original_ids = list(range(m))
     round_index = int(state.round_index)
-    b = _budget(m) if not uniform_flat else 0
+    quiet_topk = int(os.environ.get("AZAI_PPO_V3_ADAPTIVE_QUIET_TOPK", "0"))
+    quiet_budget_mode = os.environ.get("AZAI_PPO_V3_ADAPTIVE_QUIET_TOPK_BUDGET", "full").strip().lower()
+    if quiet_topk < 0 or quiet_budget_mode not in ("full", "short"):
+        raise ValueError("quiet top-k must be nonnegative and budget mode full|short")
+    quiet_topk = min(quiet_topk, m)
+    screening = quiet_topk > 0 and not uniform_flat and not uniform_budget and m > quiet_topk
+    b = (_quiet_topk_budget(m, quiet_topk, quiet_budget_mode) if screening
+         else _budget(m) if not uniform_flat else 0)
     beta = float(os.environ.get("AZAI_PPO_V3_ADAPTIVE_BETA", "0.5"))
     if beta < 0 or not math.isfinite(beta):
         raise ValueError(f"adaptive_flat beta must be finite and nonnegative: {beta}")
@@ -284,7 +305,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     def sparse_sim(op_index: int, sample: int):
         nonlocal rounds, logical_rounds
         sim = None if prefix_on else bases[op_index].clone()
-        cur = op_index if prefix_on else None
+        cur = original_ids[op_index] if prefix_on else None
         rng = np.random.default_rng(_seed(game_seed, round_index, pl, cls,
                                           candidates[op_index], sample))
         first = sparse_rounds[0]
@@ -322,7 +343,7 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     def default_sim(op_index: int, sample: int):
         nonlocal rounds, logical_rounds, prefix_hits, prefix_nodes
         sim = None if prefix_on else bases[op_index].clone()
-        cur = op_index if prefix_on else None
+        cur = original_ids[op_index] if prefix_on else None
         rng = np.random.default_rng(_seed(game_seed, round_index, pl, cls,
                                           candidates[op_index], sample))
         for r in range(16):
@@ -436,8 +457,6 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
                   "eval_batch": eval_batch, "eval_calls": eval_calls,
                   "eval_leaves": eval_leaves, "wall_s": elapsed}
         return (candidates[i], detail) if return_detail else candidates[i]
-    total = np.zeros(m, dtype=np.float64)
-    visits = np.zeros(m, dtype=np.int64)
     if prior_scores is None:
         initial = np.asarray(get_values([get_leaf(i, 0) for i in range(m)]), dtype=np.float64)
         initial_source = "quiet_leaf"
@@ -446,6 +465,21 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
         initial_source = "position_prior"
     if initial.shape != (m,) or not np.all(np.isfinite(initial)):
         raise ValueError(f"adaptive_flat {initial_source} values invalid")
+    original_candidates = candidates
+    original_m = m
+    original_initial = initial
+    original_ids = list(range(m))
+    if screening:
+        quiet_order = sorted(range(m), key=lambda j: (-float(initial[j]),
+                              int(candidates[j].op_type), int(candidates[j].arg0),
+                              int(candidates[j].arg1)))
+        original_ids = quiet_order[:quiet_topk]
+        candidates = [original_candidates[j] for j in original_ids]
+        bases = [bases[j] for j in original_ids]
+        initial = initial[original_ids]
+        m = len(candidates)
+    total = np.zeros(m, dtype=np.float64)
+    visits = np.zeros(m, dtype=np.int64)
     total += initial
     visits += 1
 
@@ -556,29 +590,47 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     i = _best(q, candidates)
     elapsed = time.perf_counter() - t0
     if rollout_trace_dir:
-        initial_order = sorted(range(m), key=lambda j: (-float(initial[j]),
+        initial_order = sorted(range(original_m), key=lambda j: (-float(original_initial[j]),
+                              int(original_candidates[j].op_type), int(original_candidates[j].arg0),
+                              int(original_candidates[j].arg1)))
+        active_order = sorted(range(m), key=lambda j: (-float(q[j]),
                               int(candidates[j].op_type), int(candidates[j].arg0),
                               int(candidates[j].arg1)))
-        final_q_order = sorted(range(m), key=lambda j: (-float(q[j]),
-                              int(candidates[j].op_type), int(candidates[j].arg0),
-                              int(candidates[j].arg1)))
+        final_q = [None] * original_m
+        all_visits = [0] * original_m
+        for local, original_id in enumerate(original_ids):
+            final_q[original_id] = float(q[local])
+            all_visits[original_id] = int(visits[local])
+        mapped_rollouts = []
+        for item in rollout_trace:
+            mapped = dict(item)
+            mapped["active_candidate"] = int(item["candidate"])
+            mapped["candidate"] = int(original_ids[int(item["candidate"])])
+            mapped_rollouts.append(mapped)
+        final_top1_original = int(original_ids[i])
+        final_rank = {int(original_ids[local]): rank + 1
+                      for rank, local in enumerate(active_order)}
         trace_row = {
             "seed": int(game_seed), "round": round_index, "side": pl,
-            "cls": int(cls), "candidate_count": m, "random_budget": b,
+            "cls": int(cls), "candidate_count": original_m, "active_candidate_count": m,
+            "quiet_topk": quiet_topk if screening else 0,
+            "quiet_budget_mode": quiet_budget_mode if screening else None,
+            "active_original_ids": original_ids,
+            "candidate_count": original_m, "random_budget": b,
             "batch": eval_batch, "beta": beta,
             "initial_source": initial_source,
             "candidates": [{"id": j, "op_type": int(op.op_type),
                             "arg0": int(op.arg0), "arg1": int(op.arg1)}
-                           for j, op in enumerate(candidates)],
-            "initial_scores": [float(x) for x in initial],
-            "rollouts": rollout_trace,
-            "final_q": [float(x) for x in q],
-            "visits": [int(x) for x in visits],
+                           for j, op in enumerate(original_candidates)],
+            "initial_scores": [float(x) for x in original_initial],
+            "rollouts": mapped_rollouts,
+            "final_q": final_q,
+            "visits": all_visits,
             "initial_top1": int(initial_order[0]),
-            "final_top1": int(i),
-            "final_top1_initial_rank": int(initial_order.index(i) + 1),
-            "final_top1_initial_score": float(initial[i]),
-            "initial_top1_final_rank": int(final_q_order.index(initial_order[0]) + 1),
+            "final_top1": final_top1_original,
+            "final_top1_initial_rank": int(initial_order.index(final_top1_original) + 1),
+            "final_top1_initial_score": float(original_initial[final_top1_original]),
+            "initial_top1_final_rank": final_rank.get(int(initial_order[0])),
             "selected_q": float(q[i]), "wall_s": elapsed,
         }
         try:
@@ -614,10 +666,21 @@ def select(state: Any, player: int, cls: int, *, game_seed: int,
     _STATS["random"] += b
     _STATS["sim_rounds"] += rounds
     _STATS["wall_s"] += elapsed
-    detail = {"candidates": m, "random": b, "quiet": initial.tolist(),
+    full_q = [None] * original_m
+    full_visits = [0] * original_m
+    full_random_visits = [0] * original_m
+    for local, original_id in enumerate(original_ids):
+        full_q[original_id] = float(q[local])
+        full_visits[original_id] = int(visits[local])
+        full_random_visits[original_id] = int(visits[local] - 1)
+    detail = {"candidates": original_m, "active_candidates": m, "random": b,
+              "quiet_topk": quiet_topk if screening else 0,
+              "quiet_budget_mode": quiet_budget_mode if screening else None,
+              "active_original_ids": original_ids,
+              "quiet": original_initial.tolist(),
               "initial_source": initial_source,
-              "random_visits": (visits - 1).tolist(), "q": q.tolist(),
-              "selected": i, "sim_rounds": rounds,
+              "random_visits": full_random_visits, "visits": full_visits,
+              "q": full_q, "selected": int(original_ids[i]), "sim_rounds": rounds,
               "logical_rounds": logical_rounds, "prefix_mode": prefix_mode,
               "prefix_depth": prefix_depth,
               "prefix_hits": prefix_hits,
