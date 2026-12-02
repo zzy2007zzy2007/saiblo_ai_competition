@@ -13,5 +13,8 @@
 | **C007 · AF-双方148-PPOstats** | ★ 当前候选 | C006 改模拟动作类为蒸馏 PPO stats42-MLP，在合法类按分数抽样，位置均匀随机；其余搜索同 C003 | 对 C006 为 **47/64**；对 C002 为 **15 胜 16 负、1 无效（有效局 48.4%，Δhp −0.29）**；[内部对照记录](adaptive_ppo_stats_vs_m52_32_20261201.md)、[对 C006 记录](adaptive_ppo_stats_both_vs_random_both_20261201.md)。对 RU-CPP 32 局已启动 |
 | **C008 · AF-对手148-PPOstats** | 中止试探 | C003 改仅对手的模拟动作类为蒸馏 PPO stats42-MLP，位置均匀随机 | 用户明确改为双方版本后停止，已完成局不混入 C007 统计；[计划修订](plan_adaptive_ppo_stats_rollout_20261201.md) |
 | **C009 · C007-静默前16-原预算** | 挑战臂 | C007 全合法位置先各做一次 H16 静默 critic 评估；只给静默前 16 名分配随机 rollout，随机总预算仍按原候选数计算；其余同 C007 | [方案](plan_c007_quiet_top16_adaptive_20261202.md)；待与 C007 换边 64 局 |
+| **C010 · H-B3-L095-M128** | ★ 训练配方基线 | hybrid B3 action-class argmax；catalog 位置与共享 step_decision；无搜索、无叶值；GAE λ=.95, minibatch 128 final iter50 | [配方与镜像评测](plan_ppo_hybrid_recipe_mirror_20261202.md)；待评 |
+| **C011 · H-B3-L100-M128** | 挑战臂 | 与 C010 同 hybrid B3/catalog/argmax；GAE λ=1.0, minibatch 128 final iter50 | [配方与镜像评测](plan_ppo_hybrid_recipe_mirror_20261202.md)；待评 |
+| **C012 · H-B3-L100-M2048** | 挑战臂 | 与 C011 同 hybrid B3/catalog/argmax；minibatch 2048 final iter50 | [配方与镜像评测](plan_ppo_hybrid_recipe_mirror_20261202.md)；待评 |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。
