@@ -73,11 +73,17 @@ def class_probs(state: Any, player: int) -> dict[int, float]:
     obs = feat.encode_observation(state, int(player), np.zeros(96))
     b = np.asarray(obs["board"], dtype=np.float32)
     s = np.asarray(obs["stats"], dtype=np.float32)
+    policy_obs = {"board": torch.from_numpy(b).unsqueeze(0),
+                  "stats": torch.from_numpy(s).unsqueeze(0)}
+    if str(getattr(pol, "arch", "bb")) == "hybrid":
+        from my_ai.az_intent.ppo_hybrid_observation import encode_entities
+
+        e = np.asarray(encode_entities(state, int(player)), dtype=np.float32)
+        policy_obs["entities"] = torch.from_numpy(e).unsqueeze(0)
     if s.shape[0] != c["stats_dim"]:
         raise RuntimeError(f"obs stats {s.shape[0]} ≠ 策略期望 {c['stats_dim']}")
     with torch.no_grad():
-        lg = pol({"board": torch.from_numpy(b).unsqueeze(0),
-                  "stats": torch.from_numpy(s).unsqueeze(0)})
+        lg = pol(policy_obs)
         lp = masked_log_softmax(lg.view(1, -1), torch.from_numpy(mask).view(1, -1))[0]
     pr = lp.exp().cpu().numpy()
     return {int(cl): float(pr[i]) for i, cl in enumerate(macro) if mask[i]}

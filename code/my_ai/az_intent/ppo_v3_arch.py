@@ -45,7 +45,7 @@ import torch
 import torch.nn as nn
 
 #: 合法架构名（`--arch`）：`bb` = 冻结的大骨干（M2a 现状）；`small` = 本文的小 CNN
-ARCHS = ("bb", "small")
+ARCHS = ("bb", "small", "hybrid")
 SMALL_DEFAULTS = {"ch": 32, "n_conv": 6, "dropout": 0.1}
 
 

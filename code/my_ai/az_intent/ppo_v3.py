@@ -188,6 +188,7 @@ def masked_entropy(logp: torch.Tensor, avail_mask: torch.Tensor) -> torch.Tensor
 def logprobs_by_macro(policy: "Policy", board: torch.Tensor, stats: torch.Tensor,
                       avail_mask: torch.Tensor, macro_id: torch.Tensor,
                       class_bias: torch.Tensor | None = None,
+                      *, entities: torch.Tensor | None = None,
                       ) -> tuple[torch.Tensor, torch.Tensor]:
     """`logp = masked_log_softmax(logits [+ class_bias], mask)` ⇒ `(logp, logp[被选中的类])`。
 
@@ -195,7 +196,10 @@ def logprobs_by_macro(policy: "Policy", board: torch.Tensor, stats: torch.Tensor
     由 `ppo_v3_collect.logit_bias_rows(冻结的 f, avail_mask, λ, scope)` 生成 —— rollout 里用的是
     **同一个函数、同一份 f** ⇒ `logp_old` 与这里的重算逐位一致（计划 §9.1）。
     """
-    logits = policy({"board": board, "stats": stats})
+    obs = {"board": board, "stats": stats}
+    if entities is not None:
+        obs["entities"] = entities
+    logits = policy(obs)
     if class_bias is not None:
         logits = logits + class_bias
     logp = masked_log_softmax(logits, avail_mask)
@@ -272,6 +276,7 @@ class Policy(nn.Module):
                  head_mlp: int = HEAD_MLP_DEFAULT,
                  critic: str = CRITIC_DEFAULT,
                  value_ch: int | None = None, value_conv: int | None = None,
+                 hybrid_m: int = 0, hybrid_rope: bool = False,
                  device: str = "cpu", seed: int = 0):
         super().__init__()
         from my_ai.az_intent.ppo_v3_arch import ARCHS, make_small_net
@@ -288,7 +293,16 @@ class Policy(nn.Module):
         if self.critic not in CRITICS:                    # **M14**：未知值不静默当 none
             raise ValueError(f"critic 只能是 {CRITICS}，收到 {critic!r}")
         self.device = torch.device(device)
-        if self.arch == "small":
+        self.hybrid_m, self.hybrid_rope = int(hybrid_m), bool(hybrid_rope)
+        if self.arch == "hybrid":
+            from my_ai.az_intent.ppo_hybrid_actor import HybridActor
+
+            if stats_dim != 42 or not head_stats or head_mlp or self.critic == "vsmall":
+                raise ValueError("hybrid requires 42 stats, head_stats=True, head_mlp=0 and critic=none/vsep")
+            self.enc = HybridActor(mediator_tokens=self.hybrid_m, rope=self.hybrid_rope,
+                                   include_class_head=False)
+            self.hidden, self.small_kw = 32, None
+        elif self.arch == "small":
             # 从零训的小 CNN：**零 BN**、参数全可训、不吃 ckpt（热启只热"类头 bias"，走 ppo_v3_warm）
             self.enc = make_small_net(stats_dim=stats_dim, ch=small_ch, n_conv=small_conv,
                                       dropout=small_dropout)
@@ -316,7 +330,7 @@ class Policy(nn.Module):
                     p.requires_grad_(False)
         # 头输入宽度：`bb/tiny` 的 stats 支路是**投影后的** hidden 维；`small` 是**原始 stats**
         # （42 维，不做 MLP）⇒ 两者宽度不同，必须分开算，否则 concat 后维度对不上。
-        if self.head_stats:
+        if self.head_stats and self.arch != "hybrid":
             self.head_in = (self.hidden + int(self.enc.STATS_DIM) if self.arch == "small"
                             else self.hidden * 2)
         else:
@@ -382,11 +396,16 @@ class Policy(nn.Module):
             x = blk(x)
         return x.mean(dim=[2, 3]), self.enc.stats_mlp(stats)
 
-    def features(self, board: torch.Tensor, stats: torch.Tensor) -> torch.Tensor:
+    def features(self, board: torch.Tensor, stats: torch.Tensor,
+                 entities: torch.Tensor | None = None) -> torch.Tensor:
         """**头的唯一输入**：`[board_emb, stats_emb]`（`head_stats=False` ⇒ 只有 `board_emb`）。
 
         `arch=small` 时 = `emb(32) ⊕ stats(42)` = **74** 维；策略头与 value head **共用**这一份特征。
         """
+        if self.arch == "hybrid":
+            if entities is None:
+                raise ValueError("hybrid policy requires the entities observation")
+            return self.enc.features(board, stats, entities)
         board_emb, stats_emb = self.encode_parts(board, stats)
         return torch.cat([board_emb, stats_emb], dim=-1) if self.head_stats else board_emb
 
@@ -398,7 +417,14 @@ class Policy(nn.Module):
         single = board.dim() == 3
         if single:
             board, stats = board.unsqueeze(0), stats.unsqueeze(0)
-        logits = self.head_logits(self.features(board, stats))
+        entities = None
+        if self.arch == "hybrid":
+            if not isinstance(obs, dict) or "entities" not in obs:
+                raise ValueError("hybrid policy requires the entities observation")
+            entities = torch.as_tensor(obs["entities"], dtype=torch.float32, device=board.device)
+            if single:
+                entities = entities.unsqueeze(0)
+        logits = self.head_logits(self.features(board, stats, entities))
         return logits.squeeze(0) if single else logits
 
     def value_logits(self, x: torch.Tensor, detach: bool = False) -> torch.Tensor:
@@ -456,6 +482,8 @@ class Policy(nn.Module):
         * 新支路 `W2/b2` 全零 ⇒ 升级前后 logits **逐位相同**、`ratio@epoch0` 仍是 1；
         * 只允许从 `head_mlp=0` 升级（已带残差支路还想再加 ⇒ 直接报错，不静默覆盖）。
         """
+        if self.arch == "hybrid":
+            raise ValueError("hybrid uses its query readout and linear head")
         h = int(head_mlp)
         if h <= 0:
             raise ValueError(f"add_head_mlp 的 head_mlp 必须 > 0，收到 {head_mlp!r}")
@@ -478,6 +506,8 @@ class Policy(nn.Module):
         if self.critic != "none" or self.value_head is not None:
             raise ValueError(f"策略已经带 critic（critic={self.critic}）⇒ 不能再 add_value_head()")
         want = str(critic).lower()
+        if self.arch == "hybrid" and want != "vsep":
+            raise ValueError("hybrid requires an independent vsep critic")
         if want not in ("vsmall", "vsep"):
             raise ValueError(f"add_value_head 的 critic 只能是 vsmall/vsep，收到 {critic!r}")
         if want == "vsep":
@@ -543,10 +573,18 @@ class RolloutBuffer:
         self._cache: dict[str, torch.Tensor] | None = None
     def add(self, *, board: Any, stats: Any, player: int, seat: int, macro_id: int,
             avail_mask: Any, logp_old: float, reward: float, round: int, game_id: int,
-            q_center: float = 0.0) -> None:
+            q_center: float = 0.0, entities: Any = None) -> None:
         row = {"board": board, "stats": stats, "player": player, "seat": seat,
                "macro_id": macro_id, "avail_mask": avail_mask, "logp_old": logp_old,
                "reward": reward, "round": round, "game_id": game_id, "q_center": q_center}
+        if entities is not None:
+            if len(self._cols.get("entities", ())) != len(self):
+                raise ValueError("entities must be present for every row")
+            self._cols.setdefault("entities", [])
+            row["entities"] = entities
+            self.dtypes["entities"] = torch.float32
+        elif "entities" in self._cols:
+            raise ValueError("entities must be present for every row")
         for k, v in row.items():
             t = torch.as_tensor(v)
             self._cols[k].append((t if t.dtype == self.dtypes[k] else t.to(self.dtypes[k])).clone())
@@ -561,6 +599,8 @@ class RolloutBuffer:
             kw = {k: columns[k][i] for k in cls.COLUMNS}
             if "q_center" in columns:                 # 可选列；旧 buffer 缺 ⇒ 0.0
                 kw["q_center"] = columns["q_center"][i]
+            if "entities" in columns:
+                kw["entities"] = columns["entities"][i]
             buf.add(**kw)
         return buf
     @classmethod
@@ -584,6 +624,8 @@ class RolloutBuffer:
         for k in (cls.COLUMNS + cls.EXTRA_COLUMNS):
             t = torch.as_tensor(cols[k])
             cache[k] = t if t.dtype == buf.dtypes[k] else t.to(buf.dtypes[k])
+        if "entities" in cols:
+            cache["entities"] = torch.as_tensor(cols["entities"], dtype=torch.float32)
         buf._cache = cache
         return buf
     def __len__(self) -> int:
@@ -600,7 +642,7 @@ class RolloutBuffer:
             if len(self) == 0:
                 raise ValueError("空 buffer")
             self._cache = {}
-            for k in (self.COLUMNS + self.EXTRA_COLUMNS):
+            for k in self._cols:
                 t = torch.stack(self._cols[k])
                 self._cache[k] = t if t.dtype == self.dtypes[k] else t.to(self.dtypes[k])
         return self._cache
@@ -1050,15 +1092,18 @@ class PPOTrainer:
             for start in range(0, n, mb_size):
                 mb = perm[start:start + mb_size].to(self.device)
                 bias_mb = None if bias_all is None else bias_all[mb]
+                entities_mb = cols["entities"][mb] if "entities" in cols else None
                 if critic_ == "none":            # ← **老路径一字不改**（M14 的向后兼容就靠这条分支）
                     logp, logp_taken = logprobs_by_macro(
                         self.policy, cols["board"][mb], cols["stats"][mb],
-                        cols["avail_mask"][mb], cols["macro_id"][mb], class_bias=bias_mb)
+                        cols["avail_mask"][mb], cols["macro_id"][mb], class_bias=bias_mb,
+                        entities=entities_mb)
                     v_mb = None
                 elif critic_ == "vsep":          # **独立骨干**：V 走自己的一次前向（不共享特征）
                     logp, logp_taken = logprobs_by_macro(
                         self.policy, cols["board"][mb], cols["stats"][mb],
-                        cols["avail_mask"][mb], cols["macro_id"][mb], class_bias=bias_mb)
+                        cols["avail_mask"][mb], cols["macro_id"][mb], class_bias=bias_mb,
+                        entities=entities_mb)
                     v_mb = self.policy.forward_value({"board": cols["board"][mb],
                                                       "stats": cols["stats"][mb]})
                 else:                            # critic：**一次**前向同时出 logits 与 V（共享特征）
@@ -1150,14 +1195,19 @@ def make_synthetic_buffer(policy: Policy, n_samples: int, *, seed: int = 0, game
         avail[few, (hold_slot + 1) % m] = True
     macro_id = torch.multinomial(avail.float() / avail.float().sum(dim=1, keepdim=True),
                                  1, generator=g).squeeze(1)
+    obs = {}
+    if policy.arch == "hybrid":
+        from my_ai.az_intent.ppo_hybrid_observation import ENTITY_SHAPE
+
+        obs["entities"] = torch.zeros((n,) + ENTITY_SHAPE)
     with torch.no_grad():
-        _logp, taken = logprobs_by_macro(policy, boards, stats, avail, macro_id)
+        _logp, taken = logprobs_by_macro(policy, boards, stats, avail, macro_id, **obs)
     pos = torch.arange(n) % max(1, int(game_len))
     return RolloutBuffer.from_arrays(
         {"board": boards, "stats": stats, "player": pos % 2, "seat": pos % 2,
          "macro_id": macro_id, "avail_mask": avail, "logp_old": taken.double(),
          "reward": torch.randint(-3, 4, (n,), generator=g).double(),
-         "round": pos, "game_id": torch.arange(n) // max(1, int(game_len))})
+         "round": pos, "game_id": torch.arange(n) // max(1, int(game_len)), **obs})
 
 def _run_selftest(argv: Sequence[str] | None = None) -> int:
     path = _REPO_ROOT / "code" / "test_match" / "test_ppo_v3.py"

@@ -136,6 +136,13 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
     obs = feat.encode_observation(state, player, np.zeros(96))
     board = np.asarray(obs["board"], dtype=np.float32)
     stats = np.asarray(obs["stats"], dtype=np.float32)
+    policy_obs = {"board": torch.from_numpy(board).unsqueeze(0),
+                  "stats": torch.from_numpy(stats).unsqueeze(0)}
+    if str(getattr(pol, "arch", "bb")) == "hybrid":
+        from my_ai.az_intent.ppo_hybrid_observation import encode_entities
+
+        entities = np.asarray(encode_entities(state, player), dtype=np.float32)
+        policy_obs["entities"] = torch.from_numpy(entities).unsqueeze(0)
     want = _W["stats_dim"][side]
     if stats.shape[0] != want:
         raise RuntimeError(f"side {side}: obs stats 维度 {stats.shape[0]} ≠ 策略期望 {want}"
@@ -146,8 +153,7 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
     if not mask.any():
         raise AssertionError(f"side {side}: 可用集为空（HOLD 恒在，不该发生）player={player}")
     with torch.no_grad():
-        logits = pol({"board": torch.from_numpy(board).unsqueeze(0),
-                      "stats": torch.from_numpy(stats).unsqueeze(0)})
+        logits = pol(policy_obs)
         # **M36 hold-bias**：softmax 前给 HOLD(类 23) 的 logit 加常数 `--hold-bias-*`（默认 0.0）
         #   ⇒ 逐位不变；>0 让网络更倾向"少动"（对应 BASE 78% HOLD 的行为形态）
         _hbmap = _W.get("hold_bias") or {}
