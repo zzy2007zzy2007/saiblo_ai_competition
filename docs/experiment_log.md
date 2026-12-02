@@ -19139,3 +19139,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261202_184351_ppo_hybrid_C012_lam1_m2048_vs_C011_lam1_m128_64g_20261202/output.log`
 - **result**: 64/64 局有效（32 seeds × 换边），C012(A) W/D/L=32/0/32、平均 hp(A−B)=0.00，exit 0 用时 457s。没有 adapter error_hold/decode_fail/illegal。两次换边的实际 `原文=` 操作轨迹逐行相同（32/32 seeds、27,880/27,880 行；776 条非 HOLD 操作），见 [recipe mirror plan](plan_ppo_hybrid_recipe_mirror_20261202.md)。
+
+## 2026-12-02 19:02:52 — ppo_hybrid_b3_s1hp_resume_C012_iter50to100_mb2048_32g_20261202
+
+- **commit**: `8c126cf` (dirty: 7 files)
+- **exit**: 1，用时 6186s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 100 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 2048 --epochs 4 --ckpt-every 5 --pos-source s1hp --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0050.pt --out-dir training_history/ppo_hybrid_b3_s1hp_resume_mb2048_32g_total100_20261202
+  ```
+- **output**: `training_history/runs/20261202_190252_ppo_hybrid_b3_s1hp_resume_C012_iter50to100_mb2048_32g_20261202/output.log`
+- **result**: 按后续实验的 checkpoint handoff 要求，在保存并严格加载 `iter0060.pt` 后停止（`taskkill /PID 32076 /T /F` 仅作用于该训练进程及 6 个 rollout workers；run_logged exit 1 是有意中断）。从 C012 `iter0050.pt` 续训后，零基 iter50–59 的 10 个更新已保存到 iter0055/iter0060 checkpoint，共 309,134 决策，全部 gate 通过。零基 iter60 另完成 31,810 决策且 6 个 gate 通过，但尚无 iter0065 checkpoint；该未保存更新不会进入后续续训。停止时 iter61 rollout 已收集 32 局/31,404 决策，处于 assemble，尚未更新。`iter0060.pt` 重新加载校验：hybrid/full/vsep，γ=.99，GAE λ=1，fp16；无 opt_state 或 explore_state（因此新续训段 Adam 重置，aux β=0、没有活动探索状态）。
