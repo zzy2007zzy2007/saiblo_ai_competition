@@ -19326,3 +19326,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261203_154614_ppo_cf_adv_first64_v2_C013_iter100_T1_s1hp_20261203/output.log`
 - **result**: 有效修正版：64 点（P0/P1 各32），31,604 行 buffer；实际解码匹配64/64、root 输入/旧 logp 最大误差0。按真实类分层抽样（BUILD12/DOWNGRADE13/LIGHTNING12/UPGRADE12/HOLD及其他15），不代表类频率。每点共享随机流 H16/H32/H128 相对独立 T=1 K=2 类基线的均值为 +0.151/+0.077/−0.088 HP；与 raw GAE 符号一致率28.1%/32.8%/23.4%。对共享 H128 |Δ|≥0.5 的28点，H16/H32 符号率64.3%/82.1%；根独立重算的去重动作对口径为41/61 (67.2%)、49/61 (80.3%)。第二独立配对 H128：16 点符号一致12/16，稳定大优势门槛仅3/6点、跨3/6局；样本小。独立参考的 MAE（GAE/H16 Q−V/H16 CF/H32 Q−V/H32 CF）为2.849/2.009/1.249/1.956/1.224 HP（n=16，相关误差不可视为完全独立验证）。H16/H32/H128 每条唯一分支中位耗时1.045/2.198/8.741s，p95 1.586/2.942/12.286s；整体6 worker wall257.5s。详见计划文档及 `first_batch_n64_v2/{rows,summary}.json`。
+
+## 2026-12-03 15:59:17 — ppo_cf_adv_collect_C013_iter100_seed20261204_32g_20261203
+
+- **commit**: `d5ee259` (dirty: 7 files)
+- **exit**: 0，用时 291s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 101 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 1024 --epochs 4 --ckpt-every 0 --pos-source s1hp --seed 20261204 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt --collect-iter-index 100 --collect-only --save-buffer training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/buffer.pt --save-replays --out-dir training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203
+  ```
+- **output**: `training_history/runs/20261203_155917_ppo_cf_adv_collect_C013_iter100_seed20261204_32g_20261203/output.log`
+- **result**: C013 iter0100 冻结策略、新 seed=20261204 采集 32 局/31,928 决策，rollout 268.0s；fp16 buffer 1,193 MB，RPLS 32 局指纹核对通过。实际 HOLD 16,249（50.9%），升级只到 L1（target tower types 1/2/3/4）。epoch0/update 均 0s，未执行 PPO 更新。
+
+## 2026-12-03 16:04:54 — ppo_cf_adv_probe_C013_iter100_seed20261204_n64_ind64_20261203
+
+- **commit**: `d5ee259` (dirty: 8 files)
+- **exit**: 0，用时 443s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ppo_counterfactual_advantage.py --ckpt training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt --buffer training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/buffer.pt --rpls training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/replays/iter0100.rpls --out training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/probe_n64_ind64 --n 64 --workers 6 --seed 20261204 --independent-n 64 --terminal-n 4
+  ```
+- **output**: `training_history/runs/20261203_160454_ppo_cf_adv_probe_C013_iter100_seed20261204_n64_ind64_20261203/output.log`
+- **result**: 64 点 probe + 64 个第二组独立但分支配对 H128 + 4 个终局样本完成（6 workers，443s）；64/64 根动作 decoder 匹配、root 输入误差 0。详见计划文档的复测段及 `training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/probe_n64_ind64/{rows,summary}.json`。
