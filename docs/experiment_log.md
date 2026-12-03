@@ -19392,3 +19392,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261203_165905_ppo_cf_small_h16_smoke2_20261203/output.log`
 - **result**: 8 局、4,096 决策，6 项训练闸门通过。15 行抽样及其座位、类分布与 GAE 一致，全部实战回放种子和操作一致。21 个去重 H16 分支，额外估值耗时 worker 累计 27.58s，原始 CF 优势标准差 0.210 HP。CPU epoch0 logp 比率最大偏差 9.54e-7。
+
+## 2026-12-03 17:01:44 — ppo_cf_small_gae_20iter_20261203
+
+- **commit**: `f42acbd` (dirty: 7 files)
+- **exit**: 0，用时 4304s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261206 --iters 20 --games-per-iter 32 --max-rounds 512 --cf-adv-mode gae --out-dir training_history/ppo_cf_small_gae_20iter_20261203
+  ```
+- **output**: `training_history/runs/20261203_170144_ppo_cf_small_gae_20iter_20261203/output.log`
+- **result**: GAE 对照臂完成 20 iter、640 局、618,852 次决策，20 轮的六项适用闸门全过。共抽中 3,090 行，每轮 138–181 行。训练器累计墙钟 4,288.7s，最终 checkpoint 为 `training_history/ppo_cf_small_gae_20iter_20261203/iter0020.pt`。
+
+## 2026-12-03 18:13:29 — ppo_cf_small_h16_20iter_20261203
+
+- **commit**: `f42acbd` (dirty: 8 files)
+- **exit**: 0，用时 5041s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261206 --iters 20 --games-per-iter 32 --max-rounds 512 --cf-adv-mode h16 --out-dir training_history/ppo_cf_small_h16_20iter_20261203
+  ```
+- **output**: `training_history/runs/20261203_181329_ppo_cf_small_h16_20iter_20261203/output.log`
+- **result**: H16 臂完成 20 iter、640 局、627,616 决策，20 轮六项适用闸门全过。共抽中 3,129 行，计算 4,360 个去重分支。首轮 32 局实战 replay 逐动作与 GAE 一致。训练器墙钟 5,024.1s，最终 checkpoint 为 `training_history/ppo_cf_small_h16_20iter_20261203/iter0020.pt`。
+
+## 2026-12-03 19:37:30 — ppo_cf_small_C016_vs_C017_64g_20261203
+
+- **commit**: `f42acbd` (dirty: 8 files)
+- **exit**: 0，用时 433s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20361201 20361202 20361203 20361204 20361205 20361206 20361207 20361208 20361209 20361210 20361211 20361212 20361213 20361214 20361215 20361216 20361217 20361218 20361219 20361220 20361221 20361222 20361223 20361224 20361225 20361226 20361227 20361228 20361229 20361230 20361231 20361232 --jobs 8 --paired-sides --retry-invalid 1 --game-timeout-s 1200 --out-dir training_history/ppo_cf_small_C016_vs_C017_64g_20261203 --ai-script code/test_match/ppo_v3_ai.py --flat-env=AZAI_PPO_CKPT=training_history/ppo_cf_small_h16_20iter_20261203/iter0020.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_POS_MAX_MS=5000;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000 --mcts-env=AZAI_PPO_CKPT=training_history/ppo_cf_small_gae_20iter_20261203/iter0020.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_POS_MAX_MS=5000;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000
+  ```
+- **output**: `training_history/runs/20261203_193730_ppo_cf_small_C016_vs_C017_64g_20261203/output.log`
+- **result**: 64/64 局有效，H16（C016/A）28W–36L（43.8%），ΔHP(A−B) −0.797（按 seed 配对 SE 1.167）。先手 9/32，后手 19/32。6 个 seed H16 双胜，16 个各胜一局，10 个 GAE 双胜。双方 top-1 决定类、S1HP H32 决定建塔和闪电位置，升降级 catalog。
