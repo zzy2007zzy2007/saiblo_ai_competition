@@ -4,8 +4,8 @@
 
 | 编号 / 名称 | 标记 | 动作类；位置与模拟；叶值 | 已有对战与详细记录 |
 | --- | --- | --- | --- |
-| **C001 · M48-E3-旧叶** | ★ 历史基线 | E3 iter150 top-1；s1hp 至多 8 格 + 固定 64 次 flat，H16，对手随机衰减；M48 旧值网 | 对亚军同 seed 8/16；[M48 记录](plan_e3_critic_leaf_vs_runnerup_20261128.md) |
-| **C002 · M52-E3-critic-固定** | ★ 对亚军 11:5 参照 | 与 C001 同动作类和固定位置搜索；叶改 E3 γ=.99 iter50 critic，`hp_diff(leaf)+γ^ΔV(leaf)` | 对亚军 11/16；[完整配置与结果](plan_e3_critic_leaf_vs_runnerup_20261128.md)、[协议脚本](../code/test_match/az_bridge_ai_m52_criticleaf.py) |
+| **C001 · M48-E3-旧叶** | ★ 历史基线 | E3 iter150 top-1；s1hp 至多 8 格 + 固定 64 次 flat，H16，对手随机衰减；M48 旧值网 | seed 7–14 对亚军 8/16（M48）、对冠军 4/16（M49）；[历史对战](SEARCH_PIPELINE_README.md#15-当前最强外部配置2026-11-22m48打平亚军本体-816) |
+| **C002 · M52-E3-critic-固定** | ★ 固定搜索 critic 参照 | 与 C001 同动作类和固定位置搜索；叶改 E3 γ=.99 iter50 critic，`hp_diff(leaf)+γ^ΔV(leaf)` | 对亚军 [seed 7–14 为 11/16](plan_e3_critic_leaf_vs_runnerup_20261128.md)，[seed 15–22 为 6/16](../training_history/runs/20261203_085834_c002_m52_runnerup_seed15_22_16g_jobs8_20261203/output.log)，合计 17/32；[对冠军 seed 15–30 为 8/32](../training_history/runs/20261203_095256_c002_m52_champion_seed15_30_32g_jobs8_20261203/output.log)；[协议脚本](../code/test_match/az_bridge_ai_m52_criticleaf.py) |
 | **C003 · AF-对手148-β5K8** | ★ 动态基线 | E3 iter150 top-1；全合法位置，自适应 `min(16m,1024)`、β5/K8；模拟仅对手在 1/4/8 回合手工随机；E3 iter50 critic | 对 C002 为 5/16；[动态对照](plan_adaptive_critic_k8_vs_e3_criticleaf_20261130.md) |
 | **C004 · AF-对手全回合-p3/16** | 变体 | C003 改模拟为 16 回合各以 3/16 概率触发对手手工随机 | 对 C003 为 30/64；[记录](adaptive_all_rounds_prob_ab_20261201.md) |
 | **C005 · AF-双方148-p0.5** | 变体 | C003 改双方 1/4/8 回合手工随机，触发门次数期望匹配，仅 P0 根首回合对手 p=1 | 对 C003 为 37/64；[记录](adaptive_both_sides_matched_ab_20261201.md) |

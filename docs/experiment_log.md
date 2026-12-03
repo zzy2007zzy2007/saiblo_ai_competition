@@ -19183,3 +19183,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261202_235711_ppo_hybrid_C013_s1hp_iter100_vs_C015_E3_s1hp_iter150_64g_20261202/output.log`
 - **result**: 64/64 局有效（32 seeds × 换边），C013(A) W/D/L=21/0/43，平均 hp(A−B)=−6.90625（paired SE 1.439）；3 个 seed A 双胜、15 个 seed 各赢一局、14 个 seed B 双胜。A 在 P0 4/32、P1 17/32；两边各 32 局，非法操作 0；exit 0。该结果比较 C013 hybrid iter100 与 E3 action-class iter150，位置两臂统一为 BUILD/LIGHTNING s1hp H32、upgrade/downgrade catalog。
+
+## 2026-12-03 08:58:34 — c002_m52_runnerup_seed15_22_16g_jobs8_20261203
+
+- **commit**: `4743cf3` (dirty: 7 files)
+- **exit**: 0，用时 3261s
+- **cmd**:
+  ```bash
+  env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_C002_M52_RU_15_22_J8_20261203 MVS_TIMEOUT_SECONDS=1200 LADDER_TIMEOUT=7200 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=C002_M52_RU_15_22_J8_20261203 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --retry-invalid 1 --final-sweep --watchdog-stall-min 90 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261203_085834_c002_m52_runnerup_seed15_22_16g_jobs8_20261203/output.log`
+- **result**: C002 对亚军 6W–10L（37.5%），Δhp(C002−亚军) −0.69，P0 2/8、P1 4/8。16/16 局均由引擎判定，非法 0。与 seed 7–14 的 11/16 合计为 17/32。
+
+## 2026-12-03 09:52:56 — c002_m52_champion_seed15_30_32g_jobs8_20261203
+
+- **commit**: `4743cf3` (dirty: 8 files)
+- **exit**: 0，用时 5923s
+- **cmd**:
+  ```bash
+  env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_C002_M52_CHAMP_15_30_J8_20261203 MVS_TIMEOUT_SECONDS=1800 MVS_MAGICA_DLL_DIR=C:/mingw64/bin LADDER_TIMEOUT=10800 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=C002_M52_CHAMP_15_30_J8_20261203 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --retry-invalid 1 --final-sweep --watchdog-stall-min 90 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r 23 23r 24 24r 25 25r 26 26r 27 27r 28 28r 29 29r 30 30r
+  ```
+- **output**: `training_history/runs/20261203_095256_c002_m52_champion_seed15_30_32g_jobs8_20261203/output.log`
+- **result**: C002 对冠军 8W–24L（25.0%），Δhp(C002−冠军) −9.81，P0 1/16、P1 7/16。32/32 局均由引擎判定，非法 0。C001 同对手历史批次（M49，seed 7–14）为 4/16、Δhp −7.63。
