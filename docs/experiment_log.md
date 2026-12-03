@@ -19172,3 +19172,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261202_233954_ppo_hybrid_C013_s1hp_iter100_vs_C014_s1hp_iter50_64g_20261202/output.log`
 - **result**: 64/64 局有效（32 seeds × 换边），C013(A) W/D/L=36/0/28，平均 hp(A−B)=+1.8125（paired SE .9775）；4 个 seed A 双胜、28 个 seed 各赢一局、0 个 seed B 双胜。A 在 P0 11/32、P1 25/32；两边各 32 局，非法操作 0；exit 0，用时 470s。配置差异、seat split 与解释见 [C013 vs C014 protocol](plan_ppo_hybrid_s1hp_resume_m1024_vs_m2048_20261202.md)。
+
+## 2026-12-02 23:57:11 — ppo_hybrid_C013_s1hp_iter100_vs_C015_E3_s1hp_iter150_64g_20261202
+
+- **commit**: `a25e7e3` (dirty: 8 files)
+- **exit**: 0，用时 31131s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20261303 20261304 20261305 20261306 20261307 20261308 20261309 20261310 20261311 20261312 20261313 20261314 20261315 20261316 20261317 20261318 20261319 20261320 20261321 20261322 20261323 20261324 20261325 20261326 20261327 20261328 20261329 20261330 20261331 20261332 20261333 20261334 --jobs 2 --paired-sides --retry-invalid 1 --game-timeout-s 5400 --out-dir training_history/ppo_hybrid_C013_s1hp_iter100_vs_C015_E3_s1hp_iter150_64g_20261202 --ai-script code/test_match/ppo_v3_ai.py --flat-env=AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0;AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING=0;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000 --mcts-env=AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0;AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING=0;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000
+  ```
+- **output**: `training_history/runs/20261202_235711_ppo_hybrid_C013_s1hp_iter100_vs_C015_E3_s1hp_iter150_64g_20261202/output.log`
+- **result**: 64/64 局有效（32 seeds × 换边），C013(A) W/D/L=21/0/43，平均 hp(A−B)=−6.90625（paired SE 1.439）；3 个 seed A 双胜、15 个 seed 各赢一局、14 个 seed B 双胜。A 在 P0 4/32、P1 17/32；两边各 32 局，非法操作 0；exit 0。该结果比较 C013 hybrid iter100 与 E3 action-class iter150，位置两臂统一为 BUILD/LIGHTNING s1hp H32、upgrade/downgrade catalog。
