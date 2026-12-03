@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import os
 import sys
 import time
@@ -882,7 +883,9 @@ class PPOTrainer:
                vf_coef: float = 0.5, clip_vloss: float | None = None,
                ret_norm: bool = False, vf_detach: bool = False,
                logit_bonus: dict | None = None,
-               reward_env: Any = None) -> dict[str, Any]:
+               reward_env: Any = None,
+               cf_advantage_mode: str = "off",
+               cf_advantage_stats: Sequence[dict[str, Any]] | None = None) -> dict[str, Any]:
         """跑 `epochs` 个 epoch 返回日志 dict（字段见 `REQUIRED_LOG_FIELDS`）；`apply=False` 不 step。
 
         **aux 默认开启**（§5.4）：`r' = r + λ·(Q(s,a) − mean_{合法类}Q)`，进 return。
@@ -919,6 +922,9 @@ class PPOTrainer:
         if n == 0:
             raise ValueError("空 buffer")
         assert int(cols["avail_mask"].shape[-1]) == self.policy.n_macro, "buffer/policy 的 M 不一致"
+        cf_mode = str(cf_advantage_mode).lower()
+        if cf_mode not in ("off", "gae", "h16"):
+            raise ValueError(f"cf_advantage_mode 必须是 off/gae/h16，收到 {cf_advantage_mode!r}")
 
         # ── **变体 B**：把逐 row 偏置算成 `(n, M)` 一次（**每个 minibatch/epoch 都用同一份**）──────
         #   为什么一次性算 + 用 `logit_bias_rows`（numpy/CPU）：与 worker 里的**字面同一实现**，
@@ -1070,7 +1076,105 @@ class PPOTrainer:
         # ④ batch 级归一化（去共模 + 统一尺度；**不按座位**，那会改两座相对权重）—— M14 不变
         adv = ((g_eff - g_eff.mean()) / (g_eff.std(unbiased=False) + 1e-8)).float()
         log["adv_mean_after_norm"] = float(adv.mean())
+        # Counterfactual actor subset is joined from per-game side stats by the
+        # existing (game_id, seat, round) columns. It deliberately does not add
+        # fields to RolloutBuffer's schema.
+        cf_mask_cpu: torch.Tensor | None = None
+        cf_adv_scaled_cpu: torch.Tensor | None = None
+        cf_count = 0
+        if cf_mode != "off":
+            t_cf_join = time.perf_counter()
+            samples_by_key: dict[tuple[int, int, int], float | None] = {}
+            side_stats = list(cf_advantage_stats or ())
+            row_keys: dict[tuple[int, int, int], list[int]] = {}
+            for ix, (gid, st, rnd) in enumerate(zip(cols["game_id"].cpu().tolist(),
+                                                     cols["seat"].cpu().tolist(),
+                                                     cols["round"].cpu().tolist())):
+                row_keys.setdefault((int(gid), int(st), int(rnd)), []).append(ix)
+            buffer_gids = {key[0] for key in row_keys}
+            stats_gids = {int(g["game_id"]) for g in side_stats if "game_id" in g}
+            if stats_gids != buffer_gids:
+                raise ValueError("counterfactual per-game stats do not cover the buffer game ids: "
+                                 f"stats-only={sorted(stats_gids - buffer_gids)[:8]}, "
+                                 f"buffer-only={sorted(buffer_gids - stats_gids)[:8]}")
+            for game in side_stats:
+                if "game_id" not in game:
+                    raise ValueError("counterfactual stats entry missing game_id")
+                gid = int(game["game_id"])
+                if "cf_advantage_samples" not in game:
+                    raise ValueError(f"game_id={gid}: missing cf_advantage_samples in {cf_mode} mode")
+                rows = game["cf_advantage_samples"]
+                if not isinstance(rows, (list, tuple)):
+                    raise ValueError(f"game_id={gid}: cf_advantage_samples must be a list")
+                for rec in rows:
+                    if not isinstance(rec, (list, tuple)) or len(rec) != 3:
+                        raise ValueError(f"game_id={gid}: malformed cf_advantage_samples record {rec!r}")
+                    seat_i, round_i, raw = rec
+                    key = (gid, int(seat_i), int(round_i))
+                    if key[1] not in (0, 1):
+                        raise ValueError(f"invalid counterfactual seat in key={key}")
+                    if key in samples_by_key:
+                        raise ValueError(f"duplicate counterfactual sample key={key}")
+                    if cf_mode == "gae":
+                        if raw is not None:
+                            raise ValueError(f"gae sample key={key} must carry raw=None")
+                        samples_by_key[key] = None
+                    else:
+                        if raw is None or not math.isfinite(float(raw)):
+                            raise ValueError(f"h16 sample key={key} requires a finite raw advantage")
+                        samples_by_key[key] = float(raw)
+            cf_mask_cpu = torch.zeros(n, dtype=torch.bool)
+            cf_raw_cpu = torch.zeros(n, dtype=torch.float64)
+            for key, raw in samples_by_key.items():
+                matches = row_keys.get(key, ())
+                if len(matches) != 1:
+                    raise ValueError(f"counterfactual key={key} joined {len(matches)} buffer rows; expected exactly one")
+                ix = matches[0]
+                cf_mask_cpu[ix] = True
+                cf_raw_cpu[ix] = float(g_eff[ix]) if raw is None else float(raw)
+            cf_count = int(cf_mask_cpu.sum())
+            cf_std = float(g_eff.std(unbiased=False))
+            cf_denom = cf_std + 1e-8
+            cf_adv_scaled_cpu = (cf_raw_cpu - g_eff.mean()) / cf_denom
+            seat_rows = cols["seat"].cpu()
+            macro_rows = cols["macro_id"].cpu()
+            class_coverage: dict[str, int] = {}
+            seat_coverage = {"0": 0, "1": 0}
+            for ix in torch.nonzero(cf_mask_cpu, as_tuple=False).flatten().tolist():
+                ss, mm = int(seat_rows[ix]), int(macro_rows[ix])
+                seat_coverage[str(ss)] += 1
+                class_id = int(self.policy.macro_classes[mm])
+                class_coverage[str(class_id)] = class_coverage.get(str(class_id), 0) + 1
+            finite_raw = [v for v in samples_by_key.values() if v is not None]
+            elapsed_join = time.perf_counter() - t_cf_join
+            cf_seconds = [float(g["cf_advantage_seconds"]) for g in side_stats
+                          if g.get("cf_advantage_seconds") is not None]
+            cf_branches = [int(g["cf_advantage_branches"]) for g in side_stats
+                           if g.get("cf_advantage_branches") is not None]
+            log.update({"cf_advantage_mode": cf_mode, "cf_advantage_samples": cf_count,
+                        "cf_advantage_coverage": cf_count / float(n),
+                        "cf_advantage_seat_coverage": seat_coverage,
+                        "cf_advantage_class_coverage": class_coverage,
+                        "cf_advantage_raw_mean": (float(np.mean(finite_raw)) if finite_raw else None),
+                        "cf_advantage_raw_std": (float(np.std(finite_raw)) if finite_raw else None),
+                        "cf_advantage_raw_min": (float(np.min(finite_raw)) if finite_raw else None),
+                        "cf_advantage_raw_max": (float(np.max(finite_raw)) if finite_raw else None),
+                        "cf_advantage_gae_scale": cf_std,
+                        "cf_advantage_join_seconds": elapsed_join,
+                        "cf_advantage_seconds": float(sum(cf_seconds)) if cf_seconds else None,
+                        "cf_advantage_branches": int(sum(cf_branches)) if cf_branches else None})
+            if cf_count:
+                cf_adv_scaled_cpu = cf_adv_scaled_cpu.float()
+            else:
+                # Empty selection is explicitly the legacy actor objective.
+                cf_mask_cpu = None
+                cf_adv_scaled_cpu = None
         adv = adv.to(self.device)        # ⚠️ GPU 上 update 时 adv 必须与 logits 同设备
+        if cf_mask_cpu is not None:
+            cf_mask_all = cf_mask_cpu.to(self.device)
+            cf_adv_all = cf_adv_scaled_cpu.to(self.device)
+        else:
+            cf_mask_all = cf_adv_all = None
         rt32 = None if r_target is None else r_target.float().to(self.device)   # 价值目标（常数）
         vold32 = None if v_all is None else v_all.float().to(self.device)       # 裁剪价值损失用
         # **M14b**：`vf_grad_ratio` = ‖∂(vf_coef·loss_v)/∂θ_shared‖ / ‖∂loss_pi/∂θ_shared‖
@@ -1118,8 +1222,25 @@ class PPOTrainer:
                 log_ratio = logp_taken - cols["logp_old"][mb]
                 ratio = torch.exp(log_ratio)
                 a = adv[mb]
-                l_pi = -torch.min(ratio * a,
-                                  torch.clamp(ratio, 1.0 - clip, 1.0 + clip) * a).mean()
+                surr = torch.min(ratio * a,
+                                 torch.clamp(ratio, 1.0 - clip, 1.0 + clip) * a)
+                l_pi = -surr.mean()
+                if cf_mask_all is not None:
+                    l_pi = 0.95 * l_pi
+                    cf_mb_mask = cf_mask_all[mb]
+                    if bool(cf_mb_mask.any()):
+                        # Horvitz-style minibatch scaling reproduces a mean over
+                        # the global sampled subset, even when only a few rows
+                        # land in this minibatch. Non-sampled rows remain in the
+                        # 95% full GAE objective.
+                        cf_a = cf_adv_all[mb][cf_mb_mask]
+                        cf_ratio = ratio[cf_mb_mask]
+                        cf_surr = torch.min(cf_ratio * cf_a,
+                                            torch.clamp(cf_ratio, 1.0 - clip, 1.0 + clip) * cf_a)
+                        cf_obj = -cf_surr.sum() * (float(n) /
+                                                   (float(cf_count) * max(1, len(mb))))
+                        l_pi = l_pi + 0.05 * cf_obj
+                    # A locally empty minibatch contributes only the 95% full-batch term.
                 ent = masked_entropy(logp, cols["avail_mask"][mb]).mean()
                 loss = l_pi - float(ent_coef) * ent
                 if v_mb is not None:             # **M14**：`loss = loss_pi + vf_coef·0.5·MSE(V, R^λ)`

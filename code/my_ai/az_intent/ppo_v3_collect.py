@@ -736,6 +736,21 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     # 诊断用 λ：**只影响 row 的 `r_eff` 读数**；buffer 里存的是 λ-free 的 `q_center`，λ 在 update 时乘
     lam_diag = float(aux_lambda()) if aux_obj is not None else 0.0
     gen = torch.Generator().manual_seed(int(seed)) if gen is None else gen
+    # Counterfactual sampling is opt-in and keyed independently from `gen`.
+    # The trainer sets this before spawning collectors; off remains the legacy path.
+    cf_mode = str(os.environ.get("AZAI_PPO_CF_ADV_MODE", "off")).strip().lower()
+    if cf_mode not in ("off", "gae", "h16"):
+        raise ValueError(f"AZAI_PPO_CF_ADV_MODE must be off|gae|h16, got {cf_mode!r}")
+    if cf_mode == "h16" and position_decider is not None:
+        raise ValueError("AZAI_PPO_CF_ADV_MODE=h16 supports the configured ppo_v3_pos route; "
+                         "custom position_decider callbacks are not isolated")
+    if cf_mode != "off" and stats_out is None:
+        raise ValueError("AZAI_PPO_CF_ADV_MODE requires stats_out to preserve sampled decision records")
+    if cf_mode == "h16" and not callable(getattr(policy, "forward_value", None)):
+        raise ValueError("AZAI_PPO_CF_ADV_MODE=h16 requires a frozen value critic")
+    cf_samples: list[tuple[int, int, float | None]] = []
+    cf_seconds = 0.0
+    cf_branches = 0
     # ── 变体 B/C（logit 偏置）：**默认 None ⇒ 下面三处 if 全不执行**（逐位不变）──────────
     lb = logit_bonus
     lb_mode: str | None = None
@@ -762,6 +777,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                                 game_id0=lb["game_id0"], seat=-1)[0]
         else:
             raise ValueError(f"logit_bonus['mode'] 只能是 ('f','subset','goal')，收到 {lb_mode!r}")
+    if cf_mode == "h16" and lb is not None:
+        raise ValueError("AZAI_PPO_CF_ADV_MODE=h16 requires the unmodified frozen PPO class policy")
     #: 升级类 = 类 1..15（`ppo_v3_pos.TUPGRADE_CLASSES` 的同一口径；判据①的分子）
     _UPG = frozenset(range(1, 16))
 
@@ -936,6 +953,27 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 n_illegal += 1
                 raise RuntimeError(f"类 {cls}（{class_semantics(cls)}）的 op 不可执行（复核失败）；"
                                    f"dp 快照 = {snap}")
+            if cf_mode != "off":
+                from my_ai.az_intent.ppo_v3_counterfactual import sampled as cf_sampled
+                round_no = int(state.round_index)
+                if cf_sampled(int(seed), int(player), round_no):
+                    cf_raw: float | None = None
+                    if cf_mode == "h16":
+                        from my_ai.az_intent.ppo_v3_counterfactual import estimate as cf_estimate
+                        # Guard the live root around clone-based branches. This catches
+                        # accidental live-state mutation before the real op is applied.
+                        before = (int(state.round_index), tuple(int(b.hp) for b in state.bases),
+                                  tuple(int(x) for x in state.coins))
+                        cf_raw, n_branch, cf_dt = cf_estimate(
+                            policy, state, int(player), op, int(seed), int(game_id), round_no,
+                            feat, board_dtype, macro, position_decider, int(max_rounds))
+                        after = (int(state.round_index), tuple(int(b.hp) for b in state.bases),
+                                 tuple(int(x) for x in state.coins))
+                        if before != after:
+                            raise RuntimeError("counterfactual branch mutated the live rollout state")
+                        cf_branches += int(n_branch)
+                        cf_seconds += float(cf_dt)
+                    cf_samples.append((int(player), round_no, cf_raw))
             coins_before = int(state.coins[int(player)])
             # B：**必须在 apply 之前**记父塔型（apply 之后 tower_type 已经被改掉了）
             upg_pair = None
@@ -1151,6 +1189,10 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "coin_shape_sum": float(dia["sum_r_shape"]),
             "n_coin_shape_hit": int(dia["n_coin_shape_hit"]),
         })
+        if cf_mode != "off":
+            stats_out["cf_advantage_samples"] = cf_samples
+            stats_out["cf_advantage_seconds"] = float(cf_seconds)
+            stats_out["cf_advantage_branches"] = int(cf_branches)
         if record_replay:
             stats_out["replay"] = {"seed": int(seed), "game_id": int(game_id),
                                    "history": replay_history,

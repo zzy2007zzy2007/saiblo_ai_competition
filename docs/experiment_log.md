@@ -19348,3 +19348,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261203_160454_ppo_cf_adv_probe_C013_iter100_seed20261204_n64_ind64_20261203/output.log`
 - **result**: 64 点 probe + 64 个第二组独立但分支配对 H128 + 4 个终局样本完成（6 workers，443s）；64/64 根动作 decoder 匹配、root 输入误差 0。详见计划文档的复测段及 `training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/probe_n64_ind64/{rows,summary}.json`。
+
+## 2026-12-03 16:55:58 — ppo_cf_small_gae_smoke_20261203
+
+- **commit**: `8b1a89b` (dirty: 10 files)
+- **exit**: 0，用时 43s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261205 --iters 1 --games-per-iter 8 --max-rounds 256 --cf-adv-mode gae --out-dir training_history/ppo_cf_small_gae_smoke_20261203
+  ```
+- **output**: `training_history/runs/20261203_165558_ppo_cf_small_gae_smoke_20261203/output.log`
+- **result**: GAE 接线路径 8 局、4,096 决策，6 项训练闸门通过，初次版本的 CF 指标未被写入 JSONL，见第二轮验证。
+
+## 2026-12-03 16:56:41 — ppo_cf_small_h16_smoke_20261203
+
+- **commit**: `8b1a89b` (dirty: 11 files)
+- **exit**: 0，用时 50s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261205 --iters 1 --games-per-iter 8 --max-rounds 256 --cf-adv-mode h16 --out-dir training_history/ppo_cf_small_h16_smoke_20261203
+  ```
+- **output**: `training_history/runs/20261203_165641_ppo_cf_small_h16_smoke_20261203/output.log`
+- **result**: H16 接线路径 8 局、4,096 决策，6 项训练闸门通过。逐局回放种子及双方操作与 GAE 完全一致，初次版本的 CF 指标未被写入 JSONL，见第二轮验证。
+
+## 2026-12-03 16:58:22 — ppo_cf_small_gae_smoke2_20261203
+
+- **commit**: `8b1a89b` (dirty: 11 files)
+- **exit**: 0，用时 42s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261205 --iters 1 --games-per-iter 8 --max-rounds 256 --cf-adv-mode gae --out-dir training_history/ppo_cf_small_gae_smoke2_20261203
+  ```
+- **output**: `training_history/runs/20261203_165822_ppo_cf_small_gae_smoke2_20261203/output.log`
+- **result**: 8 局、4,096 决策，6 项训练闸门通过，训练样本抽中 15 行（P0/P1 为 4/11）。JSONL 记录了 CF 模式和覆盖率。
+
+## 2026-12-03 16:59:05 — ppo_cf_small_h16_smoke2_20261203
+
+- **commit**: `8b1a89b` (dirty: 11 files)
+- **exit**: 0，用时 51s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261205 --iters 1 --games-per-iter 8 --max-rounds 256 --cf-adv-mode h16 --out-dir training_history/ppo_cf_small_h16_smoke2_20261203
+  ```
+- **output**: `training_history/runs/20261203_165905_ppo_cf_small_h16_smoke2_20261203/output.log`
+- **result**: 8 局、4,096 决策，6 项训练闸门通过。15 行抽样及其座位、类分布与 GAE 一致，全部实战回放种子和操作一致。21 个去重 H16 分支，额外估值耗时 worker 累计 27.58s，原始 CF 优势标准差 0.210 HP。CPU epoch0 logp 比率最大偏差 9.54e-7。

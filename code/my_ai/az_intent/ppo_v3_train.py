@@ -2957,6 +2957,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "η/β/门控的退火进度按**总进度** `t/T` 算 ⇒ 不会重来）")
     ap.add_argument("--collect-only", action="store_true",
                     help="只采集 + 建 buffer + 报内存/耗时（不跑 epoch0/update）——测 128 局上限用")
+    ap.add_argument("--cf-adv-mode", choices=("off", "gae", "h16"), default="off",
+                    help="反事实 actor 小试：off=原 PPO；gae=采样子集仍用 GAE；h16=采样子集用 H16 raw CF advantage。"
+                         "仅支持 small/vsep/gamma=.99/gae-lam=1/aux=0/ret-norm=0")
     ap.add_argument("--collect-iter-index", type=int, default=None,
                     help="仅 collect-only：从无 explore_state 的对应 ckpt 复现指定零基 iter 的游戏种子；"
                          "要求 --resume ckpt 的 iter 字段等于此值，--iters 等于此值+1")
@@ -3338,6 +3341,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.goal_bias_anneal_M = _resolve_alias(args.goal_bias_anneal_M2,
                                              args.goal_bias_anneal_M_old, 0.0,
                                              "--goal-bias-anneal-M2", "--goal-bias-anneal-M")
+
+    # First counterfactual PPO pass is deliberately isolated from other reward
+    # shaping so the H16 advantage remains in the same raw units as GAE.
+    args.cf_adv_mode = str(args.cf_adv_mode).lower()
+    if args.cf_adv_mode != "off":
+        _bad_cf = []
+        if str(args.arch) != "small": _bad_cf.append("--arch small")
+        if str(args.critic) != "vsep": _bad_cf.append("--critic vsep")
+        if abs(float(args.gamma) - 0.99) > 1e-12: _bad_cf.append("--gamma 0.99")
+        if abs(float(args.gae_lam) - 1.0) > 1e-12: _bad_cf.append("--gae-lam 1")
+        if abs(float(args.aux_lambda)) > 1e-12: _bad_cf.append("--aux-lambda 0")
+        if int(args.ret_norm) != 0: _bad_cf.append("--ret-norm 0")
+        _active_shape = []
+        if float(args.explore_beta) != 0.0 or args.explore_beta_end is not None:
+            _active_shape.append("explore-beta")
+        if float(args.coin_shape_beta) != 0.0: _active_shape.append("coin-shape-beta")
+        if float(args.logit_bonus_lambda) != 0.0 or float(args.logit_bonus_subset_p) != 0.0:
+            _active_shape.append("logit-bonus")
+        if float(args.goal_bias_p) != 0.0: _active_shape.append("goal-bias-p")
+        if _active_shape:
+            _bad_cf.append("no active shaping (" + ", ".join(_active_shape) + ")")
+        if _bad_cf:
+            raise SystemExit("--cf-adv-mode requires " + ", ".join(_bad_cf))
+    # Resident workers inherit this at spawn time. Keep off as the default so
+    # legacy collection and collect-only behavior remain unchanged.
+    os.environ["AZAI_PPO_CF_ADV_MODE"] = args.cf_adv_mode
+    if args.cf_adv_mode != "off":
+        # The candidate experiment uses the unmodified downgrade action set;
+        # an inherited ban would change the action policy and reward units.
+        os.environ["AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING"] = "0"
 
     # `--no-upg-hist` ⇒ 写 env（worker 由 spawn 继承，必须在建池之前设）
     os.environ[C.UPG_HIST_ENV] = "0" if bool(args.no_upg_hist) else "1"
@@ -4324,6 +4357,48 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    "loss_v_scaled": None, "vf_grad_ratio": None,
                                    "adv_mean_scaled": None, "adv_std_scaled": None}
             log["class_adv_raw"] = []
+            if str(args.cf_adv_mode) != "off":
+                _cf_rows = [(int(g.get("game_id", -1)), int(r[0]), int(r[1]), r[2])
+                            for g in stats for r in (g.get("cf_advantage_samples") or [])]
+                _cf_raw = [float(r[3]) for r in _cf_rows if r[3] is not None]
+                _cf_cls: dict[str, int] = {}
+                _bc = buf.tensors()
+                _bkeys: dict[tuple[int, int, int], list[int]] = {}
+                for _i, (_g, _s, _r) in enumerate(zip(_bc["game_id"].tolist(),
+                                                       _bc["seat"].tolist(),
+                                                       _bc["round"].tolist())):
+                    _bkeys.setdefault((int(_g), int(_s), int(_r)), []).append(_i)
+                _stats_gids = {int(g["game_id"]) for g in stats if "game_id" in g}
+                _buffer_gids = {key[0] for key in _bkeys}
+                if _stats_gids != _buffer_gids:
+                    raise ValueError("collect-only counterfactual stats do not cover buffer games: "
+                                     f"stats-only={sorted(_stats_gids - _buffer_gids)[:8]}, "
+                                     f"buffer-only={sorted(_buffer_gids - _stats_gids)[:8]}")
+                for _g, _s, _r, _v in _cf_rows:
+                    _key = (_g, _s, _r)
+                    _matches = _bkeys.get(_key, ())
+                    if len(_matches) != 1:
+                        raise ValueError(f"collect-only counterfactual key={_key} joined "
+                                         f"{len(_matches)} buffer rows; expected exactly one")
+                    _cls = int(policy.macro_classes[int(_bc["macro_id"][_matches[0]])])
+                    _cf_cls[str(_cls)] = _cf_cls.get(str(_cls), 0) + 1
+                log.update({
+                    "cf_advantage_mode": str(args.cf_adv_mode),
+                    "cf_advantage_samples": len(_cf_rows),
+                    "cf_advantage_coverage": len(_cf_rows) / float(max(n_dec, 1)),
+                    "cf_advantage_seat_coverage": {
+                        "0": sum(r[1] == 0 for r in _cf_rows),
+                        "1": sum(r[1] == 1 for r in _cf_rows)},
+                    "cf_advantage_class_coverage": _cf_cls,
+                    "cf_advantage_raw_mean": float(np.mean(_cf_raw)) if _cf_raw else None,
+                    "cf_advantage_raw_std": float(np.std(_cf_raw)) if _cf_raw else None,
+                    "cf_advantage_raw_min": float(np.min(_cf_raw)) if _cf_raw else None,
+                    "cf_advantage_raw_max": float(np.max(_cf_raw)) if _cf_raw else None,
+                    "cf_advantage_seconds": sum(float(g.get("cf_advantage_seconds", 0.0))
+                                                 for g in stats),
+                    "cf_advantage_branches": sum(int(g.get("cf_advantage_branches", 0))
+                                                  for g in stats),
+                })
             prof = None
             if not bool(args.collect_only):
                 t0 = time.perf_counter()
@@ -4361,6 +4436,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                     vf_detach=bool(int(args.vf_detach)),
                                     engine="cpp_native",
                                     logit_bonus=lb_frozen,
+                                    cf_advantage_mode=str(args.cf_adv_mode),
+                                    cf_advantage_stats=stats,
                                     # **注入 r_aux 之前的那一列**（= 纯环境奖励）⇒ `adv_std_env`
                                     # 才是"不含 r_aux"的口径（剂量带护栏的分母）。没开奖励时是 None
                                     # ⇒ 与改动前逐位相同。
@@ -4548,6 +4625,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "cuda_alloc_mb_before": cuda0[0], "cuda_reserved_mb_before": cuda0[1],
                 "n": log["n"], "epochs": log["epochs"], "n_minibatch": log["n_minibatch"],
             }
+            if args.cf_adv_mode != "off":
+                rec.update({name: value for name, value in log.items()
+                            if name.startswith("cf_advantage_")})
             if _ex_dose_log:
                 # `r_aux_std/adv_std` 只能在 update 之后算（`adv_std` 是 update 的读数）⇒ 这里补。
                 # 口径与 E20/E21 的标定表**同一个**（`_e21_dose_table.py` 用的就是这个比值）。
@@ -4735,6 +4815,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                else ("N/A" if all(l["gates"][k] is None for l in logs) else "PASS"))
                            for k in GATE_SPEC},
     }
+    if str(args.cf_adv_mode) != "off":
+        summary["cf_adv_mode"] = str(args.cf_adv_mode)
     if args.explore_beta_end is not None:      # 只在开了衰减时出现（β=0/不衰减 ⇒ 键集合不变）
         summary["explore_beta_end"] = float(args.explore_beta_end)
     if args.explore_beta_eps is not None:      # 只在 ε 分家时出现（默认 None ⇒ 键集合不变）
