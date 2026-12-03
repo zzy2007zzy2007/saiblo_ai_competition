@@ -19205,3 +19205,58 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261203_095256_c002_m52_champion_seed15_30_32g_jobs8_20261203/output.log`
 - **result**: C002 对冠军 8W–24L（25.0%），Δhp(C002−冠军) −9.81，P0 1/16、P1 7/16。32/32 局均由引擎判定，非法 0。C001 同对手历史批次（M49，seed 7–14）为 4/16、Δhp −7.63。
+
+## 2026-12-03 12:18:07 — hybrid_l2_replay_catalog_lam095_i25
+
+- **commit**: `b064ab5` (dirty: 7 files)
+- **exit**: 0，用时 39s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 0.95 --aux-lambda 0 --iters-mode total --iters 26 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 128 --epochs 4 --ckpt-every 0 --pos-source catalog --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_catalog_32g50i_20261202/iter0025.pt --collect-iter-index 25 --collect-only --save-replays --out-dir training_history/hybrid_l2_replay_catalog_lam095_i25
+  ```
+- **output**: `training_history/runs/20261203_121807_hybrid_l2_replay_catalog_lam095_i25/output.log`
+- **result**: 32 局、27,874 决策；金币≥200 为 648，任一 L1 为 1,054，交集 0；合法 L2 决策/候选操作/实际 L2 均为 0。采集汇总与原 train.jsonl 完全一致，32 局 C++ 回放及重建直方图通过。详见 [计划与汇总](plan_hybrid_l2_opportunity_replay_20261203.md)。
+
+## 2026-12-03 12:20:25 — hybrid_l2_replay_catalog_lam1_mb128_i45
+
+- **commit**: `b064ab5` (dirty: 8 files)
+- **exit**: 0，用时 38s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 46 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 128 --epochs 4 --ckpt-every 0 --pos-source catalog --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202/iter0045.pt --collect-iter-index 45 --collect-only --save-replays --out-dir training_history/hybrid_l2_replay_catalog_lam1_mb128_i45
+  ```
+- **output**: `training_history/runs/20261203_122025_hybrid_l2_replay_catalog_lam1_mb128_i45/output.log`
+- **result**: 32 局、26,750 决策；金币≥200 为 38，任一 L1 为 1,510，交集 0；合法 L2 决策/候选操作/实际 L2 均为 0。采集汇总与原 train.jsonl 完全一致，32 局 C++ 回放及重建直方图通过。详见 [计划与汇总](plan_hybrid_l2_opportunity_replay_20261203.md)。
+
+## 2026-12-03 12:21:51 — hybrid_l2_replay_catalog_lam1_mb2048_i45
+
+- **commit**: `b064ab5` (dirty: 8 files)
+- **exit**: 0，用时 38s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 46 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 2048 --epochs 4 --ckpt-every 0 --pos-source catalog --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0045.pt --collect-iter-index 45 --collect-only --save-replays --out-dir training_history/hybrid_l2_replay_catalog_lam1_mb2048_i45
+  ```
+- **output**: `training_history/runs/20261203_122151_hybrid_l2_replay_catalog_lam1_mb2048_i45/output.log`
+- **result**: 32 局、27,284 决策；金币≥200 为 108，任一 L1 为 561，交集 0；合法 L2 决策/候选操作/实际 L2 均为 0。采集汇总与原 train.jsonl 完全一致，32 局 C++ 回放及重建直方图通过。详见 [计划与汇总](plan_hybrid_l2_opportunity_replay_20261203.md)。
+
+## 2026-12-03 12:22:55 — hybrid_l2_replay_s1hp_lam1_mb2048_i55
+
+- **commit**: `b064ab5` (dirty: 8 files)
+- **exit**: 0，用时 169s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 56 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 2048 --epochs 4 --ckpt-every 0 --pos-source s1hp --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_s1hp_resume_mb2048_32g_total100_20261202/iter0055.pt --collect-iter-index 55 --collect-only --save-replays --out-dir training_history/hybrid_l2_replay_s1hp_lam1_mb2048_i55
+  ```
+- **output**: `training_history/runs/20261203_122255_hybrid_l2_replay_s1hp_lam1_mb2048_i55/output.log`
+- **result**: 32 局、31,002 决策；金币≥200 为 105，任一 L1 为 1,403，交集 0；合法 L2 决策/候选操作/实际 L2 均为 0。采集汇总与原 train.jsonl 完全一致，32 局 C++ 回放及重建直方图通过。详见 [计划与汇总](plan_hybrid_l2_opportunity_replay_20261203.md)。
+
+## 2026-12-03 12:26:18 — hybrid_l2_replay_s1hp_lam1_mb1024_i95
+
+- **commit**: `b064ab5` (dirty: 8 files)
+- **exit**: 0，用时 155s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 96 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 1024 --epochs 4 --ckpt-every 0 --pos-source s1hp --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0095.pt --collect-iter-index 95 --collect-only --save-replays --out-dir training_history/hybrid_l2_replay_s1hp_lam1_mb1024_i95
+  ```
+- **output**: `training_history/runs/20261203_122618_hybrid_l2_replay_s1hp_lam1_mb1024_i95/output.log`
+- **result**: 32 局、30,960 决策；金币≥200 为 49，任一 L1 为 1,013，交集 0；合法 L2 决策/候选操作/实际 L2 均为 0。采集汇总与原 train.jsonl 完全一致，32 局 C++ 回放及重建直方图通过。详见 [计划与汇总](plan_hybrid_l2_opportunity_replay_20261203.md)。
