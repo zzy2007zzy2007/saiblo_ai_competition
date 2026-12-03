@@ -451,3 +451,22 @@ with R.ShardWriter("s.rpls", frame_games=256, provenance={"run_name": "ppo iter 
 with R.ShardReader("s.rpls") as r:
     d = r.get_game(game_id=1007)             # 只 inflate 一帧
 ```
+
+### 6.4 PPO 对局
+
+在 `my_ai.az_intent.ppo_v3_train` 或 `my_ai.az_intent.ppo_position_train` 的启动命令中加入
+`--save-replays`。每轮采集完成后会在训练输出目录的 `replays/iterNNNN.rpls` 写入一份 shard。
+编号取训练日志里的 `iter`，例如 `iter=23` 对应 `iter0023.rpls`。该选项默认关闭。
+动作类训练从 `iter0000.rpls` 开始，独立位置网训练从 `iter0001.rpls` 开始。回放含实际对局的
+引擎种子和双方动作，搜索中的模拟分支不落盘。
+
+使用 `ShardReader.ids` 查看文件里的局号，再用 `get_game(game_id=...)` 或 `shard-get` 读取。
+可以把读出的 `seed` 和 `rounds` 交给 `replay_rounds(..., cold_illegal=True)` 重放。
+若训练设置了最大回合数，回放停在采集到的最后一轮，可能尚未到达引擎终局。
+如果某局超出 §5.3 的 v1 编码上限，保存会报出该局的种子和局号。
+
+```powershell
+python code/test_match/replay_min.py shard-get --in training_history/my_run/replays/iter0000.rpls --game-id 0 --out ops.json
+```
+
+实现与验证见 [PPO 对局回放采集接入计划](plan_ppo_replay_20261203.md)。

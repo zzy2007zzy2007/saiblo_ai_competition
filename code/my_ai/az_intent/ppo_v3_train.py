@@ -2978,6 +2978,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "偏移写错这类真问题，代价 ~1-2 s/iter")
     ap.add_argument("--save-buffer", default="",
                     help="把本 iter 的 buffer torch.save 到这里（冒烟时用来逐位比对 copy vs prealloc）")
+    ap.add_argument("--save-replays", action="store_true",
+                    help="保存每 iter 的 RPLS 对局回放到 <out-dir>/replays/iterNNNN.rpls（默认关闭）")
     ap.add_argument("--profile", action="store_true", help="每 iter 拆一次 update 成本（CNN/头/反传）")
     ap.add_argument("--ckpt-every", type=int, default=10)
     ap.add_argument("--probe-npz", default=str(_REPO_ROOT / "training_history" / "ppo_v3_probe"
@@ -3876,6 +3878,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         max_rounds=int(args.max_rounds), game_id0=it * 10000,
                         board_dtype=str(args.board_dtype), ipc=str(args.prealloc_ipc),
                         verify=bool(int(args.prealloc_verify)), logit_bonus=lb_frozen,
+                        record_replays=bool(args.save_replays),
                         live_path=_live_path, iter_no=it)
                     n_dec = len(buf)
                     rss_rows = float(rtime.get("rss_mb_after_play", rss_mb()))
@@ -3885,7 +3888,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     rows, stats, rtime = pool.collect(
                         state_now, seeds, max_rounds=int(args.max_rounds), game_id0=it * 10000,
                         board_dtype=str(args.board_dtype), sort_by_game=True,
-                        logit_bonus=lb_frozen, live_path=_live_path, iter_no=it)
+                        logit_bonus=lb_frozen, record_replays=bool(args.save_replays),
+                        live_path=_live_path, iter_no=it)
                     n_dec = len(rows)
                     rss_rows = rss_mb()
                     worker_rss = children_rss_mb()     # 8 个 rollout worker 的 RSS 之和
@@ -3900,6 +3904,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 p.unlink()
                             except OSError:
                                 pass
+                if args.save_replays:
+                    replay_path = C.write_replay_shard(
+                        stats, out_dir, iter_index=it, run_name=Path(out_dir).name,
+                        config_id=f"ppo_v3;arch={args.arch};pos={args.pos_source};buffer={args.buffer_mode}",
+                        notes=f"max_rounds={int(args.max_rounds)};board_dtype={args.board_dtype}")
+                    if replay_path is None:
+                        raise RuntimeError(f"--save-replays enabled but iter {it} returned no replay rows")
+                    for _s in stats:
+                        _s.pop("replay", None)
+                    print(f"[train] replay shard -> {replay_path}", flush=True)
             except BaseException:                  # 采样线程是 daemon，但显式停掉更干净
                 sampler.stop()
                 raise

@@ -702,7 +702,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                         gen: torch.Generator | None = None,
                         board_dtype: str = "fp32",
                         logit_bonus: dict | None = None,
-                        position_decider: Any = None) -> list[dict]:
+                        position_decider: Any = None,
+                        record_replay: bool = False) -> list[dict]:
     """自对弈一局（**两个座位用同一个 policy**），返回**逐决策的行**（只有被执行的动作）。
 
     每行的 10 个 buffer 列（`RolloutBuffer.COLUMNS`）+ 诊断列（见 `ROW_FIELDS`）。
@@ -721,6 +722,9 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     `fp16` 时 `row["board"]` 是 `float16`、前向吃 `astype(float32)` 后的同值数组；`fp32` 时零拷贝原样。
     """
     t_game0 = time.perf_counter()
+    record_replay = bool(record_replay)
+    if record_replay and stats_out is None:
+        raise ValueError("record_replay=True 需要 stats_out 接收回放 history")
     torch.set_num_threads(1)                       # 纪律：单线程（本模块不开多线程）
     feat = feat if feat is not None else default_feat()
     macro = tuple(int(c) for c in getattr(policy, "macro_classes", macro_classes()))
@@ -779,6 +783,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     assert_cpp_engine(state, what=f"rollout 开始前（seed={seed}）")   # ② rollout 前再确认一次
 
     rows: list[dict] = []
+    replay_history: list[list[list[int] | None]] = []
     pending: dict[int, tuple[int, int] | None] = {0: None, 1: None}   # seat → (row_idx, diff)
     hist = np.zeros(NUM_CLASSES, dtype=np.int64)
     # ── B：升级跳转直方图 `{(父塔型, 子塔型): n}`（只读统计；见 UPG_HIST_ENV 的注释）──
@@ -851,6 +856,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
         if state.terminal:
             break
         assert_cpp_engine(state, what=f"round {state.round_index} 前")   # ③ 每回合前再确认
+        replay_ops: tuple[list[list[int]], list[list[int]]] | None = ([], []) if record_replay else None
         for player in (0, 1):
             if state.terminal:
                 break
@@ -938,6 +944,13 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 if _tw is not None:
                     upg_pair = (int(_tw.tower_type), int(op.arg1))
             state.apply_operation_list(int(player), [] if op is None else [op])
+            if replay_ops is not None and op is not None:
+                try:
+                    replay_ops[player].append([int(x) for x in op.to_protocol_tokens()])
+                except Exception as exc:
+                    raise ValueError(
+                        f"cannot encode submitted replay op: seed={seed} game_id={game_id} "
+                        f"round={state.round_index} player={player} op={op!r}") from exc
             if upg_pair is not None:
                 upg_hist[upg_pair] = upg_hist.get(upg_pair, 0) + 1
             coins_after = int(state.coins[int(player)])
@@ -1008,11 +1021,18 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             t_sum["aux"] += t4 - t3
             t_sum["pos"] += t5 - t4
             t_sum["engine"] += t6 - t5
-        if not state.terminal:
+        if state.terminal:
+            if replay_ops is not None:
+                raise RuntimeError(
+                    f"cannot encode partial terminal round: seed={seed} game_id={game_id} "
+                    f"round={state.round_index}")
+        else:
             t0 = time.perf_counter()
             state.advance_round()
             t_sum["advance"] += time.perf_counter() - t0
             n_rounds += 1
+            if replay_ops is not None:
+                replay_history.append(replay_ops[0] + [None] + replay_ops[1])
         # ── 塔存活时间（**只读统计**，2026-11-24 加；**不影响任何决策/数值**）────────────
         #   逐回合快照 tower_id 集合：新出现的记出生回合，消失的那一刻结算存活回合数。
         #   为什么要它：判据③「塔存活时间是否变长」。注意**局面长度不是代理**——
@@ -1131,6 +1151,11 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "coin_shape_sum": float(dia["sum_r_shape"]),
             "n_coin_shape_hit": int(dia["n_coin_shape_hit"]),
         })
+        if record_replay:
+            stats_out["replay"] = {"seed": int(seed), "game_id": int(game_id),
+                                   "history": replay_history,
+                                   "n_rounds": len(replay_history),
+                                   "terminal": terminal, "truncated": not terminal}
     policy.train(_was_training)        # 还原调用方设定的模式（异常路径不还原：那时已经该停了）
     return rows
 
@@ -1216,6 +1241,57 @@ def load_buffer(path: str | os.PathLike) -> RolloutBuffer:
     blob = torch.load(str(path), map_location="cpu", weights_only=False)
     # **M13**：老 buffer 没有 `board_dtype` ⇒ 从列 dtype 推断（fp16 的列不升回 fp32）
     return RolloutBuffer.from_tensors(blob["cols"], board_dtype=blob.get("board_dtype"))
+
+
+def write_replay_shard(game_stats: Sequence[dict], out_dir: str | os.PathLike, *,
+                       iter_index: int, run_name: str = "", config_id: str = "",
+                       notes: str = "") -> str | None:
+    """Write one iteration's optional replay histories atomically via replay_min ShardWriter.
+
+    Per-game encoding errors include seed/game_id context. The target is replaced only after
+    the writer has closed a complete shard; a failed attempt removes its unique temporary file.
+    """
+    from test_match.replay_min import CODE_ZLIB, ShardWriter, encode_game
+
+    games = []
+    for st in sorted(game_stats, key=lambda x: int(x.get("game_id", -1))):
+        rec = st.get("replay")
+        if rec is None:
+            raise ValueError(f"--save-replays requested but game_id={st.get('game_id')} has no history")
+        gid, seed = int(rec["game_id"]), int(rec["seed"])
+        history = rec.get("history") or []
+        if not history:
+            raise ValueError(f"empty replay history: seed={seed} game_id={gid}")
+        try:
+            blob = encode_game(seed, history)
+        except Exception as exc:
+            raise ValueError(f"replay_min encode failed: seed={seed} game_id={gid}") from exc
+        games.append((gid, seed, blob, bool(rec.get("truncated", False))))
+    if not games:
+        return None
+
+    replay_dir = Path(out_dir) / "replays"
+    replay_dir.mkdir(parents=True, exist_ok=True)
+    target = replay_dir / f"iter{int(iter_index):04d}.rpls"
+    tmp = replay_dir / f".{target.stem}.{os.getpid()}.{time.time_ns()}.tmp.rpls"
+    trunc_n = sum(1 for _, _, _, truncated in games if truncated)
+    prov_notes = "; ".join(x for x in (notes, f"truncated={trunc_n}/{len(games)}") if x)
+    try:
+        with ShardWriter(tmp, frame_games=256, codec=CODE_ZLIB,
+                         provenance={"run_name": run_name or Path(out_dir).name,
+                                     "config_id": config_id, "iter": int(iter_index),
+                                     "created_at": int(time.time()), "seed0": games[0][1],
+                                     "notes": prov_notes}) as writer:
+            for gid, _seed, blob, _truncated in games:
+                writer.add_game(gid, blob)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return str(target)
 
 
 # ─── 3. 并行骨架（每个 worker 自己 assert_cpp_engine） ──────────────────────
@@ -1406,21 +1482,23 @@ def _worker_init(spec: dict, state: dict, aux_lam: float | None, device: str,
               f"（torch import + 策略 + facade 自检）", file=sys.stderr, flush=True)
 
 
-def _unpack_job(job: tuple) -> tuple[Any, list[int], list[int], int, str, dict | None]:
-    """`(state, seeds, gids, max_rounds[, board_dtype[, logit_bonus]])`。
+def _unpack_job(job: tuple) -> tuple[Any, list[int], list[int], int, str, dict | None, bool]:
+    """`(state, seeds, gids, max_rounds[, board_dtype[, logit_bonus[, record_replay]]])`。
 
     第 5 项是 M12 的老格式（⇒ fp32）；第 6 项是**变体 B 的冻结偏置**（`None`/缺省 ⇒ 一行都不多跑）。
     尾部可选 ⇒ **老 job 元组的语义一字不变**（不是"传了一个 None 占位"）。
     """
     bonus = job[5] if len(job) >= 6 else None
+    record_replay = bool(job[6]) if len(job) >= 7 else False
     if len(job) >= 5:
-        return job[0], job[1], job[2], int(job[3]), str(job[4]), bonus
-    return job[0], job[1], job[2], int(job[3]), "fp32", bonus
+        return job[0], job[1], job[2], int(job[3]), str(job[4]), bonus, record_replay
+    return job[0], job[1], job[2], int(job[3]), "fp32", bonus, record_replay
 
 
 def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_rounds: int,
                 feat: Any, aux: Any, board_dtype: str = "fp32",
-                logit_bonus: dict | None = None) -> tuple[list[dict], list[dict]]:
+                logit_bonus: dict | None = None,
+                record_replays: bool = False) -> tuple[list[dict], list[dict]]:
     """连打几局：返回 `(rows, 每局 stats)`；`stats[i]["n_rows"]` = 该局的决策数（**M13** 的清单）。"""
     rows: list[dict] = []
     stats: list[dict] = []
@@ -1441,7 +1519,8 @@ def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_
         game_rows = collect_game_policy(pol, int(seed), max_rounds=int(max_rounds),
                                         game_id=int(gid), feat=feat, aux=aux, stats_out=st,
                                         board_dtype=board_dtype, logit_bonus=logit_bonus,
-                                        position_decider=position_decider)
+                                        position_decider=position_decider,
+                                        record_replay=record_replays)
         if save_game is not None:
             n_trace, n_bytes = save_game(game_rows, seed=int(seed), game_id=int(gid),
                                          out_dir=_distill_dir)
@@ -1503,7 +1582,7 @@ def _collect_chunk(job: tuple) -> dict[str, Any]:
     ⚠️ 这是 `--buffer-mode copy` 的路径：`rows` 要**整份 pickle 回主进程**（本身就占一份内存）。
     预分配路径走 `_collect_play` / `_collect_dump`（两阶段 + 共享内存），见 `collect_prealloc`。
     """
-    state, seeds, game_ids, max_rounds, board_dtype, logit_bonus = _unpack_job(job)
+    state, seeds, game_ids, max_rounds, board_dtype, logit_bonus, record_replay = _unpack_job(job)
     pol = _W["policy"]
     if state is not None:
         pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
@@ -1511,7 +1590,7 @@ def _collect_chunk(job: tuple) -> dict[str, Any]:
     aux = resolve_aux(_AUTO, lam=_W["aux_lam"])
     feat = default_feat()
     rows, stats = _play_games(pol, seeds, game_ids, max_rounds, feat, aux, board_dtype,
-                              logit_bonus=logit_bonus)
+                              logit_bonus=logit_bonus, record_replays=record_replay)
     out: dict[str, Any] = {"seeds": list(seeds), "stats": stats}
     out_dir = _W.get("out_dir")
     if out_dir:                                   # 大 batch：落到磁盘，只回传路径（省 IPC 内存）
@@ -1529,7 +1608,7 @@ def _collect_play(job: tuple) -> dict[str, Any]:
     回传的是 `{每局 n_rows, stats}`（几十 KB）⇒ 主进程拿到总数就能**一次性分配**，
     没有任何一份整表要跨进程搬。rows 在阶段 3 被 `_collect_dump` 写进共享内存后才 `pop` 掉。
     """
-    state, seeds, game_ids, max_rounds, board_dtype, logit_bonus = _unpack_job(job)
+    state, seeds, game_ids, max_rounds, board_dtype, logit_bonus, record_replay = _unpack_job(job)
     pol = _W["policy"]
     if state is not None:
         pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
@@ -1537,7 +1616,7 @@ def _collect_play(job: tuple) -> dict[str, Any]:
     aux = resolve_aux(_AUTO, lam=_W["aux_lam"])
     feat = default_feat()
     rows, stats = _play_games(pol, seeds, game_ids, max_rounds, feat, aux, board_dtype,
-                              logit_bonus=logit_bonus)
+                              logit_bonus=logit_bonus, record_replays=record_replay)
     games = _W.setdefault("games", {})
     off = 0
     for st in stats:                              # rows 是连续的 ⇒ 切片（**只切引用，不拷数据**）
@@ -1697,6 +1776,7 @@ class ResidentPool:
     def collect(self, state: dict, seeds: Iterable[int], *, max_rounds: int = DEFAULT_MAX_ROUNDS,
                 game_id0: int = 0, rows_out: list | None = None, board_dtype: str = "fp32",
                 sort_by_game: bool = False, logit_bonus: dict | None = None,
+                record_replays: bool = False,
                 live_path: Any = None, iter_no: int | None = None,
                 ) -> tuple[list[dict], list[dict], dict[str, float]]:
         """`policy.state_dict()` + seeds ⇒ `(rows, 每局汇总, 耗时分解)`（**copy 路径**，M12 行为不变）。
@@ -1719,7 +1799,8 @@ class ResidentPool:
                    else max(1, min(self.workers, len(seeds))))
         pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
         chunks = [pairs[i::n_chunk] for i in range(n_chunk)]      # 交错切分（局长差异小，够均衡）
-        jobs = [self._job(state, ch, int(max_rounds), str(board_dtype), logit_bonus)
+        jobs = [self._job(state, ch, int(max_rounds), str(board_dtype), logit_bonus,
+                          record_replays=record_replays)
                 for ch in chunks]
         t0 = time.perf_counter()
         results = self._map_tracked(_collect_chunk, jobs, live_path, iter_no=iter_no,
@@ -1755,10 +1836,13 @@ class ResidentPool:
 
     @staticmethod
     def _job(state: dict | None, ch: list[tuple[int, int]], max_rounds: int,
-             board_dtype: str, logit_bonus: dict | None) -> tuple:
+             board_dtype: str, logit_bonus: dict | None,
+             *, record_replays: bool = False) -> tuple:
         """组一个 worker job。`logit_bonus is None` ⇒ **仍是 5 元组**（老格式，逐位/语义都不变）。"""
         base = (state, [p[0] for p in ch], [p[1] for p in ch], int(max_rounds), str(board_dtype))
-        return base if logit_bonus is None else base + (logit_bonus,)
+        if not record_replays:
+            return base if logit_bonus is None else base + (logit_bonus,)
+        return base + (logit_bonus, True)
 
     def collect_prealloc(self, state: dict | None, seeds: Iterable[int], *, n_macro: int,
                          max_rounds: int = DEFAULT_MAX_ROUNDS, game_id0: int = 0,
@@ -1767,6 +1851,7 @@ class ResidentPool:
                          reward_key: str = "reward",
                          board_shape: Sequence[int] = BOARD_SHAPE,
                          logit_bonus: dict | None = None,
+                         record_replays: bool = False,
                          live_path: Any = None, iter_no: int | None = None,
                          ) -> tuple[RolloutBuffer, list[dict], dict[str, Any]]:
         """**M13 预分配路径**：两阶段 + (共享内存 | 分块流式) ⇒ `(buffer, 每局汇总, 耗时/内存)`。
@@ -1799,7 +1884,8 @@ class ResidentPool:
         t_all0 = time.perf_counter()
 
         # ── 阶段 1：打局（rows 留在 worker，只回传清单）────────────────────────────
-        jobs = [self._job(state, ch, int(max_rounds), bd, logit_bonus) for ch in chunks]
+        jobs = [self._job(state, ch, int(max_rounds), bd, logit_bonus,
+                          record_replays=record_replays) for ch in chunks]
         t0 = time.perf_counter()
         # 粒度 = **每个 worker 块**（`n_chunk = min(workers, 局数)`，8 workers ⇒ 32 局 8 次更新）
         results = self._map_tracked(_collect_play, jobs, live_path, iter_no=iter_no,

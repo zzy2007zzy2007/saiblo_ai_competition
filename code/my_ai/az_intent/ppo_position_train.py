@@ -122,7 +122,7 @@ def _worker_init(class_ckpt: str, aux_lam: float, temperature: float):
 
 
 def _collect_job(job):
-    seed, game_id, train_seat, pos_state, max_rounds = job
+    seed, game_id, train_seat, pos_state, max_rounds, record_replay = job
     net = make_small_posnet(dropout=0.0)
     net.load_state_dict(pos_state, strict=True)
     net.eval()
@@ -130,7 +130,8 @@ def _collect_job(job):
     rows = C.collect_game_policy(
         _WORKER["policy"], seed, game_id=game_id, max_rounds=max_rounds,
         aux=_WORKER["aux"], stats_out=stats, board_dtype="fp16",
-        position_decider=make_decider(net, train_seat, _WORKER["temperature"]))
+        position_decider=make_decider(net, train_seat, _WORKER["temperature"]),
+        record_replay=record_replay)
     return rows, stats
 
 
@@ -242,6 +243,8 @@ def main() -> int:
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--minibatch", type=int, default=256)
+    ap.add_argument("--save-replays", action="store_true",
+                    help="save one RPLS shard per iter under <out-dir>/replays (default off)")
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -304,7 +307,8 @@ def main() -> int:
         for iteration in range(start_iter, args.iters + 1):
             state = {k: v.detach().cpu() for k, v in net.state_dict().items()}
             jobs = [(args.seed + (iteration - 1) * args.games_per_iter + i,
-                     (iteration - 1) * args.games_per_iter + i, i % 2, state, args.max_rounds)
+                     (iteration - 1) * args.games_per_iter + i, i % 2, state, args.max_rounds,
+                     bool(args.save_replays))
                     for i in range(args.games_per_iter)]
             # 采样阶段实时进度（看板读 <run>/live.json 显示"本轮采样 12/32 局"）。
             # 用 imap_unordered 拿"完成一局就回调"，再按 job 下标复位 ⇒ `results` 与
@@ -317,6 +321,17 @@ def main() -> int:
                 n_rows = len(res[0]) if res and res[0] else 0
                 trk.advance(1, n_rows)
             trk.finish("update")        # 写 phase=update 并停掉心跳
+            if args.save_replays:
+                replay_stats = [st for _game_rows, st in results]
+                replay_path = C.write_replay_shard(
+                    replay_stats, out, iter_index=iteration, run_name=out.name,
+                    config_id="ppo_independent_position;pos=s1hp",
+                    notes=f"max_rounds={int(args.max_rounds)}")
+                if replay_path is None:
+                    raise RuntimeError(f"--save-replays enabled but iter {iteration} returned no replays")
+                for _st in replay_stats:
+                    _st.pop("replay", None)
+                print(f"[position] replay shard -> {replay_path}", flush=True)
             rows = [r for game_rows, _ in results for r in game_rows]
             metrics = update_position(net, optimizer, rows, gamma=args.gamma,
                                       aux_lam=args.aux_lambda,
