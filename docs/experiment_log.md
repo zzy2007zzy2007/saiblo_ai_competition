@@ -19425,3 +19425,69 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261203_193730_ppo_cf_small_C016_vs_C017_64g_20261203/output.log`
 - **result**: 64/64 局有效，H16（C016/A）28W–36L（43.8%），ΔHP(A−B) −0.797（按 seed 配对 SE 1.167）。先手 9/32，后手 19/32。6 个 seed H16 双胜，16 个各胜一局，10 个 GAE 双胜。双方 top-1 决定类、S1HP H32 决定建塔和闪电位置，升降级 catalog。
+
+## 2026-12-04 16:56:27 — posnet_vs_ru4_softmax_64
+
+- **commit**: `fd3d1d6` (dirty: 8 files)
+- **exit**: 0，用时 181s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-source posnet --pos-build posnet --pos-light posnet --pos-upgrade posnet --pos-downgrade posnet --posnet checkpoints/ppo_position_e3_iter0150.pt --posnet-classes 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 --policy-mode sample --games 32 --seed0 8300000 --workers 8 --max-rounds 512 --rng-mode actor --json match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_softmax_64_20261204.json
+  ```
+- **output**: `training_history/runs/20261204_165627_posnet_vs_ru4_softmax_64/output.log`
+- **result**: A（纯 PPO 无搜索 + 独立位置网，masked softmax 采样）对 rule_v4 64 局：**25/64 = 39.1%**（Wilson 95% CI 28.1%–51.3%），Δhp(A−rule_v4) = **−3.83 ± 1.48**(se)；P0 10/32、P1 15/32；HOLD A 33.0%；非法 0、终局 64/64；局长均值 385.0 / 中位 394.5（254–455）。逐局 JSON `match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_softmax_64_20261204.json`；rule_v4 侧 HOLD（86.8%）由同配置复跑 `posnet_vs_ru4_softmax_64_bh` 提供，两批逐局读数逐位相同。解读见 `docs/posnet_pure_ppo_vs_ru4_20261204.md`。
+
+## 2026-12-04 16:59:34 — posnet_vs_ru4_top1_64
+
+- **commit**: `fd3d1d6` (dirty: 9 files)
+- **exit**: 0，用时 142s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-source posnet --pos-build posnet --pos-light posnet --pos-upgrade posnet --pos-downgrade posnet --posnet checkpoints/ppo_position_e3_iter0150.pt --posnet-classes 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 --policy-mode argmax --games 32 --seed0 8300000 --workers 8 --max-rounds 512 --rng-mode actor --json match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_top1_64_20261204.json
+  ```
+- **output**: `training_history/runs/20261204_165934_posnet_vs_ru4_top1_64/output.log`
+- **result**: A（同上，top-1/argmax）对 rule_v4 64 局：**31/64 = 48.4%**（Wilson 95% CI 36.6%–60.4%），Δhp(A−rule_v4) = **−2.47 ± 1.25**(se)；P0 19/32、P1 12/32；HOLD A 35.6%；非法 0、终局 64/64；局长均值 393.9 / 中位 393.0（275–478）。逐局 JSON `match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_top1_64_20261204.json`；rule_v4 侧 HOLD（87.0%）由复跑 `posnet_vs_ru4_top1_64_bh` 提供，逐局读数逐位相同。
+
+## 2026-12-04 17:15:33 — posnet_vs_ru4_softmax_64_bh
+
+- **commit**: `fd3d1d6` (dirty: 10 files)
+- **exit**: 0，用时 929s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-source posnet --pos-build posnet --pos-light posnet --pos-upgrade posnet --pos-downgrade posnet --posnet checkpoints/ppo_position_e3_iter0150.pt --posnet-classes 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 --policy-mode sample --games 32 --seed0 8300000 --workers 1 --max-rounds 512 --rng-mode actor --json match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_softmax_64_bh_20261204.json
+  ```
+- **output**: `training_history/runs/20261204_171533_posnet_vs_ru4_softmax_64_bh/output.log`
+- **result**: softmax 批的**加插桩复跑**（唯一差别：多计 rule_v4 侧 HOLD；决策流未改）：25/64 = 39.1%、Δhp −3.83 ± 1.48，与 `posnet_vs_ru4_softmax_64` **逐局读数完全相同**（同 seed 同座位同 hp/rounds）。A HOLD = 8123/24641 = 33.0%，**rule_v4 HOLD = 21380/24641 = 86.8%**；非法 0、终局 64/64。
+
+## 2026-12-04 17:31:02 — posnet_vs_ru4_top1_64_bh
+
+- **commit**: `fd3d1d6` (dirty: 10 files)
+- **exit**: 0，用时 866s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-source posnet --pos-build posnet --pos-light posnet --pos-upgrade posnet --pos-downgrade posnet --posnet checkpoints/ppo_position_e3_iter0150.pt --posnet-classes 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 --policy-mode argmax --games 32 --seed0 8300000 --workers 1 --max-rounds 512 --rng-mode actor --json match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_top1_64_bh_20261204.json
+  ```
+- **output**: `training_history/runs/20261204_173102_posnet_vs_ru4_top1_64_bh/output.log`
+- **result**: top-1 批的**加插桩复跑**（同上）：31/64 = 48.4%、Δhp −2.47 ± 1.25，与 `posnet_vs_ru4_top1_64` 逐局相同。A HOLD = 8984/25210 = 35.6%，**rule_v4 HOLD = 21922/25210 = 87.0%**；非法 0、终局 64/64。
+
+## 2026-12-04 17:48:07 — e3_s1hp_vs_ru4_top1_64
+
+- **commit**: `fd3d1d6` (dirty: 10 files)
+- **exit**: -1，用时 939s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-source s1hp --policy-mode argmax --games 32 --seed0 8300000 --workers 2 --max-rounds 512 --rng-mode actor --json match_results/posnet_vs_ru4_20261204/e3_s1hp_vs_ru4_top1_64_20261204.json
+  ```
+- **output**: `training_history/runs/20261204_174807_e3_s1hp_vs_ru4_top1_64/output.log`
+- **result**: ⚠️ **失败/被停，无读数**：为把「位置网 vs s1hp」升级成同 seed 配对对照而起的批（`--pos-source s1hp --policy-mode argmax --workers 2`），在与 M48 批争 CPU 的情况下跑 939s 后 exit=-1（无 RESULT、无 traceback），随后被父会话按用户决定整树停掉 ⇒ **未产出任何逐局读数，不进任何结论**。s1hp 的对照改用历史批次 55/64 = 85.9%（不同 seed）。
+
+## 2026-12-04 17:02:54 — m48_e3top1_vs_ru4_64
+
+- **commit**: `fd3d1d6` (dirty: 9 files)
+- **exit**: -1，用时 3670s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=M48_E3TOP1_VS_RU4_64 --jobs=4 --ai0=code/test_match/az_bridge_ai_ppo_e3.py --ai1=D:/2026智能体大赛_新2_distill/其他版本ai/rule_v4/main.py --retry-invalid=1 8300000 8300000r 8300001 8300001r 8300002 8300002r 8300003 8300003r 8300004 8300004r 8300005 8300005r 8300006 8300006r 8300007 8300007r 8300008 8300008r 8300009 8300009r 8300010 8300010r 8300011 8300011r 8300012 8300012r 8300013 8300013r 8300014 8300014r 8300015 8300015r 8300016 8300016r 8300017 8300017r 8300018 8300018r 8300019 8300019r 8300020 8300020r 8300021 8300021r 8300022 8300022r 8300023 8300023r 8300024 8300024r 8300025 8300025r 8300026 8300026r 8300027 8300027r 8300028 8300028r 8300029 8300029r 8300030 8300030r 8300031 8300031r
+  ```
+- **output**: `training_history/runs/20261204_170254_m48_e3top1_vs_ru4_64/output.log`
+- **result**: ⚠️ **未跑满**：按用户决定在完成 29 局（seed 8300000–8300014 的两座位）时整树停掉。已完成 29 局**全胜 = 100%**（Wilson 88.3%–100%），Δhp(我方−rule_v4) = **+25.93 ± 1.13**(se)；14 个 seed 全为两局全胜；29 局的 rule_v4 基地 hp 全为 0（我方 14–38）⇒ 不是险胜。座位 15/15（P0）、14/14（P1）；局长均值 389.3 / 中位 392.0（307–452）；终局 29/29、非法 0。逐 token 日志 `match_results/ladder_logs/M48_E3TOP1_VS_RU4_64/`。M48 = E3 top-1 类网 + s1hp 位置 + 固定 64 次 flat rollout（H16），配置见 `docs/m48_lineage_20261127.md`。

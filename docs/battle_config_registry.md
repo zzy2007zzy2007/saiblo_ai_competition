@@ -4,7 +4,7 @@
 
 | 编号 / 名称 | 标记 | 动作类；位置与模拟；叶值 | 已有对战与详细记录 |
 | --- | --- | --- | --- |
-| **C001 · M48-E3-旧叶** | ★ 历史基线 | E3 iter150 top-1；s1hp 至多 8 格 + 固定 64 次 flat，H16，对手随机衰减；M48 旧值网 | seed 7–14 对亚军 8/16（M48）、对冠军 4/16（M49）；[历史对战](SEARCH_PIPELINE_README.md#15-当前最强外部配置2026-11-22m48打平亚军本体-816) |
+| **C001 · M48-E3-旧叶** | ★ 历史基线 | E3 iter150 top-1；s1hp 至多 8 格 + 固定 64 次 flat，H16，对手随机衰减；M48 旧值网 | seed 7–14 对亚军 8/16（M48）、对冠军 4/16（M49）；seed 8300000–8300031 对 rule_v4 的**已完成 29 局全胜**（Δhp +25.93 ± 1.13；该批跑到 29/64 被用户决定中途停掉，未跑满 64）见 [posnet 批的对照表](posnet_pure_ppo_vs_ru4_20261204.md)；[历史对战](SEARCH_PIPELINE_README.md#15-当前最强外部配置2026-11-22m48打平亚军本体-816) |
 | **C002 · M52-E3-critic-固定** | ★ 固定搜索 critic 参照 | 与 C001 同动作类和固定位置搜索；叶改 E3 γ=.99 iter50 critic，`hp_diff(leaf)+γ^ΔV(leaf)` | 对亚军 [seed 7–14 为 11/16](plan_e3_critic_leaf_vs_runnerup_20261128.md)，[seed 15–22 为 6/16](../training_history/runs/20261203_085834_c002_m52_runnerup_seed15_22_16g_jobs8_20261203/output.log)，合计 17/32；[对冠军 seed 15–30 为 8/32](../training_history/runs/20261203_095256_c002_m52_champion_seed15_30_32g_jobs8_20261203/output.log)；[协议脚本](../code/test_match/az_bridge_ai_m52_criticleaf.py) |
 | **C003 · AF-对手148-β5K8** | ★ 动态基线 | E3 iter150 top-1；全合法位置，自适应 `min(16m,1024)`、β5/K8；模拟仅对手在 1/4/8 回合手工随机；E3 iter50 critic | 对 C002 为 5/16；[动态对照](plan_adaptive_critic_k8_vs_e3_criticleaf_20261130.md) |
 | **C004 · AF-对手全回合-p3/16** | 变体 | C003 改模拟为 16 回合各以 3/16 概率触发对手手工随机 | 对 C003 为 30/64；[记录](adaptive_all_rounds_prob_ab_20261201.md) |
@@ -21,5 +21,7 @@
 | **C015 · E3-S1HP-MLP-I150** | 对照臂 | E3 iter150 action-class top-1；BUILD/LIGHTNING s1hp H32，upgrade/downgrade catalog；no search/critic | [C013 vs C015 mirror](../training_history/runs/20261202_235711_ppo_hybrid_C013_s1hp_iter100_vs_C015_E3_s1hp_iter150_64g_20261202/output.log)；vs C013: 43W/21L, Δhp +6.91; B P0 15/32, P1 28/32 |
 | **C016 · E3-Small-H16-CF20** | 挑战臂 | E3 small CNN top-1；BUILD/LIGHTNING s1hp H32、升降级 catalog；续训 20 iter，5% actor 损失由短分支反事实优势驱动 | 对 C017 28W–36L，ΔHP −0.80；[训练与对战](plan_ppo_counterfactual_small_ab_20261203.md) |
 | **C017 · E3-Small-GAE20** | 对照臂 | 与 C016 使用相同起点和对战逻辑；续训 20 iter，actor 全用 GAE，含 5% 抽样行损失 | 对 C016 36W–28L，ΔHP +0.80；[训练与对战](plan_ppo_counterfactual_small_ab_20261203.md) |
+| **C018 · PPO-POSNET-SM** | ★ 纯网络基线 | E3 iter150 **masked softmax 采样**；动作类 0–20 的位置全走独立 PPO 位置网 `ppo_position_e3_iter0150.pt`（合法落点上 argmax），类 21–23 回落 catalog；**无搜索、无叶值、无候选重排** | 对 rule_v4 64 局 25W（39.1%，Wilson 28.1–51.3），Δhp −3.83 ± 1.48，HOLD 33.0%；[记录](posnet_pure_ppo_vs_ru4_20261204.md)。⚠️ **单独看 39.1% 会误读**：同对手、同 E3 类网、同样无搜索下 s1hp 位置层是 **55/64 = 85.9%**（不同 seed，量级对照）⇒ 位置网明显更弱 |
+| **C019 · PPO-POSNET-T1** | ★ 纯网络基线 | 与 C018 同 checkpoint / 同位置网，只把类选法换成 **top-1（argmax）** | 对 rule_v4 64 局 31W（48.4%，Wilson 36.6–60.4），Δhp −2.47 ± 1.25，HOLD 35.6%；[记录](posnet_pure_ppo_vs_ru4_20261204.md)。⚠️ 同上：s1hp 位置层同条件 **85.9%**（不同 seed）⇒ top-1 的 48.4% 也不是"接近五五开"，是位置网本身的劣化 |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。
