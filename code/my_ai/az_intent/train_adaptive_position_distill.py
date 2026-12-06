@@ -123,25 +123,37 @@ def logits_for(net, board, cls, mask):
 
 def summarize(net, rows: dict, target_name: str, device: str, batch_size: int) -> dict:
     net.eval()
-    all_pred, ce = [], []
+    all_pred, all_scores, ce = [], [], []
     with torch.no_grad():
         for ix in np.array_split(np.arange(len(rows["cls"])),
                                  max(1, int(np.ceil(len(rows["cls"]) / batch_size)))):
             board, cls, mask, target = batches(rows, ix, device, target_name)
             logp = torch.log_softmax(logits_for(net, board, cls, mask), dim=1)
             all_pred.append(logp.argmax(1).cpu().numpy())
+            all_scores.append(logp.cpu().numpy())
             ce.append((-(target * logp).sum(1)).cpu().numpy())
     pred = np.concatenate(all_pred)
+    scores = np.concatenate(all_scores)
     loss = np.concatenate(ce)
     oracle_q = rows["q"].max(1)
     got_q = rows["q"][np.arange(len(pred)), pred]
     q_argmax = rows["q"].argmax(1)
+    q_max = oracle_q
+    q_top_mask = rows["mask"] & (rows["q"] == q_max[:, None])
+    # Stable sorting makes ties deterministic; Recall@K only asks whether any
+    # exact-float32 teacher-max legal cell appears in the network's top K.
+    ranked = np.argsort(-scores, axis=1, kind="stable")
     n_argmax = rows["n"].argmax(1)
     random_q = np.where(rows["mask"], rows["q"], 0).sum(1) / rows["size"]
     selected_q = rows["q"][np.arange(len(pred)), rows["selected"]]
 
     def group(ix):
-        return {"n": int(ix.sum()), "teacher_ce": float(loss[ix].mean()),
+        recall = {}
+        for k in (8, 24):
+            topk = ranked[:, :k]
+            recall[f"q_recall@{k}_pct"] = float(
+                q_top_mask[np.arange(len(pred))[:, None], topk][ix].any(1).mean() * 100)
+        return {"n": int(ix.sum()), "teacher_ce": float(loss[ix].mean()), **recall,
                 "q_top1_pct": float((pred[ix] == q_argmax[ix]).mean() * 100),
                 "n_top1_pct": float((pred[ix] == n_argmax[ix]).mean() * 100),
                 "q_regret_mean": float((oracle_q[ix] - got_q[ix]).mean()),
@@ -177,20 +189,32 @@ def train_arm(name: str, initial: dict, train: dict, val: dict, args, out_dir: P
     before = summarize(net, val, name, args.device, args.batch_size)
     print(f"[{name}] epoch=0 val={json.dumps(before, ensure_ascii=False)}", flush=True)
     best_ce, best_epoch, best_state, best_report = before["balanced_ce"], 0, copy.deepcopy(net.state_dict()), before
+    fixed_epoch_report = None
     for epoch in range(1, args.epochs + 1):
         order = training_indices(train, rng)
         net.train()
         loss_sum = 0.0
         for ix in np.array_split(order, int(np.ceil(len(order) / args.batch_size))):
             board, cls, mask, target = batches(train, ix, args.device, name)
-            logp = torch.log_softmax(logits_for(net, board, cls, mask), dim=1)
+            logits = logits_for(net, board, cls, mask)
+            logp = torch.log_softmax(logits, dim=1)
             loss = -(target * logp).sum(1).mean()
+            if name == "q" and args.top1_aux_weight > 0:
+                q = torch.from_numpy(train["q"][ix].copy()).to(args.device)
+                teacher_max = q.max(1, keepdim=True).values
+                top_mask = mask & (q == teacher_max)
+                # Sum probability over every exact float32 teacher-max legal cell.
+                top_mass = (logp.exp() * top_mask).sum(1).clamp_min(1e-12)
+                aux_loss = -top_mass.log().mean()
+                loss = loss + args.top1_aux_weight * aux_loss
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
             loss_sum += float(loss.detach()) * len(ix)
         report = summarize(net, val, name, args.device, args.batch_size)
+        if epoch == 6:
+            fixed_epoch_report = report
         print(f"[{name}] epoch={epoch} train_ce={loss_sum/len(order):.5f} "
               f"val={json.dumps(report, ensure_ascii=False)}", flush=True)
         if report["balanced_ce"] < best_ce:
@@ -203,7 +227,7 @@ def train_arm(name: str, initial: dict, train: dict, val: dict, args, out_dir: P
                 "train_iters": list(args.train_iters), "val_iters": list(args.val_iters),
                 "q_temperature": args.q_temperature}, path)
     return {"checkpoint": str(path), "best_epoch": best_epoch, "initial": before,
-            "best": best_report}
+            "best": best_report, "epoch6": fixed_epoch_report}
 
 
 def main() -> int:
@@ -219,9 +243,13 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=20261130)
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--max-samples", type=int, default=0, help="smoke only; per split")
+    ap.add_argument("--top1-aux-weight", type=float, default=0.0,
+                    help="Q arm auxiliary weight on mass assigned to exact teacher-max legal cells")
+    ap.add_argument("--arms", nargs="+", choices=("q", "n"), default=("q", "n"),
+                    help="arms to train; default preserves the historical Q/N run")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
-    if args.q_temperature <= 0 or args.epochs < 1 or args.batch_size < 1:
+    if args.q_temperature <= 0 or args.epochs < 1 or args.batch_size < 1 or args.top1_aux_weight < 0:
         ap.error("invalid temperature, epochs, or batch size")
     if set(args.val_iters) & set(args.train_iters):
         ap.error("validation iters must be excluded from training")
@@ -245,8 +273,9 @@ def main() -> int:
               "train_iters": list(args.train_iters), "val_iters": list(args.val_iters),
               "train_games": len(tr_files), "val_games": len(va_files),
               "train_counts": train["counts"], "val_counts": val["counts"],
-              "q_temperature": args.q_temperature, "seed": args.seed, "arms": {}}
-    for name in ("q", "n"):
+              "q_temperature": args.q_temperature, "seed": args.seed,
+              "top1_aux_weight": args.top1_aux_weight, "arms": {}}
+    for name in args.arms:
         result["arms"][name] = train_arm(name, initial, train, val, args, args.out_dir)
         (args.out_dir / "report.json").write_text(json.dumps(result, indent=2, ensure_ascii=False),
                                                   encoding="utf-8")
