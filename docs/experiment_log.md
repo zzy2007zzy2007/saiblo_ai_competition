@@ -19491,3 +19491,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261204_170254_m48_e3top1_vs_ru4_64/output.log`
 - **result**: ⚠️ **未跑满**：按用户决定在完成 29 局（seed 8300000–8300014 的两座位）时整树停掉。已完成 29 局**全胜 = 100%**（Wilson 88.3%–100%），Δhp(我方−rule_v4) = **+25.93 ± 1.13**(se)；14 个 seed 全为两局全胜；29 局的 rule_v4 基地 hp 全为 0（我方 14–38）⇒ 不是险胜。座位 15/15（P0）、14/14（P1）；局长均值 389.3 / 中位 392.0（307–452）；终局 29/29、非法 0。逐 token 日志 `match_results/ladder_logs/M48_E3TOP1_VS_RU4_64/`。M48 = E3 top-1 类网 + s1hp 位置 + 固定 64 次 flat rollout（H16），配置见 `docs/m48_lineage_20261127.md`。
+
+## 2026-12-06 11:01:46 — top1distill_q_control
+
+- **commit**: `none` (dirty: 0 files)
+- **exit**: 127，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/top1_position_distill_20261206/control --epochs 12 --batch-size 128 --seed 20261201 --arms q --device cuda
+  ```
+- **output**: `training_history/runs/20261206_110146_top1distill_q_control/output.log`
+- **result**: 失败退出 127，WindowsApps 提供的 WSL Bash 无法解析 Windows D: Python 路径；未启动训练，无结果，不纳入比较。
+
+## 2026-12-06 11:03:41 — top1distill_q_top1_aux025
+
+- **commit**: `1db8bde` (dirty: 9 files)
+- **exit**: 0，用时 173s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/top1_position_distill_20261206/aux025 --epochs 12 --batch-size 128 --seed 20261130 --arms q --top1-aux-weight 0.25 --device cuda
+  ```
+- **output**: `training_history/runs/20261206_110341_top1distill_q_top1_aux025/output.log`
+- **result**: 成功。辅助臂训练 12 epoch，按 balanced validation CE 选 epoch 5（4.04066）；含完整逐 epoch 指标与 checkpoint，正式 Recall@24 复核见 `top1distill_q_top1_aux025_official_eval` 与 `docs/top1_position_distill_20261206.md`。
+
+## 2026-12-06 11:06:58 — top1distill_q_control_repro
+
+- **commit**: `e64fe13` (dirty: 8 files)
+- **exit**: 0，用时 159s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/top1_position_distill_20261206/control_repro --epochs 12 --batch-size 128 --seed 20261130 --arms q --device cuda
+  ```
+- **output**: `training_history/runs/20261206_110658_top1distill_q_control_repro/output.log`
+- **result**: 成功。同 seed 控制 Q 臂训练 12 epoch，按 balanced validation CE 选 epoch 6（4.03710）；正式闪电 Q Recall@24=52.81%，Q3 Recall@24=78.94%。与辅助臂逐决策配对差为 −0.13pp，95% 按局 bootstrap 区间 [−1.11,+0.85]pp。汇总见 `docs/top1_position_distill_20261206.md`。
+
+## 2026-12-06 11:09:58 — top1distill_q_top1_aux025_official_eval
+
+- **commit**: `e64fe13` (dirty: 9 files)
+- **exit**: 0，用时 26s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_adaptive_position_recall.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --ckpt-q training_history/top1_position_distill_20261206/control_repro/position_q.pt --ckpt-n training_history/top1_position_distill_20261206/aux025/position_q.pt --val-iters 9 10 11 --out training_history/top1_position_distill_20261206/eval.json --device cuda
+  ```
+- **output**: `training_history/runs/20261206_110958_top1distill_q_top1_aux025_official_eval/output.log`
+- **result**: 成功。用历史官方评估器评估 192 局、50,517 条留出位置决策（闪电 4,634）。`--ckpt-q` 为同 seed 控制，`--ckpt-n` 参数槽传入辅助 Q checkpoint（两者 checkpoint target 都为 Q）；控制/辅助闪电 @24 分别 52.81%/52.68%，前三召回 @24 分别 78.94%/78.18%。未用于 epoch 选择，详细结果见 `docs/top1_position_distill_20261206.md`。

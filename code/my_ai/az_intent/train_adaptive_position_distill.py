@@ -215,7 +215,7 @@ def train_arm(name: str, initial: dict, train: dict, val: dict, args, out_dir: P
         report = summarize(net, val, name, args.device, args.batch_size)
         if epoch == 6:
             fixed_epoch_report = report
-        print(f"[{name}] epoch={epoch} train_ce={loss_sum/len(order):.5f} "
+        print(f"[{name}] epoch={epoch} train_loss={loss_sum/len(order):.5f} "
               f"val={json.dumps(report, ensure_ascii=False)}", flush=True)
         if report["balanced_ce"] < best_ce:
             best_ce, best_epoch, best_state, best_report = (report["balanced_ce"], epoch,
@@ -225,7 +225,8 @@ def train_arm(name: str, initial: dict, train: dict, val: dict, args, out_dir: P
                 "spec": {"in_ch": 28, "ch": 32, "n_conv": 6, "n_out": 24, "dropout": 0.0},
                 "best_epoch": best_epoch, "val": best_report,
                 "train_iters": list(args.train_iters), "val_iters": list(args.val_iters),
-                "q_temperature": args.q_temperature}, path)
+                "q_temperature": args.q_temperature,
+                "top1_aux_weight": args.top1_aux_weight if name == "q" else 0.0}, path)
     return {"checkpoint": str(path), "best_epoch": best_epoch, "initial": before,
             "best": best_report, "epoch6": fixed_epoch_report}
 
