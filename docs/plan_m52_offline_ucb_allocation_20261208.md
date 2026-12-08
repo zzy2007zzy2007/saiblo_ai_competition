@@ -38,3 +38,7 @@ Batch8 pending-virtual-count heuristic 的 K32 两折平均 agreement/regret 为
 以共享 256 样本均值作为事后敏感性参考（会与在线段重叠，偏乐观）：K32 UCB agreement/regret 为 79.3%/0.0147 HP，均匀为 75.2%/0.0217 HP。独立 heldout 参考仍是主读数。整个候选菜单、seed/决策点均为离线固定历史样本；按动作家族分层抽样不代表自然实战决策比例，也没有验证实际改变每臂 rollout 预算会提升胜率。
 
 输出：`training_history/m52_flat_top1_stability_20261208/ucb_simulation_summary.json` 和 `ucb_simulation_detail.jsonl`。`run_logged` 日志分别为 `training_history/runs/20261208_200603_m52_offline_ucb_allocation_20261208/output.log`、`20261208_200726_m52_offline_ucb_allocation_batch8_20261208/output.log`、`20261208_200908_m52_offline_ucb_batch32_clusterboot_20261208/output.log`。
+
+## 扩展到 512 样本的分割支持
+
+脚本新增 `--online-cap`，默认仍为 128，因此原来的 256 样本输入、两个 128/128 折叠和输出文件名保持兼容。对每候选 512 样本输入，可用 `--online-cap 256` 做前 256 在线/后 256 参考及反向折叠；脚本要求每臂至少 `2×online-cap` 个样本。该模式默认写入 `ucb_simulation_detail_cap256.jsonl` 与 `ucb_simulation_summary_cap256.json`，不覆盖既有 128/128 结果。此代码改动只增加模拟器的分割容量，不代表 512 样本模拟结果已经计算或形成结论。
