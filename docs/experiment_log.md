@@ -19535,3 +19535,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261206_110958_top1distill_q_top1_aux025_official_eval/output.log`
 - **result**: 成功。用历史官方评估器评估 192 局、50,517 条留出位置决策（闪电 4,634）。`--ckpt-q` 为同 seed 控制，`--ckpt-n` 参数槽传入辅助 Q checkpoint（两者 checkpoint target 都为 Q）；控制/辅助闪电 @24 分别 52.81%/52.68%，前三召回 @24 分别 78.94%/78.18%。未用于 epoch 选择，详细结果见 `docs/top1_position_distill_20261206.md`。
+
+## 2026-12-08 16:04:16 — m52_lightning_qdistill_top24_ab_20261208
+
+- **commit**: `47658d2` (dirty: 7 files)
+- **exit**: 0，用时 2648s
+- **cmd**:
+  ```bash
+  env AB_SEARCH_SUFFIX_TAG=M52_QDISTILL_TOP24_20261208 MVS_STDERR_SUFFIX=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 1 --game-timeout-s 5400 --timeout 36000 --out-dir training_history/m52_lightning_qdistill_top24_ab_20261208 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env=AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT=checkpoints/position_q_distill_expanded_20261201.pt --mcts-env=AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT=
+  ```
+- **output**: `training_history/runs/20261208_160416_m52_lightning_qdistill_top24_ab_20261208/output.log`
+- **result**: 成功，32/32 有效（均 `verdict=engine`），0 次重试、0 次非法操作。A/C020 12W–20L，37.5%；A 在 P0 为 3/16、P1 为 9/16；平均 ΔHP(A−B) −1.09、平均 509.5 回合。按 seed 配对：4 组两局皆负、12 组平分、0 组两局皆胜；配对 HP bootstrap 95% 区间约 [−4.47,+2.47]。详见 `docs/plan_m52_lightning_qdistill_ab_20261208.md`。

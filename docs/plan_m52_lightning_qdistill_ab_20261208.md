@@ -18,3 +18,9 @@
 使用 `ab_search_modes.py --paired-sides`，16 个固定 seed、每个换座位一次，共 32 局，8 个并发 jobs，`--retry-invalid 1`、单局 watchdog 5400 秒。输出写入新目录 `training_history/m52_lightning_qdistill_top24_ab_20261208/`，整批用 `code/run_logged.sh` 包装记录。检查 A/B 启动行的预筛来源、两臂 critic 配置、逐局 verdict 和非法操作。结果按 A−B 报胜率与 Δhp；只在挑战臂优于对照时报告正向。
 
 本次不改 C002 默认配置，不据离线 Recall@24 推断对局强度；结果回来后补表并记录区间与局有效性。
+
+## 结果
+
+本次 32 局全部有效（`verdict=engine`），没有重试或非法操作。挑战臂 C020 获胜 **12/32（37.5%）**，对照 C002 获胜 20/32，无和局；A 在 P0 为 3/16，在 P1 为 9/16。平均终局 HP 差 A−B 为 **−1.09**，平均 509.5 回合。按 seed 配对，4 组两局皆负、12 组各一胜一负、0 组两局皆胜；配对 HP bootstrap 95% 区间约 **[−4.47,+2.47]**。因此这批镜像对局没有显示 Q-Top24 带来优势，区间也包含零；样本仅 16 个固定 seed 配对，不应视为精确强度结论。
+
+完整逐局日志见 `training_history/m52_lightning_qdistill_top24_ab_20261208/`；启动 stderr 确认 A 使用 `position_q_top24`，B 使用默认 `s1hp_ant_density(topk=24)`，其余 critic 与搜索配置一致。汇总输出见 `training_history/runs/20261208_160416_m52_lightning_qdistill_top24_ab_20261208/output.log`。
