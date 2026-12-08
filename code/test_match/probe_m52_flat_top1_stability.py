@@ -48,7 +48,7 @@ OUT_DIR = ROOT / "training_history" / "m52_flat_top1_stability_20261208"
 ACTION_RE = re.compile(r"^\s*\[round (\d+)\] p([01])\([^)]*\) 原文=.*? -> \[(.*)\]$")
 OP_RE = re.compile(r"Operation\(op_type=<OperationType\.\w+: (\d+)>, arg0=(-?\d+), arg1=(-?\d+)\)")
 ENV_RE = re.compile(r"^\[bridge\] AI([01]) spec: .*?env=(\{.*\})\s*$", re.M)
-CHECKPOINTS = (8, 16, 24, 32, 48, 64, 96, 128, 192)
+CHECKPOINTS = (8, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512)
 FAMILY_BY_OP = {11: "BUILD", 12: "UPGRADE", 13: "DOWNGRADE", 21: "LIGHTNING"}
 
 
@@ -189,24 +189,25 @@ def _prefix_stats(samples: list[list[float]], full_index: int) -> dict:
         winners.append(idx)
         regrets[str(k)] = float(np.max(mat.mean(axis=1)) - mat[:, :n].mean(axis=1)[idx])
         if k in CHECKPOINTS:
-            cp[str(k)] = {"argmax_index": idx, "agrees_with_256": idx == full_index,
+            cp[str(k)] = {"argmax_index": idx, "agrees_with_full": idx == full_index,
                           "regret_hp": regrets[str(k)]}
     stable_k = next((k for k in range(1, n + 1)
                      if all(idx == full_index for idx in winners[k - 1:])), None)
     return {"n": n, "checkpoints": cp, "stable_k": stable_k,
-            "full_argmax": full_index, "prefix_regret_hp": regrets}
+            "full_argmax": full_index, "argmax_256": int(np.argmax(mat[:, :min(256, n)].mean(axis=1))),
+            "prefix_regret_hp": regrets}
 
 
-def _make_searcher(bridge, seed: int, player: int):
+def _make_searcher(bridge, seed: int, player: int, rollouts: int = 256):
     searcher, model, feat = bridge.build_engine(int(seed), int(player))
-    if int(getattr(searcher, "rollouts_per_candidate", -1)) != 256:
-        raise RuntimeError(f"configured rollout count is {searcher.rollouts_per_candidate}, expected 256")
+    if int(getattr(searcher, "rollouts_per_candidate", -1)) != int(rollouts):
+        raise RuntimeError(f"configured rollout count is {searcher.rollouts_per_candidate}, expected {rollouts}")
     if int(getattr(searcher, "max_total_rounds", -1)) != 131072:
         raise RuntimeError(f"configured flat round cap is {searcher.max_total_rounds}, expected 131072")
     return searcher, model, feat
 
 
-def _point_record(searcher, state, game: dict, turn: dict, result=None) -> dict:
+def _point_record(searcher, state, game: dict, turn: dict, result=None, rollouts: int = 256) -> dict:
     import numpy as np
     player, rnd = int(turn["player"]), int(turn["round"])
     # M52 calls search once on every turn; search() increments before building
@@ -224,8 +225,8 @@ def _point_record(searcher, state, game: dict, turn: dict, result=None) -> dict:
         raise RuntimeError(f"last_samples missing/misaligned at {game['path'].name} r{rnd}")
     raw_samples = [[float(v) for v in (x or [])] for x in raw_samples]
     scores = [float(x) for x in np.asarray(searcher.last_scores).tolist()]
-    if any(len(x) != 256 for x in raw_samples):
-        raise RuntimeError(f"not 256 samples per candidate at {game['path'].name} r{rnd}: "
+    if any(len(x) != int(rollouts) for x in raw_samples):
+        raise RuntimeError(f"not {rollouts} samples per candidate at {game['path'].name} r{rnd}: "
                            f"{[len(x) for x in raw_samples]}")
     means = [float(np.mean(x)) for x in raw_samples]
     score_parity = bool(np.allclose(np.asarray(scores), np.asarray(means), rtol=1e-12, atol=1e-12))
@@ -240,7 +241,7 @@ def _point_record(searcher, state, game: dict, turn: dict, result=None) -> dict:
     for b in candidates:
         candidate_families.append("HOLD" if not b else FAMILY_BY_OP.get(b[0][0], "OTHER"))
     classes = sorted({c for row in candidate_classes for c in row if c >= 0})
-    actual_match_256 = chosen == actual_ops
+    actual_match_full = chosen == actual_ops
     actual_match_64 = (pref.get("checkpoints", {}).get("64", {}).get("argmax_index") is not None
                        and candidates[pref["checkpoints"]["64"]["argmax_index"]] == actual_ops)
     return {
@@ -249,19 +250,22 @@ def _point_record(searcher, state, game: dict, turn: dict, result=None) -> dict:
         "logged_actual_family": turn["actual_family"], "logged_actual_ops": actual_ops,
         "candidate_count": len(candidates), "candidate_classes": candidate_classes,
         "menu_class_ids": classes, "candidate_families": candidate_families,
-        "ordered_candidates": candidates, "samples_per_candidate": 256,
-        "leaf_values": raw_samples, "scores_256": scores, "sample_means_256": means,
+        "ordered_candidates": candidates, "samples_per_candidate": int(rollouts),
+        "leaf_values": raw_samples, f"scores_{rollouts}": scores,
+        f"sample_means_{rollouts}": means,
         "score_mean_parity": score_parity, "full_argmax_index": full_index,
         "full_argmax_candidate": chosen, "search_chosen_index": deployed_index,
         "search_chosen_candidate": deployed_candidate,
-        "logged_action_matches_256": actual_match_256,
+        "logged_action_matches_full": actual_match_full,
+        "logged_action_matches_256": (candidates[int(np.argmax([np.mean(x[:min(256, len(x))]) for x in raw_samples]))]
+                                       == actual_ops if candidates else actual_ops == []),
         "logged_action_matches_deployed": deployed_candidate == actual_ops,
         "logged_action_matches_prefix64": actual_match_64,
         "prefix": pref, "wall_s": elapsed,
     }
 
 
-def _summary(records: list[dict]) -> dict:
+def _summary(records: list[dict], rollouts: int = 256) -> dict:
     import numpy as np
     accepted = [r for r in records if r.get("candidate_count", 0) > 1]
     out = {"n_attempted": len(records), "n_multi_candidate": len(accepted),
@@ -272,17 +276,18 @@ def _summary(records: list[dict]) -> dict:
            "n_score_mean_parity": sum(bool(r["score_mean_parity"]) for r in accepted),
            "n_logged_action_match_prefix64": sum(bool(r["logged_action_matches_prefix64"]) for r in accepted),
            "n_logged_action_match_256": sum(bool(r["logged_action_matches_256"]) for r in accepted),
+           "n_logged_action_match_full": sum(bool(r["logged_action_matches_full"]) for r in accepted),
            "n_logged_action_match_prefix64_all": sum(bool(r["logged_action_matches_prefix64"]) for r in records),
            "n_logged_action_match_256_all": sum(bool(r["logged_action_matches_256"]) for r in records),
            "prefix_agreement": {}, "class_summary": {}, "round_coverage": {},
-           "stable_k": {}, "hp_regret": {}, "holdout_129_256_agreement": {},
+           "stable_k": {}, "hp_regret": {}, "holdout_second_half_agreement": {},
            "logged_action_family_counts": dict(Counter(r["logged_actual_family"] for r in accepted))}
     for k in CHECKPOINTS:
         vals = [r["prefix"]["checkpoints"][str(k)] for r in accepted
                 if str(k) in r["prefix"]["checkpoints"]]
         regrets = [v["regret_hp"] for v in vals]
         out["prefix_agreement"][str(k)] = {
-            "n": len(vals), "agreement_rate": (sum(v["agrees_with_256"] for v in vals) / len(vals)
+            "n": len(vals), "agreement_rate": (sum(v["agrees_with_full"] for v in vals) / len(vals)
                                                  if vals else None),
             "mean_hp_regret": float(np.mean(regrets)) if regrets else None,
             "p90_hp_regret": float(np.percentile(regrets, 90)) if regrets else None,
@@ -301,22 +306,23 @@ def _summary(records: list[dict]) -> dict:
     families = sorted({fam for r in accepted for fam in r["candidate_families"]})
     out["candidate_family_presence_summary"] = {
         fam: _stats([r for r in accepted if fam in r["candidate_families"]]) for fam in families}
-    # A disjoint reference: compare each prefix against only the held-out final
-    # 128 samples, not against the N=256 full mean.
-    for k in (32, 64, 128):
+    # A disjoint reference: compare the first-half prefixes against the second
+    # half, not against a mean that reuses the same samples.
+    half = int(rollouts) // 2
+    for k in (32, 64, 128, 256):
         rows = []
         regrets = []
         for r in accepted:
             import numpy as np
             mat = np.asarray(r["leaf_values"], dtype=np.float64)
-            if mat.shape[1] != 256 or mat.shape[0] <= 1:
+            if mat.shape[1] != int(rollouts) or mat.shape[0] <= 1 or k > half:
                 continue
-            heldout = mat[:, 128:256].mean(axis=1)
+            heldout = mat[:, half:rollouts].mean(axis=1)
             prefix = mat[:, :k].mean(axis=1)
             idx = int(np.argmax(prefix))
             rows.append(int(idx == int(np.argmax(heldout))))
             regrets.append(float(np.max(heldout) - heldout[idx]))
-        out["holdout_129_256_agreement"][str(k)] = {
+        out.setdefault("holdout_second_half_agreement", {})[str(k)] = {
             "n": len(rows), "agreement_count": sum(rows),
             "agreement_rate": (sum(rows) / len(rows)) if rows else None,
             "mean_hp_regret_vs_holdout": float(np.mean(regrets)) if regrets else None,
@@ -338,9 +344,17 @@ def main() -> None:
     ap.add_argument("--log-dir", type=Path, default=LOG_DIR)
     ap.add_argument("--out", type=Path, default=OUT_DIR / "raw.jsonl")
     ap.add_argument("--summary-out", type=Path, default=OUT_DIR / "summary.json")
+    ap.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    ap.add_argument("--rollouts", type=int, default=256)
     ap.add_argument("--limit", type=int, default=120)
     ap.add_argument("--seed", type=int, default=20261208)
     args = ap.parse_args()
+    if args.rollouts <= 0:
+        ap.error("--rollouts must be positive")
+    if args.out == OUT_DIR / "raw.jsonl":
+        args.out = args.out_dir / "raw.jsonl"
+    if args.summary_out == OUT_DIR / "summary.json":
+        args.summary_out = args.out_dir / "summary.json"
 
     games, counts = inventory(args.log_dir)
     print(f"[inventory] games={len(games)} C002 turns={sum(counts.values())} "
@@ -356,8 +370,8 @@ def main() -> None:
         # Rewrite canonical raw rows with class IDs decoded from SDK Operation objects.
         args.out.write_text("".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n"
                                     for r in records), encoding="utf-8")
-        summary = _summary(records)
-        summary.update({"rollouts_per_candidate": 256, "flat_round_cap": 131072,
+        summary = _summary(records, args.rollouts)
+        summary.update({"rollouts_per_candidate": args.rollouts, "flat_round_cap": 131072,
                         "rollout_seed": 53, "candidate_max_expected": 9,
                         "sampling_is_stratified_by_logged_action_family": True,
                         "population_estimate_caveat": "stratified sample is not weighted to natural gameplay family frequencies",
@@ -376,7 +390,7 @@ def main() -> None:
     bridge = bridge_wrapper.az_bridge_ai
     # The M52 wrapper pins the historical 64/49152 defaults; this diagnostic
     # explicitly raises only its sampling count and work cap after wrapper setup.
-    os.environ["AZAI_FLAT_ROLLOUTS"] = "256"
+    os.environ["AZAI_FLAT_ROLLOUTS"] = str(args.rollouts)
     os.environ["AZAI_FLAT_ROUNDS"] = "131072"
     if not flat_mod._REC_SAMPLES:
         raise RuntimeError("AZAI_ROLLOUT_SAMPLES was not set before flat module import")
@@ -394,7 +408,7 @@ def main() -> None:
         turn = targets[0]
         state = next(st for r, pl, st in replay_decisions(game["path"], game["seed"], {turn["round"]})
                      if r == turn["round"] and pl == turn["player"])
-        searcher, _, _ = _make_searcher(bridge, game["seed"], turn["player"])
+        searcher, _, _ = _make_searcher(bridge, game["seed"], turn["player"], args.rollouts)
         flat_mod._REC_SAMPLES = False
         searcher._decision_idx = turn["round"]
         no_capture = searcher.search(state, turn["player"], temperature=1e-6)
@@ -407,7 +421,7 @@ def main() -> None:
         scores1 = np.asarray(searcher.last_scores).copy()
         bundles1 = [_bundle_key(b) for b in with_capture.bundles]
         sample_counts = [len(x or []) for x in (searcher.last_samples or [])]
-        rec = _point_record(searcher, state, game, turn, result=with_capture)
+        rec = _point_record(searcher, state, game, turn, result=with_capture, rollouts=args.rollouts)
         result = {"game": game["path"].name, "seed": game["seed"], "player": turn["player"],
                   "round": turn["round"], "n_candidates": len(bundles1),
                   "candidate_order_equal": bundles0 == bundles1,
@@ -424,7 +438,7 @@ def main() -> None:
         }, ensure_ascii=False, indent=2), flush=True)
         (args.out.parent / "smoke.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         if not (result["candidate_order_equal"] and result["scores_exact_equal"]
-                and result["chosen_index_equal"] and all(n == 256 for n in sample_counts)):
+                and result["chosen_index_equal"] and all(n == args.rollouts for n in sample_counts)):
             raise SystemExit("smoke failed capture parity")
         return
 
@@ -437,12 +451,12 @@ def main() -> None:
             wanted = {t["round"] for t in turns}
             states = {(r, pl): st for r, pl, st in replay_decisions(log_path, game["seed"], wanted)
                       if pl == game["baseline_player"]}
-            searcher, _, _ = _make_searcher(bridge, game["seed"], game["baseline_player"])
+            searcher, _, _ = _make_searcher(bridge, game["seed"], game["baseline_player"], args.rollouts)
             for turn in sorted(turns, key=lambda x: x["round"]):
                 state = states.get((turn["round"], turn["player"]))
                 if state is None:
                     raise RuntimeError(f"replay state missing: {log_path.name} r{turn['round']}")
-                rec = _point_record(searcher, state, game, turn)
+                rec = _point_record(searcher, state, game, turn, rollouts=args.rollouts)
                 fh.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
                 fh.flush()
                 records.append(rec)
@@ -451,8 +465,8 @@ def main() -> None:
                     print(f"[collect] {done}/{len(targets)} multi={sum(r['candidate_count']>1 for r in records)} "
                           f"prefix64_match={sum(r['logged_action_matches_prefix64'] for r in records)} "
                           f"elapsed={sum(r['wall_s'] for r in records):.1f}s", flush=True)
-    summary = _summary(records)
-    summary.update({"rollouts_per_candidate": 256, "flat_round_cap": 131072,
+    summary = _summary(records, args.rollouts)
+    summary.update({"rollouts_per_candidate": args.rollouts, "flat_round_cap": 131072,
                     "rollout_seed": 53, "candidate_max_expected": 9,
                     "sampling_is_stratified_by_logged_action_family": True,
                     "population_estimate_caveat": "stratified sample is not weighted to natural gameplay family frequencies",
