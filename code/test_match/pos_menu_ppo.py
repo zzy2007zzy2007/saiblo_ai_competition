@@ -45,6 +45,7 @@ for _p in (_REPO_ROOT, _REPO_ROOT / "code", _REPO_ROOT / "Ant-Game"):
         sys.path.insert(0, str(_p))
 
 DEFAULT_CKPT = "training_history/ppo_v3_m5_long/iter0200.pt"
+LIGHT_QDISTILL_TOPK = 24
 
 
 def _env(name: str, default: str) -> str:
@@ -89,7 +90,8 @@ class PpoMenu:
 
     def __init__(self, ckpt: str = DEFAULT_CKPT, *, topk_cls: int = 1, k_pos: int = 8,
                  build_score: str = "s1hp", stats_dim: int | None = None,
-                 posnet_ckpt: str = "", posnet_classes: Sequence[int] = (0, 17)) -> None:
+                 posnet_ckpt: str = "", posnet_classes: Sequence[int] = (0, 17),
+                 light_qdistill_ckpt: str = "") -> None:
         self.ckpt, self.topk_cls, self.k_pos = str(ckpt), int(topk_cls), int(k_pos)
         self.build_score = str(build_score).strip().lower()
         self._stats_dim = stats_dim
@@ -97,6 +99,12 @@ class PpoMenu:
         self._posnet_ckpt = str(posnet_ckpt)
         self._posnet_classes = frozenset(int(c) for c in posnet_classes)
         self._posnet = None
+        self.light_qdistill_ckpt = str(light_qdistill_ckpt).strip()
+        self._light_qdistill = None
+        if self.light_qdistill_ckpt and self._posnet_ckpt and 17 in self._posnet_classes:
+            raise ValueError("AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT conflicts with "
+                             "AZAI_POSPIN_PPO_POSNET_CKPT for cls 17; disable cls 17 in "
+                             "AZAI_POSPIN_PPO_POSNET_CLASSES or unset one checkpoint")
         self._feat = None
         self._macro: tuple[int, ...] = ()
         self._cache: dict[tuple, list] = {}
@@ -187,9 +195,34 @@ class PpoMenu:
             cells = np.asarray(make_position_masks(state, player)[cls], dtype=bool)
             if not cells.any():
                 return []
+            light_qdistill = bool(cls == 17 and self.light_qdistill_ckpt)
+            if light_qdistill:
+                from my_ai.az_intent.ppo_position_train import legal_position_ops
+                from my_ai.az_intent.position_distill_infer import AdaptivePositionDistill
+
+                # Use the engine-legal position map, then take a stable network Top-24.
+                # S1HP still scores and reranks this reduced set before stage 2.
+                candidates = legal_position_ops(state, player, cls)
+                if not candidates:
+                    return []
+                if any(not cells[x, y] for x, y in candidates):
+                    raise RuntimeError("engine-legal lightning positions disagree with the decoder mask")
+                self._load()
+                if self._light_qdistill is None:
+                    self._light_qdistill = AdaptivePositionDistill(
+                        _resolve(self.light_qdistill_ckpt))
+                net_scores = self._light_qdistill.score_state(state, player, self._feat, cls)
+                net_rank = sorted(candidates, key=lambda xy: (-float(net_scores[xy]), xy[0], xy[1]))
+                chosen = net_rank[:LIGHT_QDISTILL_TOPK]
+                cells = np.zeros((19, 19), dtype=bool)
+                for x, y in chosen:
+                    cells[x, y] = True
             if cls == P.BUILD_CLS:
                 scores = score_cells_s1hp(state, player, cells, horizon=P.S1HP_H,
                                           make_op=make_build_op, prescreen=False)
+            elif light_qdistill:
+                scores = score_cells_s1hp(state, player, cells, horizon=P.S1HP_H,
+                                          topk=0, prescreen=False)
             else:
                 scores = score_cells_s1hp(state, player, cells, horizon=P.S1HP_H)
             # **M51**：平局键（`AZAI_S1HP_TIEBREAK`，默认 `x` = 现状逐位不变）。
@@ -304,7 +337,10 @@ class PpoMenu:
         return (f"pospin=ppo: 调用 {self.n_calls}（命中缓存 {self.n_hit}）；"
                 f"每次 p50 {np.percentile(a, 50):.2f} ms / p95 {np.percentile(a, 95):.2f} ms / "
                 f"max {a.max():.1f} ms；topk_cls={self.topk_cls} k_pos={self.k_pos} "
-                f"build_score={self.build_score} posnet={self._posnet_ckpt or 'off'}")
+                f"build_score={self.build_score} posnet={self._posnet_ckpt or 'off'} "
+                + (f"light_prescreen=position_q_top{LIGHT_QDISTILL_TOPK}:"
+                   f"{self.light_qdistill_ckpt}->s1hp_rerank"
+                   if self.light_qdistill_ckpt else "light_prescreen=s1hp_ant_density"))
 
 
 def make_ppo_menu_fn(ckpt: str = "", **kw) -> Callable[..., list]:
@@ -323,5 +359,6 @@ def make_ppo_menu_fn(ckpt: str = "", **kw) -> Callable[..., list]:
                    build_score=_env("AZAI_POSPIN_PPO_BUILD_SCORE", "s1hp"),
                    posnet_ckpt=_env("AZAI_POSPIN_PPO_POSNET_CKPT", ""),
                    posnet_classes=tuple(int(s) for s in _env("AZAI_POSPIN_PPO_POSNET_CLASSES", "0,17").split(",") if s.strip()),
+                   light_qdistill_ckpt=_env("AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT", ""),
                    **kw)
     return menu

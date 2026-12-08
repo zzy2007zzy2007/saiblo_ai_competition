@@ -1403,7 +1403,11 @@ def build_engine(seed: int, player: int):
         _log("[pospin=ppo] 阶段 1 = PPO 类先验菜单（topk_cls="
              + _env("AZAI_POSPIN_PPO_TOPK", "1") + ", k_pos="
              + _env("AZAI_POSPIN_PPO_KPOS", "8") + ", build_score="
-             + _env("AZAI_POSPIN_PPO_BUILD_SCORE", "s1hp") + "）；阶段 2 不变")
+             + _env("AZAI_POSPIN_PPO_BUILD_SCORE", "s1hp") + "；闪电预筛="
+             + ("position_q_top24:" + _env("AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT", "").strip()
+                if _env("AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT", "").strip()
+                else "s1hp_ant_density(topk=" + _env("AZAI_S1HP_TOPK", "24") + ")")
+             + "，保留格由 S1HP 重排；阶段 2(flat)不变")
 
     # ── E3 小位置网（2026-11-17；`AZAI_POS_SMALL_CKPT=<path>`；**默认空 = 一个字节都不执行**）──
     #   `checkpoints/posnet_rng_smallgeo_20261117.pt` = 58,584 参数的从零小 CNN + 12 张现算几何图
