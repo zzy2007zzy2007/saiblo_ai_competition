@@ -19634,3 +19634,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261208_222737_m52_critic_depthwise_20261208/output.log`
 - **result**: 完成 24 个 replay 点（BUILD/LIGHTNING/DOWNGRADE 各 8），共 265 个候选、135,680 条轨迹和 3,458,376 个唯一前缀节点。17,408 条轨迹在 H32 前终局。所有 NPZ 均为 `(候选数,512,33)` 且通过 mask、round offset、终局填充及数值核验。DOWNGRADE 共 9 个真实合法候选。H16 smoke 与历史叶值最大误差不超过 `1.04e-6` HP。详见 `docs/plan_m52_critic_depthwise_20261208.md`。
+
+## 2026-12-08 22:57:14 — m52_critic_depthwise_72_20261208
+
+- **commit**: `none` (dirty: 0 files)
+- **exit**: 127，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/extend_m52_critic_depthwise.py --workers 8 --seed 20261208 --out-dir training_history/m52_critic_depthwise_72_20261208
+  ```
+- **output**: `training_history/runs/20261208_225714_m52_critic_depthwise_72_20261208/output.log`
+- **result**: 启动尝试未进入采集：WindowsApps 提供的 WSL bash 无法定位 Windows Python，exit 127；随后通过 Git for Windows bash 成功重跑，见下一个同名正式运行记录。
+
+## 2026-12-08 22:57:41 — m52_critic_depthwise_72_20261208
+
+- **commit**: `c72f21f` (dirty: 8 files)
+- **exit**: 0，用时 854s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/extend_m52_critic_depthwise.py --workers 8 --seed 20261208 --out-dir training_history/m52_critic_depthwise_72_20261208
+  ```
+- **output**: `training_history/runs/20261208_225741_m52_critic_depthwise_72_20261208/output.log`
+- **result**: 新增 48 点并复用首批 24 点，72 个唯一点（BUILD/LIGHTNING/DOWNGRADE 各 24），覆盖 24 个 source game、P0/P1 为 35/37。共 799 个候选数组（384/384/31）、409,088 条轨迹、10,269,860 个唯一节点；8 CPU workers 用时 854s。72 个 NPZ 全部通过相对路径、shape `(候选数,512,33)`、有限分数、valid-depth mask、终局填充和 P1 depth0 offset 核验。统一 manifest 位于 `training_history/m52_critic_depthwise_72_20261208/metadata.json`；详见 `docs/plan_m52_critic_depthwise_72_20261208.md`。
