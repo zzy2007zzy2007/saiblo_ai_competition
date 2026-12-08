@@ -412,6 +412,12 @@ class FlatRolloutGreedy(BundleMCTS):
         edges = {}          # (parent_id, token) -> child_id
         next_id = 1
         leaf_states = []
+        # Diagnostic-only hook used by the offline M52 depthwise probe.  When
+        # unset (the production default), no per-sample paths or depth map are
+        # allocated and the rollout/scoring path is unchanged.
+        _depth_observer = getattr(self, "_depthwise_observer", None)
+        _depth_node_depth = {0: 0} if _depth_observer is not None else None
+        _depth_paths = [] if _depth_observer is not None else None
 
         leaf_tokens = []
         _rng_key_on = bool(self._rng_on and self.rollout_rng_key == "state")
@@ -423,6 +429,7 @@ class FlatRolloutGreedy(BundleMCTS):
             else:
                 rng, rng_p = _item, None
             cur = 0
+            _observer_path = [0] if _depth_observer is not None else None
             _seq = []
             _path = [] if _dump else None
             for _r in range(self.horizon):
@@ -465,23 +472,31 @@ class FlatRolloutGreedy(BundleMCTS):
                     next_id += 1
                     states[nxt] = sim
                     edges[key] = nxt
+                    if _depth_node_depth is not None:
+                        _depth_node_depth[nxt] = int(_r) + 1
                     if _dump:
                         self._tree_dump["nodes"][nxt] = {
                             "parent": int(cur), "depth": int(_r) + 1,
                             "token": [list(t) for t in token]}
                 cur = nxt
+                if _observer_path is not None:
+                    _observer_path.append(cur)
                 if _dump:
                     _path.append((int(_r), [list(t) for t in token], int(cur)))
                 # 去重加权按"轨迹签名"分组：消费次数也必须进签名（否则两条
                 # 消费模式不同的轨迹会被当成同一条）
                 _seq.append((token, _k) if _k else token)
             leaf_states.append(states[cur])
+            if _depth_paths is not None:
+                _depth_paths.append(_observer_path)
             leaf_tokens.append(tuple(_seq))
             if _dump:
                 self._tree_dump["paths"].append(_path)
         self.last_tree_nodes = getattr(self, "last_tree_nodes", 0) + next_id
         if not leaf_states:
             return 0.0
+        if _depth_observer is not None:
+            _depth_observer(states, _depth_node_depth, _depth_paths)
         _lv = self._leaf_values(leaf_states, player)     # ← 批量评估（与朴素路径一致）
         if _REC_SAMPLES:
             # Keep per-rollout leaf values in RNG/sample order without enabling
