@@ -200,9 +200,10 @@ class PpoMenu:
                 from my_ai.az_intent.ppo_position_train import legal_position_ops
                 from my_ai.az_intent.position_distill_infer import AdaptivePositionDistill
 
-                # Use the engine-legal position map, then take a stable network Top-24.
+                # Intersect with the existing S1HP board mask. The engine accepts
+                # lightning coordinates outside the 271-cell hex board.
                 # S1HP still scores and reranks this reduced set before stage 2.
-                candidates = legal_position_ops(state, player, cls)
+                candidates = [xy for xy in legal_position_ops(state, player, cls) if cells[xy]]
                 if not candidates:
                     return []
                 if any(not cells[x, y] for x, y in candidates):
