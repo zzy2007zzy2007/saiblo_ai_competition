@@ -19039,7 +19039,7 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample;AZAI_PPO_V3_ADAPTIVE_QUIET_TOPK=16;AZAI_PPO_V3_ADAPTIVE_QUIET_TOPK_BUDGET=full --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample --out-dir training_history/c009_vs_c007_64_20261202 --retry-invalid 1 --game-timeout-s 5400
   ```
 - **output**: `training_history/runs/20261202_120524_c009_vs_c007_64_20261202/output.log`
-- **result**: 完成 24 个 replay 点（BUILD/LIGHTNING/DOWNGRADE 各 8），共 265 个候选、135,680 条轨迹和 3,458,376 个唯一前缀节点；17,408 条轨迹在 H32 前终局。所有 NPZ 均为 `(候选数,512,33)` 且通过 mask、round offset、终局填充及数值核验。DOWNGRADE 共 9 个真实合法候选（多数局面仅 1 个）；H16 smoke 与历史叶值最大误差不超过 `1.04e-6` HP。详见 `docs/plan_m52_critic_depthwise_20261208.md`。
+- **result**: _待填_
 
 ## 2026-12-02 14:39:22 — ppo_hybrid_cuda_rope_smoke_20261202
 
@@ -19623,3 +19623,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261208_202853_m52_offline_ucb_n512_20261208/output.log`
 - **result**: 111 个多候选局面，互换 256 条采样和 256 条独立评估。批量 8 的 UCB1（c=0.2、预热 4 次、平均预算 32）为 70.7% 首选命中、0.0187 HP 平均损失，同预算均分为 67.6% / 0.0234 HP，固定 64 次为 74.3% / 0.0148 HP。UCB1 相对固定 64 次的损失差为 +0.00384 HP，按局配对 95% 区间 [−0.00017,+0.00794]。详见 `docs/plan_m52_offline_ucb_allocation_20261208.md`。
+
+## 2026-12-08 22:27:37 — m52_critic_depthwise_20261208
+
+- **commit**: `1aff355` (dirty: 7 files)
+- **exit**: 0，用时 584s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/collect_m52_critic_depthwise.py --phase collect --per-class 8 --samples 512 --horizon 32 --workers 6 --cpu --out-dir training_history/m52_critic_depthwise_20261208
+  ```
+- **output**: `training_history/runs/20261208_222737_m52_critic_depthwise_20261208/output.log`
+- **result**: 完成 24 个 replay 点（BUILD/LIGHTNING/DOWNGRADE 各 8），共 265 个候选、135,680 条轨迹和 3,458,376 个唯一前缀节点。17,408 条轨迹在 H32 前终局。所有 NPZ 均为 `(候选数,512,33)` 且通过 mask、round offset、终局填充及数值核验。DOWNGRADE 共 9 个真实合法候选。H16 smoke 与历史叶值最大误差不超过 `1.04e-6` HP。详见 `docs/plan_m52_critic_depthwise_20261208.md`。
