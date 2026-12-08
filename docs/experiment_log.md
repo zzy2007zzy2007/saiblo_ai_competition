@@ -19557,3 +19557,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261208_182706_m52_flat_top1_stability_20261208/output.log`
 - **result**: 成功。按实际日志动作家族分层抽取 120 个 C002 决策点，覆盖 29 个 seed-seat 游戏实例；111 个多候选点各有 256 个有序叶值，9 个单候选点。采集开启/关闭时 smoke 的候选顺序、score、chosen index 完全一致；N=256 的 prefix-64 Top-1 与原 C002 日志动作 120/120 一致。多候选点 N=256 稳定轮数中位数 12、P90 217；prefix 32/64/128 相对 N=256 Top-1 一致率 75.7%/75.7%/84.7%，平均 HP regret 0.0203/0.0121/0.0042。独立 129–256 样本作 reference 时一致率为 69.4%/70.3%/76.6%。样本按动作家族过采样，不能按自然实战比例解释；详见 `docs/plan_m52_flat_top1_stability_20261208.md` 与 `training_history/m52_flat_top1_stability_20261208/summary.json`。
+
+## 2026-12-08 20:06:03 — m52_offline_ucb_allocation_20261208
+
+- **commit**: `9b35448` (dirty: 7 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/simulate_m52_flat_ucb_allocation.py
+  ```
+- **output**: `training_history/runs/20261208_200603_m52_offline_ucb_allocation_20261208/output.log`
+- **result**: 成功，对 111 个多候选点做两折 heldout 评估，逐臂在线 cap=128。Sequential UCB c=.2/warm4 的 K16/32/64 在 first128 agreement/regret 为 73.9%/.0295、75.7%/.0208、75.7%/.0233 HP；相同预算均匀前缀为 66.7%/.0380、69.4%/.0299、70.3%/.0246。脚本输出全 c/warm 网格和 paired game_log bootstrap，详见 `docs/plan_m52_offline_ucb_allocation_20261208.md`。
+
+## 2026-12-08 20:07:26 — m52_offline_ucb_allocation_batch8_20261208
+
+- **commit**: `9b35448` (dirty: 8 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/simulate_m52_flat_ucb_allocation.py
+  ```
+- **output**: `training_history/runs/20261208_200726_m52_offline_ucb_allocation_batch8_20261208/output.log`
+- **result**: 成功，追加所有 K={8,16,32,64} 的 batch8 pending-virtual-count 变体。两折平均 K32 batch8 agreement/regret 为 73.9%/.0274 HP，K64 均匀前缀为 69.8%/.0296 HP；是否优于等预算 K32 均匀见详细报告，样本按 29 个 game_log cluster 配对。
+
+## 2026-12-08 20:09:08 — m52_offline_ucb_batch32_clusterboot_20261208
+
+- **commit**: `9b35448` (dirty: 8 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/simulate_m52_flat_ucb_allocation.py
+  ```
+- **output**: `training_history/runs/20261208_200908_m52_offline_ucb_batch32_clusterboot_20261208/output.log`
+- **result**: 成功，增加 batch8 K32 对 uniform K64 的 paired cluster bootstrap。差值（batch−uniform64）为 agreement +4.05 pp，95% 区间 [−1.82,+10.00] pp；regret −0.00227 HP，95% 区间 [−0.01114,+0.00737]。区间包含零；结果和方法限制见 `docs/plan_m52_offline_ucb_allocation_20261208.md`。
