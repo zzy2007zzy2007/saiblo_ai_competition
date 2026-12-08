@@ -19590,3 +19590,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261208_200908_m52_offline_ucb_batch32_clusterboot_20261208/output.log`
 - **result**: 成功，增加 batch8 K32 对 uniform K64 的 paired cluster bootstrap。差值（batch−uniform64）为 agreement +4.05 pp，95% 区间 [−1.82,+10.00] pp；regret −0.00227 HP，95% 区间 [−0.01114,+0.00737]。区间包含零；结果和方法限制见 `docs/plan_m52_offline_ucb_allocation_20261208.md`。
+
+## 2026-12-08 20:14:07 — m52_flat_top1_stability_n512_20261208
+
+- **commit**: `none` (dirty: 0 files)
+- **exit**: 127，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/probe_m52_flat_top1_stability.py --phase collect --rollouts 512 --limit 120 --out-dir training_history/m52_flat_top1_stability_n512_20261208
+  ```
+- **output**: `training_history/runs/20261208_201407_m52_flat_top1_stability_n512_20261208/output.log`
+- **result**: WSL Bash 无法解析命令里的 Windows Python 路径，采集未启动。随后用 Git Bash 重新启动。
+
+## 2026-12-08 20:14:31 — m52_flat_top1_stability_n512_20261208
+
+- **commit**: `47e20ba` (dirty: 9 files)
+- **exit**: 0，用时 841s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/probe_m52_flat_top1_stability.py --phase collect --rollouts 512 --limit 120 --out-dir training_history/m52_flat_top1_stability_n512_20261208
+  ```
+- **output**: `training_history/runs/20261208_201431_m52_flat_top1_stability_n512_20261208/output.log`
+- **result**: 从 29 局重放 120 个原决策点，其中 111 个有多个候选。每个候选采 512 条，共 610 个候选实例。逐点候选菜单、前 256 条的 156,160 个叶分及前 64 条的选招全部与上一批一致。数据写入 `training_history/m52_flat_top1_stability_n512_20261208/raw.jsonl`。
+
+## 2026-12-08 20:28:53 — m52_offline_ucb_n512_20261208
+
+- **commit**: `2e39241` (dirty: 8 files)
+- **exit**: 0，用时 8s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/simulate_m52_flat_ucb_allocation.py --input training_history/m52_flat_top1_stability_n512_20261208/raw.jsonl --online-cap 256 --detail-out training_history/m52_flat_top1_stability_n512_20261208/ucb_simulation_detail.jsonl --summary-out training_history/m52_flat_top1_stability_n512_20261208/ucb_simulation_summary.json
+  ```
+- **output**: `training_history/runs/20261208_202853_m52_offline_ucb_n512_20261208/output.log`
+- **result**: 111 个多候选局面，互换 256 条采样和 256 条独立评估。批量 8 的 UCB1（c=0.2、预热 4 次、平均预算 32）为 70.7% 首选命中、0.0187 HP 平均损失，同预算均分为 67.6% / 0.0234 HP，固定 64 次为 74.3% / 0.0148 HP。UCB1 相对固定 64 次的损失差为 +0.00384 HP，按局配对 95% 区间 [−0.00017,+0.00794]。详见 `docs/plan_m52_offline_ucb_allocation_20261208.md`。
