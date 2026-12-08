@@ -394,6 +394,8 @@ class FlatRolloutGreedy(BundleMCTS):
 
     def _tree_rollout_value(self, child, player: int, rngs) -> float:
         self.last_tree_stats = None
+        if _REC_SAMPLES:
+            self.last_tree_samples = None
         """前缀树版 rollout：按 (父节点, 本回合 ops) 复用子状态，省掉重复的 clone/apply/advance。"""
         from SDK.backend.model import Operation
         from SDK.utils.constants import OperationType, HIGHLAND_CELLS
@@ -481,6 +483,11 @@ class FlatRolloutGreedy(BundleMCTS):
         if not leaf_states:
             return 0.0
         _lv = self._leaf_values(leaf_states, player)     # ← 批量评估（与朴素路径一致）
+        if _REC_SAMPLES:
+            # Keep per-rollout leaf values in RNG/sample order without enabling
+            # the much larger node/path tree dump. This does not affect the score
+            # or random stream.
+            self.last_tree_samples = [float(v) for v in _lv]
         if _dump:
             self._tree_dump["leaf_values"] = [float(v) for v in _lv]
             # 2026-11-02（叶子金币项离线预检用）：每条 rollout 叶子的"己方金币"（raw coins），
@@ -971,6 +978,8 @@ class FlatRolloutGreedy(BundleMCTS):
                              for _k, g in enumerate(_rngs)]
                 _t0 = _time.perf_counter()
                 scores[index] = self._tree_rollout_value(child, player, _rngs)
+                if _REC_SAMPLES:
+                    _samples_buf[index] = getattr(self, "last_tree_samples", None)
                 total_rounds += self.horizon * n_rollouts
                 continue
             # 阶段 1 已有的样本（`_reuse` 非 None ⇒ 估计器一致 ⇒ 直接当阶段 2 的样本用）

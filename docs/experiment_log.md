@@ -19546,3 +19546,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261208_160416_m52_lightning_qdistill_top24_ab_20261208/output.log`
 - **result**: 成功，32/32 有效（均 `verdict=engine`），0 次重试、0 次非法操作。A/C020 12W–20L，37.5%；A 在 P0 为 3/16、P1 为 9/16；平均 ΔHP(A−B) −1.09、平均 509.5 回合。按 seed 配对：4 组两局皆负、12 组平分、0 组两局皆胜；配对 HP bootstrap 95% 区间约 [−4.47,+2.47]。详见 `docs/plan_m52_lightning_qdistill_ab_20261208.md`。
+
+## 2026-12-08 18:27:06 — m52_flat_top1_stability_20261208
+
+- **commit**: `7927587` (dirty: 8 files)
+- **exit**: 0，用时 416s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_m52_flat_top1_stability.py --phase collect --limit 120
+  ```
+- **output**: `training_history/runs/20261208_182706_m52_flat_top1_stability_20261208/output.log`
+- **result**: 成功。按实际日志动作家族分层抽取 120 个 C002 决策点，覆盖 29 个 seed-seat 游戏实例；111 个多候选点各有 256 个有序叶值，9 个单候选点。采集开启/关闭时 smoke 的候选顺序、score、chosen index 完全一致；N=256 的 prefix-64 Top-1 与原 C002 日志动作 120/120 一致。多候选点 N=256 稳定轮数中位数 12、P90 217；prefix 32/64/128 相对 N=256 Top-1 一致率 75.7%/75.7%/84.7%，平均 HP regret 0.0203/0.0121/0.0042。独立 129–256 样本作 reference 时一致率为 69.4%/70.3%/76.6%。样本按动作家族过采样，不能按自然实战比例解释；详见 `docs/plan_m52_flat_top1_stability_20261208.md` 与 `training_history/m52_flat_top1_stability_20261208/summary.json`。
