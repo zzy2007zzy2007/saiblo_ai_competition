@@ -189,7 +189,10 @@ def _prefix_stats(samples: list[list[float]], full_index: int) -> dict:
         winners.append(idx)
         regrets[str(k)] = float(np.max(mat.mean(axis=1)) - mat[:, :n].mean(axis=1)[idx])
         if k in CHECKPOINTS:
-            cp[str(k)] = {"argmax_index": idx, "agrees_with_full": idx == full_index,
+            agrees_full = idx == full_index
+            cp[str(k)] = {"argmax_index": idx, "agrees_with_full": agrees_full,
+                          f"agrees_with_{n}": agrees_full,
+                          "agrees_with_256": idx == int(np.argmax(mat[:, :min(256, n)].mean(axis=1))),
                           "regret_hp": regrets[str(k)]}
     stable_k = next((k for k in range(1, n + 1)
                      if all(idx == full_index for idx in winners[k - 1:])), None)
@@ -283,21 +286,29 @@ def _summary(records: list[dict], rollouts: int = 256) -> dict:
            "stable_k": {}, "hp_regret": {}, "holdout_second_half_agreement": {},
            "logged_action_family_counts": dict(Counter(r["logged_actual_family"] for r in accepted))}
     for k in CHECKPOINTS:
-        vals = [r["prefix"]["checkpoints"][str(k)] for r in accepted
-                if str(k) in r["prefix"]["checkpoints"]]
+        pairs = [(r, r["prefix"]["checkpoints"][str(k)]) for r in accepted
+                 if str(k) in r["prefix"]["checkpoints"]]
+        vals = [v for _, v in pairs]
         regrets = [v["regret_hp"] for v in vals]
+        agreement_rate = (sum(v.get(f"agrees_with_{rollouts}", v["agrees_with_full"])
+                              for v in vals) / len(vals)
+                          if vals else None)
+        agreement_256 = (sum(v.get("agrees_with_256", v["argmax_index"] == r["prefix"]["argmax_256"])
+                             for r, v in pairs) / len(pairs) if pairs else None)
         out["prefix_agreement"][str(k)] = {
             "n": len(vals), "agreement_rate": (sum(v["agrees_with_full"] for v in vals) / len(vals)
                                                  if vals else None),
+            f"agreement_rate_{rollouts}": agreement_rate,
+            "agreement_rate_vs_256": agreement_256,
             "mean_hp_regret": float(np.mean(regrets)) if regrets else None,
             "p90_hp_regret": float(np.percentile(regrets, 90)) if regrets else None,
         }
     def _stats(rows):
         stable = [int(r["prefix"]["stable_k"]) for r in rows if r["prefix"]["stable_k"] is not None]
-        return {"n": len(rows), "n_stable_by_256": len(stable),
+        return {"n": len(rows), f"n_stable_by_{rollouts}": len(stable),
+                f"n_unstable_by_{rollouts}": sum(r["prefix"]["stable_k"] is None for r in rows),
                 "stable_median": float(np.median(stable)) if stable else None,
-                "stable_p90": float(np.percentile(stable, 90)) if stable else None,
-                "n_unstable_by_256": sum(r["prefix"]["stable_k"] is None for r in rows)}
+                "stable_p90": float(np.percentile(stable, 90)) if stable else None}
     class_groups = defaultdict(list)
     for r in accepted:
         for cls in r["menu_class_ids"]:
