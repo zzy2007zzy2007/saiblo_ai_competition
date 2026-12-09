@@ -1639,9 +1639,12 @@ def build_engine(seed: int, player: int):
             _log(f"[class_logp_bonus] armed lambda_hp_per_nat="
                  f"{mcts.class_logp_bonus_hp_per_nat:.6g} scope=C022-single-action-plus-HOLD")
         if mcts.flat_ucb1_c:
+            _budget_arms = int(os.environ.get("AZAI_FLAT_UCB1_BUDGET_ARMS", "0") or 0)
+            _budget_expr = (f"min(m,{_budget_arms})*AZAI_FLAT_ROLLOUTS"
+                            if _budget_arms else "m*AZAI_FLAT_ROLLOUTS")
             _log(f"[flat_ucb1] armed c_hp={mcts.flat_ucb1_c:.6g} "
                  f"warm={mcts.flat_ucb1_warm} batch={mcts.flat_ucb1_batch} "
-                 f"budget=m*AZAI_FLAT_ROLLOUTS horizon={mcts.horizon} "
+                 f"budget={_budget_expr} horizon={mcts.horizon} "
                  f"scope=C002-flat-random-prefix")
     elif _search_kind == "unified":
         # **统一动作搜索**（2026-10-21）：不做类仲裁，直接枚举原子动作
@@ -3388,6 +3391,7 @@ def main() -> int:
              f"pulls={int(getattr(mcts, 'n_flat_ucb1_pulls', 0))} "
              f"budget={int(getattr(mcts, 'n_flat_ucb1_budget', 0))} "
              f"prefix_nodes={int(getattr(mcts, 'n_flat_ucb1_prefix_nodes', 0))} "
+             f"selected_new_positions={int(getattr(mcts, 'n_flat_ucb1_selected_new_positions', 0))} "
              f"elapsed_s={float(getattr(mcts, '_flat_ucb1_elapsed_s', 0.0)):.3f} "
              f"selected={getattr(mcts, 'n_flat_ucb1_selected', {})}")
     # **M52**：critic 叶子的收尾读数（**只在 `AZAI_LEAF_SRC=critic` 时打** ⇒ 默认日志逐字不变）。

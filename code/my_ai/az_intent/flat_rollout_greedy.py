@@ -272,6 +272,7 @@ class FlatRolloutGreedy(BundleMCTS):
         self.n_flat_ucb1_candidates = 0
         self.n_flat_ucb1_prefix_nodes = 0
         self.n_flat_ucb1_selected = {}
+        self.n_flat_ucb1_selected_new_positions = 0
         self._flat_ucb1_summary_at = 0
         self._flat_ucb1_elapsed_s = 0.0
         if eval_mode == "net" and value_model is None:
@@ -1346,6 +1347,8 @@ class FlatRolloutGreedy(BundleMCTS):
             self.last_flat_ucb1["candidate_count"] = int(n_cand)
             self.n_flat_ucb1_selected[int(best)] = (
                 int(self.n_flat_ucb1_selected.get(int(best), 0)) + 1)
+            if best >= 8 and bundles[best]:
+                self.n_flat_ucb1_selected_new_positions += 1
             if self.n_flat_ucb1_decisions - self._flat_ucb1_summary_at >= 16:
                 self._flat_ucb1_summary_at = self.n_flat_ucb1_decisions
                 print(f"[flat_ucb1] progress decisions={self.n_flat_ucb1_decisions} "
