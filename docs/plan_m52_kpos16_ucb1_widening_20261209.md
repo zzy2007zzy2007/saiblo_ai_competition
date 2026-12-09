@@ -13,7 +13,7 @@ Run only after C024's equal-budget KPOS8 UCB1 mirror completes and passes validi
 
 ## Interpretation
 
-An offline sample of 47 matched BUILD/LIGHTNING roots using H16 leaf references favored KPOS16 by point estimates: batch8 UCB c1.5 at `min(m_original,9)×64` matched its held-out reference 68.1% of the time with 0.0182 HP regret, versus KPOS8 fixed-top choice at 39.4% and 0.1011 HP. This is a small directional position-menu replay, not evidence of live strength or an independent validation set.
+An offline sample of 47 matched BUILD/LIGHTNING roots using H16 leaf references favored KPOS16 by point estimates: batch8 UCB c1.5 at `min(m_original,9)×64` matched its held-out reference 68.1% of the time with 0.01824 HP regret, versus KPOS8 UCB at 45.7% and 0.09692 HP. KPOS8 fixed-top was 39.4% and 0.1011 HP. This is a small directional position-menu replay, not evidence of live strength or an independent validation set.
 
 ## Implementation parity smoke
 
