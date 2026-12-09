@@ -25,5 +25,6 @@
 | **C019 · PPO-POSNET-T1** | ★ 纯网络基线 | 与 C018 同 checkpoint / 同位置网，只把类选法换成 **top-1（argmax）** | 对 rule_v4 64 局 31W（48.4%，Wilson 36.6–60.4），Δhp −2.47 ± 1.25，HOLD 35.6%；[记录](posnet_pure_ppo_vs_ru4_20261204.md)。⚠️ 同上：s1hp 位置层同条件 **85.9%**（不同 seed）⇒ top-1 的 48.4% 也不是"接近五五开"，是位置网本身的劣化 |
 | **C020 · M52-QTop24-S1HP** | 挑战臂 | C002/M52 全配置固定；只把 LIGHTNING ant-density Top-24 改为 expanded Q 位置网 Top-24，之后仍由 S1HP/H32 重排至 KPOS=8；BUILD、flat64/H16、E3 γ=.99 iter50 critic 等均不变 | 对 C002：**12W–20L/32**，A P0 3/16、P1 9/16，平均 ΔHP(A−B) −1.09；[镜像方案与结果](plan_m52_lightning_qdistill_ab_20261208.md) |
 | **C021 · M52-flat32-H32** | 挑战臂 | C002/M52 完全固定，仅 flat rollout 改为每候选 32 条、H32（对照为 64 条、H16）；KPOS=8 含 HOLD、E3 γ=.99 iter50 critic、候选菜单及其余机制不变 | 对 C002 16 seed / 32 局：**14W–18L/32**（A 胜率 43.8%），A P0 6/16、P1 8/16；平均 ΔHP(A−B) **+0.69**，按 seed 配对 bootstrap 95% 区间 [−3.50,+4.81]；[方案与结果](plan_m52_h32x32_vs_c002_h16x64_20261209.md) |
+| **C022 · M52-Hold-BuildRunnerup** | 挑战臂 | 仅当 legal masked PPO top-1=HOLD 且 exact runner-up=BUILD_BASIC 时，把 HOLD(index 0) 与最多 KPOS=8 的既有 S1HP/H32 BUILD_BASIC 位置共同交给 flat64/H16；默认关闭，其余 M52/C002 配置不变 | 待测；[方案](plan_m52_hold_runnerup_build_20261209.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。

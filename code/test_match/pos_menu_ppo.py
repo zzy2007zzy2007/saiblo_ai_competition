@@ -121,6 +121,13 @@ class PpoMenu:
         self.add_hold = (os.environ.get("AZAI_POSPIN_PPO_HOLD", "1").strip() != "0")
         self.n_hold_added = 0       # 实际补了几次 HOLD（`add_hold=1` 时才是非零）
         self.n_hold_top1 = 0        # **只**因为"PPO 自己 top-1 是 HOLD"而补的次数（仅 `add_hold=0` 时有意义）
+        # C022: opt-in counterfactual menu when PPO's legal top-1 is HOLD and
+        # the exact masked runner-up is BUILD_BASIC. Default-off preserves C002.
+        self.hold_runnerup_build = (
+            os.environ.get("AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD", "0").strip() == "1")
+        self.n_hold_build_runnerup_eligible = 0
+        self.n_hold_build_runnerup_added = 0
+        self.n_hold_build_runnerup_positions = 0
         self.t_ms: list[float] = []
 
     # ── 懒加载（避免 import 期就吃 torch/ckpt）───────────────────────────────
@@ -285,9 +292,20 @@ class PpoMenu:
             self.t_ms.append((_time.perf_counter() - t0) * 1000.0)
             return self._cache[key]
         top1_is_hold = False
+        hold_build_runnerup = False
         try:
             probs = self.class_probs(state, player)
-            top = sorted(probs.items(), key=lambda kv: -kv[1])[: max(1, self.topk_cls)]
+            ranked = sorted(probs.items(), key=lambda kv: -kv[1])
+            top = ranked[: max(1, self.topk_cls)]
+            if self.hold_runnerup_build and self.topk_cls == 1 and len(probs) > 1:
+                # Same stable descending-probability ordering as PpoMenu.__call__.
+                # Dict insertion order is the policy macro order, so exact ties
+                # resolve exactly as the existing top-1 path does.
+                hold_build_runnerup = (
+                    int(ranked[0][0]) == P.HOLD_CLS
+                    and int(ranked[1][0]) == P.BUILD_CLS)
+                if hold_build_runnerup:
+                    self.n_hold_build_runnerup_eligible += 1
             bundles: list = []
             for cls, _p in top:
                 # **2026-11-22**：若 PPO 的 top-1 就是 HOLD ⇒ 记下来，**在过滤之后**再追加空束
@@ -299,6 +317,16 @@ class PpoMenu:
                     continue
                 for pos in self.positions(state, player, int(cls))[: self.k_pos]:
                     bundles.append((pos,))
+            if hold_build_runnerup:
+                try:
+                    # Existing BUILD S1HP/H32 order and KPOS cap are reused.
+                    for pos in self.positions(state, player, P.BUILD_CLS)[: self.k_pos]:
+                        bundles.append((pos,))
+                except Exception as exc:                     # noqa: BLE001
+                    # Keep the safe original HOLD-only menu if the optional
+                    # runner-up position ranker fails on this state.
+                    print(f"[pospin=ppo] hold_runnerup_build position error: "
+                          f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             # **第二道防线**：菜单里的每个 op 必须对**这个** `state` 合法
             #   （缓存碰撞 / 兄弟节点串味 都会在这里被滤掉，绝不让非法 op 进阶段 2）
             legal: list = []
@@ -319,6 +347,26 @@ class PpoMenu:
                 self.n_hold_added += 1
                 if top1_is_hold and not self.add_hold:
                     self.n_hold_top1 += 1
+            if hold_build_runnerup:
+                # Preserve C002's HOLD index 0, hence its candidate RNG stream;
+                # put only legal, unique BUILD positions after it.
+                hold_bundle = next((b for b in bundles if len(b) == 0), ())
+                builds = []
+                seen_builds = set()
+                for b in bundles:
+                    if len(b) != 1:
+                        continue
+                    op = P._pos_to_operation(b[0])
+                    if op is None or P._op_class(op) != P.BUILD_CLS:
+                        continue
+                    key = tuple(tuple(int(v) for v in op) for op in b)
+                    if key not in seen_builds:
+                        seen_builds.add(key)
+                        builds.append(b)
+                if builds:
+                    bundles = [hold_bundle] + builds
+                    self.n_hold_build_runnerup_added += 1
+                    self.n_hold_build_runnerup_positions += len(builds)
         except Exception as exc:                            # noqa: BLE001 —— fail-closed
             print(f"[pospin=ppo] !! 菜单生成失败 ⇒ 交回原采样：{type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
@@ -333,15 +381,22 @@ class PpoMenu:
 
     def summary(self) -> str:
         if not self.t_ms:
-            return "pospin=ppo: 0 次调用"
+            return ("pospin=ppo: 0 次调用"
+                    + ("; hold_runnerup_build=on eligible=0 decisions_added=0 positions_added=0"
+                       if self.hold_runnerup_build else ""))
         a = np.asarray(self.t_ms, dtype=float)
-        return (f"pospin=ppo: 调用 {self.n_calls}（命中缓存 {self.n_hit}）；"
+        summary = (f"pospin=ppo: 调用 {self.n_calls}（命中缓存 {self.n_hit}）；"
                 f"每次 p50 {np.percentile(a, 50):.2f} ms / p95 {np.percentile(a, 95):.2f} ms / "
                 f"max {a.max():.1f} ms；topk_cls={self.topk_cls} k_pos={self.k_pos} "
                 f"build_score={self.build_score} posnet={self._posnet_ckpt or 'off'} "
                 + (f"light_prescreen=position_q_top{LIGHT_QDISTILL_TOPK}:"
                    f"{self.light_qdistill_ckpt}->s1hp_rerank"
                    if self.light_qdistill_ckpt else "light_prescreen=s1hp_ant_density"))
+        if self.hold_runnerup_build:
+            summary += (f"; hold_runnerup_build=on eligible={self.n_hold_build_runnerup_eligible} "
+                        f"decisions_added={self.n_hold_build_runnerup_added} "
+                        f"positions_added={self.n_hold_build_runnerup_positions}")
+        return summary
 
 
 def make_ppo_menu_fn(ckpt: str = "", **kw) -> Callable[..., list]:
