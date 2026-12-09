@@ -19,3 +19,13 @@ Test whether adaptive allocation of the existing C002 random-rollout samples cha
 ## Interpretation
 
 The offline 512-sample replay showed batch-8 UCB1 at c=.2, warm=4, and mean budget 32 had 70.7% held-out first-choice agreement and 0.0187 HP regret, versus 74.3% and 0.0148 HP for fixed 64. A separate equal-budget offline sweep on 111 original-menu points favored c=1.5 by point estimates. Both are finite historical replays; the live test keeps total pulls equal to C002 and treats the result as a small directional check.
+
+## C024 mirror result
+
+The first launch was stopped after 97 seconds (exit 1) when review found paired stderr filenames could collide; it produced no valid games and is excluded. The corrected v2 run used `MVS_STDERR_SUFFIX=1` and `AB_SEARCH_SUFFIX_TAG=M52_C024_UCB15_20261209`, finished with exit 0, and produced 32/32 engine-valid games at 512 rounds (one game ended terminally at round 446). A was the UCB challenger: **13W–19L–0D**, 40.6%; P0 5/16 and P1 8/16. Mean ΔHP(A−B) was **−0.25** with seed-paired bootstrap 95% interval [−3.53125, +2.8125]. This small mirror does not show a strength gain for equal-budget UCB1.
+
+Each arm made 16,268 game decisions. Actions were A/B: LIGHTNING 435/442, BUILD 1,261/1,321, HOLD 13,524/13,412, DOWNGRADE 1,022/1,075 (remaining actions include upgrade/other classes). Median game-level per-decision latency percentiles in milliseconds were A 437/3242.5/3609 and B 484.5/2867.5/3187.5 (p50/p95/p99); concurrent 8-job match timing is not a single-process benchmark. UCB telemetry appeared in all 32 A stderr streams and none of B; aggregate UCB counters recorded 15,947 decisions and 2,162,368 pulls against equal summed budgets, with 29,965,066 prefix advances. Singleton-menu decisions retain the fixed path and are included in total decisions but not the UCB pull counter.
+
+A separate one-off, single-CPU equal-leaf diagnostic on three replay roots found actual CriticLeaf encoding/forward time: BUILD 0.520s fixed vs 0.580s UCB (576 leaves), DOWNGRADE 0.111s vs 0.140s (128), LIGHTNING 0.585s vs 0.761s (576). These timings compare fixed/UCB scores on the same leaf states and explain some possible scorer overhead; they are not match latency estimates or a broad benchmark.
+
+Official output: [C024 v2 run log](../training_history/runs/20261209_140349_m52_c024_ucb1_c15_equal64_vs_c002_32g_v2_20261209/output.log); [C024 v2 per-game logs](../training_history/m52_c024_ucb1_c15_equal64_vs_c002_32g_v2_20261209/).
