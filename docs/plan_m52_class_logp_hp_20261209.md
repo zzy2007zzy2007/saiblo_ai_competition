@@ -26,3 +26,13 @@ Parent’s prior two-fold offline check on 30 top-1-HOLD / runner-up-BUILD state
 ## Interpretation boundary
 
 The offline result is a directional interpretation only. The match has 16 paired seeds and one exploratory coefficient; it cannot establish a general class-prior policy or an optimum λ.
+
+## Result
+
+The 32-game paired mirror completed with 32/32 engine-valid terminals and no illegal actions. A (λ=.25) finished 17W–15L–0D (53.1%); P0 was 8–8 and P1 was 9–7. Mean ΔHP(A−B) was +1.375; the paired-seed bootstrap 95% interval was [−4.71875,+7.53125] HP. This small match does not distinguish the arms reliably.
+
+Both arms made 15,942 decisions. Action counts A/B were LIGHTNING 399/397, BUILD 3,047/1,473, HOLD 9,706/12,884, and DOWNGRADE 2,738/1,150. LIGHTNING rates were 2.5028%/2.4903%; the seed-paired interval for the difference was [−0.199,+0.221] percentage points. Median game-wise latency percentiles p50/p95/p99 were 500.5/2945.5/3242.5 ms for A and 476.5/2703/3156 ms for B.
+
+The opt-in was armed and applied in all 32 A-side per-game logs; B had no enabled marker. Teardown counters were available in 16 of 32 games: those logs covered 7,983 decisions and 1,651 changed selections. This is incomplete coverage; it should not be extrapolated to all 15,942 decisions per arm.
+
+As separate directional context, on a frozen sample of 256 historical PPO-top1-DOWNGRADE / flat-HOLD veto roots, class log-probability gaps had median 4.406 nats. At λ=.25, the bonus would restore DOWNGRADE on 172/256 sampled roots (weighted 71.09%). This is a same-root score comparison under N64 flat rollout, not a match outcome or calibrated benefit estimate. The earlier 30-root top1-HOLD / runner-up-BUILD two-fold offline check found λ=.25 held-out mean +.751 HP versus +.808 at λ=0; it does not suggest increasing λ.

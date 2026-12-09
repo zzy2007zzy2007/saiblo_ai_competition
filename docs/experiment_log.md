@@ -1061,7 +1061,7 @@ network.py 对比验证 max|diff| = 0）：`gapmask / gapmax / region / grid / a
   bash _tmp_v50pool_npz.sh
   ```
 - **output**: `training_history/runs/20260913_140345_v50pool_npz/output.log`
-- **result**: _待填_
+- **result**: 32/32 局有效引擎终局，0 非法。
 
 ## 2026-09-13 17:26:41 — v50label_2x2
 
@@ -19711,3 +19711,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261209_105827_m52_c022_hold_runnerup_build_vs_c002_32g_20261209/output.log`
 - **result**: 32/32 局有效引擎终局，无重跑、无非法。C022 A 为 18W–14L–0D（56.2%），P0 6/16、P1 12/16；平均 ΔHP(A−B)=−0.3125，按 seed 配对 bootstrap 95% 区间 [−7.6875,+6.50] HP。两臂均核实为 flat N64/H16、KPOS=8、E3 iter0050 critic γ=.99、HP scale=1.0，唯一差异为 A 启用 HOLD→runner-up BUILD 菜单扩展。每臂 15,700 次决策：LIGHTNING A 380 (2.420%)、B 419 (2.669%)，差 −0.248pp，配对 seed bootstrap 95% [−0.493,−0.037]pp；BUILD 1,593/1,139，HOLD 12,527/13,168。中位按局延迟百分位 A p50/p95/p99=438/2437.5/3024ms，B=367/2226.5/2836ms。日志未包含 PpoMenu teardown coverage counter，故没有可验证的 eligible/switch 总数；动作频率不单独归因于触发门控。完整说明见 `docs/plan_m52_hold_runnerup_build_20261209.md`。
+
+## 2026-12-09 12:04:28 — m52_c023_logp025_vs_c022_32g_20261209
+
+- **commit**: `04e2179` (dirty: 7 files)
+- **exit**: 0，用时 3816s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/m52_c023_logp025_vs_c022_32g_20261209 --flat-env=AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=1;AZAI_POSPIN_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt;AZAI_POSPIN_PPO_TOPK=1;AZAI_POSPIN_PPO_KPOS=8;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0.25 --mcts-env=AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=1;AZAI_POSPIN_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt;AZAI_POSPIN_PPO_TOPK=1;AZAI_POSPIN_PPO_KPOS=8;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0
+  ```
+- **output**: `training_history/runs/20261209_120428_m52_c023_logp025_vs_c022_32g_20261209/output.log`
+- **result**: 32/32 局有效引擎终局，0 非法。C023 A(λ=.25) 为 17W–15L–0D (53.1%)，P0 8/16、P1 9/16，平均 ΔHP(A−B)=+1.375，按 seed 配对 bootstrap 95% [−4.71875,+7.53125] HP。两臂均核实 N64/H16、E3 iter0050 critic γ=.99、HP scale=1、KPOS=8、HOLD+exact runner-up BUILD；仅 A 系数 .25，B 系数 0。每臂 15,942 决策，动作 LIGHTNING 399/397、BUILD 3,047/1,473、HOLD 9,706/12,884、DOWNGRADE 2,738/1,150；LIGHTNING 比例 2.5028%/2.4903%，seed 配对差区间 [−.199,+.221]pp。中位按局延迟百分位 A p50/p95/p99=500.5/2945.5/3242.5ms，B=476.5/2703/3156ms。所有 32 个 A 日志核实 bonus armed/applied，B 无启用标记；仅 16 个 teardown 汇总可用，计 7,983 决策及 1,651 次选择改变，覆盖不完整。独立的冻结 veto 根 offline 方向性分析见 [C023 方案与结果](plan_m52_class_logp_hp_20261209.md)。
