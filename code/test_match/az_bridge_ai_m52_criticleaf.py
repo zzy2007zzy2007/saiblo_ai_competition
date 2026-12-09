@@ -72,6 +72,34 @@ if _M52_ROLLOUTS:
     print(f"[arm] M52 explicit rollout override N={_m52_rollouts} H={_m52_horizon}",
           file=sys.stderr, flush=True)
 
+# Narrow C024 opt-in: empty preserves exact C002; an explicit zero is also
+# accepted for the paired control so the two arms show the same override key.
+_M52_UCB1_C = os.environ.get("AZAI_M52_UCB1_C", "").strip()
+if _M52_UCB1_C:
+    _m52_ucb1_c = float(_M52_UCB1_C)
+    if not (0.0 <= _m52_ucb1_c < float("inf")):
+        raise ValueError("AZAI_M52_UCB1_C must be a finite nonnegative coefficient")
+    BASE["AZAI_FLAT_UCB1_C"] = str(_m52_ucb1_c)
+    print(f"[arm] M52 explicit flat UCB1 c={_m52_ucb1_c:g} HP",
+          file=sys.stderr, flush=True)
+
+_M52_KPOS = os.environ.get("AZAI_M52_KPOS", "").strip()
+if _M52_KPOS:
+    _m52_kpos = int(_M52_KPOS)
+    if _m52_kpos <= 0:
+        raise ValueError("AZAI_M52_KPOS must be positive")
+    BASE["AZAI_POSPIN_PPO_KPOS"] = str(_m52_kpos)
+    print(f"[arm] M52 explicit PPO KPOS={_m52_kpos}", file=sys.stderr, flush=True)
+
+_M52_UCB1_BUDGET_ARMS = os.environ.get("AZAI_M52_UCB1_BUDGET_ARMS", "").strip()
+if _M52_UCB1_BUDGET_ARMS:
+    _m52_budget_arms = int(_M52_UCB1_BUDGET_ARMS)
+    if _m52_budget_arms <= 0:
+        raise ValueError("AZAI_M52_UCB1_BUDGET_ARMS must be positive")
+    BASE["AZAI_FLAT_UCB1_BUDGET_ARMS"] = str(_m52_budget_arms)
+    print(f"[arm] M52 explicit flat UCB1 budget arms={_m52_budget_arms}",
+          file=sys.stderr, flush=True)
+
 for _k, _v in BASE.items():
     os.environ[_k] = _v
 for _k in ("AZAI_VERIFY", "AZAI_TRACE"):

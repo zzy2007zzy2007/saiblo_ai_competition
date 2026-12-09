@@ -1638,6 +1638,11 @@ def build_engine(seed: int, player: int):
         if mcts.class_logp_bonus_hp_per_nat:
             _log(f"[class_logp_bonus] armed lambda_hp_per_nat="
                  f"{mcts.class_logp_bonus_hp_per_nat:.6g} scope=C022-single-action-plus-HOLD")
+        if mcts.flat_ucb1_c:
+            _log(f"[flat_ucb1] armed c_hp={mcts.flat_ucb1_c:.6g} "
+                 f"warm={mcts.flat_ucb1_warm} batch={mcts.flat_ucb1_batch} "
+                 f"budget=m*AZAI_FLAT_ROLLOUTS horizon={mcts.horizon} "
+                 f"scope=C002-flat-random-prefix")
     elif _search_kind == "unified":
         # **统一动作搜索**（2026-10-21）：不做类仲裁，直接枚举原子动作
         # （建塔/升级/降级/闪电/HOLD）逐个 rollout 打分，剩余预算复评 top-k。
@@ -3373,6 +3378,18 @@ def main() -> int:
              f"decisions={int(getattr(mcts, 'n_class_logp_bonus_decisions', 0))} "
              f"candidates={int(getattr(mcts, 'n_class_logp_bonus_candidates', 0))} "
              f"changed_selections={int(getattr(mcts, 'n_class_logp_bonus_changed', 0))}")
+    _ucb1_c = float(getattr(mcts, "flat_ucb1_c", 0.0))
+    if _ucb1_c:
+        _log(f"[flat_ucb1] coverage c_hp={_ucb1_c:.6g} "
+             f"decisions={int(getattr(mcts, 'n_flat_ucb1_decisions', 0))} "
+             f"multi_candidate_decisions={int(getattr(mcts, 'n_flat_ucb1_multi_decisions', 0))} "
+             f"single_candidate_fixed_decisions={int(getattr(mcts, 'n_flat_ucb1_single_decisions', 0))} "
+             f"candidates={int(getattr(mcts, 'n_flat_ucb1_candidates', 0))} "
+             f"pulls={int(getattr(mcts, 'n_flat_ucb1_pulls', 0))} "
+             f"budget={int(getattr(mcts, 'n_flat_ucb1_budget', 0))} "
+             f"prefix_nodes={int(getattr(mcts, 'n_flat_ucb1_prefix_nodes', 0))} "
+             f"elapsed_s={float(getattr(mcts, '_flat_ucb1_elapsed_s', 0.0)):.3f} "
+             f"selected={getattr(mcts, 'n_flat_ucb1_selected', {})}")
     # **M52**：critic 叶子的收尾读数（**只在 `AZAI_LEAF_SRC=critic` 时打** ⇒ 默认日志逐字不变）。
     #   `n_states` = critic **真的**给多少个叶子打过分的正面证据（=0 ⇒ 机制没接上 ⇒ FATAL）。
     _clobj = _LEAF.get("obj")

@@ -255,6 +255,25 @@ class FlatRolloutGreedy(BundleMCTS):
         self.n_class_logp_bonus_changed = 0
         self._class_logp_bonus_first_logged = False
         self.last_class_logp_bonus = None
+        self.flat_ucb1_c = float(_os.environ.get("AZAI_FLAT_UCB1_C", "0") or 0.0)
+        if not np.isfinite(self.flat_ucb1_c) or self.flat_ucb1_c < 0:
+            raise ValueError("flat UCB1 coefficient must be finite and nonnegative")
+        if self.flat_ucb1_c and self.class_logp_bonus_hp_per_nat:
+            raise ValueError("C024 rollout UCB1 cannot be combined with C023 class log-probability bonus")
+        if self.flat_ucb1_c and _os.environ.get("AZAI_FLAT_SPARSE_UCB", "0").strip() == "1":
+            raise ValueError("C024 rollout UCB1 cannot be combined with sparse tree UCB")
+        self.flat_ucb1_warm = 4
+        self.flat_ucb1_batch = 8
+        self.n_flat_ucb1_decisions = 0
+        self.n_flat_ucb1_multi_decisions = 0
+        self.n_flat_ucb1_single_decisions = 0
+        self.n_flat_ucb1_pulls = 0
+        self.n_flat_ucb1_budget = 0
+        self.n_flat_ucb1_candidates = 0
+        self.n_flat_ucb1_prefix_nodes = 0
+        self.n_flat_ucb1_selected = {}
+        self._flat_ucb1_summary_at = 0
+        self._flat_ucb1_elapsed_s = 0.0
         if eval_mode == "net" and value_model is None:
             raise ValueError("eval_mode='net' 需要 value_model（load_three_models 的第三个返回值）")
         if eval_mode == "net" and feature_extractor is None:
@@ -408,7 +427,7 @@ class FlatRolloutGreedy(BundleMCTS):
                 pass
         return ops
 
-    def _tree_rollout_value(self, child, player: int, rngs) -> float:
+    def _tree_rollout_value(self, child, player: int, rngs, *, tree_cache=None) -> float:
         self.last_tree_stats = None
         if _REC_SAMPLES:
             self.last_tree_samples = None
@@ -423,11 +442,25 @@ class FlatRolloutGreedy(BundleMCTS):
                                "paths": []}
 
         ctx = {"cells": {0: list(HIGHLAND_CELLS[0]), 1: list(HIGHLAND_CELLS[1])}}
-        # node_id -> state（state 已推进到该节点回合结束）
-        states = {0: child.clone()}
-        edges = {}          # (parent_id, token) -> child_id
-        next_id = 1
+        # Adaptive C024 can extend an arm's existing tree across allocation batches.
+        # The default path still creates these local containers exactly as before.
+        if tree_cache is None:
+            states = {0: child.clone()}
+            edges = {}          # (parent_id, token) -> child_id
+            next_id = 1
+            cached_values = None
+            cache_was_empty = False
+        else:
+            states = tree_cache["states"]
+            edges = tree_cache["edges"]
+            next_id = int(tree_cache["next_id"])
+            cached_values = tree_cache["leaf_values"]
+            cache_was_empty = not bool(states)
+            if not states:
+                states[0] = child.clone()
+        start_next_id = 0 if cache_was_empty else next_id
         leaf_states = []
+        new_round_counts = [] if tree_cache is not None else None
         # Diagnostic-only hook used by the offline M52 depthwise probe.  When
         # unset (the production default), no per-sample paths or depth map are
         # allocated and the rollout/scoring path is unchanged.
@@ -448,6 +481,7 @@ class FlatRolloutGreedy(BundleMCTS):
             _observer_path = [0] if _depth_observer is not None else None
             _seq = []
             _path = [] if _dump else None
+            _rollout_rounds = 0 if tree_cache is not None else None
             for _r in range(self.horizon):
                 st = states[cur]
                 if st.terminal:
@@ -495,6 +529,8 @@ class FlatRolloutGreedy(BundleMCTS):
                             "parent": int(cur), "depth": int(_r) + 1,
                             "token": [list(t) for t in token]}
                 cur = nxt
+                if tree_cache is not None:
+                    _rollout_rounds += 1
                 if _observer_path is not None:
                     _observer_path.append(cur)
                 if _dump:
@@ -503,22 +539,31 @@ class FlatRolloutGreedy(BundleMCTS):
                 # 消费模式不同的轨迹会被当成同一条）
                 _seq.append((token, _k) if _k else token)
             leaf_states.append(states[cur])
+            if new_round_counts is not None:
+                new_round_counts.append(_rollout_rounds)
             if _depth_paths is not None:
                 _depth_paths.append(_observer_path)
             leaf_tokens.append(tuple(_seq))
             if _dump:
                 self._tree_dump["paths"].append(_path)
-        self.last_tree_nodes = getattr(self, "last_tree_nodes", 0) + next_id
+        self.last_tree_nodes = getattr(self, "last_tree_nodes", 0) + (
+            next_id if tree_cache is None else (next_id - start_next_id))
         if not leaf_states:
             return 0.0
         if _depth_observer is not None:
             _depth_observer(states, _depth_node_depth, _depth_paths)
-        _lv = self._leaf_values(leaf_states, player)     # ← 批量评估（与朴素路径一致）
+        _lv = self._leaf_values(leaf_states, player)     # ← 新 draw 的批量叶值（不缓存重复叶推理）
+        if tree_cache is not None:
+            tree_cache["next_id"] = next_id
+            tree_cache["initialized"] = True
+            cached_values.extend(float(v) for v in _lv)
+            tree_cache.setdefault("round_counts", []).extend(new_round_counts)
         if _REC_SAMPLES:
             # Keep per-rollout leaf values in RNG/sample order without enabling
             # the much larger node/path tree dump. This does not affect the score
             # or random stream.
-            self.last_tree_samples = [float(v) for v in _lv]
+            self.last_tree_samples = ([float(v) for v in cached_values]
+                                      if cached_values is not None else [float(v) for v in _lv])
         if _dump:
             self._tree_dump["leaf_values"] = [float(v) for v in _lv]
             # 2026-11-02（叶子金币项离线预检用）：每条 rollout 叶子的"己方金币"（raw coins），
@@ -531,7 +576,7 @@ class FlatRolloutGreedy(BundleMCTS):
             self.last_leaf_tokens = list(leaf_tokens)
         if not self.rollout_dedupe_weight:
             self.last_effective_samples = (self.last_effective_samples or 0) + len(_lv)
-            return float(np.mean(_lv))
+            return float(np.mean(cached_values)) if cached_values is not None else float(np.mean(_lv))
         # 去重加权：相同 token 序列的样本只算一次
         groups: dict = {}
         for _tok, _v in zip(leaf_tokens, _lv):
@@ -784,6 +829,139 @@ class FlatRolloutGreedy(BundleMCTS):
         return out
 
     # ── 主搜索 ──────────────────────────────────────────────────────────────
+    def _flat_ucb1_score_children(self, children, player: int, bundles, n_rollouts: int):
+        """Equal-budget, batch-8 UCB allocation over existing C002 rollout arms."""
+        import math as _math
+        import time as _time
+
+        m = len(children)
+        if m <= 1:
+            raise ValueError("UCB1 helper is only for multi-candidate menus")
+        if self.rollout_mode != "random" or not self.rollout_share_prefix:
+            raise RuntimeError("C024 requires C002 random rollouts with shared prefix trees")
+        if self.rollout_dedupe_weight:
+            raise RuntimeError("C024 does not support rollout dedupe weighting")
+        if self.critic_leaf is None:
+            raise RuntimeError("C024 requires the canonical HP-unit CriticLeaf scorer")
+        if self.qnet_scorer is not None and self.qnet_s2_mix != 0.0:
+            raise RuntimeError("C024 requires unmixed flat rollout HP scores")
+        budget_anchor = int(_os.environ.get("AZAI_FLAT_UCB1_BUDGET_ARMS", "0") or 0)
+        if budget_anchor < 0:
+            raise ValueError("AZAI_FLAT_UCB1_BUDGET_ARMS must be nonnegative")
+        budget_arms = min(m, budget_anchor) if budget_anchor else m
+        budget = int(budget_arms * n_rollouts)
+        # Preserve the original KPOS8 arm streams when a later opt-in width
+        # increase appends extra positions and moves HOLD from index 8.
+        try:
+            configured_kpos = int(_os.environ.get("AZAI_POSPIN_PPO_KPOS", "8"))
+        except Exception:
+            configured_kpos = 8
+        rng_arm_ids = list(range(m))
+        if configured_kpos > 8 and m > 9 and any(not b for b in bundles):
+            hold_idx = next(i for i, b in enumerate(bundles) if not b)
+            for arm in range(m):
+                if arm == hold_idx:
+                    rng_arm_ids[arm] = 8
+                elif arm >= 8:
+                    rng_arm_ids[arm] = arm + 1
+        warm = int(self.flat_ucb1_warm)
+        batch = int(self.flat_ucb1_batch)
+        if budget < warm * m:
+            raise ValueError(f"C024 budget {budget} is below warm allocation {warm * m}")
+        counts = [0] * m
+        sums = [0.0] * m
+        caches = [{"states": {}, "edges": {}, "next_id": 1, "leaf_values": []}
+                  for _ in range(m)]
+        total_rounds = 0
+        prefix_nodes = 0
+        started = _time.perf_counter()
+
+        def sample_rngs(arm: int, sample_indices: list[int]):
+            base = ((int(self.rollout_seed) * 1000003 + int(self._decision_idx)) * 100003)
+            stream_arm = int(rng_arm_ids[arm])
+            out = []
+            for sample_idx in sample_indices:
+                # The deployed C002 stream uses arm*101+sample_idx. It is
+                # collision-free for all 0..100 and must stay bit-exact there.
+                # Larger adaptive indices use a separate namespace and arm stride.
+                if sample_idx <= 100:
+                    offset = stream_arm * 101 + int(sample_idx)
+                    seed = base + offset
+                    perturb_seed = seed + 500003
+                else:
+                    # Structured seed words avoid aliases with adjacent-arm
+                    # offsets and with the next decision's packed base stride.
+                    seed = [int(self.rollout_seed), int(self._decision_idx),
+                            stream_arm, int(sample_idx), 0xC024]
+                    perturb_seed = [int(self.rollout_seed), int(self._decision_idx),
+                                    stream_arm, int(sample_idx), 0xC025]
+                rng = np.random.default_rng(seed)
+                if self._rng_on:
+                    rng_p = np.random.default_rng(perturb_seed)
+                    out.append((rng, rng_p))
+                else:
+                    out.append(rng)
+            return out
+
+        def reveal(arm: int, n: int):
+            nonlocal total_rounds, prefix_nodes
+            sample_indices = list(range(counts[arm], counts[arm] + int(n)))
+            before_nodes = int(getattr(self, "last_tree_nodes", 0))
+            self._tree_rollout_value(children[arm], player,
+                                     sample_rngs(arm, sample_indices),
+                                     tree_cache=caches[arm])
+            vals = caches[arm]["leaf_values"]
+            if len(vals) != counts[arm] + n:
+                raise RuntimeError("C024 persistent tree did not retain one score per sample")
+            new_vals = vals[counts[arm]:]
+            sums[arm] += float(sum(new_vals))
+            counts[arm] += int(n)
+            total_rounds += int(sum(caches[arm]["round_counts"][counts[arm] - n:counts[arm]]))
+            prefix_nodes += int(getattr(self, "last_tree_nodes", 0)) - before_nodes
+
+        # Ordered warm start reproduces the offline convention and menu tie order.
+        for arm in range(m):
+            reveal(arm, warm)
+        used = warm * m
+        while used < budget:
+            pending = [0] * m
+            block = min(batch, budget - used)
+            for _ in range(block):
+                t = used + sum(pending) + 1
+                indexes = []
+                for arm in range(m):
+                    n_eff = counts[arm] + pending[arm]
+                    mean = sums[arm] / counts[arm]
+                    bonus = self.flat_ucb1_c * _math.sqrt(_math.log(max(1, t)) / n_eff)
+                    indexes.append(mean + bonus)
+                pending[int(np.argmax(np.asarray(indexes, dtype=np.float64)))] += 1
+            n_pending = sum(pending)
+            if not n_pending:
+                raise RuntimeError("C024 UCB batch allocated no pulls before budget end")
+            for arm, n in enumerate(pending):
+                if n:
+                    reveal(arm, n)
+            used += n_pending
+
+        scores = np.asarray([s / n for s, n in zip(sums, counts)], dtype=np.float64)
+        if sum(counts) != budget:
+            raise RuntimeError(f"C024 budget mismatch: got {sum(counts)}, expected {budget}")
+        if _REC_SAMPLES:
+            self.last_samples = [list(cache["leaf_values"]) for cache in caches]
+        elapsed = _time.perf_counter() - started
+        self.last_flat_ucb1 = {"counts": list(counts), "budget": budget,
+                               "selected": int(np.argmax(scores)),
+                               "rng_arm_ids": list(rng_arm_ids),
+                               "prefix_nodes": prefix_nodes,
+                               "advances": max(0, prefix_nodes - m),
+                               "elapsed_s": elapsed}
+        self.n_flat_ucb1_pulls += int(sum(counts))
+        self.n_flat_ucb1_budget += budget
+        self.n_flat_ucb1_candidates += m
+        self.n_flat_ucb1_prefix_nodes += prefix_nodes
+        self._flat_ucb1_elapsed_s += elapsed
+        return scores, total_rounds
+
     def search(self, state, player: int, *, temperature: float = 0.0,
                extra_bundles=None) -> BundleSearchResult:
         from SDK.backend.model import Operation
@@ -805,6 +983,8 @@ class FlatRolloutGreedy(BundleMCTS):
 
             self._critic_root_round = int(getattr(state, "round_index", 0))
             self._critic_hp_now = float(_hp_diff(state, int(player)))
+        if self.flat_ucb1_c:
+            self.n_flat_ucb1_decisions += 1
         # ⚠️ 必须和 BundleMCTS.search 一样挂上 `_mc_root`：
         #    `_expand` 里的 MC 类仲裁用 `_is_root = (self._mc_root is not None and node is self._mc_root)`
         #    做门控（`mc_root_only=1` 时只在根仲裁）。不设它 ⇒ 仲裁被静默跳过 ⇒
@@ -817,6 +997,7 @@ class FlatRolloutGreedy(BundleMCTS):
         # 每次决策重置 RNG 消费计数（诊断/验收用；不开 perturb 时恒为 0）
         self.last_rng_consumed = 0
         self.last_rng_missing = 0
+        self.last_flat_ucb1 = None
         self._expand(root, self.k)                 # ← 每决策唯一一次 net_fn（含根节点的 MC 类仲裁）
         bundles = list(root.bundles)
         n_net = len(bundles)                      # 网络候选数（注入前的边界；命中判定用它）
@@ -932,6 +1113,8 @@ class FlatRolloutGreedy(BundleMCTS):
 
         # 预算自调节：总回合数 = 候选数 × N × h ≤ max_total_rounds
         n_cand = len(children)
+        if self.flat_ucb1_c and n_cand == 1:
+            self.n_flat_ucb1_single_decisions += 1
         per_candidate_rounds = max(1, self.max_total_rounds // max(1, n_cand * max(1, self.horizon)))
         n_rollouts = int(min(self.rollouts_per_candidate, max(1, per_candidate_rounds)))
         if n_rollouts < 1:
@@ -974,7 +1157,18 @@ class FlatRolloutGreedy(BundleMCTS):
                                    "tree_p": _out.pop("tree_p", None)})
             self.last_perdec = _out
             _perdec_done = True
-        for index, child in enumerate([] if _perdec_done else children):
+        _ucb1_done = False
+        if self.flat_ucb1_c and n_cand > 1:
+            if _sparse_cfg is not None or _perdec_done:
+                raise RuntimeError("C024 rollout UCB1 is incompatible with sparse UCB modes")
+            if self.class_logp_bonus_hp_per_nat:
+                raise RuntimeError("C024 rollout UCB1 cannot combine with C023 scoring")
+            scores, _ucb_rounds = self._flat_ucb1_score_children(
+                children, player, bundles, n_rollouts)
+            self.n_flat_ucb1_multi_decisions += 1
+            total_rounds += int(_ucb_rounds)
+            _ucb1_done = True
+        for index, child in enumerate([] if (_perdec_done or _ucb1_done) else children):
             # ── 稀疏 UCB 臂：一棵 PUCT 树替代 N 条随机 churn（默认关 ⇒ 不执行）──────────
             if _sparse_cfg is not None:
                 _ts0 = _time.perf_counter()
@@ -1070,7 +1264,7 @@ class FlatRolloutGreedy(BundleMCTS):
             self.last_timing["sparse_n_leaves"] = int(
                 sum(int(o.get("n_leaf_evals", 0)) for o in (self.last_sparse or ())))
         self.last_scores = scores
-        if _REC_SAMPLES:
+        if _REC_SAMPLES and not _ucb1_done:
             self.last_samples = _samples_buf
         self.last_rollouts = n_rollouts
         self.last_rounds = total_rounds
@@ -1146,6 +1340,23 @@ class FlatRolloutGreedy(BundleMCTS):
             best = int(np.argmax(priors)) if priors.size else 0
         else:
             best = int(np.nanargmax(np.where(np.isfinite(_selection), _selection, -np.inf)))
+
+        if _ucb1_done:
+            self.last_flat_ucb1["selected"] = int(best)
+            self.last_flat_ucb1["candidate_count"] = int(n_cand)
+            self.n_flat_ucb1_selected[int(best)] = (
+                int(self.n_flat_ucb1_selected.get(int(best), 0)) + 1)
+            if self.n_flat_ucb1_decisions - self._flat_ucb1_summary_at >= 16:
+                self._flat_ucb1_summary_at = self.n_flat_ucb1_decisions
+                print(f"[flat_ucb1] progress decisions={self.n_flat_ucb1_decisions} "
+                      f"pulls={self.n_flat_ucb1_pulls} budget={self.n_flat_ucb1_budget} "
+                      f"c={self.flat_ucb1_c:g} warm={self.flat_ucb1_warm} "
+                      f"batch={self.flat_ucb1_batch} "
+                      f"prefix_nodes={self.n_flat_ucb1_prefix_nodes} "
+                      f"advances={max(0, self.n_flat_ucb1_prefix_nodes - self.n_flat_ucb1_candidates)} "
+                      f"last_n={n_cand} last_pulls={self.last_flat_ucb1['counts']} "
+                      f"last_selected={best} elapsed_s={self._flat_ucb1_elapsed_s:.3f}",
+                      file=sys.stderr, flush=True)
 
         if self.class_logp_bonus_hp_per_nat:
             changed = int(best != class_logp_raw_best)

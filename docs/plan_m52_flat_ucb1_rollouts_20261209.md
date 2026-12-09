@@ -1,0 +1,21 @@
+# M52 C024: flat UCB1 rollout allocation (2026-12-09)
+
+## Goal
+
+Test whether adaptive allocation of the existing C002 random-rollout samples changes action quality while preserving the fixed 64-pulls-per-candidate total budget, candidate generator, simulator, horizon, rollout random-action schedule, and critic leaf scorer. This remains the ordinary C002 candidate list, including HOLD and any normal PPO veto; it does not use C007 quiet-first scoring or the sparse UCB tree.
+
+## Locked behavior and allocation
+
+- Register C024 before the mirror. A enables opt-in batch-8 UCB1; B remains exact C002 fixed N64/H16. Keep the E3 γ=.99 iter0050 HP critic, PPO class/position checkpoint and KPOS8, candidate menu/ties, random-opponent action and decay schedule, HOLD/veto, and all other settings equal.
+- A uses UCB in HP units: `mean_i + 1.5 * sqrt(log(t) / n_i)`. Warm-start each candidate in original menu order with four samples. Then allocate in blocks of eight; within a block use pending virtual counts in the denominator and an unchanged observed mean, revealing the block only after all its assignments. Spend exactly `64 * m` pulls for `m` candidates, with no per-arm cap, and choose the final action from the observed sample means, breaking ties by original candidate order. This exactly matches C002's nominal `m × 64` rollout budget; the comparison isolates allocation from total simulation count. The coefficient 1.5 was chosen from a pre-launch equal-budget offline comparison over 111 points and two 256/256 folds: it had the lowest observed regret (.01247 HP) and 78.38% agreement among the tested c values. This is exploratory selection on a limited replay set, not an inferential or tuned optimum.
+- Preserve the existing sample RNG mapping for indices 0–100 exactly. For sample indices >=101, use a structured deterministic seed namespace keyed by seed, decision, arm and sample index to prevent overlap with other arms or decisions. Prefix-tree states and edges persist across batches within each candidate; critic scores each newly drawn leaf once, and prior sample values remain in the running mean (duplicate leaves still receive the same separate critic evaluation as C002).
+- Keep the feature opt-in and default off. Emit periodic per-searcher summaries (including pulls, budget, batch/warm/c, selected arm, prefix-node count, and elapsed scoring time) so evidence survives SDK child teardown. Reject incompatible paths (sparse UCB, non-random rollout, or missing HP CriticLeaf) rather than silently changing semantics.
+
+## Validation and experiment
+
+- Write a focused replay probe over real C002 decision roots covering BUILD, LIGHTNING, DOWNGRADE, and HOLD/veto where available. Compare the no-UCB fixed path against explicit N64 fixed allocation; verify the same ordered bundles, exact first sample seeds / first 64 sample values, final means, and chosen action. Exercise UCB allocation with a small budget and C024 budget, asserting warm counts, batch behavior, exact total pulls, deterministic repeated results, no sample-index overlap, and prefix node/cache reuse across batches. Verify leaf scoring calls use the canonical CriticLeaf root round and root perspective.
+- Run the official paired-side 32-game mirror after replay validation, using seeds 8100000–8100015, 8 jobs, Git for Windows Bash and `bash code/run_logged.sh`, unique suffix, `MVS_DEC_LAT=1`, explicit shared critic checkpoint/gamma/HP scale, and retries/watchdog. Verify startup envs, persistent mechanism counters, engine verdicts, no illegal actions, W/L, HP, action rates, and per-game latency. A later width test can use `AZAI_M52_KPOS` plus `AZAI_M52_UCB1_BUDGET_ARMS=9` on the wider arm to hold its maximum budget to the standard KPOS8+HOLD menu; preserve RNG arm ID 8 for HOLD and shift added positions after it.
+
+## Interpretation
+
+The offline 512-sample replay showed batch-8 UCB1 at c=.2, warm=4, and mean budget 32 had 70.7% held-out first-choice agreement and 0.0187 HP regret, versus 74.3% and 0.0148 HP for fixed 64. A separate equal-budget offline sweep on 111 original-menu points favored c=1.5 by point estimates. Both are finite historical replays; the live test keeps total pulls equal to C002 and treats the result as a small directional check.
