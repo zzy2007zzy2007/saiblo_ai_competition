@@ -146,7 +146,7 @@ def configure_gpu(critic, use_gpu: bool) -> str:
     return str(device)
 
 
-def score_candidate_tree(searcher, state, player: int, pos: tuple[int, int, int],
+def score_candidate_tree(searcher, state, player: int, pos: tuple[int, int, int] | None,
                          candidate_index: int, decision_idx: int, horizon: int,
                          n_samples: int) -> dict:
     """Run M52's exact tree sampler, score all unique nodes by actual depth."""
@@ -159,8 +159,9 @@ def score_candidate_tree(searcher, state, player: int, pos: tuple[int, int, int]
     searcher._critic_root_round = root_round
     searcher._critic_hp_now = hp_now
     child = state.clone()
-    op = Operation(OperationType(int(pos[0])), int(pos[1]), int(pos[2]))
-    child.apply_operation_list(int(player), [op])
+    if pos is not None:
+        op = Operation(OperationType(int(pos[0])), int(pos[1]), int(pos[2]))
+        child.apply_operation_list(int(player), [op])
     if int(player) == 1:
         child.advance_round()
 
