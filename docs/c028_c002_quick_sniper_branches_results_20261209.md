@@ -1,0 +1,23 @@
+# C028: C002 BASIC→QUICK→SNIPER same-state branches
+
+## Run and fidelity
+
+The formal run used 8 workers and completed in 7,434 seconds. All 45 assigned branches (15 source roots × stock, QUICK-only, and QUICK→SNIPER) returned valid terminal engine results. There were no invalid jobs. Each of the 15 live stock controls exactly reproduced its historical source action trace; each route branch exactly matched its QUICK-only counterpart through the later intervention. Every route applied the same tower's QUICK→SNIPER upgrade on the first subsequent C002 own turn, one round after the QUICK root action. The stock action at that later turn was different in every case. Stock and QUICK-only never naturally upgraded the selected tower to SNIPER.
+
+The source roots span 12 seeds, seats P0/P1=4/11, and stages early/mid/late=0/13/2. These roots were chosen outcome-blind as the first eligible point in each eligible source game. The source C002 agent won 13/15 games, so this sample has a strong win ceiling and primarily measures HP preservation among mostly winning trajectories. It is an exploratory, selected opportunity sample, not an estimate of upgrade frequency or a formal model comparison.
+
+## Terminal outcomes
+
+| Arm | C002 wins | Mean C002 HP difference | Paired change |
+| --- | ---: | ---: | ---: |
+| Stock control | 13/15 | 10.87 | reference |
+| QUICK-only | 13/15 | 11.67 | vs stock: +0.80 HP (7 positive, 1 tied, 7 negative) |
+| QUICK→SNIPER route | 12/15 | 12.00 | vs QUICK: +0.33 HP (8 positive, 0 tied, 7 negative) |
+
+Across the 15 roots, the route arm's terminal HP difference averaged +1.13 versus stock. Seed-clustered bootstrap 95% intervals were [−4.13, +3.71] HP for QUICK−stock, [−3.42, +4.88] for route−QUICK, and [−4.79, +6.04] for route−stock. These wide intervals include effects in either direction; this sample does not establish a benefit from either intervention.
+
+Selected per-root differences (C002 HP difference, route−QUICK) varied substantially: seed 9, −10; seed 12 P0, −4; seed 14 P0, +13; seed 18, −13; seed 19, +17. The complete per-root table and terminal HPs are in [`comparison_summary.json`](../training_history/c002_quick_sniper_branches_20261209/comparison_summary.json); raw branch rows and game logs are in [`training_history/c002_quick_sniper_branches_20261209`](../training_history/c002_quick_sniper_branches_20261209/).
+
+## Interpretation
+
+The smoke and formal trace checks show the branch hooks preserved the actual C002/RU prefix and made the requested later operation on the selected tower. This answers the mechanics question for these roots: QUICK followed by SNIPER was executable on separate own turns without reserving coins, and the route was applied at the first eligible subsequent turn. It does not imply the sequence is generally affordable or beneficial; roots were preselected for a BASIC→QUICK opportunity with at least 260 coins, and only 15 games were available. The no-intervention counterfactual after QUICK was continued under normal C002, as was the stock arm, so later game trajectories were allowed to diverge naturally.

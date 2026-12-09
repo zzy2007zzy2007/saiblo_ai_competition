@@ -19777,3 +19777,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261209_180719_c027_c002_same_state_branch_20261209/output.log`
 - **result**: 36个预选根、72/72分支有效（BUILD/LIGHTNING/DOWNGRADE veto各12根），全部精确复现介入前历史动作前缀，分支动作均被应用，非法数0。H48相对历史C002−RU的ΔHP（普通菜单替代/菜单外替代）：BUILD −0.17/+0.58，LIGHTNING +0.42/−0.08，DOWNGRADE veto +0.25/−0.75；全体 +0.17/−0.08。预选12根各跑完两个终局分支，终局ΔHP均值为−3.42/−4.25，C002胜场为6/12→7/12/5/12；样本过小，仅作描述。24个计划终局分支之外另有4条在H48前提前结束，未计入预选终局汇总。H48与终局在24个预选分支行中有17行两端均非零，其中7行符号相反。RU遥测29,948次决策，最大4,521ms，1次≥4.5s软阈值、0次≥6s硬阈值。运行10,498秒；方法、分层结果和局限见 [C027 same-state 分支结果](c027_c002_same_state_branch_results_20261209.md)。
+
+## 2026-12-09 21:42:23 — c028_c002_quick_sniper_20261209
+
+- **commit**: `c9e8ff6` (dirty: 7 files)
+- **exit**: 0，用时 7434s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/c002_quick_sniper_branches.py --phase run --workers 8
+  ```
+- **output**: `training_history/runs/20261209_214222_c028_c002_quick_sniper_20261209/output.log`
+- **result**: 45/45分支全部有效且到达终局，0非法。15个stock live control均精确复现历史完整动作轨迹；15个route分支在SNIPER介入前均与QUICK-only轨迹一致。所有15次SNIPER都在QUICK根操作后的下一次己方回合对同一塔成功应用，且QUICK-only在这些局中都没有自然升级该塔。终局C002胜场：stock 13/15、QUICK 13/15、route 12/15；平均C002 HP差：10.87、11.67、12.00。配对均值：QUICK−stock +0.80 HP（种子聚类bootstrap 95% [−4.13,+3.71]），route−QUICK +0.33（[−3.42,+4.88]），route−stock +1.13（[−4.79,+6.04]）。根样本有12个种子、P0/P1=4/11且源策略已赢13/15，存在明显胜局上限；15个机会样本不足以确认收益。运行7,434秒；详见 [C028 同局分支结果](c028_c002_quick_sniper_branches_results_20261209.md)。

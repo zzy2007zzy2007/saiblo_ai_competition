@@ -32,3 +32,7 @@ The opponent is never overridden. No historical action after the root is injecte
 ## Run status
 
 Plan written before code changes. Add the collector implementation, smoke, source root inventory, formal run ID, and results after execution.
+
+## Formal result
+
+The 45-branch run completed with all 45 valid and terminal. All 15 live stock-control branches exactly matched their historical source action traces, and all 15 route branches matched QUICK-only action history up to the later SNIPER intervention. Each route intervention applied to the same tower on the first subsequent own turn; no stock action at that turn was already the same SNIPER operation. No stock or QUICK-only branch naturally upgraded the selected tower to SNIPER. See [C028 results](c028_c002_quick_sniper_branches_results_20261209.md) for outcomes, clustered intervals, and limitations.
