@@ -18,3 +18,13 @@ An offline sample of 47 matched BUILD/LIGHTNING roots using H16 leaf references 
 ## Implementation parity smoke
 
 Before the official match, replay validation passed for the widened menu at 576 pulls (9 arms × 64): the first eight position streams and HOLD stream id 8 are preserved exactly; added positions use stream ids 9–16. On shared first-prefix samples, maximum score drift was 1.02e-6 HP. In checked BUILD r22 and LIGHTNING r40/r489 roots, position advances changed 5598→6071, 8210→8465, and 7439→7913 respectively; one LIGHTNING root selected added position ordinal 12. All 16 positions were legal. These are mechanics checks, not strength evidence.
+
+## C025 mirror result
+
+The official paired mirror completed with exit 0 and 32/32 engine-valid games. A was KPOS16; B was KPOS8. Results were **18W–14L–0D**, 56.2%; A won 9/16 as P0 and 9/16 as P1. Mean ΔHP(A−B) was **+0.875**, with seed-paired bootstrap 95% interval [−3.875, +5.46875]. This small sample is directionally positive but does not establish a strength gain.
+
+Both arms made 16,355 game decisions. A/B actions: LIGHTNING 441/438, BUILD 1,285/1,241, HOLD 13,572/13,715, DOWNGRADE 1,032/939. Median game-level per-decision latency percentiles (p50/p95/p99, ms) were A 422/3281/3625 and B 515.5/3140/3563. Timing came from an 8-job match and is not a single-process benchmark.
+
+All 32 games emitted the expected A/B startup and progress markers. The expanded A menu exposed all 17 arms including HOLD; observed pull counts equaled each logged `min(m,9)×64` cap. Teardown summaries survived in 16 A games (8,163 decisions, 4,358 multi-candidate decisions, 307 selections of newly added positions) and 15 B games (7,680 decisions, 4,228 multi-candidate decisions, zero new-position selections by definition). Other child teardown summaries were unavailable; periodic coverage snapshots reported A 16,034 decisions/2,085,632 pulls/29,251,032 prefix advances and B 15,941/2,122,624/29,329,740. In 300 periodic snapshots with A menu width above nine, 74 selected a new position; these snapshots are not a representative denominator and should not be interpreted as the overall selection rate.
+
+Official output: [C025 run log](../training_history/runs/20261209_150023_m52_c025_kpos16_ucb1_c15_vs_kpos8_32g_20261209/output.log); [C025 per-game logs](../training_history/m52_c025_kpos16_ucb1_c15_vs_kpos8_32g_20261209/).
