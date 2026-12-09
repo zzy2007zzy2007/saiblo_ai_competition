@@ -1774,6 +1774,25 @@ def main() -> int:
     STATS["seed"] = int(seed)   # 2026-10-28：过滤闸门/日志要带 seed（原来只有局部变量）
     _log(f"init: player={player} seed={seed} pid={os.getpid()}")
 
+    # Default-off one-shot same-state counterfactual hook. It runs after the
+    # ordinary C002 decision but before this bridge sends/applies the action,
+    # so the SDK judge and both persistent AI shadows see the same intervention.
+    _branch_spec = None
+    _branch_path = _env("AZAI_BRANCH_SPEC", "").strip()
+    if _branch_path:
+        import json as _branch_json
+        _bp = Path(_branch_path)
+        if not _bp.is_absolute():
+            _bp = Path(MVS.REPO_ROOT) / _bp
+        _branch_spec = _branch_json.loads(_bp.read_text(encoding="utf-8"))
+        if int(_branch_spec.get("seed", -1)) != seed or int(_branch_spec.get("player", -1)) != player:
+            raise RuntimeError(f"branch spec seed/player mismatch: init=({seed},{player}) spec={_branch_spec}")
+        if int(_branch_spec.get("round", -1)) < 0:
+            raise RuntimeError(f"branch spec has invalid round: {_branch_spec}")
+        _branch_spec["applied"] = False
+        _log(f"[branch] armed id={_branch_spec.get('id')} round={_branch_spec['round']} "
+             f"expected_stock={_branch_spec.get('expected_stock')} replacement={_branch_spec.get('replacement')}")
+
     from SDK.backend.model import Operation
     from SDK.utils.constants import OperationType
 
@@ -3156,6 +3175,40 @@ def main() -> int:
                 _t = time.monotonic()
                 _ops = decide()
                 _dt = time.monotonic() - _t
+            if _branch_spec is not None and not _branch_spec["applied"]:
+                _target_round = int(_branch_spec["round"])
+                _now_round = int(facade.round_index)
+                if _now_round > _target_round:
+                    raise RuntimeError(f"branch root passed: target={_target_round} now={_now_round}")
+                if player == int(_branch_spec["player"]) and _now_round == _target_round:
+                    from c002_branch_common import operation_triples as _branch_triples
+                    from c002_branch_common import state_fingerprint as _branch_fingerprint
+                    _stock = _branch_triples(_ops)
+                    _fingerprint, _rng_state = _branch_fingerprint(facade)
+                    _want_stock = [[int(v) for v in op] for op in _branch_spec["expected_stock"]]
+                    if _stock != _want_stock:
+                        raise RuntimeError(f"branch stock action mismatch id={_branch_spec.get('id')} "
+                                           f"round={_now_round} expected={_want_stock} got={_stock}")
+                    if _fingerprint != str(_branch_spec["expected_state_sha256"]):
+                        raise RuntimeError(f"branch state/RNG fingerprint mismatch id={_branch_spec.get('id')} "
+                                           f"round={_now_round} expected={_branch_spec['expected_state_sha256']} "
+                                           f"got={_fingerprint} rng={_rng_state}")
+                    from SDK.backend.model import Operation as _BranchOperation
+                    from SDK.utils.constants import OperationType as _BranchOperationType
+                    _replacement = [_BranchOperation(_BranchOperationType(int(op[0])), int(op[1]), int(op[2]))
+                                    for op in _branch_spec["replacement"]]
+                    _branch_accepted = []
+                    for _op in _replacement:
+                        if not facade.can_apply_operation(player, _op, pending=_branch_accepted):
+                            raise RuntimeError(f"branch replacement illegal id={_branch_spec.get('id')} "
+                                               f"op={(int(_op.op_type), int(_op.arg0), int(_op.arg1))}")
+                        _branch_accepted.append(_op)
+                    _replacement_tokens = _branch_triples(_replacement)
+                    _log(f"[branch] applied id={_branch_spec.get('id')} round={_now_round} "
+                         f"stock={_stock} replacement={_replacement_tokens} "
+                         f"state_sha256={_fingerprint} rng={_rng_state}")
+                    _ops = _replacement
+                    _branch_spec["applied"] = True
             T.finish()
             # 2026-10-31（`AZAI_CAND_VERBOSE=1`，**纯日志、默认关**）：把**真的发出去的**那串 op
             #   逐回合落盘。动机：统一候选 A/B 要报"行为差异"（HOLD 率 / 降级 churn / 升级次数 /
