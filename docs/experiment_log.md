@@ -19766,3 +19766,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261209_163354_m52_c026_kpos16_ucb_h10_n96_vs_c002_32g_20261209/output.log`
 - **result**: 正式 paired mirror 完成，32/32 有效、0 非法；A C026 为16W–16L，P0 6/16、P1 10/16，平均 ΔHP(A−B)=+0.09375，seed-paired bootstrap 95% [−5.7508,+6.125]。每臂各16,190次决策；A/B 的 LIGHTNING 433/434、BUILD 1177/1247、HOLD 13657/13457、DOWNGRADE 909/1024，其他操作14/28。按局中位延迟 p50/p95/p99：A 468.5/3382.5/3969ms，B 422/2664/3125ms。所有32份A日志均核实KPOS16、UCB c=1.5、N96/H10，B为C002 N64/H16。可用的A侧周期快照覆盖15,855 decision counters、3,032,160 pulls和24,504,617 prefix advances；16个A teardown summary覆盖8,192 decisions、4,749 multi pulls及321次新位置选择，均为部分遥测。运行53.9分钟；详情见 [C026 方案与结果](../../docs/plan_m52_c026_kpos16_ucb_h10_n96_20261209.md)。
+
+## 2026-12-09 18:07:19 — c027_c002_same_state_branch_20261209
+
+- **commit**: `7da067f` (dirty: 8 files)
+- **exit**: 0，用时 10498s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/branch_c002_vs_runnerup.py --phase run --workers 8
+  ```
+- **output**: `training_history/runs/20261209_180719_c027_c002_same_state_branch_20261209/output.log`
+- **result**: 36个预选根、72/72分支有效（BUILD/LIGHTNING/DOWNGRADE veto各12根），全部精确复现介入前历史动作前缀，分支动作均被应用，非法数0。H48相对历史C002−RU的ΔHP（普通菜单替代/菜单外替代）：BUILD −0.17/+0.58，LIGHTNING +0.42/−0.08，DOWNGRADE veto +0.25/−0.75；全体 +0.17/−0.08。预选12根各跑完两个终局分支，终局ΔHP均值为−3.42/−4.25，C002胜场为6/12→7/12/5/12；样本过小，仅作描述。24个计划终局分支之外另有4条在H48前提前结束，未计入预选终局汇总。H48与终局在24个预选分支行中有17行两端均非零，其中7行符号相反。RU遥测29,948次决策，最大4,521ms，1次≥4.5s软阈值、0次≥6s硬阈值。运行10,498秒；方法、分层结果和局限见 [C027 same-state 分支结果](c027_c002_same_state_branch_results_20261209.md)。
