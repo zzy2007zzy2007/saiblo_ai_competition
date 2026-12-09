@@ -1083,7 +1083,7 @@ network.py 对比验证 max|diff| = 0）：`gapmask / gapmax / region / grid / a
   bash _tmp_polpool_kgeo.sh
   ```
 - **output**: `training_history/runs/20260913_202822_polpool_kgeo_arm/output.log`
-- **result**: 更正 stderr suffix/tag 后完成 32/32 有效局，512 回合（有一局第446回合终局），A=UCB 挑战臂 13W–19L–0D（40.6%），P0 5/16、P1 8/16；平均 ΔHP(A−B)=−0.25，seed-paired bootstrap 95% [−3.53125,+2.8125]。A/B 动作计数 LIGHTNING 435/442、BUILD 1261/1321、HOLD 13524/13412、DOWNGRADE 1022/1075；两臂各16268次动作。游戏级延迟百分位中位数 p50/p95/p99(ms)：A 437/3242.5/3609，B 484.5/2867.5/3187.5。A 的32路日志均有 UCB marker，B 无；累计 UCB 15947 decisions、2162368 pulls（预算相等）、29965066 prefix advances。详情见 [C024 方案与结果](../../docs/plan_m52_flat_ucb1_rollouts_20261209.md)。
+- **result**: 更正 stderr suffix/tag 后完成 32/32 有效局；30 局到512回合，两局分别在446和462回合终局。A=UCB 挑战臂 13W–19L–0D（40.6%），P0 5/16、P1 8/16；平均 ΔHP(A−B)=−0.25，seed-paired bootstrap 95% [−3.53125,+2.8125]。A/B 动作计数 LIGHTNING 435/442、BUILD 1261/1321、HOLD 13524/13412、DOWNGRADE 1022/1075；两臂各16268次动作。游戏级延迟百分位中位数 p50/p95/p99(ms)：A 437/3242.5/3609，B 484.5/2867.5/3187.5。A 的32路日志均有 UCB marker，B 无；累计 UCB 15947 decisions、2162368 pulls（预算相等）、29965066 prefix advances。三组相同叶数的单CPU诊断，BUILD 576叶/18→110 critic forwards、DOWNGRADE 128叶/4→32、LIGHTNING 576叶/18→353；细节见 [C024 方案与结果](../../docs/plan_m52_flat_ucb1_rollouts_20261209.md)。
 
 ## 2026-09-13 22:13:07 — v50pool336_kgeo
 
