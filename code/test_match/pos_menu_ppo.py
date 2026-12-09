@@ -108,6 +108,11 @@ class PpoMenu:
         self._feat = None
         self._macro: tuple[int, ...] = ()
         self._cache: dict[tuple, list] = {}
+        # The class log probabilities are retained only for the opt-in flat
+        # score bonus. They come from the same masked forward as this menu.
+        self._class_logp_bonus_enabled = (
+            float(os.environ.get("AZAI_FLAT_CLASS_LOGP_BONUS_HP", "0") or 0.0) != 0.0)
+        self._class_log_probs_by_state: dict[tuple, dict[int, float]] = {}
         self.n_calls = self.n_hit = 0
         self.n_empty = 0            # 菜单生成失败/为空的次数（**护栏**：应为 0）
         self.n_filtered = 0         # 被 can_apply 第二道防线滤掉的候选数（**护栏**：应很小）
@@ -171,8 +176,51 @@ class PpoMenu:
                                 "stats": torch.from_numpy(stats).unsqueeze(0)})
             logp = masked_log_softmax(logits.view(1, -1),
                                      torch.from_numpy(mask).view(1, -1))[0]
+        if self._class_logp_bonus_enabled:
+            key = _fingerprint(state, player)
+            self._class_log_probs_by_state[key] = {
+                int(c): float(logp[i].item())
+                for i, c in enumerate(self._macro) if mask[i]}
         probs = logp.exp().cpu().numpy()
         return {int(c): float(probs[i]) for i, c in enumerate(self._macro) if mask[i]}
+
+    def flat_class_logprob_deltas(self, state: Any, player: int,
+                                  bundles: Sequence) -> list[float]:
+        """Return ``log π(class)-log π(HOLD)`` per C022 single-action bundle.
+
+        This consumes log probabilities saved during the menu's existing root
+        forward. Unsupported/missing metadata raises instead of silently using
+        a partial or differently normalized adjustment.
+        """
+        key = _fingerprint(state, player)
+        log_probs = self._class_log_probs_by_state.get(key)
+        if log_probs is None:
+            raise RuntimeError("C023 class log probabilities missing for the C022 root menu")
+        from my_ai.az_intent import ppo_v3_pos as P
+
+        hold_logp = log_probs.get(int(P.HOLD_CLS))
+        if hold_logp is None or not np.isfinite(hold_logp):
+            raise RuntimeError("C023 requires a finite masked HOLD log probability")
+        deltas: list[float] = []
+        for index, bundle in enumerate(bundles):
+            if len(bundle) == 0:
+                cls = int(P.HOLD_CLS)
+            elif len(bundle) == 1:
+                op = P._pos_to_operation(bundle[0])
+                cls = None if op is None else P._op_class(op)
+                if cls is None:
+                    raise RuntimeError(f"C023 cannot map candidate bundle {index} to a PPO class")
+                cls = int(cls)
+            else:
+                raise RuntimeError(
+                    f"C023 supports C022 single-action bundles plus HOLD; bundle {index} "
+                    f"contains {len(bundle)} operations")
+            class_logp = log_probs.get(cls)
+            if class_logp is None or not np.isfinite(class_logp):
+                raise RuntimeError(
+                    f"C023 candidate class {cls} has no finite legal masked log probability")
+            deltas.append(float(class_logp - hold_logp))
+        return deltas
 
     # ── 某类的**位置候选**（已过 can_apply）──────────────────────────────────
     def positions(self, state: Any, player: int, cls: int) -> list[tuple[int, int, int]]:
@@ -359,9 +407,9 @@ class PpoMenu:
                     op = P._pos_to_operation(b[0])
                     if op is None or P._op_class(op) != P.BUILD_CLS:
                         continue
-                    key = tuple(tuple(int(v) for v in op) for op in b)
-                    if key not in seen_builds:
-                        seen_builds.add(key)
+                    bundle_key = tuple(tuple(int(v) for v in op) for op in b)
+                    if bundle_key not in seen_builds:
+                        seen_builds.add(bundle_key)
                         builds.append(b)
                 if builds:
                     bundles = [hold_bundle] + builds
@@ -375,7 +423,11 @@ class PpoMenu:
             self.n_empty += 1
         self._cache[key] = bundles
         if len(self._cache) > 4096:
+            current_log_probs = self._class_log_probs_by_state.get(key)
             self._cache.clear()
+            self._class_log_probs_by_state.clear()
+            if current_log_probs is not None:
+                self._class_log_probs_by_state[key] = current_log_probs
         self.t_ms.append((_time.perf_counter() - t0) * 1000.0)
         return bundles
 

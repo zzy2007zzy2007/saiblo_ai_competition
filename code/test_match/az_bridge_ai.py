@@ -1590,6 +1590,8 @@ def build_engine(seed: int, player: int):
             rollout_share_prefix=bool(int(_env("AZAI_FLAT_SHARE_PREFIX", "0"))),
             rollout_dedupe_weight=bool(int(_env("AZAI_FLAT_DEDUPE", "0"))),
             qnet_scorer=_qnet_scorer,
+            class_logp_bonus_hp_per_nat=float(
+                _env("AZAI_FLAT_CLASS_LOGP_BONUS_HP", "0") or 0.0),
         )
         mcts = _searcher_cls(
             net_fn,
@@ -1633,6 +1635,9 @@ def build_engine(seed: int, player: int):
              f"batch={_env('AZAI_FLAT_BATCH','32')} eval={_env('AZAI_FLAT_EVAL','net')} "
              f"rounds={_env('AZAI_FLAT_ROUNDS','39000')}"
              + (f" cand_mode={_cand_mode}" if _cand_mode in ("unified", "shape_pin", "unified_noupg", "unified_single") else ""))
+        if mcts.class_logp_bonus_hp_per_nat:
+            _log(f"[class_logp_bonus] armed lambda_hp_per_nat="
+                 f"{mcts.class_logp_bonus_hp_per_nat:.6g} scope=C022-single-action-plus-HOLD")
     elif _search_kind == "unified":
         # **统一动作搜索**（2026-10-21）：不做类仲裁，直接枚举原子动作
         # （建塔/升级/降级/闪电/HOLD）逐个 rollout 打分，剩余预算复评 top-k。
@@ -3362,6 +3367,12 @@ def main() -> int:
         _log(f"[pospin=ppo] 阶段 1 核对: stage1_from_ppo={_n_ppo} dec_n={_n_dec} "
              f"menu_empty={_bad} ⇒ {'✓ 全部决策都来自 ppo 菜单' if (_n_ppo == _n_dec and _bad <= 0) else '!! 不一致'}")
         _log(_mn.summary())
+    _bonus = float(getattr(mcts, "class_logp_bonus_hp_per_nat", 0.0))
+    if _bonus:
+        _log(f"[class_logp_bonus] coverage lambda_hp_per_nat={_bonus:.6g} "
+             f"decisions={int(getattr(mcts, 'n_class_logp_bonus_decisions', 0))} "
+             f"candidates={int(getattr(mcts, 'n_class_logp_bonus_candidates', 0))} "
+             f"changed_selections={int(getattr(mcts, 'n_class_logp_bonus_changed', 0))}")
     # **M52**：critic 叶子的收尾读数（**只在 `AZAI_LEAF_SRC=critic` 时打** ⇒ 默认日志逐字不变）。
     #   `n_states` = critic **真的**给多少个叶子打过分的正面证据（=0 ⇒ 机制没接上 ⇒ FATAL）。
     _clobj = _LEAF.get("obj")

@@ -122,6 +122,9 @@ class FlatRolloutGreedy(BundleMCTS):
                  # 2026-11-02（Q 网 s2 混合，实验 B）：`QNetScorer`；默认 None ⇒ 零影响。
                  #   权重读 `AZAI_QNET_S2_MIX`（默认 0 = 关）。见 `search()` 末尾的混合块。
                  qnet_scorer=None,
+                 # C023: add masked PPO class log-probability differences in HP units.
+                 # Zero keeps the existing raw-Q selection path untouched.
+                 class_logp_bonus_hp_per_nat: float = 0.0,
                  **kwargs):
         super().__init__(*args, **kwargs)
         assert eval_mode in ("net", "hand"), eval_mode
@@ -239,6 +242,19 @@ class FlatRolloutGreedy(BundleMCTS):
         self.qnet_scorer = qnet_scorer
         self.qnet_s2_mix = float(_os.environ.get("AZAI_QNET_S2_MIX", "0"))
         self.last_qnet_mix = None
+        self.class_logp_bonus_hp_per_nat = float(class_logp_bonus_hp_per_nat)
+        if not np.isfinite(self.class_logp_bonus_hp_per_nat) or self.class_logp_bonus_hp_per_nat < 0:
+            raise ValueError("C023 class log-probability bonus must be a finite nonnegative HP/nat value")
+        if self.class_logp_bonus_hp_per_nat and self.qnet_s2_mix != 0.0:
+            raise ValueError("C023 class log-probability bonus does not combine with QNet S2 mixing")
+        if (self.class_logp_bonus_hp_per_nat
+                and _os.environ.get("AZAI_FLAT_SPARSE_UCB", "0").strip() == "1"):
+            raise ValueError("C023 requires flat rollout Q scores; sparse UCB is incompatible")
+        self.n_class_logp_bonus_decisions = 0
+        self.n_class_logp_bonus_candidates = 0
+        self.n_class_logp_bonus_changed = 0
+        self._class_logp_bonus_first_logged = False
+        self.last_class_logp_bonus = None
         if eval_mode == "net" and value_model is None:
             raise ValueError("eval_mode='net' 需要 value_model（load_three_models 的第三个返回值）")
         if eval_mode == "net" and feature_extractor is None:
@@ -773,6 +789,9 @@ class FlatRolloutGreedy(BundleMCTS):
         from SDK.backend.model import Operation
         from SDK.utils.constants import OperationType
 
+        if self.class_logp_bonus_hp_per_nat and getattr(self, "critic_leaf", None) is None:
+            raise RuntimeError("C023 HP/nat class bonus requires the HP-unit CriticLeaf scorer")
+
         import time as _time
         _t_expand = _time.perf_counter()
         root = BundleNode(state=state.clone(), player=player)
@@ -1090,11 +1109,54 @@ class FlatRolloutGreedy(BundleMCTS):
                 print(f"[qnet_mix] w={self.qnet_s2_mix} 候选Q(前8)={_dbg}",
                       file=sys.stderr, flush=True)
 
+        # C023: keep raw `last_scores` as Q_flat and alter only the argmax
+        # selection vector. The C022 menu supplies deltas from the same masked
+        # PPO forward used to construct its candidates.
+        class_logp_raw_best = None
+        if self.class_logp_bonus_hp_per_nat:
+            if type(self) is not FlatRolloutGreedy:
+                raise RuntimeError("C023 is scoped to the canonical FlatRolloutGreedy search path")
+            menu = self.candidate_fn
+            if (menu is None or not getattr(menu, "hold_runnerup_build", False)
+                    or int(getattr(menu, "topk_cls", 0)) != 1):
+                raise RuntimeError("C023 requires the C022 top-1 HOLD / runner-up BUILD menu")
+            delta_fn = getattr(menu, "flat_class_logprob_deltas", None)
+            if not callable(delta_fn):
+                raise RuntimeError("C023 candidate menu does not expose masked class log-probability deltas")
+            deltas = np.asarray(delta_fn(state, player, bundles), dtype=np.float64)
+            if deltas.shape != scores.shape or not np.isfinite(deltas).all():
+                raise RuntimeError("C023 received invalid or misaligned class log-probability deltas")
+            for i, bundle in enumerate(bundles):
+                if len(bundle) == 0 and deltas[i] != 0.0:
+                    raise RuntimeError("C023 HOLD candidate must have exactly zero class bonus")
+            bonus = self.class_logp_bonus_hp_per_nat * deltas
+            _selection = scores + bonus
+            self.last_class_logp_bonus = bonus.copy()
+            self.n_class_logp_bonus_decisions += 1
+            self.n_class_logp_bonus_candidates += int(len(bundles))
+            if (not np.isfinite(scores).any()
+                    or np.nanmax(scores) - np.nanmin(scores) < 1e-9):
+                class_logp_raw_best = int(np.argmax(priors)) if priors.size else 0
+            else:
+                class_logp_raw_best = int(
+                    np.nanargmax(np.where(np.isfinite(scores), scores, -np.inf)))
+
         # 退化保护：全 NaN / 全相等时退回先验（沿用 Depth0Greedy 的做法）
         if not np.isfinite(_selection).any() or np.nanmax(_selection) - np.nanmin(_selection) < 1e-9:
             best = int(np.argmax(priors)) if priors.size else 0
         else:
             best = int(np.nanargmax(np.where(np.isfinite(_selection), _selection, -np.inf)))
+
+        if self.class_logp_bonus_hp_per_nat:
+            changed = int(best != class_logp_raw_best)
+            self.n_class_logp_bonus_changed += changed
+            if not self._class_logp_bonus_first_logged:
+                print(f"[class_logp_bonus] applied lambda_hp_per_nat="
+                      f"{self.class_logp_bonus_hp_per_nat:.6g} candidates={n_cand} "
+                      f"raw_best={class_logp_raw_best} adjusted_best={best} "
+                      f"changed={changed} hold_bonus_hp=0 raw_scores_preserved=1",
+                      file=sys.stderr, flush=True)
+                self._class_logp_bonus_first_logged = True
 
         policy = np.zeros(n_cand, dtype=np.float32)
         policy[best] = 1.0
