@@ -1790,6 +1790,13 @@ def main() -> int:
         if int(_branch_spec.get("round", -1)) < 0:
             raise RuntimeError(f"branch spec has invalid round: {_branch_spec}")
         _branch_spec["applied"] = False
+        _branch_followup = _branch_spec.get("followup")
+        if _branch_followup is not None:
+            if int(_branch_followup.get("tower_id", -1)) < 0:
+                raise RuntimeError(f"branch followup has invalid tower id: {_branch_followup}")
+            _branch_followup["status"] = "waiting"
+            _branch_followup["checks"] = 0
+            _branch_followup["applied_round"] = None
         _log(f"[branch] armed id={_branch_spec.get('id')} round={_branch_spec['round']} "
              f"expected_stock={_branch_spec.get('expected_stock')} replacement={_branch_spec.get('replacement')}")
 
@@ -3209,6 +3216,52 @@ def main() -> int:
                          f"state_sha256={_fingerprint} rng={_rng_state}")
                     _ops = _replacement
                     _branch_spec["applied"] = True
+            if (_branch_spec is not None and _branch_spec["applied"]
+                    and _branch_spec.get("followup") is not None):
+                _follow = _branch_spec["followup"]
+                _follow_state = str(_follow.get("status", "waiting"))
+                _now_round = int(facade.round_index)
+                _root_round = int(_branch_spec["round"])
+                if (_follow_state == "waiting" and player == int(_branch_spec["player"])
+                        and _now_round > _root_round):
+                    _follow["checks"] = int(_follow.get("checks", 0)) + 1
+                    _tower_id = int(_follow["tower_id"])
+                    _tower = next((t for t in facade.towers
+                                   if int(t.tower_id) == _tower_id
+                                   and int(t.player) == int(_branch_spec["player"])), None)
+                    if _tower is None:
+                        _follow["status"] = "tower_destroyed"
+                        _log(f"[branch_followup] id={_branch_spec.get('id')} round={_now_round} "
+                             f"status=tower_destroyed tower_id={_tower_id} checks={_follow['checks']}")
+                    elif int(_tower.tower_type) != 2:
+                        _follow["status"] = "tower_changed"
+                        _log(f"[branch_followup] id={_branch_spec.get('id')} round={_now_round} "
+                             f"status=tower_changed tower_id={_tower_id} "
+                             f"tower_type={int(_tower.tower_type)} checks={_follow['checks']}")
+                    else:
+                        from SDK.backend.model import Operation as _BranchOperation
+                        from SDK.utils.constants import (OperationType as _BranchOperationType,
+                                                         TowerType as _BranchTowerType)
+                        _coins = int(facade.coins[int(_branch_spec["player"])])
+                        _sniper = _BranchOperation(_BranchOperationType.UPGRADE_TOWER,
+                                                   _tower_id, int(_BranchTowerType.SNIPER))
+                        _can_sniper = (_coins >= 200
+                                       and facade.can_apply_operation(int(_branch_spec["player"]), _sniper))
+                        if _can_sniper:
+                            from c002_branch_common import operation_triples as _branch_triples
+                            _stock_follow = _branch_triples(_ops)
+                            _ops = [_sniper]
+                            _follow["status"] = "applied"
+                            _follow["applied_round"] = _now_round
+                            _log(f"[branch_followup] applied id={_branch_spec.get('id')} round={_now_round} "
+                                 f"tower_id={_tower_id} coins={_coins} checks={_follow['checks']} "
+                                 f"stock={_stock_follow} replacement={_branch_triples(_ops)} "
+                                 f"same_as_stock={int(_stock_follow == _branch_triples(_ops))}")
+                        else:
+                            _why = "insufficient_coins" if _coins < 200 else "not_legal"
+                            _log(f"[branch_followup] waiting id={_branch_spec.get('id')} round={_now_round} "
+                                 f"reason={_why} tower_id={_tower_id} tower_type=2 coins={_coins} "
+                                 f"checks={_follow['checks']}")
             T.finish()
             # 2026-10-31（`AZAI_CAND_VERBOSE=1`，**纯日志、默认关**）：把**真的发出去的**那串 op
             #   逐回合落盘。动机：统一候选 A/B 要报"行为差异"（HOLD 率 / 降级 churn / 升级次数 /
@@ -3504,6 +3557,11 @@ def main() -> int:
     if int(_env("AZAI_MC_LEGACY", "0") or 0) == 1:
         _log(f"[legacy] mc_legacy_taken={int(getattr(mcts, 'legacy_taken', 0))} "
              f"（= MC 仲裁选中的次数；LEGACY 下这些走的是 2026-10-22 之前的解析路径）")
+    if _branch_spec is not None and _branch_spec.get("followup") is not None:
+        _follow = _branch_spec["followup"]
+        _log(f"[branch_followup] final id={_branch_spec.get('id')} "
+             f"status={_follow.get('status', 'waiting')} checks={_follow.get('checks', 0)} "
+             f"applied_round={_follow.get('applied_round')} terminal={facade.terminal}")
     _log(f"结束: rounds={STATS['rounds']} terminal={facade.terminal} winner={facade.winner} "
          f"hp={[b.hp for b in facade.bases]} mismatch={STATS['mismatch']} "
          f"illegal={STATS['illegal']} illegal_checked={STATS.get('illegal_checked', 0)} "
