@@ -24,6 +24,8 @@ Replaying all 15 route logs with the C++ engine reproduced the recorded terminal
 
 After the downgrade, 13 of those same tower IDs were eventually dismantled by C002. The remaining two disappeared during round resolution after returning to QUICK (seed 11 P1, round 342) or BASIC (seed 13 P1, round 260). The terminal results therefore measure a forced upgrade followed by C002's normal continuation, which almost always kept the upgraded tower for only the upgrade round.
 
+The engine resets the attack timer on upgrade, and SNIPER requires two rounds before it can fire. Comparing each turret's cooldown before and after round resolution showed zero shots from all 14 one-round SNIPERs. The eight-round SNIPER fired four times (rounds 218, 220, 222, and 224). Two towers gained HP from the upgrade, one by 10 HP and one by 1 HP. Each upgrade cost 200 coins and each full-health downgrade refunded 180. The upgrade could also affect nearby ants' movement through the tower risk field before it fired.
+
 ## Interpretation
 
 The smoke and formal trace checks show the branch hooks preserved the actual C002/RU prefix and made the requested later operation on the selected tower. This answers the mechanics question for these roots: QUICK followed by SNIPER was executable on separate own turns without reserving coins, and the route was applied at the first eligible subsequent turn. It does not imply the sequence is generally affordable or beneficial; roots were preselected for a BASIC→QUICK opportunity with at least 260 coins, and only 15 games were available. The no-intervention counterfactual after QUICK was continued under normal C002, as was the stock arm, so later game trajectories were allowed to diverge naturally.
