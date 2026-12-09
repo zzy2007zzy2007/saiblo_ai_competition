@@ -19755,3 +19755,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261209_150023_m52_c025_kpos16_ucb1_c15_vs_kpos8_32g_20261209/output.log`
 - **result**: 正式 paired mirror 完成，32/32 有效，A=KPOS16 为 18W–14L–0D (56.2%)，A P0/P1 各9/16，ΔHP(A−B)=+0.875，seed-paired bootstrap 95% [−3.875,+5.46875]。两臂共各16,355决策；LIGHTNING 441/438、BUILD 1285/1241、HOLD 13572/13715、DOWNGRADE 1032/939。中位按局延迟 p50/p95/p99(ms)：A 422/3281/3625，B 515.5/3140/3563。32局均有正确臂配置与进度 marker；每个观测预算均匹配 `min(m,9)×64`。A 16 个 teardown summary 记录8163决策/4358 multi/307次新位置选择，B 15 个 summary 记录7680/4228/0；其他 child teardown 未保留。周期汇总 A/B 分别16034/15941决策、2085632/2122624 pulls、29251032/29329740 prefix advances。A 菜单宽度>9 的300条周期快照中74次选中新位置，非代表性分母，不能当全局选择率。详见 [C025 方案与结果](../../docs/plan_m52_kpos16_ucb1_widening_20261209.md)。
+
+## 2026-12-09 16:33:54 — m52_c026_kpos16_ucb_h10_n96_vs_c002_32g_20261209
+
+- **commit**: `94bec97` (dirty: 7 files)
+- **exit**: 0，用时 3235s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/m52_c026_kpos16_ucb_h10_n96_vs_c002_32g_20261209 --flat-env=AZAI_M52_KPOS=16;AZAI_M52_UCB1_C=1.5;AZAI_M52_UCB1_BUDGET_ARMS=9;AZAI_M52_ROLLOUTS=96;AZAI_M52_HORIZON=10;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0 --mcts-env=AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0
+  ```
+- **output**: `training_history/runs/20261209_163354_m52_c026_kpos16_ucb_h10_n96_vs_c002_32g_20261209/output.log`
+- **result**: 正式 paired mirror 完成，32/32 有效、0 非法；A C026 为16W–16L，P0 6/16、P1 10/16，平均 ΔHP(A−B)=+0.09375，seed-paired bootstrap 95% [−5.7508,+6.125]。每臂各16,190次决策；A/B 的 LIGHTNING 433/434、BUILD 1177/1247、HOLD 13657/13457、DOWNGRADE 909/1024，其他操作14/28。按局中位延迟 p50/p95/p99：A 468.5/3382.5/3969ms，B 422/2664/3125ms。所有32份A日志均核实KPOS16、UCB c=1.5、N96/H10，B为C002 N64/H16。可用的A侧周期快照覆盖15,855 decision counters、3,032,160 pulls和24,504,617 prefix advances；16个A teardown summary覆盖8,192 decisions、4,749 multi pulls及321次新位置选择，均为部分遥测。运行53.9分钟；详情见 [C026 方案与结果](../../docs/plan_m52_c026_kpos16_ucb_h10_n96_20261209.md)。
