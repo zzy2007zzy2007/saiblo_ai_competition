@@ -46,17 +46,19 @@ SNIPER 的主要障碍不是“PPO 看见合法 SNIPER 后仍不肯选”。它�
 
 ## C002（当前 M52）真实对手轨迹：机会由经济状态决定
 
-针对“最新 M52 是否用 SNIPER”，用现有 C++ 对局日志回放实际操作。runner-up 轨迹含 seeds 7–22、两座位共 32 局：seeds 7–14 来自 `match_results/ladder_logs/E3_G99_CRITICLEAF_VS_RUNNERUP/`，seeds 15–22 来自 `match_results/ladder_logs/C002_M52_RU_15_22_J8_20261203/`。champion 轨迹为 seeds 15–30 两座位 32 局，目录 `match_results/ladder_logs/C002_M52_CHAMP_15_30_J8_20261203/`。两批均从初始确认 C++ 状态开始，按每个 p0/p1 操作块推进；在己方操作前检查 coins、自己的塔型/等级及 `TOWER_UPGRADE_TREE` 直接子型的 `can_apply_operation`。实际 L2 以操作目标塔 ID 与操作后的塔型核对；终局基地 HP 与每个 `RESULT` 比对。两批终局 HP 均验证通过。此次 census 是临时只读脚本，未提交独立复现器；匹配驱动命令和 C002 固定配置分别见 [`experiment_log.md`](experiment_log.md) 中 2026-12-01/03 对应记录与 [`battle_config_registry.md`](battle_config_registry.md) 的 C002。
+针对“最新 M52 是否用 SNIPER”，用现有 C++ 对局日志回放实际操作。runner-up 轨迹含 seeds 7–22、两座位共 32 局：seeds 7–14 来自 `match_results/ladder_logs/E3_G99_CRITICLEAF_VS_RUNNERUP_16/`，seeds 15–22 来自 `match_results/ladder_logs/C002_M52_RU_15_22_J8_20261203/`。champion 轨迹为 seeds 15–30 两座位 32 局，目录 `match_results/ladder_logs/C002_M52_CHAMP_15_30_J8_20261203/`。两批均从初始确认 C++ 状态开始，按每个 p0/p1 操作块推进；在己方操作前检查 coins、自己的塔型/等级及 `TOWER_UPGRADE_TREE` 直接子型的 `can_apply_operation`。实际 L2 以操作目标塔 ID 与操作后的塔型核对；终局基地 HP 与每个 `RESULT` 比对。两批终局 HP 均验证通过。此次 census 是临时只读脚本，未提交独立复现器；匹配驱动命令和 C002 固定配置分别见 [`experiment_log.md`](experiment_log.md) 中 2026-11-28 与 2026-12-03 的对应记录，以及 [`battle_config_registry.md`](battle_config_registry.md) 的 C002。
 
 | 对局分布 / 视角 | 决策点 | 关键机会与执行 |
 |---|---:|---|
 | C002 对 runner-up，C002 自己 | 16,338 | coins≥200 有 3,982；合法任意 L2 116（HEAVY 114、MORTAR 2）；有 QUICK 仅 36 次，金币范围 2–65，合法/执行 SNIPER 均 0 |
-| runner-up 对 C002 | — | 有 QUICK 490 个决策点，合法 SNIPER 158 次，实际 SNIPER 91 次；该样本里的实际 L2 共 91 次且全为 SNIPER |
+| runner-up 对 C002 | 16,338 | 有 QUICK 490 个决策点，合法 SNIPER 158 次，实际 SNIPER 91 次；该样本里的实际 L2 共 91 次且全为 SNIPER |
 | C002 对 runner-up 的两步前置状态 | — | 961 个决策（分布于 15/32 局）同时有 coins≥260 且可合法 BASIC→QUICK：461/10 局在 seeds 7–14，500/5 局在 seeds 15–22 |
-| C002 对 champion，C002 自己 | — | coins≥260 且可合法 BASIC→QUICK 有约 183 个决策、5/32 局；尽管有 QUICK 的决策约 4,282 个，其金币最高 123，合法与实际 L2 均 0 |
-| champion 对 C002 | — | 本 32 局样本没有合法或实际 L2；不要外推成 champion 在其他局/版本也不升级 |
+| C002 对 champion，C002 自己 | 16,263 | coins≥260 且可合法 BASIC→QUICK 有 183 个决策、5/32 局；有 QUICK 的 50 个决策金币最高 123，合法与实际 L2 均 0 |
+| champion 对 C002 | 16,263 | 有 QUICK 的 4,282 个决策金币最高 186，本 32 局样本没有合法或实际 L2；不要外推成 champion 在其他局/版本也不升级 |
 
 coins≥260 且 BASIC→QUICK 可用是一个**两步潜在窗口**：花 60 升 QUICK 后，理论上还剩至少 200 可用于以后一次 SNIPER 升级；它不保证钱会留到下一己方回合，也不代表类 8 当下可用。表中是状态计数，不是成功升级概率。
+
+对 runner-up 的 15 局中，C002 第一次出现该两步窗口的回合中位数是 236（范围 162–442）。同一批 32 局里，runner-up 每局都升级了至少一座 SNIPER，首次执行回合中位数是 211（范围 100–398）。剩余有效回合数可能影响投资价值，复测时应保留回合分层。
 
 ## 未检验的路与下一步判据
 
