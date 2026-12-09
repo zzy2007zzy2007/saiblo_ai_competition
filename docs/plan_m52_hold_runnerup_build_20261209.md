@@ -20,6 +20,14 @@ No class-logit blending or other score changes are included in this candidate.
 - Use a unique suffix, `MVS_DEC_LAT=1`, `bash code/run_logged.sh` through Git for Windows bash, two invalid retries, and a 5400-second game watchdog. Verify arm environment, per-arm hit counters, legality, terminal verdicts, official W/L/ΔHP, seat split, and per-game latency.
 - Before formal launch, compare default-off candidate generation with historical C002 and smoke one targeted top1-HOLD/runner-up-BUILD state. Check exact runner-up identity, S1HP position order, op legality, HOLD index 0, and unchanged HOLD rollout score.
 
+## Results
+
+- Formal paired C022 vs C002 completed all 32 games as valid engine terminals, with no retries or illegal actions. Both arms used flat N64/H16, KPOS=8, E3 iter0050 critic with γ=.99 and HP scale 1.0; only A enabled `AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=1`. Results are in `training_history/m52_c022_hold_runnerup_build_vs_c002_32g_20261209/` and the `run_logged` output.
+- A finished **18W–14L–0D** (56.2%); seat split was **6/16 in P0** and **12/16 in P1**. Mean ΔHP(A−B) was **−0.3125**; seed-paired bootstrap 95% interval **[−7.6875,+6.50] HP**. The interval is broad and includes both meaningful losses and gains, so this run does not establish a strength improvement.
+- Per-decision action counts (15,700 decisions per arm): LIGHTNING **380/15,700 (2.420%)** for A vs **419/15,700 (2.669%)** for B (−0.248 percentage points; paired seed bootstrap 95% [−0.493,−0.037] pp); BUILD **1,593 vs 1,139**; HOLD **12,527 vs 13,168**. These are full-run frequencies and do not isolate the gated HOLD→BUILD decisions.
+- Median across games of per-game decision-latency percentiles: A p50/p95/p99 **438/2,437.5/3,024 ms**, B **367/2,226.5/2,836 ms**. These reflect the 8-worker match run, not standalone single-process timing.
+- The formal logs verified the opt-in arm environment, but did not include the `PpoMenu` teardown coverage counters. Therefore the number of eligible top-1-HOLD / runner-up-BUILD decisions and the number of actual switches cannot be recovered from the summary; do not interpret the missing counter as zero. The targeted smoke before the match verified the exact runner-up gate, eight legal S1HP positions, HOLD at index 0, and identical HOLD rollout score.
+
 ## Interpretation boundary
 
-This is an initial actionability test, not a tuning sweep. It checks whether S1HP-ranked BUILD options add useful alternatives in a narrow HOLD slice; it does not alter the PPO class probabilities or claim a general HOLD policy change.
+This was an initial actionability test, not a tuning sweep. It tested a narrow HOLD slice and did not alter PPO class probabilities. The result is inconclusive on strength and does not support a general HOLD policy claim.

@@ -19700,3 +19700,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261209_103116_m52_c002_downgrade_veto_gap_20261209/output.log`
 - **result**: 对 C002 中 5,837 个“实际 HOLD 且 masked PPO top-1=DOWNGRADE”的 replay 点，按32个 game-seat 日志各无放回抽8点（共256），按各日志 veto-frame 大小加权。256/256 用原始 C002 `searcher.search` N64/H16、G99 critic、seed53、`decision_idx=round+1` 重跑均复现 HOLD；实际候选顺序为降级位置再 HOLD，合法位置均过引擎校验。Gap=`Q(HOLD)-max Q(DOWNGRADE)` 加权均值 .765 HP，中位 .481，P10/P25/P75/P90/P95=.099/.254/1.076/1.692/2.059，样本最大4.538；gap≤.05/.1/.25/.5/1 的加权占比5.1/10.1/24.7/51.1/71.7%。降级候选数加权分布：1个93.3%、2个5.75%、3个.95%。early/mid/late 中位差为.557/.468/.472 HP（n=69/82/105）。8 CPU workers 用时51s。原始候选分数在 `training_history/m52_c002_downgrade_veto_gap_20261209/raw.jsonl`；加权与平衡抽样注意事项见 `docs/plan_m52_c002_downgrade_veto_gap_20261209.md`。
+
+## 2026-12-09 10:58:27 — m52_c022_hold_runnerup_build_vs_c002_32g_20261209
+
+- **commit**: `9c915b0` (dirty: 7 files)
+- **exit**: 0，用时 2816s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/m52_c022_hold_runnerup_build_vs_c002_32g_20261209 --flat-env=AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=1 --mcts-env=AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0
+  ```
+- **output**: `training_history/runs/20261209_105827_m52_c022_hold_runnerup_build_vs_c002_32g_20261209/output.log`
+- **result**: 32/32 局有效引擎终局，无重跑、无非法。C022 A 为 18W–14L–0D（56.2%），P0 6/16、P1 12/16；平均 ΔHP(A−B)=−0.3125，按 seed 配对 bootstrap 95% 区间 [−7.6875,+6.50] HP。两臂均核实为 flat N64/H16、KPOS=8、E3 iter0050 critic γ=.99、HP scale=1.0，唯一差异为 A 启用 HOLD→runner-up BUILD 菜单扩展。每臂 15,700 次决策：LIGHTNING A 380 (2.420%)、B 419 (2.669%)，差 −0.248pp，配对 seed bootstrap 95% [−0.493,−0.037]pp；BUILD 1,593/1,139，HOLD 12,527/13,168。中位按局延迟百分位 A p50/p95/p99=438/2437.5/3024ms，B=367/2226.5/2836ms。日志未包含 PpoMenu teardown coverage counter，故没有可验证的 eligible/switch 总数；动作频率不单独归因于触发门控。完整说明见 `docs/plan_m52_hold_runnerup_build_20261209.md`。
