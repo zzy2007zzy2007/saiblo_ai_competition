@@ -57,6 +57,21 @@ BASE = {
     "AZAI_EXPECT_MECH": "cand_fn,leaf_critic",
 }
 
+# Explicit paired override for narrow C021 budget/H ablations. Requiring both
+# M52-specific variables keeps ordinary bridge invocations pinned to C002.
+_M52_ROLLOUTS = os.environ.get("AZAI_M52_ROLLOUTS", "").strip()
+_M52_HORIZON = os.environ.get("AZAI_M52_HORIZON", "").strip()
+if bool(_M52_ROLLOUTS) != bool(_M52_HORIZON):
+    raise RuntimeError("M52 rollout override requires both AZAI_M52_ROLLOUTS and AZAI_M52_HORIZON")
+if _M52_ROLLOUTS:
+    _m52_rollouts, _m52_horizon = int(_M52_ROLLOUTS), int(_M52_HORIZON)
+    if _m52_rollouts <= 0 or _m52_horizon <= 0:
+        raise ValueError("M52 rollout override N and H must be positive")
+    BASE["AZAI_FLAT_ROLLOUTS"] = str(_m52_rollouts)
+    BASE["AZAI_FLAT_HORIZON"] = str(_m52_horizon)
+    print(f"[arm] M52 explicit rollout override N={_m52_rollouts} H={_m52_horizon}",
+          file=sys.stderr, flush=True)
+
 for _k, _v in BASE.items():
     os.environ[_k] = _v
 for _k in ("AZAI_VERIFY", "AZAI_TRACE"):
@@ -66,6 +81,9 @@ print(f"[arm] M52 criticleaf MODE={os.environ.get('AZAI_MODE')} "
       f"POSPIN={os.environ.get('AZAI_POSPIN')} "
       f"PPO_CKPT={os.environ.get('AZAI_POSPIN_PPO_CKPT')} "
       f"TOPK={os.environ.get('AZAI_POSPIN_PPO_TOPK')} "
+      f"KPOS={os.environ.get('AZAI_POSPIN_PPO_KPOS')} "
+      f"ROLLOUTS={os.environ.get('AZAI_FLAT_ROLLOUTS')} "
+      f"HORIZON={os.environ.get('AZAI_FLAT_HORIZON')} "
       f"LEAF_SRC={os.environ.get('AZAI_LEAF_SRC')} "
       f"LEAF_CRITIC_CKPT={os.environ.get('AZAI_LEAF_CRITIC_CKPT')} "
       f"EXPECT_MECH={os.environ.get('AZAI_EXPECT_MECH')!r}", file=sys.stderr, flush=True)
