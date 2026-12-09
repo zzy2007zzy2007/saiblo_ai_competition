@@ -19656,3 +19656,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261208_225741_m52_critic_depthwise_72_20261208/output.log`
 - **result**: 新增 48 点并复用首批 24 点，72 个唯一点（BUILD/LIGHTNING/DOWNGRADE 各 24），覆盖 24 个 source game、P0/P1 为 35/37。共 799 个候选数组（384/384/31）、409,088 条轨迹、10,269,860 个唯一节点；8 CPU workers 用时 854s。72 个 NPZ 全部通过相对路径、shape `(候选数,512,33)`、有限分数、valid-depth mask、终局填充和 P1 depth0 offset 核验。统一 manifest 位于 `training_history/m52_critic_depthwise_72_20261208/metadata.json`；详见 `docs/plan_m52_critic_depthwise_72_20261208.md`。
+
+## 2026-12-09 08:45:54 — m52_c021_flat32_h32_vs_c002_flat64_h16x64_32g_20261209
+
+- **commit**: `91210f3` (dirty: 7 files)
+- **exit**: 0，用时 2528s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env='AZAI_M52_ROLLOUTS=32;AZAI_M52_HORIZON=32;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0' --mcts-env='AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0' --out-dir training_history/m52_c021_flat32_h32_vs_c002_flat64_h16_32g_20261209
+  ```
+- **output**: `training_history/runs/20261209_084554_m52_c021_flat32_h32_vs_c002_flat64_h16x64_32g_20261209/output.log`
+- **result**: 32/32 局有效终局（无重跑、无非法），C021 A 为 14W–18L–0D，胜率 43.8%；P0 6/16、P1 8/16，平均 ΔHP(A−B)=+0.6875，按 seed 配对 bootstrap 95% 区间 [−3.50,+4.81] HP。64 个 AI stderr 均核实为 A=32/H32、B=64/H16 且同用 E3 γ=.99 iter50 critic、KPOS=8 含 HOLD。按局中位决策延迟 A p50/p95/p99=344/1937/2531ms，B=375/2148/2804.5ms；整体墙钟 42.1 分钟，单局 elapsed 包含队列等待。详见 `docs/plan_m52_h32x32_vs_c002_h16x64_20261209.md`。
