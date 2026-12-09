@@ -19689,3 +19689,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261209_100801_m52_c002_hold_counterfactual_20261209_v2/output.log`
 - **result**: 64 个 top-1 HOLD 点，覆盖 16 seeds / 32 game-seat 日志（P0/P1=34/30；early/mid/late=25/17/22），每个 HOLD 与 exact PPO 第二类的 stage-1 位置各采 128 条 H16 rollout，前64选位置、后64独立评估。384 个分层审计的实际 HOLD 决策中，195 个 PPO masked top-1=HOLD，189 个为 veto/其他类；其中 194 个有合法第二类位置（BUILD30、DOWNGRADE33、DEFLECTOR1）。被选 runner-up 位置 held-out Δ 对 HOLD：37正/2平/25负，均值 +0.131 HP，Δ≥0.25/0.5/1 为 29/18/11 点。按 selection Δ 门槛切换时，门槛 0/0.25/0.5/1 的切换率为 65.6/45.3/28.1/20.3%，全点净均值增益 +0.441/+0.416/+0.371/+0.312 HP；其中 .371 HP 是第一折选择、第二折评估。双向两折敏感性门槛 .5 均值 +0.364 HP，按 seed 聚类 bootstrap 95% CI [+0.231,+0.515]。BUILD 子集 held-out 27/1/2 正平负 (n30)，DOWNGRADE 10/1/22 (n33)，DEFLECTOR n1 全负。HOLD-only stock search 确认仍运行 flat rollout，N64 基线 smoke 对数值误差 ≤3.84e-8 HP。43,904 traces；64 个 NPZ 通过 shape、有限值、深度 mask、终局 padding 和 round offset QA。4 CUDA workers，用时181s。384 点为按 32 局×阶段的分层抽样，不可外推为全体决策频率；64 个 decision points 有关联性，N128 分为64/64 folds，不等同128独立点。详见 `docs/plan_m52_c002_hold_counterfactual_20261209.md` 和 `training_history/m52_c002_hold_counterfactual_20261209_v2/summary.json`。
+
+## 2026-12-09 10:31:16 — m52_c002_downgrade_veto_gap_20261209
+
+- **commit**: `2f7bf18` (dirty: 7 files)
+- **exit**: 0，用时 51s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_m52_c002_downgrade_veto_gap.py --phase collect --workers 8 --sample-per-log 8 --out-dir training_history/m52_c002_downgrade_veto_gap_20261209
+  ```
+- **output**: `training_history/runs/20261209_103116_m52_c002_downgrade_veto_gap_20261209/output.log`
+- **result**: 对 C002 中 5,837 个“实际 HOLD 且 masked PPO top-1=DOWNGRADE”的 replay 点，按32个 game-seat 日志各无放回抽8点（共256），按各日志 veto-frame 大小加权。256/256 用原始 C002 `searcher.search` N64/H16、G99 critic、seed53、`decision_idx=round+1` 重跑均复现 HOLD；实际候选顺序为降级位置再 HOLD，合法位置均过引擎校验。Gap=`Q(HOLD)-max Q(DOWNGRADE)` 加权均值 .765 HP，中位 .481，P10/P25/P75/P90/P95=.099/.254/1.076/1.692/2.059，样本最大4.538；gap≤.05/.1/.25/.5/1 的加权占比5.1/10.1/24.7/51.1/71.7%。降级候选数加权分布：1个93.3%、2个5.75%、3个.95%。early/mid/late 中位差为.557/.468/.472 HP（n=69/82/105）。8 CPU workers 用时51s。原始候选分数在 `training_history/m52_c002_downgrade_veto_gap_20261209/raw.jsonl`；加权与平衡抽样注意事项见 `docs/plan_m52_c002_downgrade_veto_gap_20261209.md`。
