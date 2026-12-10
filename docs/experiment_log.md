@@ -20220,3 +20220,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_131313_c035_refund_quick_fresh_screen_20261210/output.log`
 - **result**: 12 个新亚军根全部复现原动作且通过原生 dry/cold 完整动作组校验。7 个根的固定组在两个复测 salt 均超越 HOLD、原动作与最佳单操作，进入原定终局验证门槛。
+
+## 2026-12-10 13:14:53 — c035_refund_quick_short_smoke_20261210
+
+- **commit**: `3ff80f0` (dirty: 9 files)
+- **exit**: 1，用时 293s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/collect_c035_refund_quick_terminal.py --phase smoke --root-id c035_s7_p0_r148_05 --smoke-rounds 4 --workers 1
+  ```
+- **output**: `training_history/runs/20261210_131453_c035_refund_quick_short_smoke_20261210/output.log`
+- **result**: 原始 SDK 短试完整，296 个前缀动作一致，根指纹匹配，两操作按顺序执行，152 回合结束且非法操作 0。外层收集器在读取缺失的源终局 HP 字段时退出 1，原始短试证据已独立复核，收集器改用解析后的源局 HP。
+
+## 2026-12-10 13:21:31 — c037_standalone_quick_smoke_20261210
+
+- **commit**: `d492f2d` (dirty: 10 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c037_standalone_quick.py --smoke --out-dir training_history/c037_standalone_quick_20261210/smoke
+  ```
+- **output**: `training_history/runs/20261210_132131_c037_standalone_quick_smoke_20261210/output.log`
+- **result**: 冠军源局两种座位的固定根均通过原 HOLD、升级合法、H16/H32 固定 salt 评分和应用后塔型校验。
+
+## 2026-12-10 13:21:55 — c037_standalone_quick_24roots_20261210
+
+- **commit**: `d492f2d` (dirty: 10 files)
+- **exit**: 0，用时 122s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c037_standalone_quick.py --out-dir training_history/c037_standalone_quick_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_132155_c037_standalone_quick_24roots_20261210/output.log`
+- **result**: 24/24 冠军固定根通过。相对 HOLD，单步 QUICK 平均 H16 −0.292 HP、H32 −0.550 HP。2 个根达到双 salt H32 门槛，低于预登记的 6 根/5 seed。详见 [单步 QUICK 结果](plan_c037_standalone_quick_20261210.md)。
