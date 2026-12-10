@@ -106,7 +106,44 @@ def _decision_context(player: int):
     return DecisionContext.for_player(int(player))
 
 
-def _extract_game(game: dict, feat, source_meta: dict) -> tuple[dict, dict]:
+def _catalog_ranks(state, player: int, legal_masks: np.ndarray, catalog):
+    """Score official simple BUILD/DOWNGRADE candidates, then intersect with exact native masks."""
+    from SDK.utils.constants import OperationType
+
+    rank = np.full((2, 19, 19), -1, dtype=np.int16)
+    score_map = np.zeros((2, 19, 19), dtype=np.float32)
+    kept_counts = np.zeros(2, dtype=np.int16)
+    generators = (catalog._build_candidates, catalog._downgrade_candidates)
+    expected_types = (OP_BUILD, OP_DOWNGRADE)
+    tower_by_id = {int(t.tower_id): t for t in state.towers_of(int(player))}
+    for slot, (generator, expected_type) in enumerate(zip(generators, expected_types)):
+        by_xy: dict[tuple[int, int], float] = {}
+        for bundle in generator(state, int(player)):
+            if len(bundle.operations) != 1:
+                continue
+            op = bundle.operations[0]
+            if int(op.op_type) != expected_type:
+                continue
+            if expected_type == OP_BUILD:
+                x, y = int(op.arg0), int(op.arg1)
+            else:
+                tower = tower_by_id.get(int(op.arg0))
+                if tower is None:
+                    continue
+                x, y = int(tower.x), int(tower.y)
+            if not legal_masks[slot, x, y]:
+                continue
+            key = (x, y)
+            by_xy[key] = max(float(bundle.score), by_xy.get(key, float("-inf")))
+        ordered = sorted(by_xy.items(), key=lambda item: (-item[1], item[0][0], item[0][1]))
+        for idx, ((x, y), score) in enumerate(ordered):
+            rank[slot, x, y] = idx
+            score_map[slot, x, y] = score
+        kept_counts[slot] = len(ordered)
+    return rank, score_map, kept_counts
+
+
+def _extract_game(game: dict, feat, source_meta: dict, catalog=None) -> tuple[dict, dict]:
     from my_ai.az_intent.game_state_facade import GameStateFacade
     from SDK.backend.model import Operation
     from SDK.utils.constants import OperationType
@@ -123,6 +160,8 @@ def _extract_game(game: dict, feat, source_meta: dict) -> tuple[dict, dict]:
         "player": [], "expert": [], "opponent": [], "seat": [], "source_group": [],
         "seed": [], "game_id": [], "split": [], "c002_source_winner": [],
     }
+    if catalog is not None:
+        rows.update({"catalog_rank": [], "catalog_score": [], "catalog_count": []})
     inventory_by_op: Counter[str] = Counter()
     expected_rounds = int(game["rounds"])
     if len(actions) != expected_rounds * 2:
@@ -186,6 +225,11 @@ def _extract_game(game: dict, feat, source_meta: dict) -> tuple[dict, dict]:
                         rows["stats"].append(np.asarray(observation["stats"], dtype=np.float16))
                         rows["legal_mask"].append(masks)
                         rows["legal_count"].append(legal_count)
+                        if catalog is not None:
+                            cat_rank, cat_score, cat_count = _catalog_ranks(state, player, masks, catalog)
+                            rows["catalog_rank"].append(cat_rank)
+                            rows["catalog_score"].append(cat_score)
+                            rows["catalog_count"].append(cat_count)
                         rows["action_type"].append(op_type)
                         rows["action_xy"].append((x, y))
                         rows["chosen_op"].append((op_type, arg0, arg1))
@@ -252,6 +296,12 @@ def _extract_game(game: dict, feat, source_meta: dict) -> tuple[dict, dict]:
         "split": np.asarray(rows["split"], dtype="U12"),
         "c002_source_winner": np.asarray(rows["c002_source_winner"], dtype=np.uint8),
     }
+    if catalog is not None:
+        arrays.update({
+            "catalog_rank": np.asarray(rows["catalog_rank"], dtype=np.int16).reshape(-1, 2, 19, 19),
+            "catalog_score": np.asarray(rows["catalog_score"], dtype=np.float32).reshape(-1, 2, 19, 19),
+            "catalog_count": np.asarray(rows["catalog_count"], dtype=np.int16).reshape(-1, 2),
+        })
     cheap_coverage = {}
     for op_type, slot, name in ((OP_BUILD, 0, "BUILD"), (OP_DOWNGRADE, 1, "DOWNGRADE")):
         selected = np.flatnonzero(arrays["action_type"] == op_type)
@@ -291,6 +341,8 @@ def main() -> int:
                         help="small phase check only; 0 extracts all 64 games")
     parser.add_argument("--phase-test", action="store_true",
                         help="require --limit-games 1 and assert arrays/masks/labels")
+    parser.add_argument("--catalog-baselines", action="store_true",
+                        help="store official simple ActionCatalog rank maps intersected with C++ legal masks")
     args = parser.parse_args()
     if args.phase_test and args.limit_games != 1:
         parser.error("--phase-test requires --limit-games 1")
@@ -299,6 +351,7 @@ def main() -> int:
     os.environ["OMP_NUM_THREADS"] = "1"
     os.environ["MKL_NUM_THREADS"] = "1"
     from SDK.utils.features import FeatureExtractor
+    from SDK.utils.actions import ActionCatalog
     import c032_lightning_timing as c032
 
     games = c032._games()
@@ -350,9 +403,13 @@ def main() -> int:
         "legal_mask_channels": ["BUILD_TOWER", "DOWNGRADE_TOWER"],
         "stored_rows": "Only actual expert single-op BUILD/DOWNGRADE states; HOLD/multi-op boards are not stored.",
         "phase_test": bool(args.phase_test),
+        "catalog_baselines": bool(args.catalog_baselines),
+        "catalog_baseline": "ActionCatalog._build_candidates/_downgrade_candidates; scores intersected with exact native legal masks"
+                            if args.catalog_baselines else "not stored",
     }
     (staging / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     feat = FeatureExtractor(max_actions=96)
+    catalog = ActionCatalog(max_actions=96) if args.catalog_baselines else None
     selected = games[:args.limit_games] if args.limit_games else games
     all_census = Counter()
     census_by_opponent_split: dict[str, Counter] = {}
@@ -362,7 +419,7 @@ def main() -> int:
     game_results = []
     try:
         for index, game in enumerate(selected, start=1):
-            arrays, meta = _extract_game(game, feat, manifest)
+            arrays, meta = _extract_game(game, feat, manifest, catalog)
             out_path = staging / (game["source_group"] + "__" + Path(game["game"]).stem + ".npz")
             if out_path.exists():
                 raise FileExistsError(out_path)
@@ -404,6 +461,11 @@ def main() -> int:
                     x, y = map(int, arrays["action_xy"][row])
                     if arrays["legal_mask"][row, slot, x, y] != 1:
                         raise RuntimeError(f"phase test label not masked legal at row {row}")
+                if catalog is not None and (
+                    not np.isfinite(arrays["catalog_score"]).all()
+                    or np.any(arrays["catalog_rank"][arrays["catalog_rank"] >= 0] < 0)
+                ):
+                    raise RuntimeError("phase test catalog scores/ranks invalid")
                 print("[phase-test] exact terminal replay, finite features, shapes, labels and masks: PASS", flush=True)
 
         result = {
