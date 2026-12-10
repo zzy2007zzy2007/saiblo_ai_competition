@@ -20319,3 +20319,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_133242_c038_flat_activity_calibration_16roots_20261210/output.log`
 - **result**: 16/16 根核验通过。28 个 informative pairs 上对旧终局方向命中数，现役衰减 18、同量恒定 14、0.38 恒定 17。两变体未达到预登记门槛，详见 [C038 校准结果](plan_c038_flat_activity_calibration_20261210.md)。
+
+## 2026-12-10 13:08:57 — c033_build_extra_phase2_g99_20261210
+
+- **commit**: `e274f1a` (dirty: 9 files)
+- **exit**: 0，用时 2530s
+- **cmd**:
+  ```bash
+  env MVS_STDERR_SUFFIX=1 conda run -n pytorch-gpu python code/test_match/ab_search_modes.py --seeds 8500004 8500005 8500006 8500007 8500008 8500009 8500010 8500011 8500012 8500013 8500014 8500015 --jobs 8 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_c033_buildlearn.py --mcts-ai-script code/test_match/az_bridge_ai_m52_c033_builds1hpnext.py --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_SEARCH=flat;AZAI_FLAT_ROLLOUTS=64;AZAI_FLAT_HORIZON=16 --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_SEARCH=flat;AZAI_FLAT_ROLLOUTS=64;AZAI_FLAT_HORIZON=16 --out-dir training_history/c033_build_extra_phase2_g99_20261210
+  ```
+- **output**: `training_history/runs/20261210_130857_c033_build_extra_phase2_g99_20261210/output.log`
+- **result**: 24/24 seat-swapped games passed strict native terminal audit (`verdict=engine`, exact seeds/seats/arm labels, `illegal=0`), no invalid retries; A scored 14W–10L with mean terminal ΔHP(A−B) +4.333. Pooled with phase 1: 32/32 valid, A 19W–13L, mean ΔHP +5.031; see [C033 result](c033_build_extra_smoke_20261210.md).

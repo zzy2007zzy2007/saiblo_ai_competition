@@ -24,7 +24,7 @@ Reproduce the final smoke with:
 & 'D:\Program Files\Git\bin\bash.exe' code/run_logged.sh c033_build_extra_smoke_retry_20261210 conda run -n pytorch-gpu python code/test_match/smoke_c033_build_extra.py
 ```
 
-## Paired mirror status and commands
+## Paired mirror commands and result
 
 C033-A is the learned supplemental BUILD position; C033-B is the equal-slot S1HP-next BUILD position. The registered mirror uses fresh seeds `8500000..8500015` and paired seat swaps. A four-seed-pair first tranche uses 8 games at 4 workers. The remaining 12 seed pairs stay reserved until C032 releases its slots; run them at no more than 8 workers and keep the combined active game count at or below 8. Do not use first-tranche results to change or cancel the second tranche. The exact seed block was searched in recorded seed fields/commands across `docs/`, `code/`, and `training_history/`; no prior use was found. The original draft's seeds 7–22 were discarded because they overlapped prior data.
 
@@ -42,4 +42,10 @@ Phase 1 completed all eight seat-swapped games as valid engine terminals, with n
 
 The completed run is `training_history/runs/20261210_124044_c033_build_extra_phase1_g99_20261210/output.log`; game and verdict records are in `training_history/c033_build_extra_phase1_g99_20261210/`. Both wrappers ran the pinned G99 checkpoint. All four A stderr summaries that included the C033 menu line reported no unavailable/filtered extras and one model forward per gated BUILD root; across those four recorded summaries this was 262/262 appends. The other four A diagnostic files retained the per-decision traces and illegal-operation summary but did not emit a final C033 counter line, so the 262 count is explicitly partial. Outcome diagnostics do not stop or resize phase 2.
 
-This is a direction check against the S1HP next-cell control, not a comparison against external opponents or evidence of the user's >60% per-opponent target. The first G98 attempt is excluded; the corrected G99 phase 1 and phase 2 form the preregistered C033 mirror.
+### Phase 2 and pooled mirror (seeds 8500000–8500015)
+
+Phase 2 completed all 24 seat-swapped games across seeds 8500004–8500015. The raw SDK logs were independently parsed and required one matching `RESULT` row per game, exact seed/seat/arm labels, `verdict=engine`, `terminal=True`, and `illegal=0`; all 24 passed. No invalid retry was needed. The run is `training_history/runs/20261210_130857_c033_build_extra_phase2_g99_20261210/output.log`, with raw results in `training_history/c033_build_extra_phase2_g99_20261210/`.
+
+Across the complete preregistered 16-seed mirror, C033-A scored **19W–13L–0D/32 (59.4%)** against C033-B, with mean terminal ΔHP(A−B) **+5.03 per game**. A won **9/16 as P0** and **10/16 as P1**. Phase 1 was 5–3 with mean ΔHP +7.125; phase 2 was 14–10 with mean ΔHP +4.333. Seed-cluster percentile bootstrap over the 16 paired seed blocks (20,000 deterministic resamples) gives a 95% interval of **40.6–78.1%** for A win share and **+0.06 to +9.88 HP** for mean terminal ΔHP. This small mirror is directional evidence that the learned extra can beat the equal-slot S1HP-next alternative; it does not establish C033-A's advantage over original C002 or meet the external-opponent strength goal by itself.
+
+The preregistered positive mirror gate was met, so the paired fresh-seed champion development pilot has started: C033-A and original C002 each play seeds 8740000–8740003 in both seats against the same champion binary. Both arms use four workers and the pinned E3/G99, N64/H16 environment, with separate run and stderr suffixes. At report time these pilot games are still running; no external win result is included here. The first G98 attempt remains excluded from all outcome totals.
