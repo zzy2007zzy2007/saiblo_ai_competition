@@ -19977,7 +19977,7 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 2 --subset champion --root-ids champion_22r_p1_r74_hold,champion_16_p0_r460_lightning --fresh-recovered --out-dir training_history/c032_lightning_timing_20261210/champion_batch3a --roots-file training_history/c032_lightning_timing_20261210/roots.json
   ```
 - **output**: `training_history/runs/20261210_115102_c032_champion_recovered_batch3a_20261210/output.log`
-- **result**: 2 个 champion 分支均为有效引擎终局，归档 Magica 前缀恢复、C002 根指纹与操作核验通过，非法操作 0；见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+- **result**: 2 个根的 5 个 champion 分支均为有效引擎终局，归档 Magica 前缀恢复、C002 根指纹与操作核验通过，非法操作 0；见 [C032 结果](c032_lightning_timing_results_20261210.md)。
 
 ## 2026-12-10 12:03:22 — c032_champion_recovered_batch3b_20261210
 
@@ -19988,4 +19988,4 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 3 --subset champion --root-ids champion_29r_p1_r314_hold,champion_27r_p1_r282_lightning --fresh-recovered --out-dir training_history/c032_lightning_timing_20261210/champion_batch3b --roots-file training_history/c032_lightning_timing_20261210/roots.json
   ```
 - **output**: `training_history/runs/20261210_120322_c032_champion_recovered_batch3b_20261210/output.log`
-- **result**: 2 个 champion 分支均为有效引擎终局，归档 Magica 前缀恢复、C002 根指纹与操作核验通过，非法操作 0；见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+- **result**: 2 个根的 5 个 champion 分支均为有效引擎终局，归档 Magica 前缀恢复、C002 根指纹与操作核验通过，非法操作 0；见 [C032 结果](c032_lightning_timing_results_20261210.md)。
