@@ -19788,3 +19788,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261209_214222_c028_c002_quick_sniper_20261209/output.log`
 - **result**: 45/45分支全部有效且到达终局，0非法。15个stock live control均精确复现历史完整动作轨迹；15个route分支在SNIPER介入前均与QUICK-only轨迹一致。所有15次SNIPER都在QUICK根操作后的下一次己方回合对同一塔成功应用，且QUICK-only在这些局中都没有自然升级该塔。终局C002胜场：stock 13/15、QUICK 13/15、route 12/15；平均C002 HP差：10.87、11.67、12.00。配对均值：QUICK−stock +0.80 HP（种子聚类bootstrap 95% [−4.13,+3.71]），route−QUICK +0.33（[−3.42,+4.88]），route−stock +1.13（[−4.79,+6.04]）。根样本有12个种子、P0/P1=4/11且源策略已赢13/15，存在明显胜局上限；15个机会样本不足以确认收益。运行7,434秒；详见 [C028 同局分支结果](c028_c002_quick_sniper_branches_results_20261209.md)。
+
+## 2026-12-10 08:22:22 — c029_c002_snipe_leaf_bonus_20261210
+
+- **commit**: `7e8e1cc` (dirty: 7 files)
+- **exit**: 0，用时 2559s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c002_sniper_leaf_bonus_c029.py --phase run --workers 8
+  ```
+- **output**: `training_history/runs/20261210_082222_c029_c002_snipe_leaf_bonus_20261210/output.log`
+- **result**: 15/15个 route 分支有效并终局，前缀与强制 QUICK→SNIPER 操作均验证通过，0非法。C029 15局胜场10，C028 route 12；配对 HP 差（C029−route）均值−3.73，种子簇 bootstrap 95% [−8.13,+0.93]。C029相对QUICK-only/stock的均值分别−3.40/−2.60 HP。首个升级后决策12/15将C028 DOWNGRADE改为HOLD；整局奖励覆盖128,142个合格叶状态。目标塔在15/15局都先离开SNIPER类型、终局原塔id均不存在；合计1,393个SNIPER resolution、100次可确认cooldown重置（射击下界代理）。样本来自12个既有种子且基线在根集上胜场13/15，仅作同局分支诊断。详见 [C029结果](c029_c002_snipe_leaf_bonus_results_20261210.md)。
