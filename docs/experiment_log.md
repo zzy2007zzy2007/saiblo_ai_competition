@@ -20440,3 +20440,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_143620_c043_m52_trigger_transfer_20261210/output.log`
 - **result**: 14/14 局精确重放。原 M52 冠军/亚军局面触发 851/4013、437/3072；在有合法异格拆建的 HOLD/单拆根触发 681/2563、324/2025；退款 QUICK 机会触发仅 25/225、3/122。详见 [C043 迁移结果](plan_c043_tower_group_trigger_20261210.md)。
+
+## 2026-12-10 14:39:05 — c044_matched_relocation_20261210
+
+- **commit**: `067a42c` (dirty: 8 files)
+- **exit**: 1，用时 14s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_c044_matched_relocation.py --out-dir training_history/c044_matched_relocation_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_143905_c044_matched_relocation_20261210/output.log`
+- **result**: 14 对固定样本已保存，首个根评分后在汇总阶段遇到 `finalist_indices` 字段缺失。改从完整逐根记录读取并保留同一抽样复跑，首跑不计结果。
