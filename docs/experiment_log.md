@@ -20561,3 +20561,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_145517_c046_opponent_lightning_full_domain_20261210/output.log`
 - **result**: 原生全域覆盖所有实战闪电坐标。冠军锁定集学习 AP 11.61%，分层频率 6.03%，Brier 0.04766 对 0.04706；亚军学习 AP 17.71%，频率 1.58%。详见 [C046](plan_c046_opponent_lightning_rollout_20261210.md)。
+
+## 2026-12-10 14:58:24 — c046_ordered_lightning_rollout_smoke_20261210
+
+- **commit**: `204a794` (dirty: 8 files)
+- **exit**: 0，用时 16s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/smoke_c046_opponent_lightning_rollout.py --out training_history/c046_opponent_lightning_full_domain_20261210/ordered_rollout_smoke.json
+  ```
+- **output**: `training_history/runs/20261210_145824_c046_ordered_lightning_rollout_smoke_20261210/output.log`
+- **result**: 3 个直接/单退款/双退款原生测试通过，默认分数一致。初版根都在一个视角，补两座位验证。
+
+## 2026-12-10 14:59:05 — c046_ordered_lightning_both_seats_20261210
+
+- **commit**: `b1ab47e` (dirty: 9 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/smoke_c046_opponent_lightning_rollout.py --out training_history/c046_opponent_lightning_full_domain_20261210/ordered_rollout_both_seats.json
+  ```
+- **output**: `training_history/runs/20261210_145905_c046_ordered_lightning_both_seats_20261210/output.log`
+- **result**: 6 个原生双座位案例通过。P1 搜索根在对手已经施放后，未覆盖该方向模拟施放，随后将搜索根提前一回合。
+
+## 2026-12-10 14:59:53 — c046_ordered_lightning_actionable_seats_20261210
+
+- **commit**: `c23028c` (dirty: 9 files)
+- **exit**: 0，用时 20s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/smoke_c046_opponent_lightning_rollout.py --out training_history/c046_opponent_lightning_full_domain_20261210/ordered_rollout_actionable_seats.json
+  ```
+- **output**: `training_history/runs/20261210_145953_c046_ordered_lightning_actionable_seats_20261210/output.log`
+- **result**: 6 根 10 候选的关闭开关分数逐值一致；双座位观察到 346 次组内施放，零原生组拒绝。详见 [C046](plan_c046_opponent_lightning_rollout_20261210.md)。
