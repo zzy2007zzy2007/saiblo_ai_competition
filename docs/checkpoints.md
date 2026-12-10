@@ -15,6 +15,7 @@
 
 | 文件 | 来源路径 | 大小 | 是什么 / 为什么留 |
 |---|---|---|---|
+| `c033_build_learned_proposal.pt` | `training_history/expert_proposal_training_fix_20261210/best_validation_provisional.pt` | 162 KiB | C033-A 冻结的建塔补位位置网。供冠军、亚军开发外战及后续独立评测复现，SHA-256 `aca1a43116b5aa61d5eb526efbc01a56cb0ed086f42c219c730ce04b3f1d547e`。[外战配置与方案](plan_c033_external_confirmation_20261210.md) |
 | `position_q_distill_expanded_20261201.pt` | `training_history/adaptive_position_q_vs_n_expanded_20261201/position_q.pt` | 222 KiB | small CNN 位置 Q 蒸馏网，iter 1–8 搜索样本训练，按验证损失选 epoch 6。用于复现 adaptive flat 位置先验及 M52 闪电 S1HP 的位置网预筛。SHA256 `5ab6f25206828fc7c34b6d0297296e56fa4007a010df036625b3297695fcf118`。见 [扩充位置数据与位置先验 A/B](adaptive_position_prior_ab_20261201.md)。 |
 | `ppo_position_e3_iter0150.pt` | `training_history/ppo_position_e3_150iter_20261128/iter0150.pt` | 671 KiB | 独立位置 PPO 首次 150 iter 长训的最终产物；固定 E3 类网，位置网从零训练。保存为后续位置策略评测基准，**强度尚未验证**。SHA256 `e1bbb6dedd9a8a83f7687899bf16e0f076a5c1265d002fbbdcf1755607e8ac9f`；详见 `docs/plan_ppo_independent_position_net_20261128.md` 和 `docs/experiment_log.md`。 |
 | ppo_e34c_c1_eta2x_m1500_iter0080.pt | 	raining_history/ppo_v3_e34c_c1_eta2x_m1500_100it/iter0080.pt | 387 KB | **E34c 臂（count 制退火 + η×2 + M=1500）的 iter0080**：ppo_v3_ckpt/1，rch=small/head-mlp 64/**pos-source s1hp**/gamma 0.995。用途：docs/match_sniper_vs_quickplus_20261127.md 的 SNIPER vs QUICK_PLUS 类偏置 A/B（部署镜像里 L2 不可达，见该文 §7） |
