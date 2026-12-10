@@ -7,7 +7,9 @@ import concurrent.futures
 import json
 import random
 import sys
+from itertools import combinations, product
 from pathlib import Path
+from statistics import mean, median
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "training_history" / "c002_downgrade_hold_terminal_20261210"
@@ -27,21 +29,16 @@ def prepare(out_dir: Path) -> list[dict]:
     for opponent in ("champion", "runnerup"):
         pool = [r for r in rows if r["opponent"] == opponent and r["stage"] == "late"
                 and r.get("stock_best_downgrade_ops") and r.get("stock_menu_count", 0) >= 2]
+        choices = []
         for player in (0, 1):
             cell = [r for r in pool if int(r["root_player"]) == player]
             rng.shuffle(cell)
-            chosen = []
-            used_seeds = set()
-            for row in cell:
-                if int(row["seed"]) in used_seeds:
-                    continue
-                chosen.append(row)
-                used_seeds.add(int(row["seed"]))
-                if len(chosen) == 4:
-                    break
-            if len(chosen) != 4:
-                raise RuntimeError(f"insufficient unique late roots for {opponent} P{player}: {len(chosen)}")
-            selected.extend(chosen)
+            choices.append(list(combinations(cell, 4)))
+        cohort = next((a + b for a, b in product(*choices)
+                       if len({int(r["seed"]) for r in a + b}) == 8), None)
+        if cohort is None:
+            raise RuntimeError(f"insufficient unique late roots for {opponent}")
+        selected.extend(cohort)
     roots = []
     for source in selected:
         game = c027._parse_game(ROOT / source["source_path"])
@@ -51,7 +48,8 @@ def prepare(out_dir: Path) -> list[dict]:
         state = c032._state_for({"source_path": source["source_path"], "seed": source["seed"]},
                                 source["root_round"], source["root_player"])
         action = [[int(v) for v in op] for op in source["stock_best_downgrade_ops"]]
-        if not c027._is_legal(state, int(source["root_player"]), action[0]):
+        if (len(action) != 1 or action[0][0] != 13
+                or not c027._is_legal(state, int(source["root_player"]), action[0])):
             raise RuntimeError(f"illegal frozen downgrade: {source['id']} {action}")
         stock_menu = source["stock_menu"]
         if action not in stock_menu:
@@ -139,6 +137,9 @@ def run(roots: list[dict], out_dir: Path, workers: int, smoke: bool) -> dict:
               for r, v, rec in jobs]
         for i, f in enumerate(concurrent.futures.as_completed(fs), 1):
             row = f.result()
+            if row.get("terminal"):
+                winner = row.get("engine_winner")
+                row["valid"] &= winner in ("0", "1") and row["winner_side"] == f"p{winner}"
             records.append(row)
             with result_path.open("a", encoding="utf-8") as f_out:
                 f_out.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -158,14 +159,21 @@ def run(roots: list[dict], out_dir: Path, workers: int, smoke: bool) -> dict:
                       "hold_win": a.get("c002_win"), "downgrade_win": b.get("c002_win"),
                       "transition": f"{int(bool(a.get('c002_win')))}->{int(bool(b.get('c002_win')))}",
                       "q_downgrade_minus_hold_seed53_hp": root["q_downgrade_minus_hold_seed53_hp"]})
+    by_opponent = {}
+    for opponent in ("champion", "runnerup"):
+        cohort = [p for p in pairs if p["opponent"] == opponent]
+        deltas = [p["downgrade_minus_hold_hp"] for p in cohort]
+        by_opponent[opponent] = {
+            "pairs": len(cohort), "mean_hp": mean(deltas) if deltas else None,
+            "median_hp": median(deltas) if deltas else None,
+            "improved": sum(d > 0 for d in deltas), "tied": sum(d == 0 for d in deltas),
+            "worse": sum(d < 0 for d in deltas),
+            "win_to_loss": sum(p["transition"] == "1->0" for p in cohort),
+            "loss_to_win": sum(p["transition"] == "0->1" for p in cohort),
+        }
     summary = {"smoke": smoke, "jobs": len(jobs), "valid_jobs": sum(bool(r["valid"]) for r in records),
                "invalid_jobs": [r["job_id"] for r in records if not r["valid"]], "pairs": pairs,
-               "by_opponent": {o: {"improved": sum(p["opponent"] == o and p["downgrade_minus_hold_hp"] > 0 for p in pairs),
-                                   "tied": sum(p["opponent"] == o and p["downgrade_minus_hold_hp"] == 0 for p in pairs),
-                                   "worse": sum(p["opponent"] == o and p["downgrade_minus_hold_hp"] < 0 for p in pairs),
-                                   "win_to_loss": sum(p["opponent"] == o and p["transition"] == "1->0" for p in pairs),
-                                   "loss_to_win": sum(p["opponent"] == o and p["transition"] == "0->1" for p in pairs)}
-                                for o in ("champion", "runnerup")}}
+               "by_opponent": by_opponent}
     out_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "branch_results.json").write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
     (run_dir / ("summary.json" if smoke else "run_summary.json")).write_text(
