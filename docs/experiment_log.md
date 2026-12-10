@@ -20253,3 +20253,69 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_132155_c037_standalone_quick_24roots_20261210/output.log`
 - **result**: 24/24 冠军固定根通过。相对 HOLD，单步 QUICK 平均 H16 −0.292 HP、H32 −0.550 HP。2 个根达到双 salt H32 门槛，低于预登记的 6 根/5 seed。详见 [单步 QUICK 结果](plan_c037_standalone_quick_20261210.md)。
+
+## 2026-12-10 13:25:08 — c036_macro_proposal_smoke_20261210
+
+- **commit**: `9204541` (dirty: 11 files)
+- **exit**: 1，用时 84s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/smoke_c036_macro_proposal.py
+  ```
+- **output**: `training_history/runs/20261210_132508_c036_macro_proposal_smoke_20261210/output.log`
+- **result**: DOWNGRADE 根通过，初版 smoke 的根排序未及时覆盖 HOLD，停止并改为两类交错挑选后重试。
+
+## 2026-12-10 13:30:38 — c036_macro_proposal_smoke_retry_20261210
+
+- **commit**: `de57498` (dirty: 10 files)
+- **exit**: 1，用时 6s
+- **cmd**:
+  ```bash
+  python code/test_match/smoke_c036_macro_proposal.py
+  ```
+- **output**: `training_history/runs/20261210_133038_c036_macro_proposal_smoke_retry_20261210/output.log`
+- **result**: 基础环境不能加载 native_game 的 DLL，改用 pytorch-gpu 环境重试。
+
+## 2026-12-10 13:30:56 — c036_macro_proposal_smoke_retry2_20261210
+
+- **commit**: `de57498` (dirty: 10 files)
+- **exit**: 1，用时 48s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe code/test_match/smoke_c036_macro_proposal.py
+  ```
+- **output**: `training_history/runs/20261210_133056_c036_macro_proposal_smoke_retry2_20261210/output.log`
+- **result**: 找到两臂提出不同类别的合法根。临时 smoke 校验变量未定义，修正后使用最终短试。
+
+## 2026-12-10 13:32:15 — c038_flat_activity_calibration_smoke_20261210
+
+- **commit**: `b9220f1` (dirty: 10 files)
+- **exit**: 0，用时 21s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c038_flat_activity_calibration.py --smoke --out-dir training_history/c038_flat_activity_calibration_20261210/smoke
+  ```
+- **output**: `training_history/runs/20261210_133215_c038_flat_activity_calibration_smoke_20261210/output.log`
+- **result**: 冠军与亚军各一根，指纹、前缀、合法动作和三臂固定 salt 评分均通过。
+
+## 2026-12-10 13:32:02 — c036_macro_proposal_smoke_final_20261210
+
+- **commit**: `9053c63` (dirty: 10 files)
+- **exit**: 0，用时 58s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe code/test_match/smoke_c036_macro_proposal.py
+  ```
+- **output**: `training_history/runs/20261210_133202_c036_macro_proposal_smoke_final_20261210/output.log`
+- **result**: HOLD 与 DOWNGRADE 触发都通过。seed15/P0/r87 两臂各加一个合法候选且类别不同，C002 原菜单和原候选分数匹配，实际使用 N64/H16/G99 及固定提案权重。
+
+## 2026-12-10 13:32:42 — c038_flat_activity_calibration_16roots_20261210
+
+- **commit**: `b9220f1` (dirty: 10 files)
+- **exit**: 0，用时 131s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c038_flat_activity_calibration.py --out-dir training_history/c038_flat_activity_calibration_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_133242_c038_flat_activity_calibration_16roots_20261210/output.log`
+- **result**: 16/16 根核验通过。28 个 informative pairs 上对旧终局方向命中数，现役衰减 18、同量恒定 14、0.38 恒定 17。两变体未达到预登记门槛，详见 [C038 校准结果](plan_c038_flat_activity_calibration_20261210.md)。
