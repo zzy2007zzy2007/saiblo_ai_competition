@@ -40,8 +40,10 @@ training split's observed action-family sets (HOLD counted for empty blocks,
 each distinct family counted once for multi-op blocks). Rank only classes in
 that same row's exact M52 legal class mask; ties break by numeric class ID.
 Evaluate the baseline on validation/locked-test only. Do not use validation or
-locked-test labels in its counts. Use per-base-seed bootstrap intervals for
-locked-test proportions; list the exact seed clusters.
+locked-test labels in its counts. As a diagnostic ablation, also zero the
+training count for HOLD while retaining the same exact legal mask. Use
+per-base-seed bootstrap intervals for locked-test proportions; list the exact
+seed clusters.
 
 Separately census C002's own decision states against its own logged action
 family set: top-1-class agreement, HOLD after non-HOLD top-1 (rollout/menu veto),
