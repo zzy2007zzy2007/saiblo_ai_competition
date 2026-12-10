@@ -342,10 +342,11 @@ def _parse_result(text: str) -> dict | None:
 
 def _branch_spec(root: dict, variant: str, job_id: str) -> dict:
     follow = None
-    replacement = root["now_action"] if variant == "now" else []
+    replacement = (root["now_action"] if variant == "now" else
+                   root["stock_action"] if variant == "stock" else [])
     if variant == "defer":
         follow = {"kind": "lightning", "class_id": 17, "max_positions": 8}
-    elif variant != "now":
+    elif variant not in ("now", "stock"):
         raise ValueError(variant)
     return {"id": job_id, "seed": root["seed"], "player": root["player"],
             "round": root["round"], "expected_stock": root["stock_action"],
@@ -354,7 +355,8 @@ def _branch_spec(root: dict, variant: str, job_id: str) -> dict:
 
 
 def _run_one(root: dict, variant: str, out_dir: Path, tag_prefix: str,
-             max_seconds: int = 5400, smoke: bool = False) -> dict:
+             max_seconds: int = 5400, smoke: bool = False,
+             recovery_path: Path | None = None) -> dict:
     job_id = f"{root['id']}_{variant}"
     tag = f"{tag_prefix}_{job_id}".replace("-", "_")
     spec_path = out_dir / "specs" / f"{job_id}.json"
@@ -373,6 +375,9 @@ def _run_one(root: dict, variant: str, out_dir: Path, tag_prefix: str,
     env = os.environ.copy()
     env.update({"MVS_STDERR_SUFFIX": "1",
                 "DSH_PROGRESS_SUFFIX": f"_C032_{tag}", "MVS_TIMEOUT_SECONDS": "1800"})
+    env.pop("MVS_RECOVER_OPS_JSON", None)
+    if recovery_path is not None:
+        env["MVS_RECOVER_OPS_JSON"] = str(recovery_path.resolve())
     if root["opponent"] == "champion":
         env["MVS_MAGICA_DLL_DIR"] = "C:/mingw64/bin"
     out_path = out_dir / f"{job_id}.log"
@@ -554,6 +559,96 @@ def _jobs(roots: list[dict]) -> list[tuple[dict, str]]:
     return jobs
 
 
+def _champion_recovery_schedule(root: dict, out_dir: Path) -> Path:
+    """Archive Magica's exact actions through the C002 intervention root."""
+    game = c027._parse_game(ROOT / root["source_path"])
+    actions = game["actions"]
+    champion_side = 1 - int(root["player"])
+    rows = []
+    for rnd in range(int(root["round"]) + 1):
+        champion_key = (rnd, champion_side)
+        c002_key = (rnd, int(root["player"]))
+        if champion_key not in actions:
+            raise RuntimeError(f"missing archived champion action {root['id']} {champion_key}")
+        c002_ops = actions.get(c002_key)
+        if rnd < int(root["round"]) and c002_ops is None:
+            raise RuntimeError(f"missing archived C002 prefix action {root['id']} {c002_key}")
+        rows.append({"round": rnd, f"p{champion_side}_ops": actions[champion_key],
+                     f"p{int(root['player'])}_ops": c002_ops if rnd < int(root["round"]) else None})
+    schedule = {"seed": int(root["seed"]), "rounds": rows}
+    recovery_dir = out_dir / "recovery"
+    recovery_dir.mkdir(parents=True, exist_ok=True)
+    path = recovery_dir / f"{root['id']}.json"
+    path.write_text(json.dumps(schedule, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def run_recovered_champion(roots: list[dict], out_dir: Path, workers: int) -> dict:
+    """Run fresh champion controls and interventions from exact recovered prefixes."""
+    if not roots or any(r["opponent"] != "champion" for r in roots):
+        raise ValueError("recovered champion batch requires champion-only roots")
+    if workers < 1 or workers > MAX_WORKERS:
+        raise ValueError(f"workers must be 1..{MAX_WORKERS}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    for root in roots:
+        schedule = _champion_recovery_schedule(root, out_dir)
+        if root["family"] == "HOLD":
+            variants = ("stock", "now", "defer")
+        else:
+            # For an archived Lightning root, stock and now are the same root action.
+            variants = ("stock", "defer")
+        jobs.extend((root, variant, schedule) for variant in variants)
+    result_path = out_dir / "branch_results.jsonl"
+    result_path.write_text("", encoding="utf-8")
+    print(f"[C032-recovered] roots={len(roots)} new_jobs={len(jobs)} workers={workers} "
+          f"fresh_identity_controls={len(roots)}", flush=True)
+    results = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(_run_one, root, variant, out_dir / "raw", "C032_RECOVERED",
+                               5400, False, schedule): (root, variant)
+                   for root, variant, schedule in jobs}
+        for done, future in enumerate(concurrent.futures.as_completed(futures), 1):
+            rec = future.result()
+            root, variant = futures[future]
+            rec["recovery_prefix_rounds"] = int(root["round"]) + 1
+            rec["fresh_recovered_control"] = variant == "stock"
+            rec["archive_stock_hp_diff"] = int(root["source_final_hp"][int(root["player"])]
+                                               - root["source_final_hp"][1 - int(root["player"])])
+            results.append(rec)
+            with result_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            print(f"[progress-recovered] {done}/{len(jobs)} {rec['job_id']} "
+                  f"valid={rec['valid']} terminal={rec.get('terminal')} "
+                  f"rounds={rec.get('rounds')} followup={rec['followup_status']} "
+                  f"elapsed={rec['elapsed_s']/60:.1f}m", flush=True)
+    by_key = {(r["root_id"], r["variant"]): r for r in results}
+    comparisons = []
+    for root in roots:
+        stock = by_key[(root["id"], "stock")]
+        now = by_key.get((root["id"], "now"), stock)
+        defer = by_key[(root["id"], "defer")]
+        comparisons.append({"root_id": root["id"], "seed": root["seed"], "player": root["player"],
+                            "round": root["round"], "family": root["family"],
+                            "archive_hp_diff": stock["archive_stock_hp_diff"],
+                            "fresh_stock_hp_diff": stock.get("c002_hp_diff"),
+                            "now_hp_diff": now.get("c002_hp_diff"), "defer_hp_diff": defer.get("c002_hp_diff"),
+                            "now_minus_fresh_stock": now.get("c002_hp_diff", 0) - stock.get("c002_hp_diff", 0),
+                            "defer_minus_fresh_stock": defer.get("c002_hp_diff", 0) - stock.get("c002_hp_diff", 0),
+                            "defer_minus_now": defer.get("c002_hp_diff", 0) - now.get("c002_hp_diff", 0),
+                            "stock_valid": stock["valid"], "now_valid": now["valid"], "defer_valid": defer["valid"],
+                            "defer_status": defer["followup_status"]})
+    summary = {"roots": len(roots), "new_jobs": len(jobs),
+               "valid_terminal_jobs": sum(bool(r["valid"]) for r in results),
+               "invalid_jobs": [r["job_id"] for r in results if not r["valid"]],
+               "followup_status": dict(Counter(r["followup_status"] for r in results if r["variant"] == "defer")),
+               "comparison_roots": comparisons,
+               "control_note": "fresh recovered identity-stock; archived terminal shown descriptively only"}
+    (out_dir / "run_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[summary-recovered] {json.dumps(summary, ensure_ascii=False)}", flush=True)
+    return summary
+
+
 def smoke(roots: list[dict], out_dir: Path) -> dict:
     smoke_dir = out_dir / "smoke"
     smoke_dir.mkdir(parents=True, exist_ok=True)
@@ -628,6 +723,10 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=MAX_WORKERS)
     ap.add_argument("--subset", choices=("all", "runnerup", "champion"), default="all")
     ap.add_argument("--roots-file", type=Path, default=None)
+    ap.add_argument("--fresh-recovered", action="store_true",
+                    help="run champion-only fresh stock/now/defer continuations with archived Magica prefix recovery")
+    ap.add_argument("--root-ids", default=None,
+                    help="optional comma-separated root IDs for resumable batches")
     args = ap.parse_args()
     if args.phase == "prepare":
         prepare(args.out_dir)
@@ -640,10 +739,18 @@ def main() -> int:
         roots = [row for row in roots if row["opponent"] == args.subset]
         if not roots:
             raise RuntimeError(f"no roots for requested subset={args.subset}")
+    if args.root_ids:
+        wanted = set(args.root_ids.split(","))
+        roots = [row for row in roots if row["id"] in wanted]
+        if {row["id"] for row in roots} != wanted:
+            raise RuntimeError(f"unknown requested root IDs: {sorted(wanted - {row['id'] for row in roots})}")
     if args.phase == "smoke":
         smoke(roots, args.out_dir)
         return 0
-    summary = run(roots, args.out_dir, args.workers)
+    summary = (run_recovered_champion(roots, args.out_dir, args.workers) if args.fresh_recovered
+               else run(roots, args.out_dir, args.workers))
+    if args.fresh_recovered:
+        return 0 if summary["valid_terminal_jobs"] == summary["new_jobs"] else 2
     return 0 if summary["valid_new_branches"] == summary["new_jobs"] and summary["comparison_all_valid"] else 2
 
 

@@ -45,4 +45,6 @@ Light-only scorer 只在明确的 C032 branch spec 下启用。它暂存并恢�
 
 冠军 seed21 P1 r63 的 now smoke 在根介入前已偏离历史：最早差异为外部 champion P0 r34。原归档 MCTS 在5秒限制下耗时5224ms后选择 HOLD；smoke 中同位置耗时5069ms，产生降级+升级。C002 至该点之前一致，但完整 root fingerprint 不再相同，通用 branch hook 随即拒绝覆盖 r63 的不同 stock 动作。该差异来自冠军的5秒时间限制搜索而非 Lightning hook。故不能把历史 champion 终局当作匹配 stock，也不能在不恢复 archived opponent prefix 的情况下纳入 champion 分支。
 
-为遵守同状态校验，首个正式提交仅运行预注册的四个 RU Lightning 根（种子7–22来源中的 balanced P0/P1 × early/later）；每个 defer 分支与对应 archive stock 配对，now 使用原 Lightning stock。冠军四个 HOLD 与四个 LIGHTNING 根保留在 manifest 中但本次标记为未运行/未估计。任何后续冠军扩展必须先用可复现机制恢复真实 opponent archived prefix，并再次验证完整状态/RNG fingerprint，不能仅靠动作日志截断。
+为遵守同状态校验，首个正式队列先运行四个 RU Lightning 根；每个 defer 分支与对应 archive stock 配对，now 使用原 Lightning stock。冠军归档对手在5秒 MCTS wall-time fence 下会偶发改变分支，因此冠军不复用归档终局作为新的 counterfactual 对照。C032 已追加使用 `MVS_RECOVER_OPS_JSON` 的 Magica 官方前缀恢复协议：从 seed/r0 起逐轮注入归档 champion actions，同时由 live C002 重放并逐动作核验其归档前缀；根轮 C002 侧保持 live，且须由 branch hook 检查根状态文本、引擎 RNG、源 C002 action 和 intervention marker。根后两侧回到实时策略。
+
+冠军恢复支路每根都跑新的 live identity-stock 对照：HOLD 根跑 stock/HOLD、now、defer 三个终局轨迹；LIGHTNING 根的 stock 与 now 是相同根操作，因此同一 recovered identity-stock 轨迹用于两者，再另跑 defer。结果将 archive 终局仅作描述性参考，primary 比较使用同根 fresh recovered stock。全部20个 champion 新 continuation 分支与4个 RU defer 分支分阶段调度，合计最多8个 match slot；运行前完成 P0/P1 recovered-prefix smoke，恢复轮数/seat/根前缀必须全匹配。首个 RU `run_logged` 不覆盖尚未实现的 champion recovered-control 设计，champion 作为独立 logged batch 报告。
