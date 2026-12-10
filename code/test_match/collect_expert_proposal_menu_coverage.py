@@ -129,6 +129,34 @@ def _model_extra(torch,model,row,menu_xy,legal_mask,device="cpu"):
     return chosen,score
 
 
+
+def _canonical_legal_score_extra(state, player, family, legal_mask, menu_records, catalog, incumbent_extra):
+    """Canonical position score over all exact-legal cells, even if catalog filters them."""
+    if family == "BUILD":
+        # Exact S1HP ranking used by the incumbent menu; its ninth item is the next legal cell.
+        return incumbent_extra
+    from SDK.backend.model import Operation
+    from SDK.utils.constants import OperationType
+    menu_ids={int(rec["tower_id"]) for rec in menu_records if rec["tower_id"] is not None}
+    ranked=[]
+    for tower in state.towers_of(int(player)):
+        xy=(int(tower.x),int(tower.y))
+        if not bool(legal_mask[xy]): continue
+        op=Operation(OperationType.DOWNGRADE_TOWER,int(tower.tower_id))
+        if not state.can_apply_operation(int(player),op): raise RuntimeError("native mask and can_apply disagree for downgrade")
+        refund=float(state.operation_income(int(player),op))
+        score=refund*0.04-float(state.slot_priority(int(player),int(tower.x),int(tower.y)))*0.3-float(tower.level)*3.0
+        pressure=float(catalog._local_enemy_pressure(state,int(player),int(tower.x),int(tower.y)))
+        ranked.append(((-score,int(tower.tower_id),-1),tower,score,pressure))
+    ranked.sort(key=lambda item:item[0])
+    for _key,tower,score,pressure in ranked:
+        if int(tower.tower_id) in menu_ids: continue
+        return {"xy":[int(tower.x),int(tower.y)],"op":[13,int(tower.tower_id),-1],
+                "tower_id":int(tower.tower_id),"score":float(score),
+                "catalog_pressure":float(pressure),"would_be_pressure_filtered":bool(pressure>1.5)}
+    return None
+
+
 def _sample_map(picked):
     out=defaultdict(dict)
     for row in picked: out[(row["source_group"],row["game_id"])][(row["round"],row["player"])]=row
@@ -208,6 +236,9 @@ def _replay_one(game,rows_by_key,feat,catalog,menu_fn,torch,model,phase_test=Fal
                             if t is None: raise RuntimeError("incumbent downgrade next-outside has unknown tower")
                             incumbent_extra={"xy":[int(t.x),int(t.y)],"op":list(op),"tower_id":int(t.tower_id)}
                 family_mask=masks[slot]
+                canonical_score_extra=None
+                if gate:
+                    canonical_score_extra=_canonical_legal_score_extra(state,player,row["family"],family_mask,raw_menus[row["family"]],catalog,incumbent_extra)
                 learned_xy,learned_score=(None,None)
                 if gate:
                     learned_xy,learned_score=_model_extra(torch,model,row,by_family[row["family"]],family_mask)
@@ -232,9 +263,13 @@ def _replay_one(game,rows_by_key,feat,catalog,menu_fn,torch,model,phase_test=Fal
                     "learned_extra_hits_label":extra_hit(learned_extra),
                     "incumbent_next_outside":incumbent_extra,
                     "incumbent_extra_hits_label":extra_hit(incumbent_extra),
+                    "canonical_legal_score_extra":canonical_score_extra,
+                    "canonical_legal_score_extra_hits_label":extra_hit(canonical_score_extra),
                     "learned_combined_hits_label":bool(expert_in_menu or extra_hit(learned_extra)),
                     "incumbent_combined_hits_label":bool(expert_in_menu or extra_hit(incumbent_extra)),
+                    "canonical_legal_score_combined_hits_label":bool(expert_in_menu or extra_hit(canonical_score_extra)),
                     "learned_incumbent_extra_overlap":bool(learned_extra is not None and incumbent_extra is not None and tuple(learned_extra["xy"])==tuple(incumbent_extra["xy"])),
+                    "learned_canonical_score_extra_overlap":bool(learned_extra is not None and canonical_score_extra is not None and tuple(learned_extra["xy"])==tuple(canonical_score_extra["xy"])),
                     "state_fingerprint":str(fp0)}
                 if _state_fingerprint(state)!=fp0: raise RuntimeError("feature/menu scoring mutated replay state")
                 if phase_test:
@@ -273,6 +308,14 @@ def _aggregate(rows):
                 "incumbent_combined_hit_rate_gated":sum(r["incumbent_combined_hits_label"] for r in gated)/len(gated) if gated else None,
                 "learned_extra_available":sum(r["learned_extra"] is not None for r in gated),
                 "incumbent_extra_available":sum(r["incumbent_next_outside"] is not None for r in gated),
+                "canonical_legal_score_extra_available":sum(r["canonical_legal_score_extra"] is not None for r in gated),
+                "canonical_legal_score_extra_incremental_hits":sum(r["canonical_legal_score_extra_hits_label"] and not r["expert_in_original_menu"] for r in gated),
+                "canonical_legal_score_combined_hit_rate_gated":sum(r["canonical_legal_score_combined_hits_label"] for r in gated)/len(gated) if gated else None,
+                "learned_canonical_score_overlap_n":sum(r["learned_canonical_score_extra_overlap"] for r in gated),
+                "both_learned_and_canonical_available_n":sum(r["learned_extra"] is not None and r["canonical_legal_score_extra"] is not None for r in gated),
+                "both_available_original_miss_n":sum(not r["expert_in_original_menu"] and r["learned_extra"] is not None and r["canonical_legal_score_extra"] is not None for r in gated),
+                "both_available_miss_learned_hits":sum(not r["expert_in_original_menu"] and r["learned_extra"] is not None and r["canonical_legal_score_extra"] is not None and r["learned_extra_hits_label"] for r in gated),
+                "both_available_miss_canonical_hits":sum(not r["expert_in_original_menu"] and r["learned_extra"] is not None and r["canonical_legal_score_extra"] is not None and r["canonical_legal_score_extra_hits_label"] for r in gated),
                 "extra_overlap_n":sum(r["learned_incumbent_extra_overlap"] for r in gated)}
     return by
 
@@ -334,6 +377,7 @@ def main():
         "source_games_replayed":[list(x) for x in sorted(wanted)],"c002_config":{"policy_checkpoint":"training_history/ppo_v3_e3_long/iter0150.pt","menu":"pos_menu_ppo.PpoMenu","topk_class":1,"kpos":8,"build":"S1HP H32","downgrade":"official class catalog positions","s1hp_tiebreak":"x"},
         "elapsed_seconds":time.perf_counter()-start,"metrics_by_family_opponent":_aggregate(all_results),
         "ordinary_menu_coverage":"Exact output of production M52 PpoMenu; no stage-2 search or rollouts.",
+        "canonical_comparators":{"filtered_next_outside":"production PpoMenu positions ninth candidate; pressure filter preserved; unavailable counts as no proposal", "no_filter_legal_score":"same official S1HP (BUILD) or ActionCatalog score formula (DOWNGRADE) over exact-legal positions outside the menu"},
         "strength_claim":False,"ordinary_menu_row_file":"rows.jsonl"}
     (out_dir/"results.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf-8")
     print(f"[done] rows={len(all_results)} phase_test={args.phase_test} output={out_dir} elapsed={result['elapsed_seconds']:.1f}s",flush=True)
