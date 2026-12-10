@@ -10,7 +10,7 @@ The prior broad test has already been inspected. This audit is a preregistered f
 
 - Read only the existing fixed `locked_test` split and verify the training manifest/checkpoint SHA. The split is by base seed, so same-seed games, opponents, seat orientations, and retry tokens stay together.
 - Current locked data has 14 nonempty `(base seed, opponent, family)` buckets: 8/RU/{BUILD,DOWNGRADE}; 21/RU, 21/champion, 22/RU, 22/champion, 23/champion, 30/champion, each with BUILD and DOWNGRADE. Each bucket has at least 28 eligible labels.
-- Select exactly 10 rows per bucket (140 total), sorting by `SHA256("expert-proposal-menu-v1|{game_id}|{round}|{player}|{family}")` and taking the first 10. Assert exact bucket membership/count and no duplicate row key. This selection is fixed independently of model/menu scores; do not replace missing or inconvenient rows.
+- Select exactly 10 rows per bucket (140 total), sorting by `SHA256("expert-proposal-menu-v1|{seed}|{opponent}|{source_group}|{game_id}|{round}|{player}|{family}")` and taking the first 10. Assert exact bucket membership/count and no duplicate row key. This selection is fixed independently of model/menu scores; do not replace missing or inconvenient rows.
 - Report per-bucket results and seed-cluster aggregation. RU contributes only 3 locked seed clusters and champion 4; the overlapping seeds remain one cluster each across cells. Avoid row-level significance claims.
 
 ## Exact C002 ordinary menu reconstruction
@@ -42,3 +42,8 @@ Run one CPU process with `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, and Torch int
 ## Deliverables and decision
 
 After this plan, add a narrow replay collector under `code/test_match/` and a result document under `docs/`, keeping raw row-level artifacts and JSON under `training_history/`. Do not alter training code, checkpoints, C002, or the battle registry. A clear positive result only establishes that the CNN adds teacher-label coverage versus an equal-slot incumbent on this locked subset. Any later strength test requires a separately preregistered same-state C002 mirror or candidate-value evaluation, with fixed budget and fresh validation games.
+
+
+### Sample-key uniqueness audit
+
+The initial phase-test startup found that source `game_id` values are filenames reused across source groups, so the shorter sample key was not globally unique. No replay/model/menu evaluation ran. The fixed deterministic key is amended to include base seed, opponent, and source group before game ID; the 14 buckets and 10 rows per bucket remain unchanged. The corrected key is unique-asserted before phase testing.
