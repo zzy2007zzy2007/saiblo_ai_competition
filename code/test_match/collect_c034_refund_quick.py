@@ -57,8 +57,8 @@ def inventory(games):
     return strata, index
 
 
-def select_roots(strata, per_opponent):
-    rng = random.Random(SELECTION_SEED)
+def select_roots(strata, per_opponent, *, selection_seed=SELECTION_SEED):
+    rng = random.Random(selection_seed)
     chosen = []
     for opponent in sorted({key[0] for key in strata}):
         buckets = []
