@@ -20396,3 +20396,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_142707_c042_expert_tower_groups_64g_20261210/output.log`
 - **result**: 64/64 局复现原终局血量和胜者，32,601 条专家决策，含 3,699 条有序塔操作组。所有已编码标签通过带前缀的原生位置掩码。详见 [C042](plan_c042_expert_ordered_tower_groups_20261210.md)。
+
+## 2026-12-10 14:28:36 — c041_champion_refund_group_ranker_20261210
+
+- **commit**: `32c6673` (dirty: 8 files)
+- **exit**: 0，用时 22s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/analyze_c041_champion_refund_group_ranker.py
+  ```
+- **output**: `training_history/runs/20261210_142836_c041_champion_refund_group_ranker_20261210/output.log`
+- **result**: 94 根精确重建，89 根有多个候选。线性加 Quiet 完整组 Top-1 52/89，Quiet 47/89，提升 5.6 个百分点，未达到预定的 10 个百分点。详见 [C041 结果](c041_champion_refund_group_ranker_results_20261210.md)。
+
+## 2026-12-10 14:30:53 — c042_tower_group_training_20261210
+
+- **commit**: `e4b02a2` (dirty: 9 files)
+- **exit**: 0，用时 33s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_expert_tower_groups.py --dataset training_history/c042_expert_tower_groups_20261210/formal --out-dir training_history/c042_tower_group_training_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_143053_c042_tower_group_training_20261210/output.log`
+- **result**: 16 epoch 完成，冻结第 8 epoch。锁定集以顺序 argmax 触发的精确率为冠军 12.1%、亚军 21.7%，召回率为 13.5%、1.8%。当前结果不足以给现役启用该触发条件。详见 [C042 结果](plan_c042_expert_ordered_tower_groups_20261210.md)。
