@@ -112,10 +112,11 @@ def main():
             continue
         funding, group = load_fixture(index, record)
         if funding is not None:
-            fixtures.setdefault(funding, {"record": record, "group": group})
-        if len(fixtures) == 3:
+            key = f"p{record['player']}_funding{funding}"
+            fixtures.setdefault(key, {"record": record, "group": group})
+        if len(fixtures) == 6:
             break
-    if set(fixtures) != {0, 1, 2}:
+    if len(fixtures) != 6:
         raise RuntimeError(f"Missing native fixture: {fixtures.keys()}")
 
     report = []
