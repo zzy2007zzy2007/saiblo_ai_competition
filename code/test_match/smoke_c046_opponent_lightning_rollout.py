@@ -128,6 +128,10 @@ def main():
         g = index[fixture["record"]["token"]]
         player = g["player"]
         rnd = fixture["record"]["round"]
+        if player == 1:
+            # P1 sees this round's P0 lightning already applied. Use the
+            # preceding P1 decision to exercise P0's response next round.
+            rnd -= 1
         state = next(s for _, p, s in sources.c027.replay_decisions(g["path"], g["seed"], {rnd}) if p == player)
         searcher, _, _ = bridge.build_engine(g["seed"], player)
         stock = sources._source_stock(searcher, state, player, rnd, g["actions"][rnd, player])
@@ -146,8 +150,10 @@ def main():
         row = {"token": g["token"], "round": rnd, "player": player, "actions": actions, "arms": measured}
         report.append(row)
         print(f"[smoke] {json.dumps(row)}", flush=True)
-    if not any(any(key.startswith("cast_") for key in r["arms"]["on_direct"]["counts"]) for r in report):
-        raise RuntimeError("No opponent lightning applied in the rollout smoke")
+    for side in (0, 1):
+        if not any(r["player"] == side and any(key.startswith("cast_") for key in r["arms"]["on_direct"]["counts"])
+                   for r in report):
+            raise RuntimeError(f"No opponent lightning applied to P{side}'s rollouts")
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x", encoding="utf-8") as stream:
         json.dump({"fixtures": fixtures, "rates": rates, "smoke": report}, stream, indent=2)
