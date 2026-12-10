@@ -20055,3 +20055,80 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_122943_c033_build_extra_phase1_20261210/output.log`
 - **result**: 仅 seed 8500000/1 的四个席位产生部分日志，没有终局或胜负读数。桥接 stderr 显示 PPO top1/KPOS8、flat N64/H16 生效，但 wrapper 遗漏显式 G99 critic 路径，实际加载历史 M14/G98 critic；精确停止并归档到 `training_history/c033_build_extra_phase1_aborted_g098_20261210/`。此尝试不计入 C033，正式镜像以同一预注册 seed block、固定 G99 critic 重新开始。
+
+## 2026-12-10 12:50:38 — expert_state_class_coverage_summary_20261210
+
+- **commit**: `5ea090e` (dirty: 8 files)
+- **exit**: 1，用时 6s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_expert_state_class_coverage.py --from-raw training_history/expert_state_class_coverage_20261210/raw.jsonl --out-dir training_history/expert_state_class_coverage_20261210
+  ```
+- **output**: `training_history/runs/20261210_125038_expert_state_class_coverage_summary_20261210/output.log`
+- **result**: 初版汇总遇到 raw schema 中缺失 `top3` 字段，退出 1。原始重放数据可用，从已排序合法类补齐，不重跑对局。
+
+## 2026-12-10 12:51:31 — expert_state_class_coverage_summary2_20261210
+
+- **commit**: `5ea090e` (dirty: 9 files)
+- **exit**: 0，用时 8s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_expert_state_class_coverage.py --from-raw training_history/expert_state_class_coverage_20261210/raw.jsonl --out-dir training_history/expert_state_class_coverage_20261210
+  ```
+- **output**: `training_history/runs/20261210_125131_expert_state_class_coverage_summary2_20261210/output.log`
+- **result**: 从同一原始重放重建 Top-3 并汇总成功。最终频次基线修订见最后一轮汇总。
+
+## 2026-12-10 12:53:33 — expert_state_class_coverage_summary3_20261210
+
+- **commit**: `5ea090e` (dirty: 9 files)
+- **exit**: 0，用时 9s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_expert_state_class_coverage.py --from-raw training_history/expert_state_class_coverage_20261210/raw.jsonl --out-dir training_history/expert_state_class_coverage_20261210
+  ```
+- **output**: `training_history/runs/20261210_125333_expert_state_class_coverage_summary3_20261210/output.log`
+- **result**: 复核原始重放汇总并导出行为切片，未新增对局。以最后一轮汇总的基线和结果文档为准。
+
+## 2026-12-10 12:55:13 — opponent_distribution_critic_20261210
+
+- **commit**: `6658b46` (dirty: 9 files)
+- **exit**: 0，用时 64s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -X utf8 -u code/test_match/calibrate_opponent_distribution_critic.py --phase all --out-dir training_history/opponent_distribution_critic_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_125513_opponent_distribution_critic_20261210/output.log`
+- **result**: 完成32个 train/validation 游戏的 C++ facade 全局精确重放（10,799 个操作获 engine 接受，终局 round/HP/winner 匹配）；每4轮采样共 6,096/2,048 train/validation 行。仅训练 E3 Vsep value_head、固定 γ=.99 的折扣 HP 增量目标；最佳 epoch 7。validation 等权 opponent MSE prototype/E3/train-only mean=11.130/12.013/12.113 HP²；RU 15.394/18.091/16.578，champion 6.866/5.936/7.648。macro 条件通过，但 champion 比 E3 差15.7%，超过预注册10%限制，门槛失败；保留 seed15–22，未评估 C027 rank、无部署或外战。4个验证 seed cluster 的 prototype−E3 macro MSE bootstrap 95% [−2.016,+0.248] HP²。fast dry checker 与 cold-path 有25项分歧，均由 cold-path/引擎接受且源局 illegal=0，详见 [结果](opponent_distribution_critic_20261210.md)。
+
+## 2026-12-10 12:57:07 — c034_refund_quick_smoke_20261210
+
+- **commit**: `58cc971` (dirty: 9 files)
+- **exit**: 1，用时 13s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c034_refund_quick.py --smoke --out-dir training_history/c034_refund_quick_20261210/smoke
+  ```
+- **output**: `training_history/runs/20261210_125707_c034_refund_quick_smoke_20261210/output.log`
+- **result**: 原生退款动作组通过盘面库存筛查，试跑在拆塔占位参数 0 与 scorer 输出的规范值 −1 比对处退出。修正规范参数后重试。
+
+## 2026-12-10 12:57:16 — expert_state_class_coverage_summary4_20261210
+
+- **commit**: `58cc971` (dirty: 10 files)
+- **exit**: 0，用时 7s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_expert_state_class_coverage.py --from-raw training_history/expert_state_class_coverage_20261210/raw.jsonl --out-dir training_history/expert_state_class_coverage_20261210
+  ```
+- **output**: `training_history/runs/20261210_125716_expert_state_class_coverage_summary4_20261210/output.log`
+- **result**: 最终审计使用 64 局、65,202 条决策。冠军留出 402 次单独建塔中，M52 排第一 48 次、排前二 123 次、排前三 353 次。完整映射和基线见 [审计结果](expert_state_class_coverage_results_20261210.md)。
+
+## 2026-12-10 12:57:39 — c034_refund_quick_smoke_retry_20261210
+
+- **commit**: `61734bc` (dirty: 10 files)
+- **exit**: 0，用时 25s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c034_refund_quick.py --smoke --out-dir training_history/c034_refund_quick_20261210/smoke_retry
+  ```
+- **output**: `training_history/runs/20261210_125739_c034_refund_quick_smoke_retry_20261210/output.log`
+- **result**: 两个根均通过原生引擎合法、C002 原动作复现、固定 H16/N64/G99 候选评分与退款升级的塔状态校验。进入固定 48 根对照。
