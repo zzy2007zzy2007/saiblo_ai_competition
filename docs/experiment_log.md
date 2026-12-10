@@ -20418,3 +20418,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_143053_c042_tower_group_training_20261210/output.log`
 - **result**: 16 epoch 完成，冻结第 8 epoch。锁定集以顺序 argmax 触发的精确率为冠军 12.1%、亚军 21.7%，召回率为 13.5%、1.8%。当前结果不足以给现役启用该触发条件。详见 [C042 结果](plan_c042_expert_ordered_tower_groups_20261210.md)。
+
+## 2026-12-10 14:34:01 — c043_expert_group_trigger_20261210
+
+- **commit**: `d77fec8` (dirty: 8 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/analyze_c043_group_trigger.py --out training_history/c043_expert_group_trigger_20261210/metrics.json
+  ```
+- **output**: `training_history/runs/20261210_143401_c043_expert_group_trigger_20261210/output.log`
+- **result**: 冠军几何臂锁定 AP 25.58%，基线频率 11.99%，验证阈值下精确率 27.08%、召回率 47.40%，通过离线条件。亚军几何臂 AP 20.42%。详见 [C043](plan_c043_tower_group_trigger_20261210.md)。
