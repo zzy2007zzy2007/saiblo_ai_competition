@@ -20594,3 +20594,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_145953_c046_ordered_lightning_actionable_seats_20261210/output.log`
 - **result**: 6 根 10 候选的关闭开关分数逐值一致；双座位观察到 346 次组内施放，零原生组拒绝。详见 [C046](plan_c046_opponent_lightning_rollout_20261210.md)。
+
+## 2026-12-10 15:02:50 — c046_lightning_terminal_order_20261210
+
+- **commit**: `0c480d4` (dirty: 8 files)
+- **exit**: 0，用时 119s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_c046_lightning_terminal_order.py --out-dir training_history/c046_lightning_terminal_order_20261210
+  ```
+- **output**: `training_history/runs/20261210_150250_c046_lightning_terminal_order_20261210/output.log`
+- **result**: 16/16 根复现；冠军 3/4→2/4、regret 5.25→10.25 HP，亚军 14/24 和 6.83 HP 均不变。保留现役模拟。详见 [C046](plan_c046_opponent_lightning_rollout_20261210.md)。
