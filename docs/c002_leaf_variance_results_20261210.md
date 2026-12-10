@@ -26,6 +26,8 @@
 
 倍率 1.25 到 3 的终局首选完全相同，相对倍率 1 只变了一个闪电根。`seed=16, P1, round=30` 的中心从 `(8,8)` 换成 `(9,8)`，实战续打多 10 HP 并由负转胜。这个位置来自菜单外候选。只保留原选与原菜单第二名时，倍率 1 到 3 在这 12 个根的首选完全相同。倍率 0.5 的三候选 regret 更低。现有结果支持把倍率视为独立的排序参数，样本量与菜单覆盖限制了对部署收益的判断。
 
+进一步在另外 16 个拆塔被否决的局面复现 seed 53 的原菜单与每个候选原分。倍率从 0.5 到 2，16 个局面仍全选 HOLD。倍率 3 改选了一次基础塔拆除，发生在对冠军 `seed=20, P0, round=471`。两条实战续打均负，终局血差由 −12 变为 −13 HP。[原菜单复算](../training_history/c002_downgrade_hold_terminal_20261210/leaf_weight_stock_menu.json)
+
 叶子 critic 的训练包含 `aux-lambda=0.1` 的 Q 中心化辅助奖励，rollout 也使用与实战续打不同的动作策略。提高倍率是否改善实战排序，需要从候选分差与终局标签直接验证。以上终局标签每个分支只有一次实战结果，倍率是在同一批标签上扫描的。
 
 [实验计划](plan_c002_leaf_variance_20261210.md) · [采样组](../training_history/c002_leaf_variance_20261210/group_stats.json) · [校验](../training_history/c002_leaf_variance_20261210/parity.json) · [critic 训练来源](plan_e3_critic_leaf_vs_runnerup_20261128.md)
