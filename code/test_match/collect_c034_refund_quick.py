@@ -23,7 +23,7 @@ def refund_groups(state, player):
     if len(basics) < 2:
         return []
     cold = state._g.can_apply_cold
-    downs = [[13, tower, 0] for tower in basics if cold(player, [13, tower, 0], [])]
+    downs = [[13, tower, -1] for tower in basics if cold(player, [13, tower, -1], [])]
     groups = []
     for tower in basics:
         upgrade = [12, tower, 2]
