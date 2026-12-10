@@ -46,7 +46,7 @@ def scan(game, feat, model, threshold, out_dir, stream):
         if not ops or (len(ops) == 1 and ops[0][0] == 13):
             eligible[rnd] = not ops
             total["hold_or_single_down"] += 1
-            total["hold_or_single_down_triggers"] += score >= threshold
+            total["hold_or_single_down_triggers"] += bool(score >= threshold)
     seen = set()
     for rnd, side, state in sources.c027.replay_decisions(game["path"], game["seed"], set(eligible)):
         if side != player:
@@ -54,7 +54,7 @@ def scan(game, feat, model, threshold, out_dir, stream):
         seen.add(rnd)
         relocate, rebuild = build_group_inventory(state, player)
         quick = bool(refund_groups(state, player))
-        triggered = scores[rnd] >= threshold
+        triggered = bool(scores[rnd] >= threshold)
         for label, present in (("relocate", relocate), ("rebuild", rebuild),
                                ("rebuild_only", rebuild and not relocate), ("refund_quick", quick),
                                ("any_group", relocate or rebuild or quick)):
@@ -63,7 +63,7 @@ def scan(game, feat, model, threshold, out_dir, stream):
         rec = {"seed": game["seed"], "token": game["token"], "source_path": game["source_path"],
                "opponent": game["opponent"], "round": rnd, "player": player, "hold": eligible[rnd],
                "relocate": relocate, "rebuild": rebuild, "refund_quick": quick, "score": float(scores[rnd]),
-               "triggered": bool(triggered)}
+               "triggered": triggered}
         stream.write(json.dumps(rec) + "\n")
     if seen != set(eligible):
         raise RuntimeError(f"Incomplete root replay: {game['path']}")
