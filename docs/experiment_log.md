@@ -20330,3 +20330,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_130857_c033_build_extra_phase2_g99_20261210/output.log`
 - **result**: 24/24 seat-swapped games passed strict native terminal audit (`verdict=engine`, exact seeds/seats/arm labels, `illegal=0`), no invalid retries; A scored 14W–10L with mean terminal ΔHP(A−B) +4.333. Pooled with phase 1: 32/32 valid, A 19W–13L, mean ΔHP +5.031; see [C033 result](c033_build_extra_smoke_20261210.md).
+
+## 2026-12-10 14:03:19 — c039_refund_quick_prefilter_smoke_20261210
+
+- **commit**: `f2f5d50` (dirty: 8 files)
+- **exit**: 0，用时 7s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c039_refund_quick_prefilter.py --smoke --out-dir training_history/c039_refund_quick_prefilter_20261210/smoke
+  ```
+- **output**: `training_history/runs/20261210_140319_c039_refund_quick_prefilter_smoke_20261210/output.log`
+- **result**: C034 冠军根与 C035 新亚军根均复现原动作，两个预选、公共 N64 复核及固定组合法性校验通过。
+
+## 2026-12-10 14:03:43 — c039_refund_quick_prefilter_60roots_20261210
+
+- **commit**: `f2f5d50` (dirty: 9 files)
+- **exit**: 0，用时 87s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c039_refund_quick_prefilter.py --out-dir training_history/c039_refund_quick_prefilter_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_140343_c039_refund_quick_prefilter_60roots_20261210/output.log`
+- **result**: 60/60 根通过。C035 的 7 个原阳性根，Quiet/N8 分别保留 7/6 个，新增均为 0。相对去重 N64 参考，估算 rollout 预算减少 26.9%/23.9%。无生产切换。详见 [结果](plan_c039_refund_quick_prefilter_20261210.md)。
