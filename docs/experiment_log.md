@@ -19810,3 +19810,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_093940_c030_same_state_demolish_build_offline_20261210/output.log`
 - **result**: 96/96根有效，8个单线程worker用时130秒；库存11,569根（已可单独建塔10,030、需退款解锁1,539），样本48/48分层、16个seed、P0/P1各48，源动作HOLD/BUILD/DOWNGRADE=83/2/11。完整复现C002 stock；982个候选含509个严格合法两操作组，96个NPZ全有限。salt53选组与最佳单操作，独立复核salts54–56：组相对最佳单操作均值+0.0008 HP（45正/3平/48负；seed簇95% CI [−0.083,+0.094]），没有根达到+2 HP；unlock子组均值+0.101 HP（27/1/20；CI [−0.014,+0.228]）。相对只拆除+0.445 HP，但未超过包含完整C002普通菜单的强单动作基线；总体及unlock均未通过预设live go门槛，不启动live continuation。详见 [C030结果](c030_same_state_demolish_build_results_20261210.md)。
+
+## 2026-12-10 10:29:31 — c031_rollout_policy_terminal_calibration_20261210
+
+- **commit**: `abd986e` (dirty: 8 files)
+- **exit**: 0，用时 74s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c031_rollout_policy_terminal_calibration.py --phase run --workers 8
+  ```
+- **output**: `training_history/runs/20261210_102931_c031_rollout_policy_terminal_calibration_20261210/output.log`
+- **result**: 36/36根有效，8个单线程worker用时74秒；12根预选终局（4 BUILD/4 LIGHTNING/4 DOWNGRADE-veto，6个seed，P0/P1各6），其余36根H48仅作次级读数。72个C027分支的seed/seat、前缀、根动作、C++ fingerprint/RNG及终局/截断状态复核通过，零illegal；36个NPZ均有限。H16/N64/G99三候选终局排序在24个|ΔHP|≥3配对上：C002 A 14/24、matched random-both B 16/24、scheduled PPO-both C 15/24；根级regret分别6.83/6.67/4.58 HP，C−A −2.25 HP。C相对A仅多1个正确配对（未达预注册+3），配对seed簇95%区间为命中率差[−19.05,+24.00]pp、regret差[−7.33,+3.08] HP，LOSO正确率敏感性失败；不启动live/mirror复验。详见 [C031结果](c031_rollout_policy_terminal_calibration_results_20261210.md)。
