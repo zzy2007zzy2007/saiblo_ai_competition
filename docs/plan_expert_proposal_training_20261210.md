@@ -9,6 +9,7 @@
 - 只读 `training_history/expert_single_actions_20261210/` 的全量 64 局、4,204 行样本。重新核对 manifest SHA256、64/64 终局验证、NPZ 行数和之前固定 seed 切分；发现不一致就停止，不重切。
 - split 按基础 seed 固定为 train/validation/locked-test，各 14/5/5 个 seed 组；相同 seed 的冠亚军来源、P0/P1、重试 token 必须留在同一 split。locked test 在任何 epoch、阈值或 checkpoint 选择中不可读取标签。
 - 输入使用固定 player-relative 的 `(28,19,19)` board 与 `(42,)` stats；空间索引约定为 `[x,y]`。样本 raw op `(type,arg0,arg1)` 必须与 action map 坐标逐行一致。BUILD 使用 `(arg0,arg1)`；DOWNGRADE 的 raw `arg0=tower_id` 必须在动作前状态映射到唯一塔坐标，然后与保存坐标/mask 对齐。
+- 42 stats 末尾 20 维由 SDK 原版 stats 扩展得到；其中 index 36–39 编码绝对 player 和 to-play one-hot。训练与推理都将这四维规范成“当前 acting/owned player = relative self” `[1,0,1,0]`，让同一个 player-relative board 不因它在 P0/P1 而改变 actor-id 通道；index 40–41 的“action 是否结算/对手是否已行动”阶段特征保留。输入 pipeline 必须断言存储位与 `player` metadata 一致后再规范化。
 - 对每样本两类位置分别用保存的原生 C++ dry/cold legal mask 屏蔽非法 logits；chosen label 必须在相应 mask 内。归一化只在所属动作类的合法格内做。mask 为空、shape/finite/hash 不符均 hard fail。
 
 ## 模型与训练
