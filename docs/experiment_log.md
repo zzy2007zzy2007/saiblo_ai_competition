@@ -19876,3 +19876,68 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_114714_expert_proposal_train_fix_20261210/output.log`
 - **result**: 修复后独立验证数组与 train/validation split+seed disjoint 断言通过；3 个 seed 在 17 秒内顺序完成，按 validation 四格 macro R@1 选择 seed17/epoch6（0.4579），未读取 locked-test 选择模型。锁定 5 个基础 seed 组、1,016 个单操作标签：macro R@1/2/4 = 0.4476/0.6563/0.7766；对应 uniform = 0.2833/0.4834/0.5630、train-only frequency = 0.3691/0.6078/0.6976、ActionCatalog = 0.1204/0.1593/0.2460。总体 weighted micro top-1 命中率 429/1,016 = 0.4222，uniform期望 0.2623、frequency 0.3396、Catalog 0.1299。RU locked test 有3个seed cluster，champion有4个；详见结果文档。模型只表明专家单操作 BUILD/DOWNGRADE 标签覆盖，不是动作价值、胜率、C002菜单增益或完整策略准确率；普通菜单重叠未知。checkpoint SHA256 `aca1a43116b5aa61d5eb526efbc01a56cb0ed086f42c219c730ce04b3f1d547e`，仅 provisional。
+## 2026-12-10 11:58:37 — expert_proposal_menu_coverage_phase_20261210
+
+- **commit**: `051c5fb` (dirty: 9 files)
+- **exit**: 1，用时 8s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --phase-test --out-dir training_history/expert_proposal_menu_coverage_phase_20261210
+  ```
+- **output**: `training_history/runs/20261210_115837_expert_proposal_menu_coverage_phase_20261210/output.log`
+- **result**: 启动即停止：发现 sample key 未包含可区分复用文件名的 source group，未进行 replay/menu scoring；修正规则后重试。
+
+## 2026-12-10 11:59:15 — expert_proposal_menu_coverage_phase_retry_20261210
+
+- **commit**: `42a80eb` (dirty: 10 files)
+- **exit**: 1，用时 9s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --phase-test --out-dir training_history/expert_proposal_menu_coverage_phase_retry_20261210
+  ```
+- **output**: `training_history/runs/20261210_115915_expert_proposal_menu_coverage_phase_retry_20261210/output.log`
+- **result**: 首个 selected replay 前检测到 game_id 是跨 source group 复用的 basename，因 action trace 不匹配而停止；无 coverage 结果，索引修复后重试。
+
+## 2026-12-10 11:59:57 — expert_proposal_menu_coverage_phase_retry2_20261210
+
+- **commit**: `267e161` (dirty: 10 files)
+- **exit**: 0，用时 9s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --phase-test --out-dir training_history/expert_proposal_menu_coverage_phase_retry2_20261210
+  ```
+- **output**: `training_history/runs/20261210_115957_expert_proposal_menu_coverage_phase_retry2_20261210/output.log`
+- **result**: 旧 comparator 下4/4 phase rows exact replay/feature/mask/terminal/menu verification 通过（0.9s）。该版 DOWNGRADE incumbent 只请求真实 rank-9，未定义无压力过滤的 legal-score 候选；不作 equal-slot 结论，改正计划后复测。
+
+## 2026-12-10 12:00:27 — expert_proposal_menu_coverage_20261210
+
+- **commit**: `267e161` (dirty: 10 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --timeout-sec 180 --out-dir training_history/expert_proposal_menu_coverage_20261210
+  ```
+- **output**: `training_history/runs/20261210_120027_expert_proposal_menu_coverage_20261210/output.log`
+- **result**: 140/140固定行完成 exact source/terminal/feature/mask replay 和生产 M52 ordinary-menu 复原（10.8s）；该次 downgrade 对照仅取实际候选 rank-9，KPOS8过滤后无第9项，故只保留 ordinary-menu 覆盖读数，equal-slot aggregate 作探索性并由后续固定样本修正运行取代。
+
+## 2026-12-10 12:03:52 — expert_proposal_menu_coverage_phase_final_20261210
+
+- **commit**: `6b5e796` (dirty: 11 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --phase-test --out-dir training_history/expert_proposal_menu_coverage_phase_final_20261210
+  ```
+- **output**: `training_history/runs/20261210_120352_expert_proposal_menu_coverage_phase_final_20261210/output.log`
+- **result**: 修正比较器后的四个 phase 行全部通过：真实 C002 class/menu 可重复，BUILD top8 与 top9 的前缀一致，合法 masks、原始特征与精确终局重放通过；0.9s。
+
+## 2026-12-10 12:04:25 — expert_proposal_menu_coverage_corrected_20261210
+
+- **commit**: `c1c98ae` (dirty: 10 files)
+- **exit**: 0，用时 20s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --timeout-sec 180 --out-dir training_history/expert_proposal_menu_coverage_corrected_20261210
+  ```
+- **output**: `training_history/runs/20261210_120425_expert_proposal_menu_coverage_corrected_20261210/output.log`
+- **result**: 按固定 plan 对同一140条locked状态重跑，14个源游戏终局HP/winner全匹配；raw board/stats、exact native legal masks、M52 top1/KPOS8 ordinary menu校验通过，10.8s。C002菜单原始覆盖22/140 (15.7%)。共享class gate 44/140；gated combined label coverage：BUILD 为10/13，DOWNGRADE为31/31；全四格 learned/no-filter canonical 等权macro 88.8%，实际 filtered C002 next-9 40.8%。逐格与DOWNGRADE对照相同/差异见 [结果](expert_proposal_menu_coverage_results_20261210.md)。只支持下一步独立比较 BUILD learned extra 与 S1HP第9位的动作价值试验；downgrade可用同覆盖的简单 legal canonical score。不是胜率/动作价值证据。
