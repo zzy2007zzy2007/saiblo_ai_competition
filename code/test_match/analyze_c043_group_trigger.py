@@ -68,16 +68,20 @@ def threshold_report(target, score, threshold):
             "f1": 2 * tp / max(1, int(selected.sum() + target.sum()))}
 
 
+def fit_model(train, arm):
+    model = HistGradientBoostingClassifier(max_iter=150, learning_rate=0.08, max_leaf_nodes=15,
+                                           min_samples_leaf=40, l2_regularization=1.0,
+                                           early_stopping=False, random_state=SEED)
+    return model.fit(train[arm], train["target"])
+
+
 def analyze(tables):
     result = {}
     for opponent in ("champion", "runnerup"):
         train, val, test = [tables[opponent, split] for split in ("train", "validation", "locked_test")]
         result[opponent] = {}
         for arm in ("plain", "geometry"):
-            model = HistGradientBoostingClassifier(max_iter=150, learning_rate=0.08, max_leaf_nodes=15,
-                                                   min_samples_leaf=40, l2_regularization=1.0,
-                                                   early_stopping=False, random_state=SEED)
-            model.fit(train[arm], train["target"])
+            model = fit_model(train, arm)
             val_score, test_score = (model.predict_proba(table[arm])[:, 1] for table in (val, test))
             precision, recall, thresholds = precision_recall_curve(val["target"], val_score)
             f1 = 2 * precision[:-1] * recall[:-1] / np.maximum(1e-12, precision[:-1] + recall[:-1])
