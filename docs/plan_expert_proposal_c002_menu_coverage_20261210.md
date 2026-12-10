@@ -47,3 +47,7 @@ After this plan, add a narrow replay collector under `code/test_match/` and a re
 ### Sample-key uniqueness audit
 
 The initial phase-test startup found that source `game_id` values are filenames reused across source groups, so the shorter sample key was not globally unique. No replay/model/menu evaluation ran. The fixed deterministic key is amended to include base seed, opponent, and source group before game ID; the 14 buckets and 10 rows per bucket remain unchanged. The corrected key is unique-asserted before phase testing.
+
+### Replay source-key uniqueness audit
+
+The retry reached its first selected state but failed before scoring it because `game_id` is a reused filename across opponent/source groups and the replay index was keyed by filename alone. No model/menu comparison from that failed retry is included. The collector now indexes by `(source_group, game_id)` and asserts the selected replay action; the committed sample hash includes the source group and remains unchanged.

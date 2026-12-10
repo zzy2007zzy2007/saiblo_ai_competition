@@ -131,7 +131,7 @@ def _model_extra(torch,model,row,menu_xy,legal_mask,device="cpu"):
 
 def _sample_map(picked):
     out=defaultdict(dict)
-    for row in picked: out[row["game_id"]][(row["round"],row["player"])]=row
+    for row in picked: out[(row["source_group"],row["game_id"])][(row["round"],row["player"])]=row
     return out
 
 
@@ -298,7 +298,7 @@ def main():
     if out_dir.exists(): raise FileExistsError(f"output exists: {out_dir}")
     out_dir.mkdir(parents=True)
     import c032_lightning_timing as c032
-    games=c032._games(); game_map={g["game"]:g for g in games}
+    games=c032._games(); game_map={(g["source_group"],g["game"]):g for g in games}
     wanted=_sample_map(picked)
     missing=set(wanted)-set(game_map)
     if missing: raise RuntimeError(f"selected source games missing: {sorted(missing)}")
@@ -318,8 +318,8 @@ def main():
     out_path=out_dir/"rows.jsonl"
     all_results=[]
     with out_path.open("w",encoding="utf-8") as f:
-        for game_id,rows in wanted.items():
-            results=_replay_one(game_map[game_id],rows,feat,catalog,menu_fn,torch,model,args.phase_test,deadline)
+        for game_key,rows in wanted.items():
+            results=_replay_one(game_map[game_key],rows,feat,catalog,menu_fn,torch,model,args.phase_test,deadline)
             for result in results:
                 f.write(json.dumps(result,ensure_ascii=False)+"\n"); f.flush()
                 all_results.append(result)
@@ -331,7 +331,7 @@ def main():
         "n_rows":len(all_results),"fixed_sample_total":140,"locked_split":"locked_test",
         "sample_rule":"first 10 per available seed×opponent×family bucket ordered by SHA256 of preregistered sample key",
         "data_manifest_sha256":sha256_file(manifest_path),"model_checkpoint_sha256":ckpt_hash,
-        "source_games_replayed":sorted(wanted),"c002_config":{"policy_checkpoint":"training_history/ppo_v3_e3_long/iter0150.pt","menu":"pos_menu_ppo.PpoMenu","topk_class":1,"kpos":8,"build":"S1HP H32","downgrade":"official class catalog positions","s1hp_tiebreak":"x"},
+        "source_games_replayed":[list(x) for x in sorted(wanted)],"c002_config":{"policy_checkpoint":"training_history/ppo_v3_e3_long/iter0150.pt","menu":"pos_menu_ppo.PpoMenu","topk_class":1,"kpos":8,"build":"S1HP H32","downgrade":"official class catalog positions","s1hp_tiebreak":"x"},
         "elapsed_seconds":time.perf_counter()-start,"metrics_by_family_opponent":_aggregate(all_results),
         "ordinary_menu_coverage":"Exact output of production M52 PpoMenu; no stage-2 search or rollouts.",
         "strength_claim":False,"ordinary_menu_row_file":"rows.jsonl"}
