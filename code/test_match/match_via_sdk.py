@@ -520,6 +520,53 @@ def ops_to_text(ops: list[Operation]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _load_recovery_schedule(seed: int) -> list[dict] | None:
+    """Load an opt-in archived prefix for Magica's existing recovery protocol.
+
+    JSON schema: {"seed": int, "rounds": [{"round": int,
+    "p0_ops": [[type,arg0,arg1], ...] | null, "p1_ops": ...}, ...]}.
+    Null means the SDK must use the live process output for that side.
+    """
+    raw_path = os.environ.get("MVS_RECOVER_OPS_JSON", "").strip()
+    if not raw_path:
+        return None
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if int(payload.get("seed", -1)) != int(seed):
+        raise ValueError(f"recovery seed mismatch: file={payload.get('seed')} match={seed}")
+    rounds = payload.get("rounds")
+    if not isinstance(rounds, list) or not rounds:
+        raise ValueError("recovery rounds must be a non-empty list")
+    normalized = []
+    for expected, row in enumerate(rounds):
+        if not isinstance(row, dict) or int(row.get("round", -1)) != expected:
+            raise ValueError(f"recovery rounds must be contiguous from 0 (bad row {expected})")
+        item = {"round": expected}
+        for side in (0, 1):
+            value = row.get(f"p{side}_ops")
+            if value is not None:
+                if not isinstance(value, list):
+                    raise ValueError(f"p{side}_ops must be an operation list or null at round {expected}")
+                ops = []
+                for op in value:
+                    if (not isinstance(op, list) or len(op) != 3
+                            or any(not isinstance(v, int) for v in op)):
+                        raise ValueError(f"invalid p{side} operation at round {expected}: {op!r}")
+                    ops.append(Operation(OperationType(op[0]), op[1], op[2]))
+                item[f"p{side}_ops"] = ops
+            else:
+                item[f"p{side}_ops"] = None
+        normalized.append(item)
+    print(f"[recovery] source={path} seed={seed} rounds={len(normalized)}", flush=True)
+    return normalized
+
+
+def _same_ops(actual: list[Operation], expected: list[Operation]) -> bool:
+    return [op.to_protocol_tokens() for op in actual] == [op.to_protocol_tokens() for op in expected]
+
+
 def state_to_text(state: GameState) -> str:
     """生成与官方协议一致的回合局面文本"""
     lines: list[str] = []
@@ -678,6 +725,7 @@ def run_match(seed: int, keep_dir: Path, max_rounds: int = MAX_ROUND,
     """
     global DUMPED
     keep_dir.mkdir(parents=True, exist_ok=True)
+    recovery = _load_recovery_schedule(seed)
     a0 = AI0_EXE or CHAMPION_EXE
     a1 = AI1_EXE or RUNNERUP_EXE
     p0_exe, p1_exe = (a1, a0) if runnerup_first else (a0, a1)
@@ -729,6 +777,16 @@ def run_match(seed: int, keep_dir: Path, max_rounds: int = MAX_ROUND,
     s1 = AI_SPEC[1] if not runnerup_first else AI_SPEC[0]
     env0 = {**ai_env(p0_magica, seed), **s0["env"]}
     env1 = {**ai_env(p1_magica, seed), **s1["env"]}
+    if recovery is not None:
+        if p0_magica == p1_magica:
+            raise ValueError("MVS_RECOVER_OPS_JSON requires exactly one Magica process")
+        champion_side = 0 if p0_magica else 1
+        if any(row[f"p{champion_side}_ops"] is None for row in recovery):
+            raise ValueError("every recovered round must include the champion's archived operation list")
+        magica_env = env0 if p0_magica else env1
+        magica_env["ANTWAR_POLICY_RECOVER_ROUNDS"] = str(len(recovery))
+        print(f"[recovery] champion seat={'p0' if p0_magica else 'p1'} "
+              f"ANTWAR_POLICY_RECOVER_ROUNDS={len(recovery)}", flush=True)
     proc0, io0 = start_ai(p0_exe, 0, seed, stderr0, extra_env=env0,
                           strip_cr=not p0_magica, argv=s0["args"], cwd=s0["cwd"])
     proc1, io1 = start_ai(p1_exe, 1, seed, stderr1, extra_env=env1,
@@ -760,33 +818,59 @@ def run_match(seed: int, keep_dir: Path, max_rounds: int = MAX_ROUND,
     _LAT_T["0"] = _LAT_T["1"] = time.monotonic()      # E26b：首次给该侧发局面的时刻（下面用）
     try:
         while not state.terminal and rounds < max_rounds:
+            recovery_row = recovery[rounds] if recovery is not None and rounds < len(recovery) else None
             if raw_fh is not None:
                 _dump_raw_state(raw_fh, state, seed, rounds, ents_fh)
             # ===== 回合开始：player0（先手）先操作 =====
             _lt0 = _LAT_T["0"]                        # E26b：该侧上一次被喂局面/操作的时刻
-            payload0 = io0.read_packet()
-            if DEC_LAT and rounds > 0:                # round 0 的计时基准在循环外 ⇒ 跳过
-                _LAT["0"].append((time.monotonic() - _lt0) * 1000.0)
-            text0 = payload0.decode("utf-8", errors="replace")
-            if not p0_magica:
-                # \r 规范化只作用于 **payload 解码后的文本**（原来在读取层删字节 ⇒ 会破坏
-                # 二进制的长度前缀，见 ProcIO._reader 的注释与 2026-09-23 的实证）。
-                text0 = normalize_lines(text0)
+            expected0 = recovery_row["p0_ops"] if recovery_row is not None else None
+            inject0 = bool(p0_magica and expected0 is not None)
+            if inject0:
+                text0 = ops_to_text(expected0)
+                # Magica's BootstrapRecover reads its own archived actions from stdin.
+                send_line(io0, text0)
+                print(f"[recovery] round={rounds} injected champion p0 ops", flush=True)
+            else:
+                payload0 = io0.read_packet()
+                if DEC_LAT and rounds > 0:             # round 0 的计时基准在循环外 ⇒ 跳过
+                    _LAT["0"].append((time.monotonic() - _lt0) * 1000.0)
+                text0 = payload0.decode("utf-8", errors="replace")
+                if not p0_magica:
+                    # \r 规范化只作用于 payload 解码后的文本（读取层不能改二进制帧）。
+                    text0 = normalize_lines(text0)
             # player1 收到 player0 的操作（magica只接受\n结尾，归一化\r）
             _lt1 = time.monotonic()                   # E26b：p1 从这一刻开始思考
             send_line(io1, normalize_lines(text0) if p1_magica else text0)
-            payload1 = io1.read_packet()
-            if DEC_LAT and rounds > 0:
-                _LAT["1"].append((time.monotonic() - _lt1) * 1000.0)
-            text1 = payload1.decode("utf-8", errors="replace")
-            if not p1_magica:
-                text1 = normalize_lines(text1)
+            expected1 = recovery_row["p1_ops"] if recovery_row is not None else None
+            inject1 = bool(p1_magica and expected1 is not None)
+            if inject1:
+                text1 = ops_to_text(expected1)
+                # In self-player=1 recovery, the prior P0 operation above has been
+                # consumed; now supply Magica's own archived action.
+                send_line(io1, text1)
+                print(f"[recovery] round={rounds} injected champion p1 ops", flush=True)
+            else:
+                payload1 = io1.read_packet()
+                if DEC_LAT and rounds > 0:
+                    _LAT["1"].append((time.monotonic() - _lt1) * 1000.0)
+                text1 = payload1.decode("utf-8", errors="replace")
+                if not p1_magica:
+                    text1 = normalize_lines(text1)
             # player0 收到 player1 的操作
             send_line(io0, normalize_lines(text1) if p0_magica else text1)
 
             # 解析双方操作
             ops0 = parse_ops_text(text0)
             ops1 = parse_ops_text(text1)
+            if recovery_row is not None:
+                for side, actual in ((0, ops0), (1, ops1)):
+                    expected = recovery_row[f"p{side}_ops"]
+                    is_champion = p0_magica if side == 0 else p1_magica
+                    if expected is not None and not is_champion and not _same_ops(actual, expected):
+                        raise RuntimeError(
+                            f"archived C002 action mismatch seed={seed} round={rounds} p{side}: "
+                            f"actual={[o.to_protocol_tokens() for o in actual]} "
+                            f"expected={[o.to_protocol_tokens() for o in expected]}")
             if TRACE_OPS:
                 print(f"  [round {rounds}] p0({p0_label}) 原文={text0.strip()!r} -> {ops0}", flush=True)
                 print(f"  [round {rounds}] p1({p1_label}) 原文={text1.strip()!r} -> {ops1}", flush=True)
@@ -985,6 +1069,8 @@ USAGE = """\
   --ai0-args=/--ai1-args=   给该 AI 的额外命令行参数（shell 分词）
   --ai0-env=/--ai1-env=     给该 AI 的环境变量，`K=V;K2=V2`
   --ai0-cwd=/--ai1-cwd=     该 AI 的工作目录
+  MVS_RECOVER_OPS_JSON     默认关闭；指向冠军前缀 JSON。格式见
+                           docs/plan_sdk_champion_prefix_recovery_20261210.md。
   --trace-ops        逐回合打印双方原始操作文本与解析结果
   --dump-round=R[:path]     在第 R 回合存快照（对拍用）
   -h/--help          本帮助
