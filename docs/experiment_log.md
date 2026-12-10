@@ -20429,3 +20429,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_143401_c043_expert_group_trigger_20261210/output.log`
 - **result**: 冠军几何臂锁定 AP 25.58%，基线频率 11.99%，验证阈值下精确率 27.08%、召回率 47.40%，通过离线条件。亚军几何臂 AP 20.42%。详见 [C043](plan_c043_tower_group_trigger_20261210.md)。
+
+## 2026-12-10 14:36:20 — c043_m52_trigger_transfer_20261210
+
+- **commit**: `1a44daf` (dirty: 8 files)
+- **exit**: 0，用时 21s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_c043_trigger_transfer.py --out-dir training_history/c043_expert_group_trigger_20261210/m52_transfer
+  ```
+- **output**: `training_history/runs/20261210_143620_c043_m52_trigger_transfer_20261210/output.log`
+- **result**: 14/14 局精确重放。原 M52 冠军/亚军局面触发 851/4013、437/3072；在有合法异格拆建的 HOLD/单拆根触发 681/2563、324/2025；退款 QUICK 机会触发仅 25/225、3/122。详见 [C043 迁移结果](plan_c043_tower_group_trigger_20261210.md)。
