@@ -19799,3 +19799,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_082222_c029_c002_snipe_leaf_bonus_20261210/output.log`
 - **result**: 15/15个 route 分支有效并终局，前缀与强制 QUICK→SNIPER 操作均验证通过，0非法。C029 15局胜场10，C028 route 12；配对 HP 差（C029−route）均值−3.73，种子簇 bootstrap 95% [−8.13,+0.93]。C029相对QUICK-only/stock的均值分别−3.40/−2.60 HP。首个升级后决策12/15将C028 DOWNGRADE改为HOLD；整局奖励覆盖128,142个合格叶状态。目标塔在15/15局都先离开SNIPER类型、终局原塔id均不存在；合计1,393个SNIPER resolution、100次可确认cooldown重置（射击下界代理）。样本来自12个既有种子且基线在根集上胜场13/15，仅作同局分支诊断。详见 [C029结果](c029_c002_snipe_leaf_bonus_results_20261210.md)。
+
+## 2026-12-10 09:39:40 — c030_same_state_demolish_build_offline_20261210
+
+- **commit**: `53d47b6` (dirty: 8 files)
+- **exit**: 0，用时 130s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c030_demolish_build_offline.py --phase run --workers 8
+  ```
+- **output**: `training_history/runs/20261210_093940_c030_same_state_demolish_build_offline_20261210/output.log`
+- **result**: 96/96根有效，8个单线程worker用时130秒；库存11,569根（已可单独建塔10,030、需退款解锁1,539），样本48/48分层、16个seed、P0/P1各48，源动作HOLD/BUILD/DOWNGRADE=83/2/11。完整复现C002 stock；982个候选含509个严格合法两操作组，96个NPZ全有限。salt53选组与最佳单操作，独立复核salts54–56：组相对最佳单操作均值+0.0008 HP（45正/3平/48负；seed簇95% CI [−0.083,+0.094]），没有根达到+2 HP；unlock子组均值+0.101 HP（27/1/20；CI [−0.014,+0.228]）。相对只拆除+0.445 HP，但未超过包含完整C002普通菜单的强单动作基线；总体及unlock均未通过预设live go门槛，不启动live continuation。详见 [C030结果](c030_same_state_demolish_build_results_20261210.md)。
