@@ -1072,7 +1072,7 @@ network.py 对比验证 max|diff| = 0）：`gapmask / gapmax / region / grid / a
   bash _tmp_v50label_2x2.sh
   ```
 - **output**: `training_history/runs/20260913_172641_v50label_2x2/output.log`
-- **result**: _待填_
+- **result**: 7/7 预注册通过根完成完整原生终局，全部严格复现前缀、按序应用冻结两步操作组且零非法。分支相对历史存档 stock 的 ΔHP 为 +3,+26,+4,−4,+7,−10,+2（均值 +4.0），C002 胜 5/7，对照存档为 3/7。该样本经过双 salt 分数门槛筛选，且对照为历史终局，只作已选根的描述性分支结果，不是总体强度估计。[结果说明](c035_refund_quick_runnerup_terminal_20261210.md)
 
 ## 2026-09-13 20:28:22 — polpool_kgeo_arm
 
@@ -20517,3 +20517,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_135312_c033a_vs_champ_8740000_20261210/output.log`
 - **result**: C033-A 6 胜 2 负，8/8 个有效原生终局、零非法。P0 2/4、P1 4/4，平均我方血差 +1.75 HP。[配对结果](plan_c033_external_confirmation_20261210.md)。
+
+## 2026-12-10 13:23:58 — c035_refund_quick_terminal_7_20261210
+
+- **commit**: `9204541` (dirty: 10 files)
+- **exit**: 0，用时 5313s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/collect_c035_refund_quick_terminal.py --phase branches --workers 2 --parent-slots-confirmed
+  ```
+- **output**: `training_history/runs/20261210_132358_c035_refund_quick_terminal_7_20261210/output.log`
+- **result**: 7/7 严格有效终局，精确前缀、顺序组和零非法；分支胜 5/7，存档对照 3/7，平均 ΔHP +4.0。为候选先筛选后的描述性结果。[C035](c035_refund_quick_runnerup_terminal_20261210.md)。
+
+## 2026-12-10 14:54:17 — c046_opponent_lightning_model_20261210
+
+- **commit**: `053e79b` (dirty: 9 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/analyze_c046_opponent_lightning.py --out-dir training_history/c046_opponent_lightning_model_20261210
+  ```
+- **output**: `training_history/runs/20261210_145417_c046_opponent_lightning_model_20261210/output.log`
+- **result**: 机会/施放清单全量复现。初版落点域仅使用棋盘有效地形，漏了引擎允许的外圈闪电中心，几何特征与坐标指标以完整 19×19 域复跑为准。
+
+## 2026-12-10 14:54:25 — c040_frozen_replay_audit_20261210
+
+- **commit**: `053e79b` (dirty: 9 files)
+- **exit**: 0，用时 61s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/smoke_c040_refund_quick.py
+  ```
+- **output**: `training_history/runs/20261210_145425_c040_frozen_replay_audit_20261210/output.log`
+- **result**: _待填_
+
+## 2026-12-10 14:55:17 — c046_opponent_lightning_full_domain_20261210
+
+- **commit**: `c50fbb7` (dirty: 9 files)
+- **exit**: 0，用时 15s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/analyze_c046_opponent_lightning.py --out-dir training_history/c046_opponent_lightning_full_domain_20261210
+  ```
+- **output**: `training_history/runs/20261210_145517_c046_opponent_lightning_full_domain_20261210/output.log`
+- **result**: 原生全域覆盖所有实战闪电坐标。冠军锁定集学习 AP 11.61%，分层频率 6.03%，Brier 0.04766 对 0.04706；亚军学习 AP 17.71%，频率 1.58%。详见 [C046](plan_c046_opponent_lightning_rollout_20261210.md)。
