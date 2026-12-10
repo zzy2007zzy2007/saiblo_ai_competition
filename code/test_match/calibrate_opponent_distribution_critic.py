@@ -195,10 +195,8 @@ def _extract_game(rec: dict[str, Any], feat: FeatureExtractor, *, stride: int):
     if hp != rec["base_hp"] or int(state.winner) != int(rec["engine_winner"]):
         raise RuntimeError(f"terminal mismatch {rec['path'].name}: replay hp/winner={hp}/{state.winner}, log={rec['base_hp']}/{rec['engine_winner']}")
     returns = _diffs_by_seat(decisions, state)
-    row_by_key = {(rnd, side): (obs, float(returns[side][i]))
-                  for side in (0, 1) for i, rnd in enumerate(range(rounds))
-                  if rnd % stride == 0
-                  for _, s, obs in sampled if s == side and _ == rnd}
+    row_by_key = {(rnd, side): (obs, float(returns[side][rnd]))
+                  for rnd, side, obs in sampled}
     # Preserve state features only at fixed absolute rounds; labels use every decision.
     boards, stats, targets, opponents, seeds, players, round_ids, game_ids = [], [], [], [], [], [], [], []
     for rnd, side, obs in sampled:
@@ -411,7 +409,9 @@ def _extract(games: list[dict[str, Any]], out_dir: Path, feat: FeatureExtractor,
                           "c002_player": rec["c002_player"], "split": rec["split"],
                           "source": str(rec["path"].relative_to(ROOT)),
                           "rounds": rows["replayed_rounds"], "hp": rows["replayed_hp"],
-                          "winner": rows["replayed_winner"], "sampled_rows": int(len(rows["target"]))})
+                          "winner": rows["replayed_winner"], "sampled_rows": int(len(rows["target"])),
+                          "engine_accepted_ops": rows["engine_accepted_ops"],
+                          "dry_vs_cold_legality_mismatches": rows["dry_vs_cold_legality_mismatches"]})
     merged = {}
     for split, games_rows in bins.items():
         if games_rows:
