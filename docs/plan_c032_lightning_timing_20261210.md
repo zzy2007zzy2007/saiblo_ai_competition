@@ -41,7 +41,7 @@ Light-only scorer 只在明确的 C032 branch spec 下启用。它暂存并恢�
 
 ## Smoke gate 调整（正式局启动前）
 
-双 seat smoke 中 RU seed12 P0 r92 的 defer 分支保持了截至 r92 的完整源前缀，正确在 r92 以 HOLD 替换 Lightning，并于下一己方决策 r93 按八位置 Lightning-only scorer 施放 [21,10,4]；它恰与 stock 原动作相同，非法数为0。
+双 seat smoke 中 RU seed12 P0 r92 的 defer 分支保持了截至 r92 的完整源前缀，正确在 r92 以 HOLD 替换 Lightning，并于下一己方决策 r93 按八位置 Lightning-only scorer 施放 [21,10,4]；`same_as_stock=1` 指它等于这个反事实 HOLD 分支中 C002 正常搜索的 r93 操作，不表示与归档源局相同（源局在 r92 已施放 Lightning，r93 处于冷却），非法数为0。
 
 冠军 seed21 P1 r63 的 now smoke 在根介入前已偏离历史：最早差异为外部 champion P0 r34。原归档 MCTS 在5秒限制下耗时5224ms后选择 HOLD；smoke 中同位置耗时5069ms，产生降级+升级。C002 至该点之前一致，但完整 root fingerprint 不再相同，通用 branch hook 随即拒绝覆盖 r63 的不同 stock 动作。该差异来自冠军的5秒时间限制搜索而非 Lightning hook。故不能把历史 champion 终局当作匹配 stock，也不能在不恢复 archived opponent prefix 的情况下纳入 champion 分支。
 
