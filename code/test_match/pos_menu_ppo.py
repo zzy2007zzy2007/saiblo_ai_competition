@@ -46,6 +46,7 @@ for _p in (_REPO_ROOT, _REPO_ROOT / "code", _REPO_ROOT / "Ant-Game"):
 
 DEFAULT_CKPT = "training_history/ppo_v3_m5_long/iter0200.pt"
 LIGHT_QDISTILL_TOPK = 24
+MACRO_EXTRA_CKPT_SHA256 = "09b3957aa35e9ef0ca572855466fac6a0fe245cba72651d13f5a8d612efa2bd1"
 
 
 def _env(name: str, default: str) -> str:
@@ -91,7 +92,9 @@ class PpoMenu:
     def __init__(self, ckpt: str = DEFAULT_CKPT, *, topk_cls: int = 1, k_pos: int = 8,
                  build_score: str = "s1hp", stats_dim: int | None = None,
                  posnet_ckpt: str = "", posnet_classes: Sequence[int] = (0, 17),
-                 light_qdistill_ckpt: str = "") -> None:
+                 light_qdistill_ckpt: str = "", macro_extra_mode: str | None = None,
+                 macro_extra_ckpt: str | None = None,
+                 macro_extra_sha256: str | None = None) -> None:
         self.ckpt, self.topk_cls, self.k_pos = str(ckpt), int(topk_cls), int(k_pos)
         self.build_score = str(build_score).strip().lower()
         self._stats_dim = stats_dim
@@ -150,6 +153,42 @@ class PpoMenu:
                     raise RuntimeError("learned BUILD extra requires AZAI_POSPIN_PPO_BUILD_EXTRA_CKPT")
                 if self.build_extra_sha256 != "aca1a43116b5aa61d5eb526efbc01a56cb0ed086f42c219c730ce04b3f1d547e":
                     raise RuntimeError("learned BUILD extra checkpoint SHA256 is not the pinned provisional model")
+        self.macro_extra_mode = (os.environ.get("AZAI_POSPIN_PPO_MACRO_EXTRA_MODE", "off").strip().lower()
+                                 if macro_extra_mode is None else str(macro_extra_mode).strip().lower())
+        if self.macro_extra_mode not in ("off", "learned", "build_first"):
+            raise ValueError(f"invalid AZAI_POSPIN_PPO_MACRO_EXTRA_MODE={self.macro_extra_mode!r}")
+        self.macro_extra_ckpt = (os.environ.get("AZAI_POSPIN_PPO_MACRO_EXTRA_CKPT", "").strip()
+                                 if macro_extra_ckpt is None else str(macro_extra_ckpt).strip())
+        self.macro_extra_sha256 = (os.environ.get("AZAI_POSPIN_PPO_MACRO_EXTRA_SHA256", "").strip().lower()
+                                   if macro_extra_sha256 is None else str(macro_extra_sha256).strip().lower())
+        self._macro_extra_model = None
+        self._macro_extra_meta = None
+        if self.macro_extra_mode != "off":
+            if self.topk_cls != 1 or not self.add_hold or self.hold_runnerup_build:
+                raise RuntimeError("C036 requires C002 top1, standard HOLD, and HOLD-runner-up-build off")
+            if self.build_extra_mode != "off" or self._posnet_ckpt or self.light_qdistill_ckpt:
+                raise RuntimeError("C036 requires the unmodified C002 position menu; disable C033/position overrides")
+            if not self.macro_extra_ckpt:
+                raise RuntimeError("C036 requires AZAI_POSPIN_PPO_MACRO_EXTRA_CKPT")
+            if self.macro_extra_sha256 != MACRO_EXTRA_CKPT_SHA256:
+                raise RuntimeError("C036 proposal checkpoint SHA256 is not the pinned locked-epoch checkpoint")
+            import hashlib
+            macro_path = Path(_resolve(self.macro_extra_ckpt))
+            if not macro_path.is_file():
+                raise FileNotFoundError(f"C036 proposal checkpoint not found: {macro_path}")
+            actual_sha = hashlib.sha256(macro_path.read_bytes()).hexdigest()
+            if actual_sha != self.macro_extra_sha256:
+                raise RuntimeError(f"C036 proposal checkpoint SHA mismatch: {actual_sha}")
+            print(f"[pospin=ppo] C036 macro_extra={self.macro_extra_mode} ckpt={macro_path} sha256={actual_sha}",
+                  file=sys.stderr, flush=True)
+        self.n_macro_extra_eligible = 0
+        self.n_macro_extra_added = 0
+        self.n_macro_extra_unavailable = 0
+        self.n_macro_extra_model_forwards = 0
+        self.macro_extra_class_counts: dict[int, int] = {}
+        self.macro_extra_times_ms: list[float] = []
+        self.macro_extra_model_times_ms: list[float] = []
+        self.last_macro_extra: dict[str, Any] | None = None
         self.n_build_extra_eligible = 0
         self.n_build_extra_appended = 0
         self.n_build_extra_unavailable = 0
@@ -424,6 +463,113 @@ class PpoMenu:
                                  "legal_outside_count": len(candidates), "score": float(logits[x, y])}
         return (11, x, y)
 
+    def _load_macro_extra_model(self) -> None:
+        if self._macro_extra_model is not None:
+            return
+        import torch
+        from my_ai.az_intent.ppo_v3_train import load_ckpt
+
+        torch.set_num_threads(1)
+        model, meta = load_ckpt(_resolve(self.macro_extra_ckpt), device="cpu")
+        model.eval()
+        macro = tuple(int(c) for c in getattr(model, "macro_classes", ()))
+        if macro != self._macro:
+            raise RuntimeError(f"C036 proposal macro mismatch: checkpoint={macro} C002={self._macro}")
+        self._macro_extra_model = model
+        self._macro_extra_meta = meta
+
+    def _macro_extra_class_probs(self, state: Any, player: int) -> dict[int, float]:
+        import time as _time
+        import torch
+        from my_ai.az_intent.ppo_v3 import masked_log_softmax
+        from my_ai.az_intent.ppo_v3_pos import available_classes
+
+        self._load_macro_extra_model()
+        legal = available_classes(state, int(player), macro=self._macro)
+        mask = np.zeros(len(self._macro), dtype=bool)
+        for macro_id, _cls in legal:
+            mask[int(macro_id)] = True
+        if not mask.any():
+            return {}
+        obs = self._feat.encode_observation(state, int(player), np.zeros(96, dtype=np.int8))
+        board = torch.as_tensor(np.asarray(obs["board"], dtype=np.float32)[None])
+        stats = torch.as_tensor(np.asarray(obs["stats"], dtype=np.float32)[None])
+        t0 = _time.perf_counter()
+        with torch.no_grad():
+            logits = self._macro_extra_model({"board": board, "stats": stats})
+            logp = masked_log_softmax(logits.view(1, -1), torch.from_numpy(mask).view(1, -1))[0]
+        self.macro_extra_model_times_ms.append((_time.perf_counter() - t0) * 1000.0)
+        self.n_macro_extra_model_forwards += 1
+        probs = logp.exp().cpu().numpy()
+        return {int(cls): float(probs[i]) for i, cls in enumerate(self._macro) if mask[i]}
+
+    def _macro_extra_candidate(self, state: Any, player: int, top1_cls: int,
+                               e3_ranked: Sequence[tuple[int, float]], bundles: Sequence) -> tuple | None:
+        """Choose one exact-legal tower action after the unchanged C002 menu."""
+        if self.macro_extra_mode == "off" or int(top1_cls) not in (16, 23):
+            return None
+        import time as _time
+        from my_ai.az_intent import ppo_v3_pos as P
+        from SDK.utils.constants import OperationType
+
+        t0 = _time.perf_counter()
+        self.n_macro_extra_eligible += 1
+        represented = set()
+        for bundle in bundles:
+            if not bundle:
+                continue
+            op = P._pos_to_operation(bundle[0])
+            if op is not None:
+                cls = P._op_class(op)
+                if cls is not None:
+                    represented.add(int(cls))
+        legal_classes = {int(cls) for _macro_id, cls in P.available_classes(
+            state, int(player), macro=self._macro) if 0 <= int(cls) <= 16}
+        allowed = legal_classes - represented - {int(top1_cls)}
+        if self.macro_extra_mode == "learned":
+            proposal_probs = self._macro_extra_class_probs(state, player)
+            proposal_order = sorted(proposal_probs.items(), key=lambda kv: -float(kv[1]))
+            class_order = [int(cls) for cls, _p in proposal_order if int(cls) in allowed]
+            class_scores = proposal_probs
+        else:
+            class_order = ([0] if 0 in allowed else [])
+            class_order.extend(int(cls) for cls, _p in e3_ranked
+                               if int(cls) in allowed and int(cls) not in class_order)
+            class_scores = {int(cls): float(prob) for cls, prob in e3_ranked}
+
+        seen = {tuple(tuple(int(v) for v in op) for op in (bundle or ())) for bundle in bundles}
+        tried = []
+        for cls in class_order:
+            tried.append(cls)
+            for pos in self.positions(state, int(player), cls):
+                op = P._pos_to_operation(pos)
+                if op is None or P._op_class(op) != cls:
+                    continue
+                if not state.can_apply_operation(int(player), op):
+                    continue
+                triple = (int(op.op_type), int(op.arg0), int(op.arg1))
+                cold = getattr(state._g, "can_apply_cold", None)
+                if cold is not None and not bool(cold(int(player), list(triple), [])):
+                    continue
+                bundle = (tuple(int(v) for v in pos),)
+                key = (triple,)
+                if key in seen:
+                    continue
+                self.last_macro_extra = {
+                    "mode": self.macro_extra_mode, "trigger_top1": int(top1_cls),
+                    "class_order_tried": tried, "selected_class": cls,
+                    "selected_position": list(map(int, pos)), "class_score": class_scores.get(cls),
+                }
+                self.n_macro_extra_added += 1
+                self.macro_extra_class_counts[cls] = self.macro_extra_class_counts.get(cls, 0) + 1
+                self.macro_extra_times_ms.append((_time.perf_counter() - t0) * 1000.0)
+                return bundle
+        self.last_macro_extra = {"mode": self.macro_extra_mode, "trigger_top1": int(top1_cls),
+                                 "class_order_tried": tried, "selected_class": None}
+        self.n_macro_extra_unavailable += 1
+        self.macro_extra_times_ms.append((_time.perf_counter() - t0) * 1000.0)
+        return None
+
     def _catalog_positions(self, state: Any, player: int,
                            cls: int) -> list[tuple[int, int, int]]:
         """其它类：用 catalog 的候选生成器打分取 top-K（**不**跑 build，不 rerank）。"""
@@ -459,10 +605,12 @@ class PpoMenu:
         top1_is_hold = False
         hold_build_runnerup = False
         build_extra_bundle: tuple | None = None
+        macro_extra_bundle: tuple | None = None
         try:
             probs = self.class_probs(state, player)
             ranked = sorted(probs.items(), key=lambda kv: -kv[1])
             top = ranked[: max(1, self.topk_cls)]
+            top1_cls = int(top[0][0]) if top else None
             if self.hold_runnerup_build and self.topk_cls == 1 and len(probs) > 1:
                 # Same stable descending-probability ordering as PpoMenu.__call__.
                 # Dict insertion order is the policy macro order, so exact ties
@@ -539,6 +687,10 @@ class PpoMenu:
                 self.n_hold_added += 1
                 if top1_is_hold and not self.add_hold:
                     self.n_hold_top1 += 1
+            if self.macro_extra_mode != "off" and top1_cls in (16, 23):
+                macro_extra_bundle = self._macro_extra_candidate(
+                    state, player, top1_cls,
+                    [(int(cls), float(prob)) for cls, prob in ranked], bundles)
             if build_extra_bundle is not None:
                 op = P._pos_to_operation(build_extra_bundle[0])
                 if op is None or not state.can_apply_operation(int(player), op):
@@ -546,6 +698,15 @@ class PpoMenu:
                     raise RuntimeError("C033 extra failed final state legality validation")
                 bundles.append(build_extra_bundle)
                 self.n_build_extra_appended += 1
+            if macro_extra_bundle is not None:
+                op = P._pos_to_operation(macro_extra_bundle[0])
+                if op is None or not state.can_apply_operation(int(player), op):
+                    raise RuntimeError("C036 macro proposal failed final state legality validation")
+                cold = getattr(state._g, "can_apply_cold", None)
+                triple = (int(op.op_type), int(op.arg0), int(op.arg1))
+                if cold is not None and not bool(cold(int(player), list(triple), [])):
+                    raise RuntimeError("C036 macro proposal failed exact cold legality validation")
+                bundles.append(macro_extra_bundle)
             if hold_build_runnerup:
                 # Preserve C002's HOLD index 0, hence its candidate RNG stream;
                 # put only legal, unique BUILD positions after it.
@@ -569,6 +730,8 @@ class PpoMenu:
         except Exception as exc:                            # noqa: BLE001 —— fail-closed
             if self.build_extra_mode != "off":
                 raise RuntimeError(f"C033 strict menu generation failed: {type(exc).__name__}: {exc}") from exc
+            if self.macro_extra_mode != "off":
+                raise RuntimeError(f"C036 strict menu generation failed: {type(exc).__name__}: {exc}") from exc
             print(f"[pospin=ppo] !! 菜单生成失败 ⇒ 交回原采样：{type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
             bundles = []
@@ -586,9 +749,15 @@ class PpoMenu:
 
     def summary(self) -> str:
         if not self.t_ms:
-            return ("pospin=ppo: 0 次调用"
-                    + ("; hold_runnerup_build=on eligible=0 decisions_added=0 positions_added=0"
-                       if self.hold_runnerup_build else ""))
+            summary = ("pospin=ppo: 0 次调用"
+                       + ("; hold_runnerup_build=on eligible=0 decisions_added=0 positions_added=0"
+                          if self.hold_runnerup_build else ""))
+            if self.macro_extra_mode != "off":
+                summary += (f"; c036_macro_extra={self.macro_extra_mode} eligible={self.n_macro_extra_eligible} "
+                            f"added={self.n_macro_extra_added} unavailable={self.n_macro_extra_unavailable} "
+                            f"model_forwards={self.n_macro_extra_model_forwards} classes={self.macro_extra_class_counts} "
+                            f"last={self.last_macro_extra}")
+            return summary
         a = np.asarray(self.t_ms, dtype=float)
         summary = (f"pospin=ppo: 调用 {self.n_calls}（命中缓存 {self.n_hit}）；"
                 f"每次 p50 {np.percentile(a, 50):.2f} ms / p95 {np.percentile(a, 95):.2f} ms / "
@@ -612,6 +781,19 @@ class PpoMenu:
                         f"appended={self.n_build_extra_appended} unavailable={self.n_build_extra_unavailable} "
                         f"filtered={self.n_build_extra_filtered} model_forwards={self.n_build_extra_model_forwards} "
                         f"{latency} {path_latency} last={self.last_build_extra}")
+        if self.macro_extra_mode != "off":
+            path_ms = np.asarray(self.macro_extra_times_ms, dtype=np.float64)
+            path_latency = (f"path_p50_ms={float(np.percentile(path_ms, 50)):.2f} "
+                            f"path_p95_ms={float(np.percentile(path_ms, 95)):.2f}"
+                            if len(path_ms) else "path_p50_ms=n/a path_p95_ms=n/a")
+            model_ms = np.asarray(self.macro_extra_model_times_ms, dtype=np.float64)
+            model_latency = (f"model_p50_ms={float(np.percentile(model_ms, 50)):.2f} "
+                             f"model_p95_ms={float(np.percentile(model_ms, 95)):.2f}"
+                             if len(model_ms) else "model_p50_ms=n/a model_p95_ms=n/a")
+            summary += (f"; c036_macro_extra={self.macro_extra_mode} eligible={self.n_macro_extra_eligible} "
+                        f"added={self.n_macro_extra_added} unavailable={self.n_macro_extra_unavailable} "
+                        f"model_forwards={self.n_macro_extra_model_forwards} classes={self.macro_extra_class_counts} "
+                        f"{path_latency} {model_latency} last={self.last_macro_extra}")
         return summary
 
 
@@ -632,5 +814,8 @@ def make_ppo_menu_fn(ckpt: str = "", **kw) -> Callable[..., list]:
                    posnet_ckpt=_env("AZAI_POSPIN_PPO_POSNET_CKPT", ""),
                    posnet_classes=tuple(int(s) for s in _env("AZAI_POSPIN_PPO_POSNET_CLASSES", "0,17").split(",") if s.strip()),
                    light_qdistill_ckpt=_env("AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT", ""),
+                   macro_extra_mode=_env("AZAI_POSPIN_PPO_MACRO_EXTRA_MODE", "off"),
+                   macro_extra_ckpt=_env("AZAI_POSPIN_PPO_MACRO_EXTRA_CKPT", ""),
+                   macro_extra_sha256=_env("AZAI_POSPIN_PPO_MACRO_EXTRA_SHA256", ""),
                    **kw)
     return menu
