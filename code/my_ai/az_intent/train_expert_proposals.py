@@ -391,7 +391,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", default="training_history/expert_single_actions_20261210_catalog")
     parser.add_argument("--out-dir", default="training_history/expert_proposal_training_20261210")
-    parser.add_argument("--device", choices=("cpu",), default="cpu")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     args = parser.parse_args()
 
     os.environ["OMP_NUM_THREADS"] = "1"
@@ -399,6 +399,13 @@ def main() -> int:
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
+    if args.device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA was requested but torch.cuda.is_available() is false")
+    if args.device == "cuda":
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
 
     data_dir = (ROOT / args.data_dir).resolve()
     out_dir = (ROOT / args.out_dir).resolve()
@@ -542,7 +549,7 @@ def main() -> int:
         "elapsed_seconds": time.time() - started,
         "checkpoint_file": checkpoint_path.name,
         "checkpoint_sha256": _sha256(checkpoint_path),
-        "runtime": {"device": "cpu", "torch_threads": 1, "train_seeds": list(TRAIN_SEEDS),
+        "runtime": {"device": args.device, "torch_threads": 1, "train_seeds": list(TRAIN_SEEDS),
                     "max_epochs": MAX_EPOCHS, "patience": PATIENCE},
     }
     (out_dir / "results.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
