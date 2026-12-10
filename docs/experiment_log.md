@@ -20374,3 +20374,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_140938_c039_refund_wall_12roots_20261210/output.log`
 - **result**: 12/12 根复现既有动作组/门槛。Quiet 筛选额外耗时减 25.4%，总决策中位 3.18 s、最大 10.63 s。事后切片原菜单 ≤4 时保留 6/7 阳性，最大 4.40 s。无部署切换。详见 [实测](plan_c039_refund_quick_prefilter_20261210.md)。
+
+## 2026-12-10 13:34:44 — c036_macro_proposal_phase1_g99_20261210
+
+- **commit**: `39340ea` (dirty: 9 files)
+- **exit**: 0，用时 2681s
+- **cmd**:
+  ```bash
+  env MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c036_phase1_20261210 conda run -n pytorch-gpu python code/test_match/ab_search_modes.py --seeds 8730000 8730001 8730002 8730003 --jobs 2 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --mcts-ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_POSPIN_PPO_MACRO_EXTRA_MODE=learned;AZAI_POSPIN_PPO_MACRO_EXTRA_CKPT=training_history/expert_macro_proposal_20261210/formal/expert_macro_proposal.pt;AZAI_POSPIN_PPO_MACRO_EXTRA_SHA256=09b3957aa35e9ef0ca572855466fac6a0fe245cba72651d13f5a8d612efa2bd1;AZAI_EXPECT_MECH=cand_fn,leaf_critic --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_POSPIN_PPO_MACRO_EXTRA_MODE=build_first;AZAI_POSPIN_PPO_MACRO_EXTRA_CKPT=training_history/expert_macro_proposal_20261210/formal/expert_macro_proposal.pt;AZAI_POSPIN_PPO_MACRO_EXTRA_SHA256=09b3957aa35e9ef0ca572855466fac6a0fe245cba72651d13f5a8d612efa2bd1;AZAI_EXPECT_MECH=cand_fn,leaf_critic --out-dir training_history/c036_macro_proposal_phase1_g99_20261210
+  ```
+- **output**: `training_history/runs/20261210_133444_c036_macro_proposal_phase1_g99_20261210/output.log`
+- **result**: 8/8 有效引擎终局，零非法，学习臂与 BUILD 优先对照 4–4。详见 [C036 对局结果](c036_macro_proposal_equal_slot_results_20261210.md)。
+
+## 2026-12-10 14:27:07 — c042_expert_tower_groups_64g_20261210
+
+- **commit**: `683b997` (dirty: 9 files)
+- **exit**: 0，用时 45s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_tower_groups.py --out-dir training_history/c042_expert_tower_groups_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_142707_c042_expert_tower_groups_64g_20261210/output.log`
+- **result**: 64/64 局复现原终局血量和胜者，32,601 条专家决策，含 3,699 条有序塔操作组。所有已编码标签通过带前缀的原生位置掩码。详见 [C042](plan_c042_expert_ordered_tower_groups_20261210.md)。
