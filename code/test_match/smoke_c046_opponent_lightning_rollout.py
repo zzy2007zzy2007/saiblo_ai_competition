@@ -32,7 +32,9 @@ def ordered_lightning(sim, player, target):
         return 0, [target]
     towers = sim.towers_of(player)
     n_towers = len(towers)
-    options = sorted((sim.destroy_tower_income(n_towers, tower), int(tower.tower_id)) for tower in towers)
+    options = sorted((sim.destroy_tower_income(n_towers, tower) if int(tower.tower_type) == 0
+                      else sim.downgrade_tower_income(tower.tower_type, tower), int(tower.tower_id))
+                     for tower in towers)
     downs = [[13, tower, -1] for _, tower in options if cold(player, [13, tower, -1], [])]
     for down in downs:
         if cold(player, target, [down]):
