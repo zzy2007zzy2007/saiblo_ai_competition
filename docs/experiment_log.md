@@ -19821,3 +19821,58 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_102931_c031_rollout_policy_terminal_calibration_20261210/output.log`
 - **result**: 36/36根有效，8个单线程worker用时74秒；12根预选终局（4 BUILD/4 LIGHTNING/4 DOWNGRADE-veto，6个seed，P0/P1各6），其余36根H48仅作次级读数。72个C027分支的seed/seat、前缀、根动作、C++ fingerprint/RNG及终局/截断状态复核通过，零illegal；36个NPZ均有限。H16/N64/G99三候选终局排序在24个|ΔHP|≥3配对上：C002 A 14/24、matched random-both B 16/24、scheduled PPO-both C 15/24；根级regret分别6.83/6.67/4.58 HP，C−A −2.25 HP。C相对A仅多1个正确配对（未达预注册+3），配对seed簇95%区间为命中率差[−19.05,+24.00]pp、regret差[−7.33,+3.08] HP，LOSO正确率敏感性失败；不启动live/mirror复验。详见 [C031结果](c031_rollout_policy_terminal_calibration_results_20261210.md)。
+
+## 2026-12-10 11:39:46 — expert_proposal_catalog_extract_20261210
+
+- **commit**: `0d1a714` (dirty: 8 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_single_actions.py --out-dir training_history/expert_single_actions_20261210_catalog --catalog-baselines
+  ```
+- **output**: `training_history/runs/20261210_113946_expert_proposal_catalog_extract_20261210/output.log`
+- **result**: 64/64游戏完成原生C++逐终局一致重放，4,204行 eligible BUILD/DOWNGRADE 单操作样本；BUILD 2,106、DOWNGRADE 2,098。为每样本记录官方 ActionCatalog 简单候选与 exact native legal mask 的交集，未运行 C002/S1HP 全菜单重评分。
+
+## 2026-12-10 11:18:24 — c032_ru_lightning_timing_partial_20261210
+
+- **commit**: `a895af9` (dirty: 8 files)
+- **exit**: 1，用时 1376s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 4 --subset runnerup --out-dir training_history/c032_lightning_timing_20261210/ru_partial --roots-file training_history/c032_lightning_timing_20261210/roots.json
+  ```
+- **output**: `training_history/runs/20261210_111824_c032_ru_lightning_timing_partial_20261210/output.log`
+- **result**: _待填_
+
+## 2026-12-10 11:42:20 — expert_proposal_train_20261210
+
+- **commit**: `bda47c2` (dirty: 9 files)
+- **exit**: 0，用时 29s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_expert_proposals.py --data-dir training_history/expert_single_actions_20261210_catalog --out-dir training_history/expert_proposal_training_20261210 --device cuda
+  ```
+- **output**: `training_history/runs/20261210_114220_expert_proposal_train_20261210/output.log`
+- **result**: 首轮训练由于验证评估误把 train 数据数组与 validation 行索引混用而作废；其 validation/checkpoint/locked-test 数值全部排除。脚本已修复，见后续独立修正运行与计划审计记录。
+
+## 2026-12-10 11:47:04 — expert_proposal_train_fix_20261210
+
+- **commit**: `none` (dirty: 0 files)
+- **exit**: 127，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_expert_proposals.py --data-dir training_history/expert_single_actions_20261210_catalog --out-dir training_history/expert_proposal_training_fix_20261210 --device cuda
+  ```
+- **output**: `training_history/runs/20261210_114704_expert_proposal_train_fix_20261210/output.log`
+- **result**: 启动失败，调用的是 WSL bash 而不是 Windows Git Bash，未执行 Python；commit 未检测到。有效重跑见下一条。
+
+## 2026-12-10 11:47:14 — expert_proposal_train_fix_20261210
+
+- **commit**: `e8335e1` (dirty: 12 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_expert_proposals.py --data-dir training_history/expert_single_actions_20261210_catalog --out-dir training_history/expert_proposal_training_fix_20261210 --device cuda
+  ```
+- **output**: `training_history/runs/20261210_114714_expert_proposal_train_fix_20261210/output.log`
+- **result**: 修复后独立验证数组与 train/validation split+seed disjoint 断言通过；3 个 seed 在 17 秒内顺序完成，按 validation 四格 macro R@1 选择 seed17/epoch6（0.4579），未读取 locked-test 选择模型。锁定 5 个基础 seed 组、1,016 个单操作标签：macro R@1/2/4 = 0.4476/0.6563/0.7766；对应 uniform = 0.2833/0.4834/0.5630、train-only frequency = 0.3691/0.6078/0.6976、ActionCatalog = 0.1204/0.1593/0.2460。总体 weighted micro top-1 命中率 429/1,016 = 0.4222，uniform期望 0.2623、frequency 0.3396、Catalog 0.1299。RU locked test 有3个seed cluster，champion有4个；详见结果文档。模型只表明专家单操作 BUILD/DOWNGRADE 标签覆盖，不是动作价值、胜率、C002菜单增益或完整策略准确率；普通菜单重叠未知。checkpoint SHA256 `aca1a43116b5aa61d5eb526efbc01a56cb0ed086f42c219c730ce04b3f1d547e`，仅 provisional。

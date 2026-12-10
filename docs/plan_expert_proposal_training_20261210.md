@@ -27,7 +27,7 @@
 3. **ActionCatalog simple proposal**：对相同状态重放 C++ facade，以现有官方 `ActionCatalog` 对 BUILD / DOWNGRADE 生成简单候选和分数；仅将操作按 `[x,y]` 映射后与样本原生 legal mask 取交集，再按 score 排序。它只生成这两个位置候选作低成本 heuristic 对照；不调用 C002 S1HP、M52 flat rollout、critic 或 ordinary menu 搜索。记录此 heuristic 无候选的比例。
 4. **Learned proposal**：每家族对合法位置 logits 排序取 top-K。
 
-本次报告每个 `family×opponent` 单元的 micro recall/precision/MRR，四单元等权 macro recall@1/@2/@4，按全体 expert 决策数归一的覆盖率，以及 eligible 标签行数、合法位置数、menu/teacher 状态分层。按 seed 聚类给区间/逐 seed 读数；每个 test opponent 只有 5 个 seed cluster，区间只作不确定性描述，不以普通逐样本置信区间夸大有效样本量。凡无菜单快照的状态，ordinary menu 重叠率与 outside-menu 增量写为 `unknown / not measured`；测试候选覆盖限于“模型 top-K 是否命中已发生的 expert BUILD/DOWNGRADE 单操作标签”。
+本次报告每个 `family×opponent` 单元的 micro recall/precision/MRR，四单元等权 macro recall@1/@2/@4，按全体 expert 决策数归一的覆盖率，以及 eligible 标签行数、合法位置数、menu/teacher 状态分层。按 seed 聚类给区间/逐 seed 读数；locked test 的 RU 有 3 个 seed cluster、champion 有 4 个；区间只作不确定性描述，不以普通逐样本置信区间夸大有效样本量。凡无菜单快照的状态，ordinary menu 重叠率与 outside-menu 增量写为 `unknown / not measured`；测试候选覆盖限于“模型 top-K 是否命中已发生的 expert BUILD/DOWNGRADE 单操作标签”。
 
 若新提取 Catalog baseline 所需的 state replay 与运行时预算超过当前约一分钟量级，先停止并报告，不转为 C002 全量菜单评分。本轮只对合法位置做对齐和轻量候选生成。
 
@@ -40,3 +40,8 @@
 ## 运行资源、日志与产物
 
 只启动一个 Python 训练进程，Torch intra/inter-op 与 OMP/MKL 均为 1 线程。默认 CPU；若任务开始前 `nvidia-smi` 明确显示没有其他训练进程且 GPU 无占用，可显式选择 CUDA，并设确定性 cuDNN/关闭 TF32。不能与其他训练并行，重查 host CPU 与 GPU 后再启动。最多 3 个训练 seed 顺序执行，不并发。通过 `bash code/run_logged.sh expert_proposal_train_20261210 <命令...>` 记录训练、配置、commit/dirty 和 raw 输出。产物放 `training_history/expert_proposal_training_20261210/`，包括 catalog-expanded dataset/manifest、逐 epoch JSONL、baseline/locked-test JSON/Markdown、单一 provisional checkpoint 与 SHA256。训练结果文档链接本计划、数据集结果、命令和日志。若模型不满足上面的可用性门槛，不更新 battle registry、不复制到重要 checkpoints，也不启动 mirror。
+
+
+## 实现审计补充（训练前修复）
+
+首轮执行后发现验证评估调用把 train split 数据对象与 validation row index 混用，导致实际验证分数错误偏高；因此该轮 validation checkpoint 与 locked-test 指标均作废，不能用于选择模型或作结论。修复后 _train_one 显式接收独立 validation 数组，并在入口断言 split 标签、seed 组不交叠及行索引完整；训练、checkpoint 选择和锁定集读取顺序及超参数保持不变。用新输出目录完整重跑。此前已观察到的无效 locked-test 结果不会作为正式结果复用。

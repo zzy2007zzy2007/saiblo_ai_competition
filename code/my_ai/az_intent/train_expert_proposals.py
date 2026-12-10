@@ -313,13 +313,24 @@ def _prepare_arrays(data: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray
     return family, target, np.arange(len(target), dtype=np.int64)
 
 
-def _train_one(data: dict[str, np.ndarray], train_rows: np.ndarray, val_rows: np.ndarray,
-               seed: int, out_dir: Path, opponent_totals: dict[str, int], device: str) -> dict:
+def _train_one(data: dict[str, np.ndarray], validation: dict[str, np.ndarray],
+               train_rows: np.ndarray, val_rows: np.ndarray, seed: int, out_dir: Path,
+               opponent_totals: dict[str, int], device: str) -> dict:
     import copy
     torch.manual_seed(seed)
     np.random.seed(seed)
     random.seed(seed)
     torch.use_deterministic_algorithms(True)
+    if set(np.unique(data["split"]).tolist()) != {"train"}:
+        raise RuntimeError("_train_one data must contain train rows only")
+    if set(np.unique(validation["split"]).tolist()) != {"validation"}:
+        raise RuntimeError("_train_one validation data must contain validation rows only")
+    train_seeds = set(map(int, np.unique(data["seed"])))
+    validation_seeds = set(map(int, np.unique(validation["seed"])))
+    if train_seeds & validation_seeds:
+        raise RuntimeError(f"train/validation seed leakage: {sorted(train_seeds & validation_seeds)}")
+    if len(train_rows) != len(data["action_type"]) or len(val_rows) != len(validation["action_type"]):
+        raise RuntimeError("row indices do not cover their actual train/validation arrays")
 
     model = ProposalCNN().to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-4)
@@ -357,8 +368,8 @@ def _train_one(data: dict[str, np.ndarray], train_rows: np.ndarray, val_rows: np
                 optimizer.step()
                 epoch_losses.append(float(loss.detach().cpu()))
 
-            val_ranks, val_selected, val_legal = _rank_model(data, val_rows, model, device)
-            val_metrics = _metrics_from_ranks(data, val_rows, val_ranks, val_selected, val_legal, opponent_totals)
+            val_ranks, val_selected, val_legal = _rank_model(validation, val_rows, model, device)
+            val_metrics = _metrics_from_ranks(validation, val_rows, val_ranks, val_selected, val_legal, opponent_totals)
             score = _macro_recall1(val_metrics)
             row = {"seed": seed, "epoch": epoch, "train_loss": float(np.mean(epoch_losses)),
                    "validation_macro_recall_at_1": score, "validation": val_metrics}
@@ -441,7 +452,7 @@ def main() -> int:
     started = time.time()
     trained = []
     for seed in TRAIN_SEEDS:
-        trained.append(_train_one(train, train_rows, val_rows, seed, out_dir, opponent_totals, args.device))
+        trained.append(_train_one(train, val, train_rows, val_rows, seed, out_dir, opponent_totals, args.device))
     trained.sort(key=lambda item: (-item["best_validation_macro_recall_at_1"], item["best_epoch"], item["seed"]))
     selected = trained[0]
     checkpoint_path = out_dir / "best_validation_provisional.pt"
@@ -568,7 +579,7 @@ def main() -> int:
               f"Future mirror follow-up gate: `{decision['eligible_for_future_strength_plan']}`.",
               "This measures candidate coverage of expert single-operation BUILD/DOWNGRADE labels, not action value or win rate. "
               "C002 ordinary-menu overlap, HOLD/multi-op input states, and external strength were not measured.",
-              "All test intervals are seed-clustered; each opponent contributes only five locked-test seed clusters."]
+              "All test intervals are seed-clustered; runnerup has 3 locked-test seed clusters and champion has 4, so intervals are descriptive with very few independent clusters."]
     summary.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"[locked-test] learned={model_metrics['macro_by_k']} "
           f"uniform={uniform_expected['macro_by_k']} frequency={baseline_metrics['train_only_position_frequency']['macro_by_k']} "
