@@ -20132,3 +20132,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_125739_c034_refund_quick_smoke_retry_20261210/output.log`
 - **result**: 两个根均通过原生引擎合法、C002 原动作复现、固定 H16/N64/G99 候选评分与退款升级的塔状态校验。进入固定 48 根对照。
+
+## 2026-12-10 12:58:14 — c034_refund_quick_48roots_20261210
+
+- **commit**: `61734bc` (dirty: 10 files)
+- **exit**: 0，用时 331s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c034_refund_quick.py --out-dir training_history/c034_refund_quick_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_125814_c034_refund_quick_48roots_20261210/output.log`
+- **result**: 48/48 根通过原生合法性与 C002 原动作复现。复核两套固定 salt，退款升级 QUICK 相对最佳单操作 Q：冠军 −0.334 HP，亚军 +0.241 HP；相对原动作 −0.100/+0.471 HP。为离线叶值，未测终局胜率。详见 [结果](c034_refund_quick_opportunity_20261210.md)。
