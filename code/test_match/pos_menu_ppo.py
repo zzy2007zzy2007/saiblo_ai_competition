@@ -133,6 +133,31 @@ class PpoMenu:
         self.n_hold_build_runnerup_eligible = 0
         self.n_hold_build_runnerup_added = 0
         self.n_hold_build_runnerup_positions = 0
+        self.build_extra_mode = os.environ.get("AZAI_POSPIN_PPO_BUILD_EXTRA_MODE", "off").strip().lower()
+        if self.build_extra_mode not in ("off", "learned", "s1hp_next"):
+            raise ValueError(f"invalid AZAI_POSPIN_PPO_BUILD_EXTRA_MODE={self.build_extra_mode!r}")
+        self.build_extra_ckpt = _env("AZAI_POSPIN_PPO_BUILD_EXTRA_CKPT", "").strip()
+        self.build_extra_sha256 = _env("AZAI_POSPIN_PPO_BUILD_EXTRA_SHA256", "").strip().lower()
+        self._build_extra_model = None
+        self._build_extra_torch = None
+        if self.build_extra_mode != "off":
+            if self.topk_cls != 1 or not self.add_hold or self.hold_runnerup_build:
+                raise RuntimeError("C033 BUILD extra requires top1 class, standard HOLD, and HOLD-runner-up-build off")
+            if self._posnet_ckpt or self.light_qdistill_ckpt:
+                raise RuntimeError("C033 BUILD extra requires the unmodified C002 S1HP position menu")
+            if self.build_extra_mode == "learned":
+                if not self.build_extra_ckpt:
+                    raise RuntimeError("learned BUILD extra requires AZAI_POSPIN_PPO_BUILD_EXTRA_CKPT")
+                if self.build_extra_sha256 != "aca1a43116b5aa61d5eb526efbc01a56cb0ed086f42c219c730ce04b3f1d547e":
+                    raise RuntimeError("learned BUILD extra checkpoint SHA256 is not the pinned provisional model")
+        self.n_build_extra_eligible = 0
+        self.n_build_extra_appended = 0
+        self.n_build_extra_unavailable = 0
+        self.n_build_extra_filtered = 0
+        self.n_build_extra_model_forwards = 0
+        self.build_extra_times_ms: list[float] = []
+        self.build_extra_path_times_ms: list[float] = []
+        self.last_build_extra: dict[str, Any] | None = None
         self.t_ms: list[float] = []
 
     # ── 懒加载（避免 import 期就吃 torch/ckpt）───────────────────────────────
@@ -223,7 +248,7 @@ class PpoMenu:
         return deltas
 
     # ── 某类的**位置候选**（已过 can_apply）──────────────────────────────────
-    def positions(self, state: Any, player: int, cls: int) -> list[tuple[int, int, int]]:
+    def positions(self, state: Any, player: int, cls: int, *, extra_build: int = 0) -> list[tuple[int, int, int]]:
         from my_ai.az_intent import ppo_v3_pos as P
 
         player, cls = int(player), int(cls)
@@ -296,6 +321,22 @@ class PpoMenu:
                 op = Operation(op_t, int(x), int(y))
                 if state.can_apply_operation(player, op):
                     out.append((int(op_t), int(x), int(y)))
+            if extra_build and cls == P.BUILD_CLS:
+                exact = self._exact_build_mask(state, player)
+                existing = {(int(pos[1]), int(pos[2])) for pos in out}
+                n_extra = 0
+                for (x, y), _v in order[self.k_pos:]:
+                    xy = (int(x), int(y))
+                    if xy in existing or not bool(exact[xy]):
+                        continue
+                    op = Operation(op_t, int(x), int(y))
+                    if not state.can_apply_operation(player, op):
+                        continue
+                    out.append((int(op_t), int(x), int(y)))
+                    existing.add(xy)
+                    n_extra += 1
+                    if n_extra >= int(extra_build):
+                        break
             return out
         if cls in P.BASE_UPGRADE_CLASSES:
             from SDK.utils.constants import OperationType
@@ -306,6 +347,82 @@ class PpoMenu:
             return [op] if state.can_apply_operation(
                 player, P._pos_to_operation(op)) else []
         return self._catalog_positions(state, player, cls)
+
+    @staticmethod
+    def _exact_build_mask(state: Any, player: int) -> np.ndarray:
+        """Exact native legal BUILD mask with cold-rule parity to expert replay."""
+        from SDK.backend.model import Operation
+        from SDK.utils.constants import HIGHLAND_CELLS, OperationType
+
+        mask = np.zeros((19, 19), dtype=bool)
+        cold = getattr(state._g, "can_apply_cold", None)
+        for x, y in HIGHLAND_CELLS[int(player)]:
+            x, y = int(x), int(y)
+            triple = [11, x, y]
+            op = Operation(OperationType.BUILD_TOWER, x, y)
+            if not state.can_apply_operation(int(player), op):
+                continue
+            if cold is not None and not bool(cold(int(player), triple, [])):
+                continue
+            mask[x, y] = True
+        return mask
+
+    def _load_build_extra_model(self) -> None:
+        if self._build_extra_model is not None:
+            return
+        import hashlib
+        import torch
+        from my_ai.az_intent.train_expert_proposals import ProposalCNN
+
+        path = Path(_resolve(self.build_extra_ckpt))
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != self.build_extra_sha256:
+            raise RuntimeError(f"C033 BUILD model checksum mismatch: {digest}")
+        torch.set_num_threads(1)
+        ckpt = torch.load(str(path), map_location="cpu", weights_only=False)
+        model = ProposalCNN()
+        model.load_state_dict(ckpt["model_state"], strict=True)
+        model.eval()
+        self._build_extra_torch = torch
+        self._build_extra_model = model
+
+    def _learned_build_extra(self, state: Any, player: int,
+                             base_positions: Sequence[tuple[int, int, int]]) -> tuple[int, int, int] | None:
+        import time as _time
+        from SDK.utils.turns import DecisionContext
+
+        t0 = _time.perf_counter()
+        self._load_build_extra_model()
+        torch = self._build_extra_torch
+        obs = self._feat.encode_observation(
+            state, int(player), np.zeros(96, dtype=np.int8),
+            context=DecisionContext.for_player(int(player)))
+        board = np.asarray(obs["board"], dtype=np.float32)
+        stats = np.asarray(obs["stats"], dtype=np.float32).copy()
+        if board.shape != (28, 19, 19) or stats.shape != (42,):
+            raise RuntimeError(f"C033 feature shape mismatch board={board.shape} stats={stats.shape}")
+        expected = np.asarray([player == 0, player == 1, player == 0, player == 1], dtype=np.float32)
+        if not np.array_equal(stats[36:40], expected):
+            raise RuntimeError("C033 player-relative stats identity mismatch")
+        stats[36:40] = np.asarray([1.0, 0.0, 1.0, 0.0], dtype=np.float32)
+        exact = self._exact_build_mask(state, player)
+        used = {(int(pos[1]), int(pos[2])) for pos in base_positions}
+        with torch.no_grad():
+            logits = self._build_extra_model(
+                torch.from_numpy(board).unsqueeze(0),
+                torch.from_numpy(stats).unsqueeze(0),
+            )[0, 0].numpy()
+        self.n_build_extra_model_forwards += 1
+        candidates = [(int(x), int(y)) for x, y in np.argwhere(exact) if (int(x), int(y)) not in used]
+        candidates.sort(key=lambda xy: (-float(logits[xy]), xy[0], xy[1]))
+        self.build_extra_times_ms.append((_time.perf_counter() - t0) * 1000.0)
+        if not candidates:
+            self.last_build_extra = None
+            return None
+        x, y = candidates[0]
+        self.last_build_extra = {"mode": "learned", "xy": [x, y], "rank_outside_menu": 1,
+                                 "legal_outside_count": len(candidates), "score": float(logits[x, y])}
+        return (11, x, y)
 
     def _catalog_positions(self, state: Any, player: int,
                            cls: int) -> list[tuple[int, int, int]]:
@@ -341,6 +458,7 @@ class PpoMenu:
             return self._cache[key]
         top1_is_hold = False
         hold_build_runnerup = False
+        build_extra_bundle: tuple | None = None
         try:
             probs = self.class_probs(state, player)
             ranked = sorted(probs.items(), key=lambda kv: -kv[1])
@@ -363,8 +481,34 @@ class PpoMenu:
                     if int(cls) == int(top[0][0]):
                         top1_is_hold = True
                     continue
-                for pos in self.positions(state, player, int(cls))[: self.k_pos]:
+                if int(cls) == P.BUILD_CLS and self.build_extra_mode == "s1hp_next":
+                    ranked_positions = self.positions(state, player, int(cls), extra_build=1)
+                    base_positions = ranked_positions[:self.k_pos]
+                    extra_positions = ranked_positions[self.k_pos:self.k_pos + 1]
+                else:
+                    base_positions = self.positions(state, player, int(cls))[:self.k_pos]
+                    extra_positions = []
+                for pos in base_positions:
                     bundles.append((pos,))
+                if int(cls) == P.BUILD_CLS and self.build_extra_mode != "off":
+                    import time as _time
+                    extra_path_t0 = _time.perf_counter()
+                    self.n_build_extra_eligible += 1
+                    if self.build_extra_mode == "learned":
+                        extra = self._learned_build_extra(state, player, base_positions)
+                    else:
+                        extra = extra_positions[0] if extra_positions else None
+                        if extra is not None:
+                            self.last_build_extra = {"mode": "s1hp_next", "xy": [int(extra[1]), int(extra[2])],
+                                                     "s1hp_rank": self.k_pos + 1}
+                    if extra is None:
+                        self.n_build_extra_unavailable += 1
+                    else:
+                        xy = (int(extra[1]), int(extra[2]))
+                        if xy in {(int(pos[1]), int(pos[2])) for pos in base_positions}:
+                            raise RuntimeError(f"C033 extra duplicates base BUILD position {xy}")
+                        build_extra_bundle = (extra,)
+                    self.build_extra_path_times_ms.append((_time.perf_counter() - extra_path_t0) * 1000.0)
             if hold_build_runnerup:
                 try:
                     # Existing BUILD S1HP/H32 order and KPOS cap are reused.
@@ -395,6 +539,13 @@ class PpoMenu:
                 self.n_hold_added += 1
                 if top1_is_hold and not self.add_hold:
                     self.n_hold_top1 += 1
+            if build_extra_bundle is not None:
+                op = P._pos_to_operation(build_extra_bundle[0])
+                if op is None or not state.can_apply_operation(int(player), op):
+                    self.n_build_extra_filtered += 1
+                    raise RuntimeError("C033 extra failed final state legality validation")
+                bundles.append(build_extra_bundle)
+                self.n_build_extra_appended += 1
             if hold_build_runnerup:
                 # Preserve C002's HOLD index 0, hence its candidate RNG stream;
                 # put only legal, unique BUILD positions after it.
@@ -416,6 +567,8 @@ class PpoMenu:
                     self.n_hold_build_runnerup_added += 1
                     self.n_hold_build_runnerup_positions += len(builds)
         except Exception as exc:                            # noqa: BLE001 —— fail-closed
+            if self.build_extra_mode != "off":
+                raise RuntimeError(f"C033 strict menu generation failed: {type(exc).__name__}: {exc}") from exc
             print(f"[pospin=ppo] !! 菜单生成失败 ⇒ 交回原采样：{type(exc).__name__}: {exc}",
                   file=sys.stderr, flush=True)
             bundles = []
@@ -448,6 +601,17 @@ class PpoMenu:
             summary += (f"; hold_runnerup_build=on eligible={self.n_hold_build_runnerup_eligible} "
                         f"decisions_added={self.n_hold_build_runnerup_added} "
                         f"positions_added={self.n_hold_build_runnerup_positions}")
+        if self.build_extra_mode != "off":
+            extra_ms = np.asarray(self.build_extra_times_ms, dtype=np.float64)
+            latency = (f"mean_ms={float(extra_ms.mean()):.2f} p50_ms={float(np.percentile(extra_ms, 50)):.2f}"
+                       if len(extra_ms) else "mean_ms=n/a p50_ms=n/a")
+            path_ms = np.asarray(self.build_extra_path_times_ms, dtype=np.float64)
+            path_latency = (f"path_mean_ms={float(path_ms.mean()):.2f} path_p50_ms={float(np.percentile(path_ms, 50)):.2f}"
+                            if len(path_ms) else "path_mean_ms=n/a path_p50_ms=n/a")
+            summary += (f"; c033_build_extra={self.build_extra_mode} eligible={self.n_build_extra_eligible} "
+                        f"appended={self.n_build_extra_appended} unavailable={self.n_build_extra_unavailable} "
+                        f"filtered={self.n_build_extra_filtered} model_forwards={self.n_build_extra_model_forwards} "
+                        f"{latency} {path_latency} last={self.last_build_extra}")
         return summary
 
 

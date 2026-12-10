@@ -32,5 +32,7 @@
 | **C026 · M52-UCB1-KPOS16-H10N96** | 挑战臂 | C025 A 配置仅改为 N96/H10，UCB c=1.5 warm4/batch8、`min(m,9)×96`（最多864 pulls）；B 为 C002 固定64/H16/KPOS8；双方共用 G99 HP critic | 对 C002：**16W–16L/32**，A P0 6/16、P1 10/16，平均 ΔHP(A−B) **+0.094**，seed-paired bootstrap 95% [−5.751,+6.125]；[方案与结果](plan_m52_c026_kpos16_ucb_h10_n96_20261209.md) |
 | **C029 · M52-SniperLeaf+100-Diag** | 诊断 | 只在 C028 强制 QUICK→SNIPER 后启用；C002 G99 critic 对含任一己方 SNIPER 的非终局叶子加 +100 HP，终局叶不加；M52 菜单、N64/H16、随机模拟与其余 C002 行为固定；默认关闭 | 同 C028 的15个路线根做单臂终局分支；[方案与结果](plan_c029_c002_snipe_leaf_bonus_20261210.md) |
 | **C032 · M52-Lightning-Timing-Diag** | 诊断 | 仅对预注册 C002 同状态根分支：stock LIGHTNING 根原样复用；HOLD 根 now 强制 Lightning-only S1HP/KPOS8 + flat N64/H16/G99 top-1；defer 在下一己方决策用同一 scorer 强制一次 Lightning；之后双方正常 C002/外部策略继续；不改变默认配置 | [计划](plan_c032_lightning_timing_20261210.md)；终局结果待跑 |
+| **C033-A · M52-BuildLearned+1** | 挑战臂 | C002/M52 top-1、BUILD S1HP/H32 KPOS8、标准 HOLD、N64/H16/G99；仅 top-1 BUILD 时在 HOLD 后追加至多一个精确合法且在原八格外的冻结 CNN BUILD 提案；默认关闭 | 与 C033-B 镜像：新鲜 seeds 8500000–8500015，分两批共32局；[预注册与实现计划](plan_c033_build_extra_proposal_20261210.md)；待执行 |
+| **C033-B · M52-BuildS1HPNext+1** | 对照臂 | 完全沿用 C033-A 的 C002/M52 配置；唯一差异是 top-1 BUILD 额外格取 S1HP/H32 确定序第9个精确合法位置；默认关闭 | 与 C033-A 镜像：新鲜 seeds 8500000–8500015，分两批共32局；[预注册与实现计划](plan_c033_build_extra_proposal_20261210.md)；待执行 |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。

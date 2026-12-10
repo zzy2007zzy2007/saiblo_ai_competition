@@ -1,0 +1,35 @@
+# C033 BUILD-extra smoke and mirror status (2026-12-10)
+
+## Default-off and menu smoke
+
+The focused smoke replays the locked RU source game `8r.log` at seed 8 through native C++ and checks the selected round-404/player-0 raw feature tensors and exact legal mask against the frozen extracted dataset. It then completes the source replay and matches the stored terminal HP/winner. The smoke uses the exact M52 wrapper environment and the audited state fingerprint `(404, (274, 160), (27, 28), (3, 7), ((), ((85, 12, 6, 0),)))`.
+
+The baseline menu was identical to the audited C002 contents: eight ordered BUILD ops followed by HOLD at index 8 (nine candidates). No proposal-model import/forward occurred in `off` mode. C033-A appended `(BUILD,4,9)` after HOLD; C033-B appended the S1HP/H32 ninth legal position `(BUILD,8,16)`. Both stayed exact-mask legal, distinct from the original eight, repeatable after clearing the root menu cache, and had ten candidates. Each uncached learned root menu had one model forward; rollout code is unchanged. The pinned checkpoint SHA256 was `aca1a43116b5aa61d5eb526efbc01a56cb0ed086f42c219c730ce04b3f1d547e`.
+
+Across two uncached builds of this one state, the incremental extra-proposal path measured 5.99/1.74 ms for learned and 0.0032/0.0039 ms for S1HP-next. The first measurement includes cold model initialization; this is a smoke, not a latency benchmark. Full PpoMenu time was 128.8 ms p50 for learned and 125.1 ms for S1HP-next, dominated by the existing S1HP menu scorer. No speed claim is made.
+
+The first logged attempt used base Python and failed to load `native_game` because its DLL dependency was unavailable. The Conda `pytorch-gpu` retry reached the smoke but exposed a harness assertion that fingerprinted the already-advanced terminal state. The smoke was corrected to inspect menu non-mutation at the selected decision before continuing replay. The final run passed:
+
+- `training_history/runs/20261210_122538_c033_build_extra_smoke_20261210/` — environment DLL failure, retained.
+- `training_history/runs/20261210_122605_c033_build_extra_smoke_gpuenv_20261210/` — initial harness assertion failure, retained.
+- `training_history/runs/20261210_122738_c033_build_extra_smoke_retry_20261210/` — final passing smoke, Conda `pytorch-gpu`, one Torch thread.
+
+Reproduce the final smoke with:
+
+```powershell
+& 'D:\Program Files\Git\bin\bash.exe' code/run_logged.sh c033_build_extra_smoke_retry_20261210 conda run -n pytorch-gpu python code/test_match/smoke_c033_build_extra.py
+```
+
+## Paired mirror status and commands
+
+C033-A is the learned supplemental BUILD position; C033-B is the equal-slot S1HP-next BUILD position. The registered mirror uses fresh seeds `8500000..8500015` and paired seat swaps. A four-seed-pair first tranche uses 8 games at 4 workers. The remaining 12 seed pairs stay reserved until C032 releases its slots; run them at no more than 8 workers and keep the combined active game count at or below 8. Do not use first-tranche results to change or cancel the second tranche. The exact seed block was searched in recorded seed fields/commands across `docs/`, `code/`, and `training_history/`; no prior use was found. The original draft's seeds 7–22 were discarded because they overlapped prior data.
+
+After parent slot clearance, run each tranche with the same command except the fixed seed list and unique tag/output directory:
+
+```powershell
+& 'D:\Program Files\Git\bin\bash.exe' code/run_logged.sh c033_build_extra_phase1_20261210 python code/test_match/ab_search_modes.py --seeds 8500000 8500001 8500002 8500003 --jobs 4 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_c033_buildlearn.py --mcts-ai-script code/test_match/az_bridge_ai_m52_c033_builds1hpnext.py --out-dir training_history/c033_build_extra_phase1_20261210
+```
+
+Phase 2 command: use tag `c033_build_extra_phase2_20261210`, seeds `8500004` through `8500015`, `--jobs 8`, and output directory `training_history/c033_build_extra_phase2_20261210`. Do not start phase 2 until C032 is complete and the parent confirms capacity. Aggregate all valid paired seats by seed and report tranche and pooled rates, paired terminal HP difference, per-seat split, proposal counters, invalids, and seed-cluster interval. Require 32 valid games overall; retry invalids once and disclose any remaining shortfall without replacing seeds.
+
+This is a direction check against the S1HP next-cell control, not a comparison against C002, the external opponents, or evidence of the user's >60% per-opponent target. No match had started when this report was written.
