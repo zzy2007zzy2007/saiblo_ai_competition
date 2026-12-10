@@ -1792,8 +1792,13 @@ def main() -> int:
         _branch_spec["applied"] = False
         _branch_followup = _branch_spec.get("followup")
         if _branch_followup is not None:
-            if int(_branch_followup.get("tower_id", -1)) < 0:
+            _follow_kind = str(_branch_followup.get("kind", "sniper"))
+            if _follow_kind == "sniper" and int(_branch_followup.get("tower_id", -1)) < 0:
                 raise RuntimeError(f"branch followup has invalid tower id: {_branch_followup}")
+            if _follow_kind == "lightning" and int(_branch_followup.get("class_id", 17)) != 17:
+                raise RuntimeError(f"C032 followup must target Lightning class 17: {_branch_followup}")
+            if _follow_kind not in ("sniper", "lightning"):
+                raise RuntimeError(f"unsupported branch followup kind: {_branch_followup}")
             _branch_followup["status"] = "waiting"
             _branch_followup["checks"] = 0
             _branch_followup["applied_round"] = None
@@ -3241,48 +3246,150 @@ def main() -> int:
                 if (_follow_state == "waiting" and player == int(_branch_spec["player"])
                         and _now_round > _root_round):
                     _follow["checks"] = int(_follow.get("checks", 0)) + 1
-                    _tower_id = int(_follow["tower_id"])
-                    _tower = next((t for t in facade.towers
-                                   if int(t.tower_id) == _tower_id
-                                   and int(t.player) == int(_branch_spec["player"])), None)
-                    if _tower is None:
-                        _follow["status"] = "tower_destroyed"
-                        _log(f"[branch_followup] id={_branch_spec.get('id')} round={_now_round} "
-                             f"status=tower_destroyed tower_id={_tower_id} checks={_follow['checks']}")
-                    elif int(_tower.tower_type) != 2:
-                        _follow["status"] = "tower_changed"
-                        _log(f"[branch_followup] id={_branch_spec.get('id')} round={_now_round} "
-                             f"status=tower_changed tower_id={_tower_id} "
-                             f"tower_type={int(_tower.tower_type)} checks={_follow['checks']}")
-                    else:
-                        from SDK.backend.model import Operation as _BranchOperation
-                        from SDK.utils.constants import (OperationType as _BranchOperationType,
-                                                         TowerType as _BranchTowerType)
-                        _coins = int(facade.coins[int(_branch_spec["player"])])
-                        _sniper = _BranchOperation(_BranchOperationType.UPGRADE_TOWER,
-                                                   _tower_id, int(_BranchTowerType.SNIPER))
-                        _can_sniper = (_coins >= 200
-                                       and facade.can_apply_operation(int(_branch_spec["player"]), _sniper))
-                        if _can_sniper:
-                            from c002_branch_common import operation_triples as _branch_triples
-                            _stock_follow = _branch_triples(_ops)
-                            _ops = [_sniper]
-                            _follow["status"] = "applied"
-                            _follow["applied_round"] = _now_round
-                            _log(f"[branch_followup] applied id={_branch_spec.get('id')} round={_now_round} "
-                                 f"tower_id={_tower_id} coins={_coins} checks={_follow['checks']} "
-                                 f"stock={_stock_follow} replacement={_branch_triples(_ops)} "
-                                 f"same_as_stock={int(_stock_follow == _branch_triples(_ops))}")
-                            if _c029_bonus_hp > 0.0:
-                                mcts.c029_sniper_bonus_active = True
-                                _log(f"[c029_sniper_bonus] active id={_branch_spec.get('id')} "
-                                     f"round={_now_round} hp={_c029_bonus_hp:g} "
-                                     "condition=any-owned-sniper-in-nonterminal-leaf")
+                    if (str(_follow.get("kind", "sniper")) == "lightning"
+                            and _now_round != _root_round + 1):
+                        _follow["status"] = "missed_next_own_round"
+                        _log(f"[branch_followup] unavailable id={_branch_spec.get('id')} "
+                             f"kind=lightning round={_now_round} reason=not_immediate_next_own_round "
+                             f"root_round={_root_round} checks={_follow['checks']}")
+                    elif str(_follow.get("kind", "sniper")) == "lightning":
+                        # C032: one Lightning-only S1HP/KPOS8 + canonical flat-score
+                        # query at the first later own decision. Preserve the main
+                        # C002 decision index and all published `last_*` diagnostics.
+                        from my_ai.az_intent import ppo_v3_pos as _C032P
+                        from SDK.backend.model import Operation as _C032Operation
+                        from SDK.utils.constants import OperationType as _C032OperationType
+                        _menu = getattr(mcts, "candidate_fn", None)
+                        _expected_kpos = int(_follow.get("max_positions", 8))
+                        if (_menu is None or int(getattr(_menu, "k_pos", -1)) != _expected_kpos
+                                or _expected_kpos != 8):
+                            raise RuntimeError(f"C032 requires the canonical S1HP KPOS8 menu: "
+                                               f"menu={_menu} expected={_expected_kpos}")
+                        _light_rows = []
+                        _light_positions = _menu.positions(facade, int(player), 17)
+                        if len(_light_positions) > _expected_kpos:
+                            raise RuntimeError(f"C032 Lightning position cap exceeded: "
+                                               f"{len(_light_positions)} > {_expected_kpos}")
+                        for _pos in _light_positions:
+                            _light_op = _C032P._pos_to_operation(_pos)
+                            if _light_op is None or int(_light_op.op_type) != 21:
+                                continue
+                            _triple = (21, int(_light_op.arg0), int(_light_op.arg1))
+                            if any(row[0] == _triple for row in _light_rows):
+                                continue
+                            if facade.can_apply_operation(int(player), _light_op):
+                                _light_rows.append((_triple, _light_op))
+                        if not _light_rows:
+                            _cd = int(facade.weapon_cooldowns[int(player)][1])
+                            _coins = int(facade.coins[int(player)])
+                            _why = "cooldown" if _cd > 0 else ("insufficient_coins" if _coins < 90 else "no_legal_position")
+                            _follow["status"] = "lightning_unavailable"
+                            _log(f"[branch_followup] unavailable id={_branch_spec.get('id')} "
+                                 f"kind=lightning round={_now_round} reason={_why} cooldown={_cd} "
+                                 f"coins={_coins} checks={_follow['checks']}")
                         else:
-                            _why = "insufficient_coins" if _coins < 200 else "not_legal"
-                            _log(f"[branch_followup] waiting id={_branch_spec.get('id')} round={_now_round} "
-                                 f"reason={_why} tower_id={_tower_id} tower_type=2 coins={_coins} "
-                                 f"checks={_follow['checks']}")
+                            import numpy as _C032np
+                            _bundles = [[list(_triple)] for _triple, _op in _light_rows]
+                            _saved_idx = int(getattr(mcts, "_decision_idx", 0))
+                            _saved_only_extra = bool(getattr(mcts, "only_extra", False))
+                            _saved_mc_root = getattr(mcts, "_mc_root", None)
+                            _saved_last = {key: value for key, value in vars(mcts).items()
+                                           if key.startswith("last_")}
+                            try:
+                                mcts.set_only_extra(True)
+                                # `search()` increments before constructing candidate
+                                # streams; setting round-1 recreates the canonical round index.
+                                mcts._decision_idx = _saved_idx - 1
+                                _light_result = mcts.search(
+                                    facade, int(player), temperature=1e-6,
+                                    extra_bundles=_bundles)
+                                _light_scores = _C032np.asarray(mcts.last_scores, dtype=_C032np.float64)
+                            finally:
+                                mcts._decision_idx = _saved_idx
+                                mcts.set_only_extra(_saved_only_extra)
+                                mcts._mc_root = _saved_mc_root
+                                for _key, _value in _saved_last.items():
+                                    setattr(mcts, _key, _value)
+                            _finite = [i for i, score in enumerate(_light_scores)
+                                       if _C032np.isfinite(score)]
+                            _bundle_triples = [
+                                [[int(op[0]), int(op[1]), int(op[2])] for op in bundle]
+                                for bundle in _light_result.bundles
+                            ]
+                            _expected_bundles = [[list(row[0])] for row in _light_rows]
+                            if (not _finite or len(_light_result.bundles) != len(_light_rows)
+                                    or _bundle_triples != _expected_bundles):
+                                _follow["status"] = "lightning_score_unavailable"
+                                _log(f"[branch_followup] unavailable id={_branch_spec.get('id')} "
+                                     f"kind=lightning round={_now_round} reason=nonfinite_or_candidate_mismatch "
+                                     f"positions={len(_light_rows)} scores={len(_light_scores)}")
+                            else:
+                                _best_i = max(_finite, key=lambda i: (float(_light_scores[i]), -i))
+                                _best_triple, _best_proto = _light_rows[_best_i]
+                                _best_op = _C032Operation(
+                                    _C032OperationType(int(_best_triple[0])),
+                                    int(_best_triple[1]), int(_best_triple[2]))
+                                if not facade.can_apply_operation(int(player), _best_op):
+                                    _follow["status"] = "lightning_unavailable"
+                                    _log(f"[branch_followup] unavailable id={_branch_spec.get('id')} "
+                                         f"kind=lightning round={_now_round} reason=became_illegal "
+                                         f"position={_best_triple}")
+                                else:
+                                    from c002_branch_common import operation_triples as _c032_triples
+                                    _stock_follow = _c032_triples(_ops)
+                                    _ops = [_best_op]
+                                    _follow["status"] = "applied"
+                                    _follow["applied_round"] = _now_round
+                                    _follow["applied_action"] = [list(_best_triple)]
+                                    _log(f"[branch_followup] applied id={_branch_spec.get('id')} "
+                                         f"kind=lightning round={_now_round} action={[[int(v) for v in _best_triple]]} "
+                                         f"q={float(_light_scores[_best_i]):.6f} candidates={len(_light_rows)} "
+                                         f"scores={[round(float(v), 6) for v in _light_scores]} "
+                                         f"stock={_stock_follow} same_as_stock="
+                                         f"{int(_stock_follow == [list(_best_triple)])}")
+                    if str(_follow.get("kind", "sniper")) == "sniper":
+                        _tower_id = int(_follow["tower_id"])
+                        _tower = next((t for t in facade.towers
+                                       if int(t.tower_id) == _tower_id
+                                       and int(t.player) == int(_branch_spec["player"])), None)
+                        if _tower is None:
+                            _follow["status"] = "tower_destroyed"
+                            _log(f"[branch_followup] id={_branch_spec.get('id')} round={_now_round} "
+                                 f"status=tower_destroyed tower_id={_tower_id} checks={_follow['checks']}")
+                        elif int(_tower.tower_type) != 2:
+                            _follow["status"] = "tower_changed"
+                            _log(f"[branch_followup] id={_branch_spec.get('id')} round={_now_round} "
+                                 f"status=tower_changed tower_id={_tower_id} "
+                                 f"tower_type={int(_tower.tower_type)} checks={_follow['checks']}")
+                        else:
+                            from SDK.backend.model import Operation as _BranchOperation
+                            from SDK.utils.constants import (OperationType as _BranchOperationType,
+                                                             TowerType as _BranchTowerType)
+                            _coins = int(facade.coins[int(_branch_spec["player"])])
+                            _sniper = _BranchOperation(_BranchOperationType.UPGRADE_TOWER,
+                                                       _tower_id, int(_BranchTowerType.SNIPER))
+                            _can_sniper = (_coins >= 200
+                                           and facade.can_apply_operation(int(_branch_spec["player"]), _sniper))
+                            if _can_sniper:
+                                from c002_branch_common import operation_triples as _branch_triples
+                                _stock_follow = _branch_triples(_ops)
+                                _ops = [_sniper]
+                                _follow["status"] = "applied"
+                                _follow["applied_round"] = _now_round
+                                _log(f"[branch_followup] applied id={_branch_spec.get('id')} round={_now_round} "
+                                     f"tower_id={_tower_id} coins={_coins} checks={_follow['checks']} "
+                                     f"stock={_stock_follow} replacement={_branch_triples(_ops)} "
+                                     f"same_as_stock={int(_stock_follow == _branch_triples(_ops))}")
+                                if _c029_bonus_hp > 0.0:
+                                    mcts.c029_sniper_bonus_active = True
+                                    _log(f"[c029_sniper_bonus] active id={_branch_spec.get('id')} "
+                                         f"round={_now_round} hp={_c029_bonus_hp:g} "
+                                         "condition=any-owned-sniper-in-nonterminal-leaf")
+                            else:
+                                _why = "insufficient_coins" if _coins < 200 else "not_legal"
+                                _log(f"[branch_followup] waiting id={_branch_spec.get('id')} round={_now_round} "
+                                     f"reason={_why} tower_id={_tower_id} tower_type=2 coins={_coins} "
+                                     f"checks={_follow['checks']}")
             T.finish()
             # 2026-10-31（`AZAI_CAND_VERBOSE=1`，**纯日志、默认关**）：把**真的发出去的**那串 op
             #   逐回合落盘。动机：统一候选 A/B 要报"行为差异"（HOLD 率 / 降级 churn / 升级次数 /

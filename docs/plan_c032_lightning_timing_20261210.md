@@ -10,7 +10,7 @@
 
 - 亚军源：`match_results/ladder_logs/E3_G99_CRITICLEAF_VS_RUNNERUP_16`（seed 7–14，归档 `training_history/runs/20261128_222702_e3_g99_critic_leaf_vs_runnerup_16`）和 `match_results/ladder_logs/C002_M52_RU_15_22_J8_20261203`（seed 15–22，归档 `training_history/runs/20261203_085834_c002_m52_runnerup_seed15_22_16g_jobs8_20261203/output.log`）。冠军源：`match_results/ladder_logs/C002_M52_CHAMP_15_30_J8_20261203`，归档 `training_history/runs/20261203_095256_c002_m52_champion_seed15_30_32g_jobs8_20261203/output.log`。三批均要求逐局 `verdict=engine`、完整终局、`illegal=0`，且恰有一侧为 C002。
 - 仅在绝对轮数 `round<=470`、根状态真实 C002 与对手 HP 差绝对值 `<=5`、本方 Lightning 操作通过 C++ 引擎合法性检查时入池。按源日志并重放到根状态核对玩家、HP、冷却、金币、合法操作及 C002 动作；不以终局结果筛选。
-- 已知完整库存：过滤后 RU 侧174个合法 Lightning 根且没有 HOLD 根；冠军侧180个根，其中176个 LIGHTNING、4个 HOLD。该过滤条件下的动作类别不平衡是真实库存结果；不为填充亚军 HOLD 人为放宽阈值。四个冠军 HOLD 根全部纳入，分别来自 token `21r` r63、`22r` r74、`28` r109、`29` r314。四者均需在其后首次己方决策仍可施放 Lightning。
+- 已知完整库存：过滤后 RU 侧174个合法 Lightning 根且没有 HOLD 根；冠军侧180个根，其中176个 LIGHTNING、4个 HOLD。该过滤条件下的动作类别不平衡是真实库存结果；不为填充亚军 HOLD 人为放宽阈值。四个冠军 HOLD 根全部纳入，分别来自 token `21r` r63、`22r` r74、`28` r109、`29r` r314。四者均需在其后首次己方决策仍可施放 Lightning。
 - 这四个 HOLD 根后续首次己方决策分别在 r64/r75/r110/r315，归档实际动作为 Lightning（位置分别 `(2,10)/(0,8)/(5,14)/(4,8)`）；必须由正式准备阶段以同一 scorer 复核，不能只依赖此计划中的库存摘要。四根 HOLD 当下的 Lightning-only top-1 预检位置为 `(10,4)/(1,10)/(3,15)/(2,10)`，正式 manifest 重算并保存分数。
 - 另各选 RU 与冠军来源4个实际 LIGHTNING 根，共8个。每组在 P0/P1 × early(`0–160`)/later(`161–470`) 四个格子中各选一个；源游戏与 seed 尽可能不重复，冠军 LIGHTNING 根避开上述四个 HOLD 来源局。格内对 eligible distinct games 和根做固定种子 `32032` 的伪随机打乱，取首个满足不同 seed 约束的根；seed 不可避免重复时按打乱顺序及已选根少数原则取舍并在 manifest 标记。恰有一个 C032 根来自每个源局。若某格库存不满足，按偏离格子数最少、不同 seed 最多、然后轮次较早的固定顺序回退，并在运行前写入 manifest；不查看源局终局标签。
 - 因完整库存限制，样本预计12根：4个冠军 HOLD、4个 RU LIGHTNING、4个冠军 LIGHTNING。预先记录 P0/P1、early/later、绝对 HP gap、金币、Lightning 冷却和真实合法菜单计数；不将库存不平衡解释为对手类型差异。
@@ -38,3 +38,11 @@ Light-only scorer 只在明确的 C032 branch spec 下启用。它暂存并恢�
 - 每根记录 source/branch HP 差与胜者、`now−stock`、`defer−stock`、`defer−now` 的终局差及方向；胜负与 HP 平局分开。主要分层是 HOLD 4根、RU Lightning 4根、冠军 Lightning 4根。seed 作为聚类单位给出 bootstrap 描述区间，并列出每个 seed 的根数；不以12根推断胜率。
 - 报告 Lightning 的 root action、延迟动作 round、是否成功施放、不可用原因、位置、开火/冷却和是否在结果前被摧毁；另外报告匹配源局与各 treatment 的真实对手行动、终局 wall time。若额外 scorer 的耗时可测，明确区分 auxiliary scoring 与整局并发 wall time。
 - 根状态受近终局过滤且四个 HOLD 根只来自冠军、early/later 分布由真实库存决定；branch 改变后对手与本方继续策略会重规划。这个实验只能说明选定源局上即时/延迟的一次 Lightning 变化，不测通用政策价值，也不能把 HOLD 根上的 stock 与 Lightning 根上的 now 合并成无混杂的总体估计。
+
+## Smoke gate 调整（正式局启动前）
+
+双 seat smoke 中 RU seed12 P0 r92 的 defer 分支保持了截至 r92 的完整源前缀，正确在 r92 以 HOLD 替换 Lightning，并于下一己方决策 r93 按八位置 Lightning-only scorer 施放 [21,10,4]；它恰与 stock 原动作相同，非法数为0。
+
+冠军 seed21 P1 r63 的 now smoke 在根介入前已偏离历史：最早差异为外部 champion P0 r34。原归档 MCTS 在5秒限制下耗时5224ms后选择 HOLD；smoke 中同位置耗时5069ms，产生降级+升级。C002 至该点之前一致，但完整 root fingerprint 不再相同，通用 branch hook 随即拒绝覆盖 r63 的不同 stock 动作。该差异来自冠军的5秒时间限制搜索而非 Lightning hook。故不能把历史 champion 终局当作匹配 stock，也不能在不恢复 archived opponent prefix 的情况下纳入 champion 分支。
+
+为遵守同状态校验，首个正式提交仅运行预注册的四个 RU Lightning 根（种子7–22来源中的 balanced P0/P1 × early/later）；每个 defer 分支与对应 archive stock 配对，now 使用原 Lightning stock。冠军四个 HOLD 与四个 LIGHTNING 根保留在 manifest 中但本次标记为未运行/未估计。任何后续冠军扩展必须先用可复现机制恢复真实 opponent archived prefix，并再次验证完整状态/RNG fingerprint，不能仅靠动作日志截断。
