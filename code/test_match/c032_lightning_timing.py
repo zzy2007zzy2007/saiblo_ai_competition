@@ -357,6 +357,7 @@ def _branch_spec(root: dict, variant: str, job_id: str) -> dict:
 def _run_one(root: dict, variant: str, out_dir: Path, tag_prefix: str,
              max_seconds: int = 5400, smoke: bool = False,
              recovery_path: Path | None = None) -> dict:
+    out_dir = out_dir.resolve()
     job_id = f"{root['id']}_{variant}"
     tag = f"{tag_prefix}_{job_id}".replace("-", "_")
     spec_path = out_dir / "specs" / f"{job_id}.json"
@@ -455,6 +456,109 @@ def _run_one(root: dict, variant: str, out_dir: Path, tag_prefix: str,
                                    - result["base_hp"][1 - int(root["player"])])
         rec["c002_win"] = result["winner_side"] == f"p{root['player']}"
     return rec
+
+
+def _collect_existing(root: dict, variant: str, out_dir: Path, tag_prefix: str) -> dict:
+    """Validate a completed raw SDK log after a launcher-side collector failure."""
+    out_dir = out_dir.resolve()
+    job_id = f"{root['id']}_{variant}"
+    tag = f"{tag_prefix}_{job_id}".replace("-", "_")
+    spec_path = out_dir / "specs" / f"{job_id}.json"
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    out_path = out_dir / f"{job_id}.log"
+    if not out_path.is_file():
+        raise FileNotFoundError(out_path)
+    game = c027._parse_game(ROOT / root["source_path"])
+    prefix_ok, prefix_note = c027._check_prefix(
+        {**game, "source_path": root["source_path"]}, out_path, int(root["round"]), int(root["player"]))
+    text = out_path.read_text(encoding="utf-8", errors="replace")
+    result = _parse_result(text)
+    stderr_paths = sorted((ROOT / "match_results").glob(
+        f"ai*_az_bridge_ai_m52_criticleaf_seed{root['seed']}_C032_{tag}.stderr.log"))
+    stderr_text = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in stderr_paths)
+    marker = f"[branch] applied id={job_id} " in stderr_text
+    trace = c027._trace_actions(out_path)
+    replacement = spec["replacement"]
+    root_seen = trace.get((int(root["round"]), int(root["player"]))) == replacement
+    follow_lines = [line.strip() for line in stderr_text.splitlines() if "[branch_followup]" in line]
+    applied = next((line for line in follow_lines
+                    if f"[branch_followup] applied id={job_id} " in line and "kind=lightning" in line), None)
+    follow_round = follow_action = None
+    if applied:
+        match = re.search(r"kind=lightning round=(\d+).*?action=(\[\[.*?\]\])", applied)
+        if match:
+            follow_round = int(match.group(1))
+            follow_action = json.loads(match.group(2))
+    follow_trace_ok = bool(follow_round is not None and follow_action is not None
+                           and trace.get((follow_round, int(root["player"]))) == follow_action
+                           and follow_round == int(root["round"]) + 1)
+    final_follow = next((line for line in reversed(follow_lines) if " final " in line), None)
+    next_own = min((rnd for rnd, player in trace
+                    if player == int(root["player"]) and rnd > int(root["round"])), default=None)
+    if variant != "defer":
+        follow_status = "not_applicable"
+    elif applied:
+        follow_status = "applied" if follow_trace_ok else "applied_trace_mismatch"
+    elif result and result["terminal"] and next_own is None:
+        follow_status = "terminal_before_next_own_turn"
+    elif any("unavailable" in line for line in follow_lines):
+        follow_status = "unavailable"
+    else:
+        follow_status = "missing_follow_marker"
+    terminal_ok = bool(result and result["terminal"] and result["verdict"] == "engine"
+                       and result["illegal"] == 0)
+    valid = bool(prefix_ok and marker and root_seen and terminal_ok
+                 and (variant != "defer" or follow_status in
+                      ("applied", "terminal_before_next_own_turn", "unavailable")))
+    rec = {"job_id": job_id, "root_id": root["id"], "variant": variant,
+           "opponent": root["opponent"], "seed": root["seed"], "player": root["player"],
+           "round": root["round"], "family": root["family"], "returncode": None,
+           "sdk_exit_code_captured": False, "launcher_exit": 1,
+           "prefix_exact": prefix_ok, "prefix_note": prefix_note, "branch_marker": marker,
+           "root_action_expected": replacement, "root_action_seen": root_seen,
+           "followup_status": follow_status, "followup_line": applied,
+           "followup_final_line": final_follow, "followup_round": follow_round,
+           "followup_action": follow_action, "followup_trace_exact": follow_trace_ok,
+           "next_own_round_in_trace": next_own,
+           "stderr_files": [str(p.relative_to(ROOT)) for p in stderr_paths],
+           "log": str(out_path.relative_to(ROOT)), "valid_raw": valid, "valid": valid}
+    if result:
+        rec.update(result)
+        rec["c002_hp_diff"] = int(result["base_hp"][int(root["player"])]
+                                   - result["base_hp"][1 - int(root["player"])])
+        rec["c002_win"] = result["winner_side"] == f"p{root['player']}"
+    return rec
+
+
+def collect_existing(roots: list[dict], out_dir: Path, tag_prefix: str,
+                     variants_by_root: dict[str, list[str]]) -> dict:
+    """Rebuild summary JSONL from completed SDK logs; does not launch games."""
+    results = []
+    for root in roots:
+        for variant in variants_by_root[root["id"]]:
+            rec = _collect_existing(root, variant, out_dir / "raw", tag_prefix)
+            results.append(rec)
+            print(f"[collect] {rec['job_id']} valid_raw={rec['valid_raw']} "
+                  f"terminal={rec.get('terminal')} rounds={rec.get('rounds')} "
+                  f"prefix={rec['prefix_exact']} root={rec['root_action_seen']} "
+                  f"followup={rec['followup_status']}", flush=True)
+    result_path = out_dir / "raw" / "branch_results.jsonl"
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    result_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in results) + "\n",
+                           encoding="utf-8")
+    summary = {"roots": len(roots), "raw_branches": len(results),
+               "valid_raw_branches": sum(bool(r["valid_raw"]) for r in results),
+               "invalid_raw_jobs": [r["job_id"] for r in results if not r["valid_raw"]],
+               "launcher_exit": 1, "launcher_exit_reason": "post-game Windows relative_path collection error",
+               "sdk_exit_code_captured": False,
+               "followup_status": dict(Counter(r["followup_status"] for r in results
+                                                if r["variant"] == "defer")),
+               "records": results}
+    (out_dir / "collection_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2),
+                                                     encoding="utf-8")
+    print(f"[collection-summary] {json.dumps({k:v for k,v in summary.items() if k!='records'}, ensure_ascii=False)}",
+          flush=True)
+    return summary
 
 
 def _source_record(root: dict) -> dict:
@@ -718,7 +822,7 @@ def run(roots: list[dict], out_dir: Path, workers: int) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--phase", choices=("prepare", "smoke", "run"), required=True)
+    ap.add_argument("--phase", choices=("prepare", "smoke", "run", "collect"), required=True)
     ap.add_argument("--out-dir", type=Path, default=OUT_DEFAULT)
     ap.add_argument("--workers", type=int, default=MAX_WORKERS)
     ap.add_argument("--subset", choices=("all", "runnerup", "champion"), default="all")
@@ -747,6 +851,18 @@ def main() -> int:
     if args.phase == "smoke":
         smoke(roots, args.out_dir)
         return 0
+    if args.phase == "collect":
+        if args.fresh_recovered:
+            variants = {r["id"]: ((["stock", "now", "defer"] if r["family"] == "HOLD"
+                                   else ["stock", "defer"])) for r in roots}
+            tag_prefix = "C032_RECOVERED"
+        elif args.subset == "runnerup":
+            variants = {r["id"]: ["defer"] for r in roots}
+            tag_prefix = "C032_FORMAL"
+        else:
+            raise RuntimeError("collect requires --fresh-recovered or --subset runnerup")
+        summary = collect_existing(roots, args.out_dir, tag_prefix, variants)
+        return 0 if summary["valid_raw_branches"] == summary["raw_branches"] else 2
     summary = (run_recovered_champion(roots, args.out_dir, args.workers) if args.fresh_recovered
                else run(roots, args.out_dir, args.workers))
     if args.fresh_recovered:
