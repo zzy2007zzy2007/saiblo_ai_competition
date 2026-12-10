@@ -39,4 +39,4 @@
 
 ## 运行资源、日志与产物
 
-只使用 CPU，单 Python 进程、Torch intra/inter-op 均为 1 线程；运行前确认没有其他训练进程，并再次采样 host CPU。最多 3 个训练 seed 顺序执行，不并发。通过 `bash code/run_logged.sh expert_proposal_train_20261210 <命令...>` 记录训练、配置、commit/dirty 和 raw 输出。产物放 `training_history/expert_proposal_training_20261210/`，包括 catalog-expanded dataset/manifest、逐 epoch JSONL、baseline/locked-test JSON/Markdown、单一 provisional checkpoint 与 SHA256。训练结果文档链接本计划、数据集结果、命令和日志。若模型不满足上面的可用性门槛，不更新 battle registry、不复制到重要 checkpoints，也不启动 mirror。
+只启动一个 Python 训练进程，Torch intra/inter-op 与 OMP/MKL 均为 1 线程。默认 CPU；若任务开始前 `nvidia-smi` 明确显示没有其他训练进程且 GPU 无占用，可显式选择 CUDA，并设确定性 cuDNN/关闭 TF32。不能与其他训练并行，重查 host CPU 与 GPU 后再启动。最多 3 个训练 seed 顺序执行，不并发。通过 `bash code/run_logged.sh expert_proposal_train_20261210 <命令...>` 记录训练、配置、commit/dirty 和 raw 输出。产物放 `training_history/expert_proposal_training_20261210/`，包括 catalog-expanded dataset/manifest、逐 epoch JSONL、baseline/locked-test JSON/Markdown、单一 provisional checkpoint 与 SHA256。训练结果文档链接本计划、数据集结果、命令和日志。若模型不满足上面的可用性门槛，不更新 battle registry、不复制到重要 checkpoints，也不启动 mirror。
