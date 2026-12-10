@@ -58,7 +58,8 @@ def score_root(root, state, game, bridge, output):
         return {**row, "valid": False, "reason": str(exc)}
     if not result["valid"]:
         return {**row, **result}
-    finalist = dict(zip(result["finalist_indices"], result["finalist_scores_hp"]))
+    detail = json.loads((output / f"{row['id']}.json").read_text(encoding="utf-8"))
+    finalist = dict(zip(detail["finalist_indices"], detail["finalist_scores_hp"]))
     group = finalist[result["selected_action_indices"]["best_group"]]
     single = finalist[result["selected_action_indices"]["best_single"]]
     margins = [a - b for a, b in zip(group, single)]
