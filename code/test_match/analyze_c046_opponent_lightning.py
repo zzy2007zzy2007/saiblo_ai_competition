@@ -17,10 +17,12 @@ from sklearn.metrics import average_precision_score, brier_score_loss  # noqa: E
 
 import c032_lightning_timing as sources  # noqa: E402
 from collect_expert_single_actions import _split_by_seed  # noqa: E402
-from SDK.utils.constants import LIGHTNING_STORM_ANT_DAMAGE, PLAYER_BASES, VALID_CELLS  # noqa: E402
+from SDK.utils.constants import LIGHTNING_STORM_ANT_DAMAGE, MAP_SIZE, PLAYER_BASES  # noqa: E402
 from SDK.utils.geometry import hex_distance  # noqa: E402
 
-CELLS = sorted(set(VALID_CELLS))
+# Native LightingStorm only checks rectangular coordinate bounds. The center
+# may be outside the hex's playable terrain, even though ants and towers may not.
+CELLS = [(x, y) for x in range(MAP_SIZE) for y in range(MAP_SIZE)]
 CELL_INDEX = {cell: i for i, cell in enumerate(CELLS)}
 DISTANCES = np.asarray([[hex_distance(*a, *b) for b in CELLS] for a in CELLS], dtype=np.uint8)
 IN_RANGE = DISTANCES <= 3
