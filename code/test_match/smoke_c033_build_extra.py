@@ -81,6 +81,7 @@ def _check_menus(state, row, audit, masks, state_fp):
     assert os.environ.get("AZAI_FLAT_ROLLOUTS", "64") == "64"
     assert os.environ.get("AZAI_FLAT_HORIZON", "16") == "16"
     assert os.environ.get("AZAI_LEAF_CRITIC_GAMMA", "0.99") == "0.99"
+    assert os.environ.get("AZAI_LEAF_CRITIC_CKPT") == "checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt"
 
     base_menu = _menu_for("off")
     base_bundles = _bundles(base_menu, state)
@@ -133,7 +134,8 @@ def _check_menus(state, row, audit, masks, state_fp):
         "model_forwards_per_uncached_build": 1,
         "learned_extra_path_ms_two_builds": learned_menu.build_extra_path_times_ms,
         "s1hp_next_path_ms_two_builds": s1hp_menu.build_extra_path_times_ms,
-        "c002": {"top1": 1, "kpos": 8, "s1hp_h": 32, "rollouts": 64, "horizon": 16, "gamma": 0.99},
+        "c002": {"top1": 1, "kpos": 8, "s1hp_h": 32, "rollouts": 64, "horizon": 16, "gamma": 0.99,
+                 "critic_checkpoint": "checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt"},
         "summary_learned": learned_menu.summary(), "summary_s1hp_next": s1hp_menu.summary(),
     }
 
@@ -150,7 +152,7 @@ def main() -> int:
     audit = next(r for r in audit_rows if r["sample_key"] == row["sample_key"])
     game = next(g for g in c032._games()
                 if g["source_group"] == row["source_group"] and g["game"] == row["game_id"])
-    import az_bridge_ai_m52_criticleaf  # noqa: F401
+    import az_bridge_ai_m52_c033_buildlearn  # noqa: F401; pins C033's G99 C002 critic before base import
     state = GameStateFacade.initial(seed=int(game["seed"]), cold_handle_rule_illegal=False)
     feat = FeatureExtractor(max_actions=96)
     captured = None

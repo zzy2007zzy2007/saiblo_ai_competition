@@ -19979,6 +19979,28 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
 - **output**: `training_history/runs/20261210_115102_c032_champion_recovered_batch3a_20261210/output.log`
 - **result**: 2 个根的 5 个 champion 分支均为有效引擎终局，归档 Magica 前缀恢复、C002 根指纹与操作核验通过，非法操作 0；见 [C032 结果](c032_lightning_timing_results_20261210.md)。
 
+## 2026-12-10 12:25:38 — c033_build_extra_smoke_20261210
+
+- **commit**: `9b3040a` (dirty: 13 files)
+- **exit**: 1，用时 7s
+- **cmd**:
+  ```bash
+  python code/test_match/smoke_c033_build_extra.py
+  ```
+- **output**: `training_history/runs/20261210_122538_c033_build_extra_smoke_20261210/output.log`
+- **result**: 失败；base Python 无法加载 native_game DLL。保留日志，使用 pytorch-gpu Conda 环境重试。
+
+## 2026-12-10 12:26:05 — c033_build_extra_smoke_gpuenv_20261210
+
+- **commit**: `9b3040a` (dirty: 13 files)
+- **exit**: 1，用时 9s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/smoke_c033_build_extra.py
+  ```
+- **output**: `training_history/runs/20261210_122605_c033_build_extra_smoke_gpuenv_20261210/output.log`
+- **result**: 失败；native replay 已启动，但 smoke 错误地在推进到终局后检查决策态 fingerprint。保留日志并修正检查时序。
+
 ## 2026-12-10 12:03:22 — c032_champion_recovered_batch3b_20261210
 
 - **commit**: `6b5e796` (dirty: 10 files)
@@ -19989,3 +20011,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_120322_c032_champion_recovered_batch3b_20261210/output.log`
 - **result**: 2 个根的 5 个 champion 分支均为有效引擎终局，归档 Magica 前缀恢复、C002 根指纹与操作核验通过，非法操作 0；见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+
+## 2026-12-10 12:27:38 — c033_build_extra_smoke_retry_20261210
+
+- **commit**: `9b3040a` (dirty: 13 files)
+- **exit**: 0，用时 9s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/smoke_c033_build_extra.py
+  ```
+- **output**: `training_history/runs/20261210_122738_c033_build_extra_smoke_retry_20261210/output.log`
+- **result**: 通过；locked seed 8/r404/p0 的 raw features、legal mask、完整终局 replay 与审计数据一致。off 模式逐项匹配原八个 BUILD+HOLD 且无 proposal 模型 import；A/B 分别在 HOLD 后追加合法 [4,9]/[8,16]，重复未缓存构建稳定，学习模型每次恰好一次 forward。此轮用历史 M14/G98 critic 的 M52 基线，之后另以 G99 包装器重验。
+
+## 2026-12-10 12:37:14 — c033_build_extra_smoke_g99_20261210
+
+- **commit**: `3f2c68a` (dirty: 14 files)
+- **exit**: 1，用时 10s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/smoke_c033_build_extra.py
+  ```
+- **output**: `training_history/runs/20261210_123714_c033_build_extra_smoke_g99_20261210/output.log`
+- **result**: 失败；smoke 仍先导入默认 M52 wrapper，故未使用 C033 wrapper pin 的 G99 critic。修正为先导入 C033 wrapper 再做 baseline 检查。
+
+## 2026-12-10 12:37:47 — c033_build_extra_smoke_g99_retry_20261210
+
+- **commit**: `3f2c68a` (dirty: 14 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/smoke_c033_build_extra.py
+  ```
+- **output**: `training_history/runs/20261210_123747_c033_build_extra_smoke_g99_retry_20261210/output.log`
+- **result**: 通过；`[arm]` 确认 C002/M52 使用 PPO top1/KPOS8、flat N64/H16 与 G99 critic `checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt`。同一锁定状态的完整 native replay、off-parity、A/B 菜单顺序/合法性/重复性及单次 model forward 全部通过；额外路径 learned 4.30ms 均值、S1HP-next 0.01ms（仅单状态烟测，不作性能结论）。
+
+## 2026-12-10 12:29:43 — c033_build_extra_phase1_20261210 (aborted configuration)
+
+- **commit**: `a13aa10` (dirty: 10 files)
+- **exit**: interrupted before any terminal games
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/ab_search_modes.py --seeds 8500000 8500001 8500002 8500003 --jobs 4 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_c033_buildlearn.py --mcts-ai-script code/test_match/az_bridge_ai_m52_c033_builds1hpnext.py --out-dir training_history/c033_build_extra_phase1_20261210
+  ```
+- **output**: `training_history/runs/20261210_122943_c033_build_extra_phase1_20261210/output.log`
+- **result**: 仅 seed 8500000/1 的四个席位产生部分日志，没有终局或胜负读数。桥接 stderr 显示 PPO top1/KPOS8、flat N64/H16 生效，但 wrapper 遗漏显式 G99 critic 路径，实际加载历史 M14/G98 critic；精确停止并归档到 `training_history/c033_build_extra_phase1_aborted_g098_20261210/`。此尝试不计入 C033，正式镜像以同一预注册 seed block、固定 G99 critic 重新开始。

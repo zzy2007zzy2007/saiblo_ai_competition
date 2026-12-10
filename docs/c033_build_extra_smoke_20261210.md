@@ -14,6 +14,10 @@ The first logged attempt used base Python and failed to load `native_game` becau
 - `training_history/runs/20261210_122605_c033_build_extra_smoke_gpuenv_20261210/` — initial harness assertion failure, retained.
 - `training_history/runs/20261210_122738_c033_build_extra_smoke_retry_20261210/` — final passing smoke, Conda `pytorch-gpu`, one Torch thread.
 
+## Interrupted first match attempt
+
+The initial phase-1 launcher was interrupted before any terminal game result. Its bridge stderr confirms that the C033 wrapper successfully overrode the generic `ab_search_modes.py` mode defaults: PPO top-1/KPOS8, flat N64/H16, and the C002 class checkpoint were active. The invalid setting was the wrapper's historical default critic checkpoint, M14 gamma 0.98, instead of the registered C002 G99 critic. No outcomes from this partial run are included. To prevent same-name stderr overwrites, the partial seed logs, per-seat bridge stderr, and runner metadata were copied to `training_history/c033_build_extra_phase1_aborted_g098_20261210/`; the original partial output remains under its first-attempt directory. The corrected smoke re-ran successfully at `training_history/runs/20261210_123747_c033_build_extra_smoke_g99_retry_20261210/`, with `[arm]` confirming the G99 checkpoint. The mirror retry pins `checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt`, passes identical explicit N64/H16/G99 overlays to both harness sides, and sets `MVS_STDERR_SUFFIX=1`.
+
 Reproduce the final smoke with:
 
 ```powershell
@@ -27,9 +31,9 @@ C033-A is the learned supplemental BUILD position; C033-B is the equal-slot S1HP
 After parent slot clearance, run each tranche with the same command except the fixed seed list and unique tag/output directory:
 
 ```powershell
-& 'D:\Program Files\Git\bin\bash.exe' code/run_logged.sh c033_build_extra_phase1_20261210 python code/test_match/ab_search_modes.py --seeds 8500000 8500001 8500002 8500003 --jobs 4 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_c033_buildlearn.py --mcts-ai-script code/test_match/az_bridge_ai_m52_c033_builds1hpnext.py --out-dir training_history/c033_build_extra_phase1_20261210
+& 'D:\Program Files\Git\bin\bash.exe' code/run_logged.sh c033_build_extra_phase1_g99_20261210 env MVS_STDERR_SUFFIX=1 conda run -n pytorch-gpu python code/test_match/ab_search_modes.py --seeds 8500000 8500001 8500002 8500003 --jobs 4 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_c033_buildlearn.py --mcts-ai-script code/test_match/az_bridge_ai_m52_c033_builds1hpnext.py --flat-env "AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_SEARCH=flat;AZAI_FLAT_ROLLOUTS=64;AZAI_FLAT_HORIZON=16" --mcts-env "AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_SEARCH=flat;AZAI_FLAT_ROLLOUTS=64;AZAI_FLAT_HORIZON=16" --out-dir training_history/c033_build_extra_phase1_g99_20261210
 ```
 
-Phase 2 command: use tag `c033_build_extra_phase2_20261210`, seeds `8500004` through `8500015`, `--jobs 8`, and output directory `training_history/c033_build_extra_phase2_20261210`. Do not start phase 2 until C032 is complete and the parent confirms capacity. Aggregate all valid paired seats by seed and report tranche and pooled rates, paired terminal HP difference, per-seat split, proposal counters, invalids, and seed-cluster interval. Require 32 valid games overall; retry invalids once and disclose any remaining shortfall without replacing seeds.
+Phase 2 command: use tag `c033_build_extra_phase2_g99_20261210`, the same `env MVS_STDERR_SUFFIX=1 conda run ...`, the same explicit `--flat-env` and `--mcts-env` values, seeds `8500004` through `8500015`, `--jobs 8`, and output directory `training_history/c033_build_extra_phase2_g99_20261210`. C032 is now complete and the parent has cleared eight slots. Aggregate all valid paired seats by seed and report tranche and pooled rates, paired terminal HP difference, per-seat split, proposal counters, invalids, and seed-cluster interval. Require 32 valid games overall; retry invalids once and disclose any remaining shortfall without replacing seeds.
 
-This is a direction check against the S1HP next-cell control, not a comparison against C002, the external opponents, or evidence of the user's >60% per-opponent target. No match had started when this report was written.
+This is a direction check against the S1HP next-cell control, not a comparison against external opponents or evidence of the user's >60% per-opponent target. The first G98 attempt is excluded; the corrected G99 phase 1 is the only valid C033 mirror tranche.
