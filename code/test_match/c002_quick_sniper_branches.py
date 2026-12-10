@@ -153,7 +153,8 @@ def _parse_result(text: str) -> dict | None:
             "base_hp": [int(hp0), int(hp1)], "illegal": int(illegal)}
 
 
-def _run_one(root: dict, variant: str, raw_dir: Path, tag_prefix: str, max_rounds: int = 512) -> dict:
+def _run_one(root: dict, variant: str, raw_dir: Path, tag_prefix: str, max_rounds: int = 512,
+             env_extra: dict[str, str] | None = None) -> dict:
     game_path = ROOT / root["source_path"]
     game = c027._parse_game(game_path)
     if variant == "stock":
@@ -178,6 +179,8 @@ def _run_one(root: dict, variant: str, raw_dir: Path, tag_prefix: str, max_round
         "AZAI_LEAF_CRITIC_HP_SCALE": "1.0",
         "AZAI_BRANCH_SPEC": str(spec_path.resolve()),
     }
+    if env_extra:
+        env_values.update({str(key): str(value) for key, value in env_extra.items()})
     ai_env = ";".join(f"{k}={v}" for k, v in env_values.items())
     token = f"{root['seed']}r" if root["runnerup_first"] else str(root["seed"])
     cmd = [sys.executable, "-u", str(ROOT / "code" / "test_match" / "match_via_sdk.py"),

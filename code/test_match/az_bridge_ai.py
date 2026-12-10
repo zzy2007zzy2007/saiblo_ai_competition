@@ -1806,6 +1806,22 @@ def main() -> int:
     mcts, model, feat = build_engine(seed, player)
     _ENGINE["mcts"] = mcts   # 供 _report 读取（原来是 main 的局部变量 ⇒ _report 里 NameError 被吞）
 
+    # C029 diagnostic: arm the per-leaf bonus only for an explicit delayed
+    # branch. The score path itself remains unchanged unless the later SNIPER
+    # operation is accepted below.
+    _c029_bonus_hp = float(_env("AZAI_C029_SNIPER_LEAF_BONUS_HP", "0") or 0.0)
+    if _c029_bonus_hp != 0.0:
+        import math as _math
+        if not _math.isfinite(_c029_bonus_hp) or not _c029_bonus_hp > 0.0:
+            raise ValueError("AZAI_C029_SNIPER_LEAF_BONUS_HP must be finite and positive")
+        if (getattr(mcts, "critic_leaf", None) is None or _branch_spec is None
+                or _branch_spec.get("followup") is None):
+            raise RuntimeError("C029 requires the canonical critic and a delayed branch followup")
+        mcts.c029_sniper_leaf_bonus_hp = _c029_bonus_hp
+        mcts.c029_sniper_bonus_active = False
+        _log(f"[c029_sniper_bonus] armed hp={_c029_bonus_hp:g} "
+             "scope=post-followup-any-owned-sniper-nonterminal-leaf")
+
     facade = GameState.initial(seed=seed, cold_handle_rule_illegal=True)
     # 裸观测 dump（可选）：**边打边追加**（见文件头注释：结束时写会赶不上 bridge 的硬杀）
     _DUMP["dir"] = _env("AZAI_DUMP_RAW_DIR", "")
@@ -3257,6 +3273,11 @@ def main() -> int:
                                  f"tower_id={_tower_id} coins={_coins} checks={_follow['checks']} "
                                  f"stock={_stock_follow} replacement={_branch_triples(_ops)} "
                                  f"same_as_stock={int(_stock_follow == _branch_triples(_ops))}")
+                            if _c029_bonus_hp > 0.0:
+                                mcts.c029_sniper_bonus_active = True
+                                _log(f"[c029_sniper_bonus] active id={_branch_spec.get('id')} "
+                                     f"round={_now_round} hp={_c029_bonus_hp:g} "
+                                     "condition=any-owned-sniper-in-nonterminal-leaf")
                         else:
                             _why = "insufficient_coins" if _coins < 200 else "not_legal"
                             _log(f"[branch_followup] waiting id={_branch_spec.get('id')} round={_now_round} "

@@ -255,6 +255,15 @@ class FlatRolloutGreedy(BundleMCTS):
         self.n_class_logp_bonus_changed = 0
         self._class_logp_bonus_first_logged = False
         self.last_class_logp_bonus = None
+        # C029: diagnosis-only leaf bonus, armed by the bridge only after its
+        # forced QUICK->SNIPER operation. Zero/off by default.
+        self.c029_sniper_leaf_bonus_hp = 0.0
+        self.c029_sniper_bonus_active = False
+        self.c029_sniper_bonus_leaf_states = 0
+        self.c029_sniper_bonus_leaf_calls = 0
+        self.c029_sniper_bonus_active_searches = 0
+        self.c029_sniper_bonus_searches_with_leaf = 0
+        self.c029_sniper_bonus_log_at = 0
         self.flat_ucb1_c = float(_os.environ.get("AZAI_FLAT_UCB1_C", "0") or 0.0)
         if not np.isfinite(self.flat_ucb1_c) or self.flat_ucb1_c < 0:
             raise ValueError("flat UCB1 coefficient must be finite and nonnegative")
@@ -607,9 +616,25 @@ class FlatRolloutGreedy(BundleMCTS):
         #   ⚠️ 额外要求 `value_model is self.value_model`：稀疏 UCB 臂会传**另一个**值网
         #   （`AZAI_SPARSE_UCB_LEAF_CKPT`），那条路径不该被 critic 劫持。
         if self.critic_leaf is not None and value_model is self.value_model:
-            return self.critic_leaf.values(states, int(root_player),
-                                           root_round=self._critic_root_round,
-                                           hp_now=float(self._critic_hp_now))
+            values = self.critic_leaf.values(states, int(root_player),
+                                             root_round=self._critic_root_round,
+                                             hp_now=float(self._critic_hp_now))
+            _bonus = float(getattr(self, "c029_sniper_leaf_bonus_hp", 0.0))
+            if (_bonus > 0.0 and getattr(self, "c029_sniper_bonus_active", False)
+                    and states):
+                from SDK.utils.constants import TowerType as _TowerType
+                _sniper = int(_TowerType.SNIPER)
+                _eligible = np.fromiter(
+                    (not bool(st.terminal) and any(
+                        int(t.player) == int(root_player) and int(t.tower_type) == _sniper
+                        for t in st.towers_of(int(root_player)))
+                     for st in states), dtype=np.bool_, count=len(states))
+                _hits = int(np.count_nonzero(_eligible))
+                self.c029_sniper_bonus_leaf_calls += 1
+                self.c029_sniper_bonus_leaf_states += _hits
+                if _hits:
+                    values = values + (_eligible.astype(np.float64) * _bonus)
+            return values
         values = np.zeros(len(states), dtype=np.float64)
         pending, pending_index = [], []
         for index, state in enumerate(states):
@@ -970,6 +995,10 @@ class FlatRolloutGreedy(BundleMCTS):
 
         if self.class_logp_bonus_hp_per_nat and getattr(self, "critic_leaf", None) is None:
             raise RuntimeError("C023 HP/nat class bonus requires the HP-unit CriticLeaf scorer")
+
+        _c029_bonus_active = bool(getattr(self, "c029_sniper_bonus_active", False)
+                                  and float(getattr(self, "c029_sniper_leaf_bonus_hp", 0.0)) > 0.0)
+        _c029_leaf_states_before = int(getattr(self, "c029_sniper_bonus_leaf_states", 0))
 
         import time as _time
         _t_expand = _time.perf_counter()
@@ -1416,7 +1445,7 @@ class FlatRolloutGreedy(BundleMCTS):
         if self.last_extra:
             # 长度必须与 `bundles` 对齐（额外候选没有网络 intent 计数 ⇒ 补空字典）
             _ic = _ic + [[dict(), dict(), dict()] for _ in range(self.last_extra)]
-        return BundleSearchResult(
+        result = BundleSearchResult(
             bundles=bundles,
             visit_policy=policy,
             chosen_index=best,
@@ -1424,3 +1453,19 @@ class FlatRolloutGreedy(BundleMCTS):
             root_value=float(scores[best]),
             intent_counts=_ic,
         )
+        if _c029_bonus_active:
+            self.c029_sniper_bonus_active_searches += 1
+            _new_leaf_states = self.c029_sniper_bonus_leaf_states - _c029_leaf_states_before
+            if _new_leaf_states > 0:
+                self.c029_sniper_bonus_searches_with_leaf += 1
+            self.c029_sniper_bonus_log_at = self.c029_sniper_bonus_active_searches
+            _picked = [[int(v) for v in op] for op in bundles[best]]
+            print(f"[c029_sniper_bonus] progress round={int(getattr(state, 'round_index', -1))} "
+                  f"active_searches={self.c029_sniper_bonus_active_searches} "
+                  f"searches_with_bonus_leaf={self.c029_sniper_bonus_searches_with_leaf} "
+                  f"bonus_leaf_states={self.c029_sniper_bonus_leaf_states} "
+                  f"bonus_leaf_calls={self.c029_sniper_bonus_leaf_calls} "
+                  f"last_leaf_states={_new_leaf_states} candidates={n_cand} selected={best} "
+                  f"selected_ops={_picked} scores={np.round(scores, 3).tolist()}",
+                  file=sys.stderr, flush=True)
+        return result
