@@ -20143,3 +20143,80 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_125814_c034_refund_quick_48roots_20261210/output.log`
 - **result**: 48/48 根通过原生合法性与 C002 原动作复现。复核两套固定 salt，退款升级 QUICK 相对最佳单操作 Q：冠军 −0.334 HP，亚军 +0.241 HP；相对原动作 −0.100/+0.471 HP。为离线叶值，未测终局胜率。详见 [结果](c034_refund_quick_opportunity_20261210.md)。
+
+## 2026-12-10 13:06:43 — c002_downgrade_veto_build_smoke_20261210
+
+- **commit**: `1ea6fd5` (dirty: 8 files)
+- **exit**: 1，用时 6s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c002_downgrade_veto_build.py --phase smoke
+  ```
+- **output**: `training_history/runs/20261210_130643_c002_downgrade_veto_build_smoke_20261210/output.log`
+- **result**: 短试在检查 S1HP tie-break 时引用了错误模块，尚未评分。修正 helper 引用后重新短试。
+
+## 2026-12-10 13:07:06 — c002_downgrade_veto_build_smoke2_20261210
+
+- **commit**: `1ea6fd5` (dirty: 9 files)
+- **exit**: 0，用时 6s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c002_downgrade_veto_build.py --phase smoke
+  ```
+- **output**: `training_history/runs/20261210_130706_c002_downgrade_veto_build_smoke2_20261210/output.log`
+- **result**: 一个冠军根复现原 HOLD、追加的 BUILD 精确合法，固定 salt 评分完成，原候选分数保持一致。
+
+## 2026-12-10 12:40:44 — c033_build_extra_phase1_g99_20261210
+
+- **commit**: `0bb2f44` (dirty: 8 files)
+- **exit**: 0，用时 1669s
+- **cmd**:
+  ```bash
+  env MVS_STDERR_SUFFIX=1 conda run -n pytorch-gpu python code/test_match/ab_search_modes.py --seeds 8500000 8500001 8500002 8500003 --jobs 4 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_c033_buildlearn.py --mcts-ai-script code/test_match/az_bridge_ai_m52_c033_builds1hpnext.py --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_SEARCH=flat;AZAI_FLAT_ROLLOUTS=64;AZAI_FLAT_HORIZON=16 --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_SEARCH=flat;AZAI_FLAT_ROLLOUTS=64;AZAI_FLAT_HORIZON=16 --out-dir training_history/c033_build_extra_phase1_g99_20261210
+  ```
+- **output**: `training_history/runs/20261210_124044_c033_build_extra_phase1_g99_20261210/output.log`
+- **result**: 8/8有效引擎终局、0无效；A= learned extra 5W–3L–0D (62.5%)，A坐P0 3/4、P1 2/4；按seed计8500000 0–2、8500001 2–0、8500002 1–1、8500003 2–0。两臂均使用M52 G99 critic，未见非法/引擎状态不匹配。小样本仅阶段性方向读数；按计划继续剩余12个seed pairs，不因当前胜率停止或调参。详见 [C033阶段结果](c033_build_extra_smoke_20261210.md)。
+
+## 2026-12-10 13:08:33 — expert_macro_proposal_smoke_20261210
+
+- **commit**: `e274f1a` (dirty: 9 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_expert_macro_proposal.py --smoke --output training_history/expert_macro_proposal_20261210/smoke
+  ```
+- **output**: `training_history/runs/20261210_130833_expert_macro_proposal_smoke_20261210/output.log`
+- **result**: 6 个分片覆盖两对手与三个切分，逐行源动作和合法类校验通过。GPU 一轮训练并重读生产格式 checkpoint 成功。此短试不评门槛。
+
+## 2026-12-10 13:09:33 — expert_macro_proposal_64g_20261210
+
+- **commit**: `e274f1a` (dirty: 9 files)
+- **exit**: 0，用时 64s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_expert_macro_proposal.py --output training_history/expert_macro_proposal_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_130933_expert_macro_proposal_64g_20261210/output.log`
+- **result**: 64 局、28,425 条 HOLD 或单操作，验证选 epoch 19。相对冻结 E3 的锁定集单操作 Top-2，冠军 +13.68、亚军 +3.34 个百分点，等权 +8.51，通过提案门槛。Top-1 两组均下降，保留 E3 主策略。详见 [提案网结果](expert_macro_proposal_results_20261210.md)。
+
+## 2026-12-10 13:07:32 — c002_downgrade_veto_build_20261210
+
+- **commit**: `1ea6fd5` (dirty: 9 files)
+- **exit**: 0，用时 236s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c002_downgrade_veto_build.py --phase collect
+  ```
+- **output**: `training_history/runs/20261210_130732_c002_downgrade_veto_build_20261210/output.log`
+- **result**: 64/64 根复现 C002 HOLD，追加 BUILD 后原候选分数逐值相同。相对 HOLD 的 59/61 双盐均值，冠军 −0.087 HP、亚军 −0.030 HP，区间跨零。详见 [离线结果](c002_downgrade_veto_build_20261210.md)。
+
+## 2026-12-10 13:13:13 — c035_refund_quick_fresh_screen_20261210
+
+- **commit**: `ed3c235` (dirty: 9 files)
+- **exit**: 0，用时 79s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/collect_c035_refund_quick_terminal.py --phase screen
+  ```
+- **output**: `training_history/runs/20261210_131313_c035_refund_quick_fresh_screen_20261210/output.log`
+- **result**: 12 个新亚军根全部复现原动作且通过原生 dry/cold 完整动作组校验。7 个根的固定组在两个复测 salt 均超越 HOLD、原动作与最佳单操作，进入原定终局验证门槛。
