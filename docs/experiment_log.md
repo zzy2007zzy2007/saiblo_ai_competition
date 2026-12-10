@@ -19842,7 +19842,7 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 4 --subset runnerup --out-dir training_history/c032_lightning_timing_20261210/ru_partial --roots-file training_history/c032_lightning_timing_20261210/roots.json
   ```
 - **output**: `training_history/runs/20261210_111824_c032_ru_lightning_timing_partial_20261210/output.log`
-- **result**: _待填_
+- **result**: 4 个 RU Lightning 根均收集到终局记录，源前缀、根动作和 defer 的 r+1 Lightning 注入全部匹配，非法操作 0。launcher 在对局后收集器处理相对路径时异常退出（exit 1），SDK 子进程退出码未保留；有效 raw 结果和限制见 [C032 结果](c032_lightning_timing_results_20261210.md)。
 
 ## 2026-12-10 11:42:20 — expert_proposal_train_20261210
 
@@ -19941,3 +19941,51 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_120425_expert_proposal_menu_coverage_corrected_20261210/output.log`
 - **result**: 按固定 plan 对同一140条locked状态重跑，14个源游戏终局HP/winner全匹配；raw board/stats、exact native legal masks、M52 top1/KPOS8 ordinary menu校验通过，10.8s。C002菜单原始覆盖22/140 (15.7%)。共享class gate 44/140；gated combined label coverage：BUILD 为10/13，DOWNGRADE为31/31；全四格 learned/no-filter canonical 等权macro 88.8%，实际 filtered C002 next-9 40.8%。逐格与DOWNGRADE对照相同/差异见 [结果](expert_proposal_menu_coverage_results_20261210.md)。只支持下一步独立比较 BUILD learned extra 与 S1HP第9位的动作价值试验；downgrade可用同覆盖的简单 legal canonical score。不是胜率/动作价值证据。
+
+## 2026-12-10 11:30:23 — c032_champion_recovered_batch1_20261210
+
+- **commit**: `f8f6dff`
+- **dirty**: 8 tracked modified / 533 untracked
+- **cmd**:
+  ```
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 4 --subset champion --root-ids champion_21r_p1_r63_hold,champion_25_p0_r98_lightning --fresh-recovered --out-dir training_history/c032_lightning_timing_20261210/champion_batch1 --roots-file training_history/c032_lightning_timing_20261210/roots.json
+  ```
+- **output**: `training_history/runs/20261210_113023_c032_champion_recovered_batch1_20261210/output.log`
+- **result**: 5 个冠军分支均为引擎终局，非法操作 0。Windows 相对路径导致 launcher 在对局收集结束后 exit 1，原始终局重新收集，SDK 子进程退出码未保留。 见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+
+---
+
+## 2026-12-10 11:44:28 — c032_champion_recovered_batch2a_20261210
+
+- **commit**: `e8335e1`
+- **dirty**: 9 tracked modified / 533 untracked
+- **cmd**:
+  ```
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 4 --subset champion --root-ids champion_28_p0_r109_hold,champion_17r_p1_r139_lightning --fresh-recovered --out-dir training_history/c032_lightning_timing_20261210/champion_batch2a --roots-file training_history/c032_lightning_timing_20261210/roots.json
+  ```
+- **output**: `training_history/runs/20261210_114428_c032_champion_recovered_batch2a_20261210/output.log`
+- **result**: 5 个冠军分支均通过归档前缀、根操作和引擎终局验证，非法操作 0，launcher exit 0。 见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+
+---
+
+## 2026-12-10 11:51:02 — c032_champion_recovered_batch3a_20261210
+
+- **commit**: `8f5e718` (dirty: 8 files)
+- **exit**: 0，用时 2046s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 2 --subset champion --root-ids champion_22r_p1_r74_hold,champion_16_p0_r460_lightning --fresh-recovered --out-dir training_history/c032_lightning_timing_20261210/champion_batch3a --roots-file training_history/c032_lightning_timing_20261210/roots.json
+  ```
+- **output**: `training_history/runs/20261210_115102_c032_champion_recovered_batch3a_20261210/output.log`
+- **result**: 2 个 champion 分支均为有效引擎终局，归档 Magica 前缀恢复、C002 根指纹与操作核验通过，非法操作 0；见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+
+## 2026-12-10 12:03:22 — c032_champion_recovered_batch3b_20261210
+
+- **commit**: `6b5e796` (dirty: 10 files)
+- **exit**: 0，用时 1399s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 3 --subset champion --root-ids champion_29r_p1_r314_hold,champion_27r_p1_r282_lightning --fresh-recovered --out-dir training_history/c032_lightning_timing_20261210/champion_batch3b --roots-file training_history/c032_lightning_timing_20261210/roots.json
+  ```
+- **output**: `training_history/runs/20261210_120322_c032_champion_recovered_batch3b_20261210/output.log`
+- **result**: 2 个 champion 分支均为有效引擎终局，归档 Magica 前缀恢复、C002 根指纹与操作核验通过，非法操作 0；见 [C032 结果](c032_lightning_timing_results_20261210.md)。
