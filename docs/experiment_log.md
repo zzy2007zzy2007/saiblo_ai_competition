@@ -20352,3 +20352,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_140343_c039_refund_quick_prefilter_60roots_20261210/output.log`
 - **result**: 60/60 根通过。C035 的 7 个原阳性根，Quiet/N8 分别保留 7/6 个，新增均为 0。相对去重 N64 参考，估算 rollout 预算减少 26.9%/23.9%。无生产切换。详见 [结果](plan_c039_refund_quick_prefilter_20261210.md)。
+
+## 2026-12-10 14:09:05 — c039_refund_wall_smoke_20261210
+
+- **commit**: `cec0bb8` (dirty: 8 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_c039_refund_filter_wall.py --smoke --out-dir training_history/c039_refund_quick_prefilter_20261210/wall_smoke
+  ```
+- **output**: `training_history/runs/20261210_140905_c039_refund_wall_smoke_20261210/output.log`
+- **result**: C035 同一根复现完整 N64 和 Quiet 门槛/动作组。计时分别保存原 C002 搜索与随后额外筛选；完整正式测试继续。
+
+## 2026-12-10 14:09:38 — c039_refund_wall_12roots_20261210
+
+- **commit**: `cec0bb8` (dirty: 9 files)
+- **exit**: 0，用时 108s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_c039_refund_filter_wall.py --out-dir training_history/c039_refund_quick_prefilter_20261210/wall_formal
+  ```
+- **output**: `training_history/runs/20261210_140938_c039_refund_wall_12roots_20261210/output.log`
+- **result**: 12/12 根复现既有动作组/门槛。Quiet 筛选额外耗时减 25.4%，总决策中位 3.18 s、最大 10.63 s。事后切片原菜单 ≤4 时保留 6/7 阳性，最大 4.40 s。无部署切换。详见 [实测](plan_c039_refund_quick_prefilter_20261210.md)。
