@@ -20473,3 +20473,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_143932_c044_matched_relocation_checked_20261210/output.log`
 - **result**: 14/14 对、28/28 根有效。冠军触发相对最强单动作 −0.048 HP，较未触发 +0.144 HP；未过外战门槛。详见 [C044](plan_c044_matched_relocation_20261210.md)。
+
+## 2026-12-10 13:53:13 — c002_vs_champ_8740000_20261210
+
+- **commit**: `9c91dc5` (dirty: 9 files)
+- **exit**: 0，用时 3073s
+- **cmd**:
+  ```bash
+  env MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_C002_champ AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c002_vs_champ_8740000_20261210 --jobs=4 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep 8740000 8740000r 8740001 8740001r 8740002 8740002r 8740003 8740003r
+  ```
+- **output**: `training_history/runs/20261210_135312_c002_vs_champ_8740000_20261210/output.log`
+- **result**: C002 4 胜 4 负，8/8 个有效原生终局、零非法。P0 1/4、P1 3/4，平均我方血差 +4.50 HP。[配对结果](plan_c033_external_confirmation_20261210.md)。
+
+## 2026-12-10 14:43:13 — c042_tower_group_beam_locked_v2_20261210
+
+- **commit**: `a0e1fab` (dirty: 9 files)
+- **exit**: 0，用时 136s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/evaluate_c042_tower_group_beam.py --dataset training_history/c042_expert_tower_groups_20261210/formal --checkpoint training_history/c042_tower_group_training_20261210/formal/proposal.pt --out training_history/c042_tower_group_training_20261210/formal/beam_locked_eval_v2.json --device cpu
+  ```
+- **output**: `training_history/runs/20261210_144313_c042_tower_group_beam_locked_v2_20261210/output.log`
+- **result**: 764 根合法回放，整体模型整组 Top-1 45/764、Top-4 145/764。输入真实顺序时，学习位置 Top-1 106/764，S1HP 贪心 86/764。[C042 原生评估](c042_tower_group_beam_results_20261210.md)。
+
+## 2026-12-10 14:45:35 — c045_external_single_slot_20261210
+
+- **commit**: `bbb7022` (dirty: 9 files)
+- **exit**: 0，用时 89s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_c045_single_slot.py --out-dir training_history/c045_external_single_slot_20261210
+  ```
+- **output**: `training_history/runs/20261210_144535_c045_external_single_slot_20261210/output.log`
+- **result**: 28/28 复现原 C002，27 根两臂有候选，其中 26 根完全一致；两臂各被搜索实际采用 14 次。详见 [C045](plan_c045_external_single_slot_audit_20261210.md)。
+
+## 2026-12-10 13:53:13 — c033a_vs_champ_8740000_20261210
+
+- **commit**: `9c91dc5` (dirty: 9 files)
+- **exit**: 0，用时 3256s
+- **cmd**:
+  ```bash
+  env MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_C033A_champ AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c033a_vs_champ_8740000_20261210 --jobs=4 --ai0=code/test_match/az_bridge_ai_m52_c033_buildlearn.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep 8740000 8740000r 8740001 8740001r 8740002 8740002r 8740003 8740003r
+  ```
+- **output**: `training_history/runs/20261210_135312_c033a_vs_champ_8740000_20261210/output.log`
+- **result**: C033-A 6 胜 2 负，8/8 个有效原生终局、零非法。P0 2/4、P1 4/4，平均我方血差 +1.75 HP。[配对结果](plan_c033_external_confirmation_20261210.md)。
