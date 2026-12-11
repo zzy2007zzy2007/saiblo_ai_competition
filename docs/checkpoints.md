@@ -596,3 +596,9 @@ e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
 - **训练配置**：`--pos-source s1hp --head-mlp 64`，40 iter
 - **实测**：E2 vs E1 = 62.5%（镜像，Δhp +0.62 不显著）；其 churn 是 E1 的 2.2×（P(DOWN) 27.9% vs 12.4%）
 - 校验：`94bc9a302a864657afd2b0787e79d86b8b7e064061da3c78ead2c2bc1fd2d78e`
+
+### `ppo_m52_selfplay_pilot8_seed740.pt`（C048 训练对照）
+
+- 源文件 `training_history/ppo_runnerup_mixture_20261211/pilot_control/iter0008.pt`。从 C002 所用 E3 actor 与 G99 `vsep` critic 的合并权重开始，纯自博弈 8 轮，累计抽取 16,384 条我方决策更新。64 局均到原生终局，适用训练检查全部通过。
+- 对战通过 `AZAI_M52_ACTOR_CKPT` 加载此 actor，叶评估仍取冻结的 C002 G99 critic。实战强度待测。[训练和评测方案](plan_ppo_runnerup_mixture_20261211.md)
+- SHA256 `01758e6bb065ce3bd21b7b8efe83582f1f9816eb89e7cda478b4672a0b572f0c`
