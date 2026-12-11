@@ -703,7 +703,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                         board_dtype: str = "fp32",
                         logit_bonus: dict | None = None,
                         position_decider: Any = None,
-                        record_replay: bool = False) -> list[dict]:
+                        record_replay: bool = False,
+                        external_opponent: Any = None) -> list[dict]:
     """自对弈一局（**两个座位用同一个 policy**），返回**逐决策的行**（只有被执行的动作）。
 
     每行的 10 个 buffer 列（`RolloutBuffer.COLUMNS`）+ 诊断列（见 `ROW_FIELDS`）。
@@ -739,6 +740,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     # Counterfactual sampling is opt-in and keyed independently from `gen`.
     # The trainer sets this before spawning collectors; off remains the legacy path.
     cf_mode = str(os.environ.get("AZAI_PPO_CF_ADV_MODE", "off")).strip().lower()
+    if external_opponent is not None and (cf_mode != "off" or logit_bonus is not None):
+        raise ValueError("external rollout currently supports ordinary on-policy PPO rows only")
     if cf_mode not in ("off", "gae", "h16"):
         raise ValueError(f"AZAI_PPO_CF_ADV_MODE must be off|gae|h16, got {cf_mode!r}")
     if cf_mode == "h16" and position_decider is not None:
@@ -874,9 +877,26 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             break
         assert_cpp_engine(state, what=f"round {state.round_index} 前")   # ③ 每回合前再确认
         replay_ops: tuple[list[list[int]], list[list[int]]] | None = ([], []) if record_replay else None
+        # The protocol P1 receives the pre-P0 board and the P0 operations as separate frames.
+        external_state = state.clone() if external_opponent is not None and external_opponent.player == 1 else state
         for player in (0, 1):
             if state.terminal:
                 break
+            if external_opponent is not None and player == external_opponent.player:
+                ops = external_opponent.ask(external_state)
+                pending_ops = []
+                pending_raw = []
+                for op in ops:
+                    raw = [int(op.op_type), int(op.arg0), int(op.arg1)]
+                    if (not state.can_apply_operation(player, op, pending_ops)
+                            or not state._g.can_apply_cold(player, raw, pending_raw)):
+                        raise RuntimeError(f"external invalid op seed={seed} round={state.round_index} p{player}: {raw}")
+                    pending_ops.append(op)
+                    pending_raw.append(raw)
+                state.apply_operation_list(player, ops)
+                if replay_ops is not None:
+                    replay_ops[player].extend([int(x) for x in op.to_protocol_tokens()] for op in ops)
+                continue
             d_now = diff_view(state, player)
             settle(player, d_now, False)              # 上一个决策 → 此刻 的奖励
 
@@ -982,6 +1002,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 if _tw is not None:
                     upg_pair = (int(_tw.tower_type), int(op.arg1))
             state.apply_operation_list(int(player), [] if op is None else [op])
+            if external_opponent is not None:
+                external_opponent.set_opponent_ops(int(state.round_index), [] if op is None else [op])
             if replay_ops is not None and op is not None:
                 try:
                     replay_ops[player].append([int(x) for x in op.to_protocol_tokens()])
@@ -1193,6 +1215,9 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             stats_out["cf_advantage_samples"] = cf_samples
             stats_out["cf_advantage_seconds"] = float(cf_seconds)
             stats_out["cf_advantage_branches"] = int(cf_branches)
+        if external_opponent is not None:
+            stats_out["external_wait_s"] = float(external_opponent.stats["total_ms"]) / 1000.0
+            stats_out["external_decisions"] = int(external_opponent.stats["asks"])
         if record_replay:
             stats_out["replay"] = {"seed": int(seed), "game_id": int(game_id),
                                    "history": replay_history,
@@ -1544,6 +1569,10 @@ def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_
     """连打几局：返回 `(rows, 每局 stats)`；`stats[i]["n_rows"]` = 该局的决策数（**M13** 的清单）。"""
     rows: list[dict] = []
     stats: list[dict] = []
+    one_seat = os.environ.get("AZAI_PPO_V3_ONE_TRAIN_SEAT", "0") == "1"
+    external_every = int(os.environ.get("AZAI_PPO_V3_RUNNERUP_EVERY", "0"))
+    if external_every < 0 or (external_every and not one_seat):
+        raise ValueError("runner-up mixture requires one training seat and a nonnegative interval")
     _rec_dir = os.environ.get("AZAI_S1HP_TIE_REC_DIR", "").strip()
     _distill_dir = os.environ.get("AZAI_PPO_V3_ADAPTIVE_DISTILL_DIR", "").strip()
     if _distill_dir:
@@ -1558,11 +1587,23 @@ def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_
     for seed, gid in zip(seeds, game_ids):
         st: dict[str, Any] = {}
         n0 = len(rows)
-        game_rows = collect_game_policy(pol, int(seed), max_rounds=int(max_rounds),
-                                        game_id=int(gid), feat=feat, aux=aux, stats_out=st,
-                                        board_dtype=board_dtype, logit_bonus=logit_bonus,
-                                        position_decider=position_decider,
-                                        record_replay=record_replays)
+        options = dict(max_rounds=int(max_rounds), game_id=int(gid), feat=feat, aux=aux, stats_out=st,
+                       board_dtype=board_dtype, logit_bonus=logit_bonus,
+                       position_decider=position_decider, record_replay=record_replays)
+        ordinal = int(gid) % 10000
+        train_seat = ordinal % 2
+        use_runnerup = external_every > 0 and (ordinal // 2) % external_every == 0
+        if use_runnerup:
+            from test_match.runnerup_oracle import RunnerUpOracle
+
+            with RunnerUpOracle(int(seed), player=1 - train_seat, timeout=60, keep_history=False) as opponent:
+                game_rows = collect_game_policy(pol, int(seed), external_opponent=opponent, **options)
+        else:
+            game_rows = collect_game_policy(pol, int(seed), **options)
+        if one_seat:
+            game_rows = [row for row in game_rows if row["seat"] == train_seat]
+            st.update(train_seat=train_seat, training_decisions=len(game_rows),
+                      opponent_policy="runnerup" if use_runnerup else "selfplay")
         if save_game is not None:
             n_trace, n_bytes = save_game(game_rows, seed=int(seed), game_id=int(gid),
                                          out_dir=_distill_dir)
