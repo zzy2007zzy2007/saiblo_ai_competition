@@ -455,9 +455,6 @@ def main() -> int:
     args = ap.parse_args()
     os.environ.update({"OMP_NUM_THREADS":"1","MKL_NUM_THREADS":"1","OPENBLAS_NUM_THREADS":"1",
                        "AZAI_S1HP_TOPK":"24","AZAI_S1HP_TIEBREAK":"x"})
-    import torch
-    torch.set_num_threads(1)
-    torch.set_num_interop_threads(1)
     candidate_seeds = list(range(int(args.c050_seeds.split("-")[0]), int(args.c050_seeds.split("-")[1])+1)) if "-" in args.c050_seeds else [int(x) for x in args.c050_seeds.split(",")]
     c002_seeds = list(range(int(args.c002_seeds.split("-")[0]), int(args.c002_seeds.split("-")[1])+1)) if "-" in args.c002_seeds else [int(x) for x in args.c002_seeds.split(",")]
     c040_seeds = list(range(int(args.c040_seeds.split("-")[0]), int(args.c040_seeds.split("-")[1])+1)) if "-" in args.c040_seeds else [int(x) for x in args.c040_seeds.split(",")]
