@@ -2997,6 +2997,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 优化器/PPO 超参（设计 §7.2）
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--minibatch", type=int, default=None, help="更新批大小，默认 hybrid 128，其他 2048")
+    ap.add_argument("--update-decisions-per-iter", type=int, default=0,
+                    help="0=更新完整 rollout；正偶数=GAE/归一化后从两个座位各无放回抽一半行")
     ap.add_argument("--lr-head", type=float, default=3e-4)
     ap.add_argument("--lr-backbone", type=float, default=1e-4)
     ap.add_argument("--clip", type=float, default=0.2)
@@ -3345,6 +3347,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     # First counterfactual PPO pass is deliberately isolated from other reward
     # shaping so the H16 advantage remains in the same raw units as GAE.
     args.cf_adv_mode = str(args.cf_adv_mode).lower()
+    if int(args.update_decisions_per_iter) < 0 or int(args.update_decisions_per_iter) % 2:
+        raise SystemExit("--update-decisions-per-iter must be zero or a positive even integer")
+    if int(args.update_decisions_per_iter) and args.cf_adv_mode != "off":
+        raise SystemExit("--update-decisions-per-iter supports ordinary PPO only; "
+                         "--cf-adv-mode has separate subset weighting")
+    if int(args.update_decisions_per_iter) and bool(args.collect_only):
+        raise SystemExit("--update-decisions-per-iter requires PPO update and cannot be used with --collect-only")
     if args.cf_adv_mode != "off":
         _bad_cf = []
         if str(args.arch) != "small": _bad_cf.append("--arch small")
@@ -3486,7 +3495,8 @@ def main(argv: Sequence[str] | None = None) -> int:
           f"head_mlp={int(getattr(policy, 'head_mlp', 0) or 0)}；"
           f"critic={policy.critic}；gae_lam={float(args.gae_lam)}；"
           f"vf_coef={float(args.vf_coef)}；clip_vloss={float(args.clip_vloss)}；"
-          f"ret_norm={int(args.ret_norm)}；vf_detach={int(args.vf_detach)}", flush=True)
+          f"ret_norm={int(args.ret_norm)}；vf_detach={int(args.vf_detach)}；"
+          f"update_decisions_per_iter={int(args.update_decisions_per_iter)}", flush=True)
 
     # ② 类头热启动（D-M2-5）+ **热启动前后对照**（同 seed，各 `--warm-probe` 局）
     #    ③ 常驻 worker 池（D-M2-3）：**worker 永远 CPU**（单线程采样，GPU 留给 update）
@@ -4438,6 +4448,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                                     logit_bonus=lb_frozen,
                                     cf_advantage_mode=str(args.cf_adv_mode),
                                     cf_advantage_stats=stats,
+                                    update_decisions_per_iter=int(args.update_decisions_per_iter),
+                                    update_decisions_seed=(int(args.seed) + int(it)
+                                                           if int(args.update_decisions_per_iter) else None),
                                     # **注入 r_aux 之前的那一列**（= 纯环境奖励）⇒ `adv_std_env`
                                     # 才是"不含 r_aux"的口径（剂量带护栏的分母）。没开奖励时是 None
                                     # ⇒ 与改动前逐位相同。
@@ -4614,7 +4627,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "wall_rollout_s": rtime["total_s"], "wall_epoch0_s": t_epoch0,
                 "wall_train_s": t_update, "wall_iter_s": time.perf_counter() - t_it,
                 "decisions_per_s": n_dec / max(rtime["total_s"], 1e-9),
-                "update_decisions_per_s": n_dec * int(args.epochs) / max(t_update, 1e-9),
+                "update_decisions_per_s": int(log.get("update_sample_n", n_dec))
+                                           * int(args.epochs) / max(t_update, 1e-9),
                 "buffer_mb": bbytes["total_mb"], "buffer_mb_board": bbytes["board"] / 1e6,
                 "rss_mb_before": rss0, "rss_mb_after_rows": rss_rows, "rss_mb_after": rss1,
                 # **M13**：峰值 & 最小可用内存（后台 0.25 s 轮询；固定点采样抓不到组装瞬间）
@@ -4625,6 +4639,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "cuda_alloc_mb_before": cuda0[0], "cuda_reserved_mb_before": cuda0[1],
                 "n": log["n"], "epochs": log["epochs"], "n_minibatch": log["n_minibatch"],
             }
+            if int(args.update_decisions_per_iter):
+                rec.update({"update_decisions_per_iter": int(args.update_decisions_per_iter),
+                            "n_full": log["n_full"],
+                            "update_sample_n": log["update_sample_n"],
+                            "update_sample_n_seat0": log["update_sample_n_seat0"],
+                            "update_sample_n_seat1": log["update_sample_n_seat1"],
+                            "update_sample_seed": log["update_sample_seed"],
+                            "update_optimizer_steps": log["update_optimizer_steps"]})
             if args.cf_adv_mode != "off":
                 rec.update({name: value for name, value in log.items()
                             if name.startswith("cf_advantage_")})
@@ -4722,6 +4744,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                   f"({rec['decisions_per_s']:.0f} 决策/秒) / epoch0 {t_epoch0:.1f}s / update "
                   f"{t_update:.1f}s / RSS {rss0:.0f}→{rss1:.0f}→{rec['rss_mb_end']:.0f} MB / "
                   f"cls {gts}", flush=True)
+            if int(args.update_decisions_per_iter):
+                print(f"[train]   update sample={rec['update_sample_n']}/{rec['n_full']} rows; "
+                      f"seats={rec['update_sample_n_seat0']}/{rec['update_sample_n_seat1']}; "
+                      f"seed={rec['update_sample_seed']}; optimizer_steps={rec['update_optimizer_steps']}",
+                      flush=True)
             non = np.nonzero(hist_rows)[0]
             print("[train]   class_hist = " + " ".join(
                 f"{int(i)}:{class_semantics(int(i))}={int(hist_rows[i])}" for i in non), flush=True)

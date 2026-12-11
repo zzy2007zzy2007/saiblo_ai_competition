@@ -841,6 +841,26 @@ def check_logit_bonus_guard(buf: Any, logit_bonus: dict | None) -> None:
                 f"（λ/scope/one_sided/f 任一项变了都会让 `logp_old` 与重算的 logp 不同源）")
 
 
+def balanced_update_indices(seats: Any, sample_n: int, seed: int) -> torch.Tensor:
+    """Select an equal number of seat-0/seat-1 rows without replacement."""
+    seat = np.asarray(seats, dtype=np.int64).reshape(-1)
+    sample_n, seed = int(sample_n), int(seed)
+    if sample_n <= 0 or sample_n % 2:
+        raise ValueError(f"update decision budget must be positive and even, got {sample_n}")
+    half = sample_n // 2
+    by_seat = [np.flatnonzero(seat == i) for i in (0, 1)]
+    counts = tuple(int(len(rows)) for rows in by_seat)
+    if sum(counts) != int(seat.size):
+        raise ValueError("balanced update sampling requires every row to have seat 0 or 1")
+    if any(count < half for count in counts):
+        raise ValueError(f"cannot draw {half} rows per seat without replacement; "
+                         f"available seat counts={counts}")
+    rng = np.random.default_rng(seed)
+    picked = np.concatenate([rng.choice(rows, size=half, replace=False) for rows in by_seat])
+    rng.shuffle(picked)
+    return torch.from_numpy(picked.astype(np.int64, copy=False))
+
+
 class PPOTrainer:
     """`A = G`（`b≡0`，**默认**）或 `A = GAE(γ,λ)`（M14 `critic=vsmall`）→ batch 级归一化 →
     每 epoch 打乱一次 → 同下标取 `logp_old`。**归一化这一步两条路完全一样**（唯一的变量是 critic）。"""
@@ -885,7 +905,9 @@ class PPOTrainer:
                logit_bonus: dict | None = None,
                reward_env: Any = None,
                cf_advantage_mode: str = "off",
-               cf_advantage_stats: Sequence[dict[str, Any]] | None = None) -> dict[str, Any]:
+               cf_advantage_stats: Sequence[dict[str, Any]] | None = None,
+               update_decisions_per_iter: int = 0,
+               update_decisions_seed: int | None = None) -> dict[str, Any]:
         """跑 `epochs` 个 epoch 返回日志 dict（字段见 `REQUIRED_LOG_FIELDS`）；`apply=False` 不 step。
 
         **aux 默认开启**（§5.4）：`r' = r + λ·(Q(s,a) − mean_{合法类}Q)`，进 return。
@@ -923,6 +945,17 @@ class PPOTrainer:
             raise ValueError("空 buffer")
         assert int(cols["avail_mask"].shape[-1]) == self.policy.n_macro, "buffer/policy 的 M 不一致"
         cf_mode = str(cf_advantage_mode).lower()
+        update_decisions_per_iter = int(update_decisions_per_iter)
+        if update_decisions_per_iter < 0 or update_decisions_per_iter % 2:
+            raise ValueError("update_decisions_per_iter must be zero or a positive even integer")
+        if update_decisions_per_iter and cf_mode != "off":
+            raise ValueError("equal-seat decision sampling supports ordinary PPO only; "
+                             f"cf_advantage_mode={cf_mode!r} uses a separate subsample weighting protocol")
+        if update_decisions_per_iter and update_decisions_seed is None:
+            raise ValueError("update_decisions_seed is required when update_decisions_per_iter > 0")
+        update_rows = None
+        update_sample_n = n
+        update_sample_n0 = update_sample_n1 = None
         if cf_mode not in ("off", "gae", "h16"):
             raise ValueError(f"cf_advantage_mode 必须是 off/gae/h16，收到 {cf_advantage_mode!r}")
 
@@ -1044,7 +1077,8 @@ class PPOTrainer:
         class_adv = class_advantage_summary(g_eff_raw, cols["macro_id"],
                                             self.policy.macro_classes)
         log: dict[str, Any] = {
-            "n": n, "epochs": int(epochs), "n_minibatch": int(minibatch), "applied": bool(apply),
+            "n": n,
+            "epochs": int(epochs), "n_minibatch": int(minibatch), "applied": bool(apply),
             "head_stats": bool(getattr(self.policy, "head_stats", False)),
             "engine": str(engine), **aux_stat, **v_stat,
             # **M13**：board 的**存储** dtype（fp32/fp16）；计算永远是 fp32
@@ -1075,6 +1109,18 @@ class PPOTrainer:
                                              * np.sign(log["adv_mean_seat1_eff"]) > 0)
         # ④ batch 级归一化（去共模 + 统一尺度；**不按座位**，那会改两座相对权重）—— M14 不变
         adv = ((g_eff - g_eff.mean()) / (g_eff.std(unbiased=False) + 1e-8)).float()
+        if update_decisions_per_iter:
+            update_rows = balanced_update_indices(cols["seat"].cpu().numpy(),
+                                                   update_decisions_per_iter,
+                                                   int(update_decisions_seed))
+            update_sample_n = int(update_rows.numel())
+            update_sample_seats = cols["seat"].cpu()[update_rows]
+            update_sample_n0 = int((update_sample_seats == 0).sum())
+            update_sample_n1 = int((update_sample_seats == 1).sum())
+            log.update({"n_full": n, "update_sample_n": update_sample_n,
+                        "update_sample_n_seat0": update_sample_n0,
+                        "update_sample_n_seat1": update_sample_n1,
+                        "update_sample_seed": int(update_decisions_seed)})
         log["adv_mean_after_norm"] = float(adv.mean())
         # Counterfactual actor subset is joined from per-game side stats by the
         # existing (game_id, seat, round) columns. It deliberately does not add
@@ -1189,12 +1235,17 @@ class PPOTrainer:
         # ⑤ 每 epoch 打乱一次；minibatch 用**同一批下标**取状态与 logp_old（B1）
         self.policy.eval()
         gen = torch.Generator().manual_seed(self.seed)
-        mb_size = max(1, min(int(minibatch), n))
+        mb_size = max(1, min(int(minibatch), update_sample_n))
+        if update_decisions_per_iter:
+            log["update_optimizer_steps"] = int(epochs) * (
+                (update_sample_n + mb_size - 1) // mb_size)
         ratios, kls, ents, losses, grads, losses_v, losses_vs = [], [], [], [], [], [], []
         for _epoch in range(int(epochs)):
-            perm = torch.randperm(n, generator=gen)
-            for start in range(0, n, mb_size):
-                mb = perm[start:start + mb_size].to(self.device)
+            perm = torch.randperm(update_sample_n, generator=gen)
+            for start in range(0, update_sample_n, mb_size):
+                local_rows = perm[start:start + mb_size]
+                indices = local_rows if update_rows is None else update_rows[local_rows]
+                mb = indices.to(self.device)
                 bias_mb = None if bias_all is None else bias_all[mb]
                 entities_mb = cols["entities"][mb] if "entities" in cols else None
                 if critic_ == "none":            # ← **老路径一字不改**（M14 的向后兼容就靠这条分支）
@@ -1375,7 +1426,10 @@ def dry_run(args: argparse.Namespace) -> int:
         buf = make_synthetic_buffer(pol, int(args.batch), seed=1000 + it)
         log = trainer.update(buf, epochs=int(args.epochs), minibatch=int(args.batch),
                              apply=not args.no_step, aux=aux, engine="synthetic",
-                             critic=critic, lam=lam)
+                             critic=critic, lam=lam,
+                             update_decisions_per_iter=int(args.update_decisions_per_iter),
+                             update_decisions_seed=(int(args.seed) + it
+                                                    if int(args.update_decisions_per_iter) else None))
         missing = [k for k in REQUIRED_LOG_FIELDS if k not in log]
         if missing:
             raise AssertionError(f"iter{it}: 日志缺字段 {missing}")
@@ -1407,6 +1461,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--iters", type=int, default=3)
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--epochs", type=int, default=1)
+    ap.add_argument("--update-decisions-per-iter", type=int, default=0,
+                    help="0=use every synthetic row; positive even=balanced per-seat sample")
+    ap.add_argument("--seed", type=int, default=7,
+                    help="base seed for deterministic dry-run decision sampling")
     ap.add_argument("--tiny", action="store_true", help="用廉价编码器（不热启）")
     ap.add_argument("--no-step", action="store_true", help="不 apply（不 backward/step）")
     ap.add_argument("--no-aux", action="store_true", help=f"关掉 aux reward（等价 {AUX_ENV}=0）")
@@ -1420,6 +1478,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "λ<1 且 critic=none ⇒ 报错")
     ap.add_argument("--log", default="", help="把 dry-run 的日志写成 JSONL")
     args, rest = ap.parse_known_args(argv)
+    if int(args.update_decisions_per_iter) < 0 or int(args.update_decisions_per_iter) % 2:
+        ap.error("--update-decisions-per-iter must be zero or a positive even integer")
     torch.set_num_threads(1)          # 纪律：单线程（不需要 GPU）
     for _s in (sys.stdout, sys.stderr):      # 控制台默认 GBK ⇒ ✓/−/⇒ 会 UnicodeEncodeError
         try: _s.reconfigure(encoding="utf-8", errors="replace")
