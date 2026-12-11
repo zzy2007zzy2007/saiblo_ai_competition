@@ -96,9 +96,9 @@ def _candidate_row(seq_id: int, seq_logp: float, score: float, ops: list[list[in
             "exact_match": ops == true_group, "native_legal": bool(legal)}
 
 
-def _evaluate_root(model, device, target: dict) -> dict:
+def _evaluate_root(model, device, root_record: dict) -> dict:
     root_started = time.perf_counter()
-    seed, seat = int(audit_row["seed"]), int(audit_row["seat"])
+    seed, seat = int(root_record["seed"]), int(root_record["seat"])
     round_no = int(root_record["round"])
     game_path = Path(root_record["game_log"])
     state = _replay_state(game_path, seed, seat, round_no)
@@ -110,7 +110,7 @@ def _evaluate_root(model, device, target: dict) -> dict:
 
     supported, unsupported_reasons, true_seq = _support_status(true_group)
     typesig = _sequence_name(true_group)
-    row = {"seed": seed, "seat": seat, "round": round_no, "opponent": audit_row["opponent"],
+    row = {"seed": seed, "seat": seat, "round": round_no, "opponent": root_record["opponent"],
            "source_game": str(game_path), "true_group": true_group, "opcode_sequence": typesig,
            "group_length": len(true_group), "supported_by_c042": supported,
            "unsupported_reasons": unsupported_reasons,
