@@ -19,3 +19,9 @@
 添加已完赛的 8750503 双座位后，首四个种子共 8 局，C050 8 胜，平均终局血差 +19.125 HP。新增两局均通过终局、启动、实际采用与原生操作核验。配对 C002 尚未完成，因此该读数只更新挑战臂。 [前八局原生核验](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/audit_first_eight.json)
 
 首六个种子 `8750500–8750505` 的双座位终局都通过审计，C050 **12 胜 0 负**，平均终局血差 **+19.33 HP**。剩余两对和 C002 对照还在排队或运行。拆塔、QUICK 前置和 SNIPER 的机制读数另见逐决策回放。 [前十二局审计](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/audit_first_twelve.json) · [升级轨迹](plan_c050_sniper_trajectory_20261212.md)
+
+### 挑战臂全量完赛
+
+八个种子各换座位一次，16 局终局、启动参数、查询和实际执行都通过核验。C050 **16 胜 0 负**，先后手各 8 胜，平均终局血差 **+20.625 HP**。8,136 次查询都成功，其中 6,615 次 HOLD 跳过、111 次与普通菜单重复、1,410 次追加了新候选。新候选采用 433 次，单操作 245 次、多操作 188 次。最常用的新增操作是拆后建 112 次、单独升级 111 次和单独建塔 107 次。共 35 次 SNIPER 发生在这批采用动作中。
+
+同种子的 C002 对照已经开打，首批启动日志确认正常 N64/H16/G99 且外部提案查询关闭。该匹配实验仍在运行。C050 的新增项来自外部查询器，验证自产候选要另行对战。 [挑战臂完整审计](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/audit_candidate_full.json) · [采用分解](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/candidate_full_adoption_summary.json)
