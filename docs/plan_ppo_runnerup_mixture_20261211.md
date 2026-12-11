@@ -63,3 +63,5 @@
 ### 镜像对战结果
 
 C049 对纯自博弈 C048 为 **4 胜 12 负，平均 ΔHP −6.375**。C049 先手 1/8 胜、−9.75 HP，后手 3/8 胜、−3.00 HP。16 局全部通过原生终局和启动配置审计。相同起点和更新预算下，这批结果偏向纯自博弈。两臂相对原版 C002 的对照继续沿用预定种子。[逐局审计](../match_results/ppo_runnerup_PILOT8750000_8750007_20261211/c049_vs_c048/audit_native.json) · [原始日志](../training_history/runs/20261211_163626_ppo_runnerup_PILOT8750000_8750007_20261211_c049_vs_c048/output.log)
+
+C049 对原版 C002 为 **5 胜 11 负，平均 ΔHP −3.4375**。C049 先手 2/8 胜、−4.375 HP，后手 3/8 胜、−2.50 HP。16 局全部通过同样的终局与启动审计。当前两组结果均未支持 C049 进入外部复核。[逐局审计](../match_results/ppo_runnerup_PILOT8750000_8750007_20261211/c049_vs_c002/audit_native.json) · [原始日志](../training_history/runs/20261211_165534_ppo_runnerup_PILOT8750000_8750007_20261211_c049_vs_c002/output.log)
