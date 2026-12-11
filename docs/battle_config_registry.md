@@ -40,5 +40,7 @@
 | **C048 · M52-SelfPlay-PPO8** | 纯自博弈候选 | C002 的动作网从同一 M52 起点纯自博弈更新 8 轮。每轮更新 2,048 条我方决策并均衡座位。评测时用冻结的 `ppo_m52_selfplay_pilot8_seed740.pt` 选类，沿用 C002 的 S1HP、flat N64/H16 和旧 G99 叶 critic | 对 C002 镜像 11–5，ΔHP +4.06。亚军同种子 C048 9/16 胜、C002 10/16，配对 ΔHP −6.69。冠军 C048 4/16 胜、C002 3/16，配对 ΔHP −2.75。[训练和评测记录](plan_ppo_runnerup_mixture_20261211.md) |
 | **C049 · M52-RunnerUpMix25-PPO8** | 混合续训挑战臂 | 与 C048 同起点、同更新预算，每轮 6 局自博弈和 2 局亚军。用冻结的 `ppo_m52_runnerupmix25_pilot8_seed740.pt` 选类，沿用 C002 的 S1HP、对手随机模拟、flat N64/H16 和固定 G99 叶 critic | 对 C048 镜像 4 胜 12 负，ΔHP −6.375。对 C002 镜像 5 胜 11 负，ΔHP −3.4375。[训练和评测记录](plan_ppo_runnerup_mixture_20261211.md) |
 | **C050 · M52-RunnerUpProposalDiag** | 诊断 | C002 的 E3/top-1、S1HP/H32、KPOS8、HOLD、对手随机模拟、flat N64/H16 和 G99 均固定，只在末尾追加至多一个同步亚军进程给出的合法非 HOLD 提案，重复项跳过 | 对亚军 **16/16 胜**，先后手各 8 胜，平均 ΔHP **+20.625**。同种子 C002 对照运行中。候选来源为诊断用外部查询器。[方案与原生审计](plan_m52_oracle_candidate_diagnostic_20261211.md) |
+| **C051 · M52-QuietUpgrade+1** | 自产挑战臂 | C002 原菜单之后，对各合法升级类的 `catalog` 选点做 G99 静默 H16；若最优升级严格超过普通菜单静默最高分，追加该升级一条，走原 N64/H16 搜索 | 48 根离线门控启用 24 根，22 根独立复评为正，平均相对原首选 +0.202 HP。拟先同种子比冠军。[离线及实战方案](plan_m52_quiet_upgrade_proposal_20261212.md) |
+| **C052 · M52-PPOUpgrade+1** | 等预算对照 | 与 C051 同候选、静默门控及搜索；通过门控后追加现役 E3 合法类概率最高的一条 `catalog` 升级 | 拟与 C051 和 C002 用同种子评测。[实战方案](plan_m52_quiet_upgrade_proposal_20261212.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。

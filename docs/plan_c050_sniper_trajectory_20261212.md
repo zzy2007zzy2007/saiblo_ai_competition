@@ -52,4 +52,8 @@ C050 的 20 段全部结束于己方把 SNIPER 降回 QUICK。逐段用原生操
 
 ## C050 挑战臂 16 局全量
 
-8,136 次我方决策中，723 次场上已有 QUICK，224 次可直接升 SNIPER，109 次可由一次拆塔解锁。两段升级的初始资源条件（≥260 币且可直接升 QUICK）出现 502 次。实际 QUICK 升级 37 次、SNIPER 35 次，35 次 SNIPER 都是采用的新提案；只有 2 次确实需要先拆塔筹钱。35 段 SNIPER 分布于八局，存续中位 6 回合，26 段开火，共确认 111 次。全部最终由己方降回 QUICK。完整挑战臂可以确认母塔与直接升级的组合经常出现，单独归因仍需对照和反事实。 [全量机会与操作](../training_history/c050_sniper_trajectory_20261212/full_candidate_and_archive.json) · [全量生命周期](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/candidate_full_sniper_lifetime.json)
+8,136 次我方决策中，723 次场上已有 QUICK，224 次可直接升 SNIPER，109 次可由一次拆塔解锁。两段升级的初始资源条件（≥260 币且可直接升 QUICK）出现 502 次。实际 QUICK 升级 37 次、SNIPER 35 次，35 次 SNIPER 都是采用的新提案；只有 2 次确实需要先拆塔筹钱。35 段 SNIPER 分布于八局，存续中位 6 回合，26 段开火，共确认 111 次。全部最终由己方降回 QUICK。完整挑战臂可以确认母塔与直接升级的组合经常出现，单独归因仍需对照和反事实。 [全量机会与操作](../training_history/c050_sniper_trajectory_20261212/full_candidate_and_archive_v2.json) · [全量生命周期](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/candidate_full_sniper_lifetime.json)
+
+八局实际升出 SNIPER 的首次升级在第 223–376 回合，升级前就已领先 12–25 HP（均值 +19.875），终局平均 +28.625 HP。另外八局全程未升 SNIPER，仍全部获胜且平均 +12.625 HP。这是按实际行为事后分组；已有领先会影响资金与升级选择。该结果把研究重点放回更早出现的建塔与常规升级机会。
+
+复跑修正了逐操作前缀的存档。合法整组去掉拆塔之后，后续前缀可以因金币或占位依赖而无法执行，此时单独标记反事实前缀不可用，现金必要性留空。冠军 seed 15 的实例完整通过原生终局；C050 与参考组的机会和执行计数在修正前后完全相同。
