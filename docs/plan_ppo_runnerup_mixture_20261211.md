@@ -42,6 +42,8 @@
 
 在正式镜像之前，汇总两个训练目录的逐迭代记录，核验迭代 0–7 连续、实际更新样本和座位配额相同、当前游戏种子配对、混合组成与环境终局，并记录 `iter0008.pt` 的 SHA256。汇总器只读训练输出，显式传入报告路径才落盘。这个步骤用来挡住未训完或配置串线的 checkpoint。
 
+镜像批次用 `bash code/test_match/run_ppo_runnerup_pilot_mirrors.sh` 顺序启动。先校验两组训练、冻结文件哈希和配置登记，然后运行三组固定配对。各组使用独立的 stderr 后缀，通过终局和启动配置审计后才执行下一组。重跑时设置相同的 `PILOT_BATCH_TAG`，沿用已有有效对局。加 `--dry-run` 可预览三组命令。
+
 ### 终局吞吐结果
 
 8 局均为真实终局，包含两局亚军和六局自博弈，合计 3,835 条我方决策，先手 1,882 条、后手 1,953 条。采样墙钟 910.6 秒。两局亚军分别 470、472 回合，外部等待 867.0、890.4 秒。我方采样策略用 softmax 选类、S1HP 选位置，两局分别以 −30、−36 HP 告负。这批用来核对采样协议与吞吐，完整 M52 的实战结果从后续带搜索的对照取得。[逐局训练记录](../training_history/ppo_runnerup_mixture_20261211/throughput/train.jsonl) · [原始日志](../training_history/runs/20261211_143223_ppo_runnerup_mixture_terminal_throughput_20261211/output.log)
