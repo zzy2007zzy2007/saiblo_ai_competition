@@ -4692,6 +4692,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         explore_rec["explore_dose_std_env_pct"] = _dose_prev
             rec.update(explore_rec)          # **M53**：β==0 时全是 None（schema 与改动前一致 + 4 个新键）
             rec.update(lb_rec)               # **变体 B**：λ==0 时 `lb_rec` 是空 dict ⇒ 键集合不变
+            if stats and "train_seat" in stats[0]:
+                rec["single_seat_games"] = [
+                    {k: game[k] for k in ("seed", "game_id", "train_seat", "opponent_policy",
+                                          "training_decisions", "terminal", "hp_final", "winner", "wall_s",
+                                          "external_wait_s", "external_decisions") if k in game}
+                    for game in stats
+                ]
             # ① 先还内存（`prealloc` 的 buffer 就是共享内存/预分配块本身；不 release 会随 iter 累加）
             buf.release() if hasattr(buf, "release") else None
             del buf

@@ -704,7 +704,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                         logit_bonus: dict | None = None,
                         position_decider: Any = None,
                         record_replay: bool = False,
-                        external_opponent: Any = None) -> list[dict]:
+                        external_opponent: Any = None,
+                        train_seat: int | None = None) -> list[dict]:
     """自对弈一局（**两个座位用同一个 policy**），返回**逐决策的行**（只有被执行的动作）。
 
     每行的 10 个 buffer 列（`RolloutBuffer.COLUMNS`）+ 诊断列（见 `ROW_FIELDS`）。
@@ -740,8 +741,12 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     # Counterfactual sampling is opt-in and keyed independently from `gen`.
     # The trainer sets this before spawning collectors; off remains the legacy path.
     cf_mode = str(os.environ.get("AZAI_PPO_CF_ADV_MODE", "off")).strip().lower()
-    if external_opponent is not None and (cf_mode != "off" or logit_bonus is not None):
-        raise ValueError("external rollout currently supports ordinary on-policy PPO rows only")
+    if train_seat not in (None, 0, 1):
+        raise ValueError(f"invalid training seat {train_seat}")
+    if external_opponent is not None and train_seat != 1 - external_opponent.player:
+        raise ValueError("training seat must oppose the external player")
+    if train_seat is not None and (cf_mode != "off" or logit_bonus is not None or position_decider is not None):
+        raise ValueError("single-seat rollout currently supports ordinary on-policy PPO rows only")
     if cf_mode not in ("off", "gae", "h16"):
         raise ValueError(f"AZAI_PPO_CF_ADV_MODE must be off|gae|h16, got {cf_mode!r}")
     if cf_mode == "h16" and position_decider is not None:
@@ -1011,6 +1016,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                     raise ValueError(
                         f"cannot encode submitted replay op: seed={seed} game_id={game_id} "
                         f"round={state.round_index} player={player} op={op!r}") from exc
+            if train_seat is not None and player != train_seat:
+                continue
             if upg_pair is not None:
                 upg_hist[upg_pair] = upg_hist.get(upg_pair, 0) + 1
             coins_after = int(state.coins[int(player)])
@@ -1592,6 +1599,7 @@ def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_
                        position_decider=position_decider, record_replay=record_replays)
         ordinal = int(gid) % 10000
         train_seat = ordinal % 2
+        options["train_seat"] = train_seat if one_seat else None
         use_runnerup = external_every > 0 and (ordinal // 2) % external_every == 0
         if use_runnerup:
             from test_match.runnerup_oracle import RunnerUpOracle
@@ -1601,7 +1609,6 @@ def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_
         else:
             game_rows = collect_game_policy(pol, int(seed), **options)
         if one_seat:
-            game_rows = [row for row in game_rows if row["seat"] == train_seat]
             st.update(train_seat=train_seat, training_decisions=len(game_rows),
                       opponent_policy="runnerup" if use_runnerup else "selfplay")
         if save_game is not None:
