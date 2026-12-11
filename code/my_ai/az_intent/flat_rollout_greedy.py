@@ -854,6 +854,78 @@ class FlatRolloutGreedy(BundleMCTS):
             out.append(key)
         return out
 
+    def _m52_quiet_upgrade_extra(self, state, player: int, bundles: list, mode: str) -> list:
+        """C051/C052 opt-in: append one native-legal catalog upgrade behind the stock menu."""
+        import sys as _sys
+        from SDK.utils.constants import OperationType, TOWER_UPGRADE_TREE
+        from my_ai.az_intent import ppo_v3_pos as _P
+
+        critic = getattr(self, "critic_leaf", None)
+        if ((int(self.horizon), int(self.rollouts_per_candidate)) != (16, 64)
+                or critic is None or abs(float(critic.gamma) - 0.99) > 1e-10):
+            raise RuntimeError("M52 quiet upgrade requires C002 N64/H16/G99 critic")
+        p = int(player)
+        if not bundles:
+            self.last_m52_quiet_upgrade = {"mode": mode, "reason": "no_ordinary_menu",
+                                           "margin_hp": None, "added": None}
+            return []
+        probs = self.candidate_fn.class_probs(state, p)
+        type_to_class = _P.tower_type_to_class()
+        menu_keys = [tuple(tuple(int(v) for v in op) for op in (b or ())) for b in bundles]
+        menu_set = set(menu_keys)
+        catalog_by_class = {}
+        candidates = {}
+        for tower in state.towers_of(p):
+            for target in TOWER_UPGRADE_TREE.get(int(tower.tower_type), ()):
+                target = int(target)
+                triple = (int(OperationType.UPGRADE_TOWER), int(tower.tower_id), target)
+                cls = type_to_class.get(target)
+                if cls is None or int(cls) not in probs:
+                    continue
+                key = (triple,)
+                if key in menu_set or not state._g.can_apply_cold(p, list(triple), []):
+                    continue
+                if cls not in catalog_by_class:
+                    catalog_by_class[cls] = _P._pos_catalog(state, p, int(cls))
+                catalog = catalog_by_class[cls]
+                if catalog is None or tuple(int(v) for v in catalog) != triple:
+                    continue
+                # Cold legality is authoritative, then confirm the full native operation list accepts it.
+                probe = state.clone()
+                _ret, accepted = probe._g.apply_operation_list(p, [list(triple)])
+                if int(accepted) != 1:
+                    raise RuntimeError(f"cold-legal catalog upgrade rejected by native apply: {triple}")
+                candidates[key] = float(probs[int(cls)])
+        if not candidates:
+            self.last_m52_quiet_upgrade = {"mode": mode, "reason": "no_novel_direct_legal_catalog_upgrade",
+                                           "margin_hp": None, "added": None}
+            return []
+
+        ordered = sorted(candidates)
+        eval_keys = list(menu_keys) + ordered
+        values = np.asarray(self.idle_rollout_values(state, p, eval_keys, horizon=16), dtype=np.float64)
+        if values.shape != (len(eval_keys),) or not np.isfinite(values).all():
+            raise RuntimeError("M52 quiet upgrade H16 values are invalid")
+        menu_best = float(np.max(values[:len(menu_keys)]))
+        candidate_values = {key: float(values[len(menu_keys) + i]) for i, key in enumerate(ordered)}
+        quiet_pick = min(ordered, key=lambda key: (-candidate_values[key], key))
+        margin = candidate_values[quiet_pick] - menu_best
+        if margin <= 0.0:
+            self.last_m52_quiet_upgrade = {"mode": mode, "reason": "quiet_margin_not_positive",
+                                           "margin_hp": margin, "added": None,
+                                           "quiet_pick": quiet_pick}
+            return []
+        ppo_pick = min(ordered, key=lambda key: (-candidates[key], key))
+        selected = quiet_pick if mode == "quiet" else ppo_pick
+        self.last_m52_quiet_upgrade = {"mode": mode, "reason": "added", "margin_hp": margin,
+                                       "added": selected, "quiet_pick": quiet_pick,
+                                       "ppo_pick": ppo_pick,
+                                       "candidate_count": len(ordered)}
+        print(f"[m52_quiet_upgrade] mode={mode} r={int(getattr(state, 'round_index', -1))} p={p} "
+              f"margin_hp={margin:.6f} candidates={len(ordered)} added={selected}",
+              file=_sys.stderr, flush=True)
+        return [selected]
+
     # ── 主搜索 ──────────────────────────────────────────────────────────────
     def _flat_ucb1_score_children(self, children, player: int, bundles, n_rollouts: int):
         """Equal-budget, batch-8 UCB allocation over existing C002 rollout arms."""
@@ -1041,6 +1113,14 @@ class FlatRolloutGreedy(BundleMCTS):
         #   ⚠️ only_extra 时额外候选只在**彼此之间**去重（不跟网络候选比），否则"冠军这一手刚好
         #   也是网络候选"会被悄悄丢掉 —— 那样候选集就不再是"冠军动作 + 亚军动作"了。
         _only_extra = bool(getattr(self, "only_extra", False))
+        _quiet_mode = _os.environ.get("AZAI_M52_QUIET_UPGRADE", "0").strip().lower()
+        if _quiet_mode not in ("0", "quiet", "ppo"):
+            raise ValueError("AZAI_M52_QUIET_UPGRADE must be 0, quiet, or ppo")
+        # This selector only appends behind the original root menu. Never combine it with
+        # caller-supplied extras or the existing only-extra mode.
+        if (_quiet_mode != "0" and not _only_extra and extra_bundles is None
+                and not _extras_in):
+            _extras_in = self._m52_quiet_upgrade_extra(state, player, bundles, _quiet_mode)
         _extras = self._collect_extras(_extras_in, [] if _only_extra else bundles)
         if _only_extra:
             bundles = list(_extras)
