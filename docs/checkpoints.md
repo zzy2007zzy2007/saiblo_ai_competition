@@ -602,3 +602,9 @@ e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
 - 源文件 `training_history/ppo_runnerup_mixture_20261211/pilot_control/iter0008.pt`。从 C002 所用 E3 actor 与 G99 `vsep` critic 的合并权重开始，纯自博弈 8 轮，累计抽取 16,384 条我方决策更新。64 局均到原生终局，适用训练检查全部通过。
 - 对战通过 `AZAI_M52_ACTOR_CKPT` 加载此 actor，叶评估仍取冻结的 C002 G99 critic。实战强度待测。[训练和评测方案](plan_ppo_runnerup_mixture_20261211.md)
 - SHA256 `01758e6bb065ce3bd21b7b8efe83582f1f9816eb89e7cda478b4672a0b572f0c`
+
+### `ppo_m52_runnerupmix25_pilot8_seed740.pt`（C049 混合续训）
+
+- 源文件 `training_history/ppo_runnerup_mixture_20261211/pilot_mixed/iter0008.pt`。与 C048 同一起点续训 8 轮，每轮采 6 局自博弈和 2 局亚军，累计更新 16,384 条我方决策，其中 3,795 条来自对亚军。全部 64 局达到原生终局，适用训练检查全部通过。
+- 对战加载此 actor 和冻结的 C002 G99 叶 critic。棋力待三组固定配对验证。[训练和评测方案](plan_ppo_runnerup_mixture_20261211.md)
+- SHA256 `7b3849a5fbffdd732dbec8a8e2804600eb402d761a40b128b740ab6a9f395f28`
