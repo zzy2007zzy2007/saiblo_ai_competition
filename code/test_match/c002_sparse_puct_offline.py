@@ -234,7 +234,7 @@ def _hp_diff(st, player: int) -> float:
     return float(int(st.bases[player].hp) - int(st.bases[1-player].hp))
 
 
-def score_root(root: dict, state, bridge, budgets: list[int], *, smoke: bool = False) -> dict:
+def score_root(root: dict, state, bridge, budgets: list[int], *, smoke: bool = False, tree_factory=None) -> dict:
     player, rnd = int(root["player"]), int(root["round"])
     searcher, _, _ = bridge.build_engine(int(root["seed"]), player)
     critic = searcher.critic_leaf
@@ -309,8 +309,9 @@ def score_root(root: dict, state, bridge, budgets: list[int], *, smoke: bool = F
         def centered_leaf(states):
             return np.asarray(critic.values(states, player, root_round=int(state.round_index), hp_now=root_hp),
                               dtype=np.float64) - root_hp
-        tree = AlignedTree(state.clone(), player, 16, cfg, centered_leaf,
-                           seed=(int(root["seed"])*1000003 + rnd*101 + player), candidates=menu)
+        tree_cls = tree_factory or AlignedTree
+        tree = tree_cls(state.clone(), player, 16, cfg, centered_leaf,
+                        seed=(int(root["seed"])*1000003 + rnd*101 + player), candidates=menu)
         critic_before_tree = int(critic.n_states)
         iters = len(actions) * int(budget)
         t0 = time.perf_counter()
