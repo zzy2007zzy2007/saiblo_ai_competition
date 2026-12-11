@@ -126,21 +126,27 @@ def _strict_replay(game: dict) -> tuple[dict, dict[int, dict[int, list[list[int]
         raise ValueError(f"incomplete two-seat trace in {path}")
     from my_ai.az_intent.game_state_facade import GameStateFacade
     state = GameStateFacade.initial(seed=seed, cold_handle_rule_illegal=False)
-    discrepancies = []
     for rnd in range(rounds):
+        if state.terminal or int(state.round_index) != rnd:
+            raise ValueError(f"native round replay drift in {path} at r{rnd}")
         for player in (0, 1):
-            trajectory._apply_checked(state, player, actions[rnd][player], rnd, player, 0, {}, {}, discrepancies)
+            ops = actions[rnd][player]
+            if not all(state._g.can_apply_cold(player, op, ops[:i]) for i, op in enumerate(ops)):
+                raise ValueError(f"native cold rejected the source action in {path} at r{rnd} P{player}")
+            _, accepted = state._g.apply_operation_list(player, ops)
+            if int(accepted) != len(ops):
+                raise ValueError(f"native apply rejected the source action in {path} at r{rnd} P{player}")
+            state._cache.clear()
         state.advance_round()
     hp = [int(x) for x in (state.bases[0].hp, state.bases[1].hp)]
     logged_hp = [int(x) for x in labels["base_hp"].split(",")]
-    if hp != logged_hp or state.winner is None or int(state.winner) != int(labels["engine_winner"]):
+    if not state.terminal or hp != logged_hp or state.winner is None or int(state.winner) != int(labels["engine_winner"]):
         raise ValueError(f"native terminal replay mismatch for {path}: hp={hp}/{logged_hp}")
     return {"native_result": native, "rounds": rounds, "winner": int(state.winner),
-            "base_hp": hp, "dry_cold_discrepancies": discrepancies}, actions
+            "base_hp": hp}, actions
 
 
 def _direct_upgrade_ops(state, player: int) -> list[dict]:
-    from SDK.backend.model import Operation
     from SDK.utils.constants import OperationType, TOWER_UPGRADE_TREE
     from my_ai.az_intent import ppo_v3_pos as P
 
@@ -149,12 +155,7 @@ def _direct_upgrade_ops(state, player: int) -> list[dict]:
         for target in TOWER_UPGRADE_TREE.get(tower.tower_type, ()):
             target = int(target)
             triple = [int(OperationType.UPGRADE_TOWER), int(tower.tower_id), target]
-            cold = bool(state._g.can_apply_cold(int(player), triple, []))
-            dry = bool(state.can_apply_operation(int(player), Operation(OperationType.UPGRADE_TOWER,
-                int(tower.tower_id), target)))
-            if cold != dry:
-                raise ValueError(f"native cold/dry upgrade mismatch: {triple}={cold}/{dry}")
-            if not cold:
+            if not state._g.can_apply_cold(int(player), triple, []):
                 continue
             probe = state.clone()
             _ret, accepted = probe._g.apply_operation_list(int(player), [triple])
