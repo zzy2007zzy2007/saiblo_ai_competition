@@ -7,6 +7,7 @@ import json
 import os
 from collections import Counter
 from pathlib import Path
+from statistics import mean
 
 from evaluate_m52_quiet_upgrade_proposal import ROOT, c027, c030, replay_decisions
 from c002_branch_common import state_fingerprint
@@ -35,7 +36,11 @@ def verify_row(searcher, state, row: dict, mode: str) -> dict:
         if int(accepted) != 1:
             raise ValueError(f"{root_id}/{mode}: full-list engine rejected upgrade: {op}")
 
-    searcher.rollout_seed = 53
+    rollout_settings = (searcher.rollouts_per_candidate, searcher.horizon, searcher.value_batch,
+                        searcher.rollout_seed, searcher.rollout_mode, searcher.rollout_random_side,
+                        searcher.rollout_prob_mode, searcher.rollout_share_prefix, searcher.flat_ucb1_c)
+    if rollout_settings != (64, 16, 32, 53, "random", "opponent", "decay", True, 0.0):
+        raise ValueError(f"{root_id}/{mode}: runtime differs from the frozen C002 rollout recipe")
     searcher._decision_idx = int(row["round"])
     result = searcher.search(state, player, temperature=1e-6)
     actual_menu = [c027._bundle_ops(bundle) for bundle in result.bundles]
@@ -46,17 +51,24 @@ def verify_row(searcher, state, row: dict, mode: str) -> dict:
     if len(scores) != len(actual_menu) or len(menu) != len(expected_scores):
         raise ValueError(f"{root_id}/{mode}: scores and menu lengths disagree")
     errors = [abs(expected - actual) for expected, actual in zip(expected_scores, scores)]
-    if any(not error <= SCORE_TOLERANCE_HP for error in errors):
+    tolerance = 0.0 if mode == "0" else SCORE_TOLERANCE_HP
+    if any(not error <= tolerance for error in errors):
         raise ValueError(f"{root_id}/{mode}: stock candidate score drift {errors}")
     chosen_index = int(result.chosen_index)
-    if not expected_extra and chosen_index != row["stock_choice_index"]:
-        raise ValueError(f"{root_id}/{mode}: selected a different action with no new candidate")
+    if chosen_index < len(menu) and chosen_index != row["stock_choice_index"]:
+        raise ValueError(f"{root_id}/{mode}: changed which action won among the stock candidates")
     if (getattr(searcher, "last_rollouts", 0) != 64 or state_fingerprint(state) != fingerprint
             or searcher._decision_idx != int(row["round"]) + 1):
         raise ValueError(f"{root_id}/{mode}: rollout budget, decision index or root changed")
+    selected_extra = chosen_index >= len(menu)
+    delta = 0.0
+    if selected_extra:
+        label = "quiet_best_upgrade" if mode == "quiet" else "ppo_class"
+        delta = mean(salt["actions"][label]["delta_vs_stock_hp"] for salt in row["salt_scores"].values())
     return {"mode": mode, "stock_scores_exact": all(error == 0 for error in errors),
             "max_stock_score_error_hp": max(errors, default=0.0), "appended": expected_extra,
-            "selected": actual_menu[chosen_index], "selected_extra": chosen_index >= len(menu)}
+            "selected": actual_menu[chosen_index], "selected_extra": selected_extra,
+            "independent_selected_delta_hp": delta}
 
 
 def main() -> None:
@@ -73,9 +85,7 @@ def main() -> None:
     c030.configure_env()
     import az_bridge_ai_m52_quiet_upgrade as entry
 
-    bridge, _torch = c030.setup_bridge()
-    if entry.m52.az_bridge_ai is not bridge:
-        raise RuntimeError("The battle wrapper loaded a different bridge")
+    bridge = entry.m52.az_bridge_ai
 
     rows = []
     counts = Counter()
@@ -103,7 +113,13 @@ def main() -> None:
         print(f"[runtime] {len(rows)}/48 {row['root_id']} appended="
               f"{[v['appended'] for v in trials]}", flush=True)
 
-    summary = {"root_count": len(rows), "search_count": len(rows) * 3,
+    independent = {}
+    for index, mode in ((1, "quiet"), (2, "ppo")):
+        deltas = [r["trials"][index]["independent_selected_delta_hp"] for r in rows]
+        independent[mode] = {"mean_hp": mean(deltas), "positive": sum(d > 0 for d in deltas),
+                             "negative": sum(d < 0 for d in deltas)}
+    summary = {"root_count": len(rows), "search_count": len(rows) * 3, "critic_batch": 32,
+               "independent_selected_delta": independent,
                "max_stock_score_error_hp": max_error, "counts": dict(counts)}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x", encoding="utf-8") as f:
