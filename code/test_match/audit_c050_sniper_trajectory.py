@@ -180,7 +180,6 @@ def _apply_checked(state, player: int, ops: list[list[int]], rnd: int, seat: int
             raise ValueError(f"illegal grouped op under authoritative native cold check at r{rnd} P{seat} i{ix}: {triple} pending={pending}")
         prefix_state = state.clone()
         if pending:
-            prefix_sdk = [Operation(OperationType(x[0]), x[1], x[2]) for x in pending]
             _ret, prefix_accepted = prefix_state._g.apply_operation_list(seat, pending)
             if int(prefix_accepted) != len(pending):
                 raise ValueError(f"prefix native accept mismatch at r{rnd} P{seat} i{ix}")
@@ -203,27 +202,30 @@ def _apply_checked(state, player: int, ops: list[list[int]], rnd: int, seat: int
         bases = prefix_state.bases
         own_hp, enemy_hp = int(bases[seat].hp), int(bases[1-seat].hp)
         pending_without_sales = [p for p in pending if p[0] != DOWNGRADE_OP]
-        legal_without_sales = _cold(state, seat, triple, pending_without_sales)
-        sale_unlock = bool(not legal_without_sales and any(sid != tower_id for sid in prefix_sale_ids))
         sale_probe = state.clone()
+        prefix_without_sales_valid = True
         if pending_without_sales:
             _x, n_no_sale = sale_probe._g.apply_operation_list(seat, pending_without_sales)
-            if int(n_no_sale) != len(pending_without_sales):
-                raise ValueError("non-sale prefix failed native acceptance during sale-necessity audit")
-        coins_without_sale = int(sale_probe.coins[seat])
+            prefix_without_sales_valid = int(n_no_sale) == len(pending_without_sales)
+        legal_without_sales = prefix_without_sales_valid and _cold(state, seat, triple, pending_without_sales)
+        sale_unlock = bool(not legal_without_sales and any(sid != tower_id for sid in prefix_sale_ids))
+        coins_without_sale = int(sale_probe.coins[seat]) if prefix_without_sales_valid else None
         operation_cost = (state.upgrade_tower_cost(TowerType(triple[2])) if triple[0] == UPGRADE_OP
                           else None)
-        sale_required_for_cash = bool(sale_unlock and operation_cost is not None and
-            coins_without_sale < int(operation_cost) and before_coins >= int(operation_cost))
+        sale_required_for_cash = False
+        if sale_unlock and operation_cost is not None:
+            sale_required_for_cash = (None if coins_without_sale is None else
+                                      coins_without_sale < operation_cost <= before_coins)
         common = {"round": int(rnd), "stage": _stage(rnd), "seat": int(seat),
             "operation_index": ix, "action_size": len(ops), "operation": triple,
-            "group_operations": ops, "pending_prefix": pending,
+            "group_operations": ops, "pending_prefix": pending.copy(),
             "source_group_adopted_by_c050_oracle": adopted is not None,
             "coins_at_decision": int(state.coins[seat]), "coins_before_operation_after_prefix": before_coins,
             "own_hp_at_decision": int(state.bases[seat].hp), "enemy_hp_at_decision": int(state.bases[1-seat].hp),
             "tower_id": tower_id, "tower_type_before": before_type, "tower_hp_before": before_tower_hp,
             "tower_type_after_operation": after_type, "standalone_operation_legal_at_decision": standalone,
             "preceding_sale_tower_ids": prefix_sale_ids, "sale_unlocks_this_operation": sale_unlock,
+            "native_prefix_without_sales_valid": prefix_without_sales_valid,
             "native_legal_without_sale_prefix": legal_without_sales,
             "sale_prerequisite_to_native_legality": sale_unlock,
             "operation_cost": operation_cost, "coins_without_sale_prefix": coins_without_sale,
