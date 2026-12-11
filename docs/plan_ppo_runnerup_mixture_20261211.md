@@ -27,3 +27,7 @@
 评测通过显式 actor checkpoint 覆盖加载试验策略。初轮固定原 M52 的 G99 叶 critic、候选生成和 flat 搜索，隔离 actor 变化。使用同一种子双座位，先以相同完整搜索分别和原 C002 及另一训练臂评测，再用独立种子和真实外部对手核对。训练 checkpoint 冻结后登记配置编号和 SHA256。
 
 `AZAI_M52_ACTOR_CKPT` 的回放核对在同一归档根上通过。指定混合训练的 `iter0000.pt` 时，合法类概率、候选动作、flat 分数和最终 HOLD 与原 C002 完全相同。改成短测后的 `iter0001.pt` 时，原来 top-1 的 DOWNGRADE 变为 BUILD，搜索菜单同步跟随新 actor。两次均使用固定 C002 G99 叶值网。[对战入口](../code/test_match/az_bridge_ai_m52_criticleaf.py)
+
+`--update-decisions-per-iter` 的 CLI 复测在 192 条轨迹决策上计算 GAE，选中 128 条用于更新，P0/P1 各 64 条。两个 epoch、minibatch 32，共 8 次优化器更新。更新前比率、熵、KL 与合法性等适用门槛全通过。[等样本短测](../training_history/runs/20261211_144028_ppo_equal_update_budget_smoke_20261211/output.log)
+
+首轮两臂各 8 个 iter，每 iter 8 局、最多 512 回合。我方两座位各更新 1,024 行，共 2,048 行，minibatch 512、4 epochs、actor Head 和骨干学习率均为 1e-4。CUDA 更新，环境使用原生引擎和 S1HP，同一个训练起点及初始 seed 740。先检查终局吞吐批次的两局亚军均为真实终局以及每座位可抽满预算。然后依序运行纯自博弈和 25% 亚军混合，保留每个 checkpoint。若有训练失败或更新诊断异常，先核对原因和影响再恢复。8 个 iter 是强度探查，最终评估覆盖预先冻结的两臂 checkpoint，禁止将训练指标当作实战收益。
