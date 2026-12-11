@@ -1,7 +1,7 @@
 """Strict, read-only audit for paired M52 actor-mirror games.
 
 Only SDK terminal verdicts count. Startup stderr is checked per game and seat
-for the requested actor, fixed critic, gamma, and HP scale.
+for the requested actor, fixed critic, and M52 search configuration.
 """
 from __future__ import annotations
 
@@ -30,6 +30,12 @@ LEAF_RE = re.compile(
     r"\[leaf\]\s+LEAF_SRC=(\S+)\s+CKPT=(\S+)\s+critic=(\S+).*?"
     r"\bgamma=([0-9.eE+-]+)\s+hp_scale=([0-9.eE+-]+)"
 )
+FLAT_RE = re.compile(r"\[azai\]\s+engine=flat rollouts=64 horizon=16 batch=32 eval=net(?:\s|$)")
+PPO_MENU_RE = re.compile(
+    r"\[pospin=ppo\].*?topk_cls=1,\s+k_pos=8,\s+build_score=s1hp[;；]\s*"
+    r"闪电预筛=s1hp_ant_density\(topk=24\)"
+)
+TIEBREAK_RE = re.compile(r"\[s1hp\]\s+S1HP_TIEBREAK=x(?:\s|（|,|$)")
 
 
 def _resolve(path: str | Path) -> Path:
@@ -85,9 +91,14 @@ def _audit_startup(path: Path, *, seed: int, player: int, actor: Path) -> dict[s
         raise ValueError(f"critic kind is {critic_kind!r}, expected {EXPECTED_CRITIC_KIND!r}")
     if abs(gamma - EXPECTED_GAMMA) > 1e-8 or abs(hp_scale - EXPECTED_HP_SCALE) > 1e-8:
         raise ValueError(f"critic scale mismatch: gamma={gamma}, hp_scale={hp_scale}")
+    _one_match(FLAT_RE, text, "fixed flat search (N64/H16/batch32/net)")
+    _one_match(PPO_MENU_RE, text, "PPO top-1 S1HP menu (KPOS8/lightning density top-24)")
+    _one_match(TIEBREAK_RE, text, "S1HP_TIEBREAK=x")
     return {"stderr": str(path), "player": actual_player, "seed": actual_seed,
             "actor": actual_actor_raw, "critic": critic_raw, "critic_kind": critic_kind,
-            "gamma": gamma, "hp_scale": hp_scale}
+            "gamma": gamma, "hp_scale": hp_scale,
+            "search": "flat N64/H16 batch32 eval=net", "ppo_menu": "top1 KPOS8 S1HP lightning_density_top24",
+            "s1hp_tiebreak": "x"}
 
 
 def _stderr_path(stderr_dir: Path, ai: int, seed: int, tag: str, a_seat: int) -> Path:
