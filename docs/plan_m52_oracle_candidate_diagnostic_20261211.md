@@ -24,4 +24,8 @@
 
 八个种子各换座位一次，16 局终局、启动参数、查询和实际执行都通过核验。C050 **16 胜 0 负**，先后手各 8 胜，平均终局血差 **+20.625 HP**。8,136 次查询都成功，其中 6,615 次 HOLD 跳过、111 次与普通菜单重复、1,410 次追加了新候选。新候选采用 433 次，单操作 245 次、多操作 188 次。最常用的新增操作是拆后建 112 次、单独升级 111 次和单独建塔 107 次。共 35 次 SNIPER 发生在这批采用动作中。
 
-同种子的 C002 对照已经开打，首批启动日志确认正常 N64/H16/G99 且外部提案查询关闭。该匹配实验仍在运行。C050 的新增项来自外部查询器，验证自产候选要另行对战。 [挑战臂完整审计](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/audit_candidate_full.json) · [采用分解](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/candidate_full_adoption_summary.json)
+### 同种子配对结果
+
+C002 对照 **8 胜 8 负**，平均终局血差 **+2.75 HP**。两臂各 16 个有效原生终局，零非法。八种子双座位配对后，C050 胜率高 **50.0 个百分点**，平均终局血差增加 **17.875 HP**。按种子簇重采样的 95% 区间分别是 **[25.0, 75.0] 个百分点**和 **[10.69, 24.13] HP**。C002 率先结束的六局是 4 胜 2 负，同样六局的配对血差为 +11.00 HP。 [全量配对](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/audit_vs_c002.json) · [首六局配对](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/audit_paired_first_six.json)
+
+逐局复核了两臂的模型和搜索启动参数、C002 的查询关闭状态、C050 的候选和实际原生操作。这一差异支持研究候选来源和覆盖。C050 依赖同一亚军程序生成提案，结果用于诊断。自产升级 C051/C052 用独立冠军种子另行对战。 [原生、启动及使用核验](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/audit_with_proposals.json) · [采用分解](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/candidate_full_adoption_summary.json) · [自产对战](plan_m52_quiet_upgrade_proposal_20261212.md)
