@@ -28,7 +28,8 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-CKPT = "training_history/ppo_v3_e3_long/iter0150.pt"
+_M52_ACTOR_CKPT = os.environ.get("AZAI_M52_ACTOR_CKPT", "").strip()
+CKPT = _M52_ACTOR_CKPT or "training_history/ppo_v3_e3_long/iter0150.pt"
 #: M52：critic 所在 ckpt（**不是** E3 —— 那个 ckpt 没有 critic，见模块 docstring）
 CRITIC_CKPT = (os.environ.get("AZAI_LEAF_CRITIC_CKPT")
                or "training_history/ppo_v3_m14_g098_vsep/iter0080.pt")
@@ -118,7 +119,7 @@ print(f"[arm] M52 criticleaf MODE={os.environ.get('AZAI_MODE')} "
 
 assert os.environ["AZAI_MODE"] == "pos-only", "两臂都必须 pos-only（否则 POSPIN 是死参数）"
 assert os.environ["AZAI_POSPIN"] == "ppo", "挑战臂的 POSPIN 必须是 ppo"
-assert "e3_long" in os.environ["AZAI_POSPIN_PPO_CKPT"], "本臂必须用 E3 ckpt（防静默回退）"
+assert os.environ["AZAI_POSPIN_PPO_CKPT"] == CKPT, "M52 actor checkpoint 未正确写入（防静默回退）"
 assert os.environ["AZAI_LEAF_SRC"] == "critic", "本臂必须开 critic 叶子（防静默回退）"
 assert (_REPO / CKPT).is_file(), f"ckpt 不存在: {CKPT}"
 assert (_REPO / CRITIC_CKPT).is_file(), f"critic ckpt 不存在: {CRITIC_CKPT}"
