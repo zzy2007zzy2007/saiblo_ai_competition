@@ -20616,3 +20616,69 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261212_212029_c054_build_only_champion_8750700_20261212/output.log`
 - **result**: 冠军双座位 C054 9/16，C002 6/16，配对 +6.00 HP。全部原生终局及提案审计通过。C050 同批 10/16。[审计](../match_results/ladder_logs/c054_build_only_champion_8750700_20261212/audit_vs_c002_with_proposals.json)
+
+## 2026-12-13 01:03:51 — ppo_quiet_future_full16_pilot_20261213
+
+- **commit**: `8635375` (dirty: 9 files)
+- **exit**: 0，用时 733s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 8 --workers 8 --minibatch 128 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 4 --epoch0-rows 128 --seed 761 --device cuda --out-dir training_history/ppo_quiet_future_full16_pilot_20261213
+  ```
+- **output**: `training_history/runs/20261213_010351_ppo_quiet_future_full16_pilot_20261213/output.log`
+- **result**: C058 完成 12×8 局，79,828 决策，各轮检查通过。
+
+## 2026-12-13 01:16:05 — ppo_quiet_future_control_pilot_20261213
+
+- **commit**: `875e149` (dirty: 11 files)
+- **exit**: 1，用时 20s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 8 --workers 8 --minibatch 128 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 4 --epoch0-rows 128 --seed 761 --device cuda --out-dir training_history/ppo_quiet_future_control_pilot_20261213
+  ```
+- **output**: `training_history/runs/20261213_011605_ppo_quiet_future_control_pilot_20261213/output.log`
+- **result**: 首轮前因 spool_dir 尚未接入失败，已修复并于 04:12 重启。
+
+## 2026-12-13 04:13:07 — ppo_quiet_future_file_smoke_20261213
+
+- **commit**: `875e149` (dirty: 12 files)
+- **exit**: 1，用时 16s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --max-rounds 32 --minibatch 32 --epochs 2 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_file_smoke_20261213
+  ```
+- **output**: `training_history/runs/20261213_041307_ppo_quiet_future_file_smoke_20261213/output.log`
+- **result**: 2 局 128 决策，指纹、比率与 checkpoint 往返通过，截短开局熵 0.2149 未通过。
+
+## 2026-12-13 04:12:01 — ppo_quiet_future_control_pilot_20261213
+
+- **commit**: `875e149` (dirty: 11 files)
+- **exit**: 0，用时 295s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 8 --workers 8 --minibatch 128 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 4 --epoch0-rows 128 --seed 761 --device cuda --out-dir training_history/ppo_quiet_future_control_pilot_20261213
+  ```
+- **output**: `training_history/runs/20261213_041201_ppo_quiet_future_control_pilot_20261213/output.log`
+- **result**: C059 完成 12×8 局，86,148 决策，各轮检查通过。
+
+## 2026-12-13 04:17:07 — c058_vs_c059_direct_s1hp_8751100_20261213
+
+- **commit**: `63dbce6` (dirty: 9 files)
+- **exit**: 0，用时 160s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 AB_SEARCH_SUFFIX_TAG=c058_vs_c059_direct_s1hp_8751100_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751100 8751101 8751102 8751103 8751104 8751105 8751106 8751107 8751108 8751109 8751110 8751111 8751112 8751113 8751114 8751115 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c058_vs_c059_direct_s1hp_8751100_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_full16_pilot_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_control_pilot_20261213/iter0012.pt
+  ```
+- **output**: `training_history/runs/20261213_041707_c058_vs_c059_direct_s1hp_8751100_20261213/output.log`
+- **result**: C058 对 C059 换座 16 胜 16 负，平均 −2.72 HP，全部有效。
+
+## 2026-12-13 04:22:10 — quiet_future_rng_c058_k4_20261213
+
+- **commit**: `19c534c` (dirty: 11 files)
+- **exit**: 0，用时 30s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/frozen_iter12.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_c058_k4.json
+  ```
+- **output**: `training_history/runs/20261213_042210_quiet_future_rng_c058_k4_20261213/output.log`
+- **result**: C058 换流 4/3072 次改变首选，涉及 2/768 个根，平均 TV 0.002064。[诊断](quiet_future_frozen_decisions_20261213.md)
