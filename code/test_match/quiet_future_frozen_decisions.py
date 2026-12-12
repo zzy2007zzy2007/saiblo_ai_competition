@@ -25,6 +25,16 @@ from my_ai.az_intent.ppo_v3_pos import available_classes
 
 NAMES = {23: "hold", 0: "build", 16: "downgrade", 17: "lightning"}
 PHASES = ("early", "middle", "late")
+# FeatureExtractor.summarize (22), followed by encode_stats extras (20).
+STATS_GROUPS = {
+    "economy": [2, 3, 22, 23],
+    "hp": [1, 24, 25],
+    "front": [4, 5, 6, 7, 8, 19],
+    "kill_age": [13, 14],
+    "tower_base": [9, 10, 11, 12, 15, 16, 17, 18, 20, 21],
+    "cooldown_usage": list(range(26, 36)),
+    "time_seat": [0, *range(36, 42)],
+}
 
 
 def frozen_roots():
@@ -59,7 +69,7 @@ def frozen_roots():
             raise ValueError(f"terminal mismatch in {game['game']}")
 
 
-def evaluate(full, small, feat, state, seat, *, ablate=False):
+def evaluate(full, small, feat, state, seat, *, ablate=False, stats_groups=False):
     before = state_fingerprint(state)
     macro = full.macro_classes
     legal = available_classes(state, seat, macro=macro)
@@ -94,9 +104,18 @@ def evaluate(full, small, feat, state, seat, *, ablate=False):
             scores["repeat_" + key] = score(full, {**future, field: repeated})
         replacements[field] = repeated
     scores["repeat"] = score(full, {**future, **replacements})
+    ranges = {}
+    if stats_groups:
+        for name, indices in STATS_GROUPS.items():
+            tmp = future["future_stats"].clone()
+            values = tmp[0, valid][:, indices].float()
+            ranges[name] = [float(values.min()), float(values.max())]
+            tmp[..., indices] = replacements["future_stats"][..., indices]
+            scores["repeat_" + name] = score(full, {**future, "future_stats": tmp})
     if before != state_fingerprint(state):
         raise ValueError("evaluation modified root state or RNG")
     return {"root": before[0], "legal": ids, "frames": int(valid.sum()),
+            **({"ranges": ranges} if stats_groups else {}),
             "top": {k: ids[int(x.argmax())] for k, x in scores.items()},
             "logp": {k: x.tolist() for k, x in scores.items()}}
 
@@ -129,7 +148,10 @@ def main():
     for name in ("full16", "small", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--ablate", action="store_true", help="probe future board, stats and full residual separately")
+    parser.add_argument("--stats-groups", action="store_true", help="repeat one group of future stats at a time")
     args = parser.parse_args()
+    if args.stats_groups and sorted(sum(STATS_GROUPS.values(), [])) != list(range(42)):
+        raise ValueError("expected a partition of 42 stats")
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     full, small = (load_policy_from_ckpt(str(path))[0] for path in (args.full16, args.small))
@@ -137,7 +159,7 @@ def main():
         raise ValueError("need a full16 actor and a current-frame control with identical macro classes")
     feat = default_feat()
     rows = [{"seed": seed, "seat": seat, "round": rnd, "phase": phase,
-             **evaluate(full, small, feat, state, seat, ablate=args.ablate)}
+             **evaluate(full, small, feat, state, seat, ablate=args.ablate, stats_groups=args.stats_groups)}
             for seed, seat, rnd, phase, state in frozen_roots()]
     if len(rows) != 768 or len({(r["root"], r["seat"]) for r in rows}) != 768:
         raise ValueError("incomplete or duplicate decision panel")
