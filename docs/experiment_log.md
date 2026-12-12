@@ -20748,3 +20748,69 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_045658_c060_vs_c061_direct_s1hp_8751200_20261213/output.log`
 - **result**: C060 对 C061 13 胜 51 负，ΔHP −12.08，先手 0/32，后手 13/32。全部原生终局有效。[动作统计](quiet_future_frozen_decisions_20261213.md)
+
+## 2026-12-13 05:01:18 — ppo_quiet_future_full16_32g_mb512_probe_20261213
+
+- **commit**: `550b531` (dirty: 9 files)
+- **exit**: 0，用时 503s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 3 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 512 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 1 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_full16_32g_mb512_probe_20261213
+  ```
+- **output**: `training_history/runs/20261213_050118_ppo_quiet_future_full16_32g_mb512_probe_20261213/output.log`
+- **result**: 原分支 3×32 局，92,126 决策，所有检查通过，首轮 KL 0.00482。
+
+## 2026-12-13 05:09:43 — ppo_quiet_future_full16_32g_mb512_balanced_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 507s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 3 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 512 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 1 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_full16_32g_mb512_balanced_20261213
+  ```
+- **output**: `training_history/runs/20261213_050943_ppo_quiet_future_full16_32g_mb512_balanced_20261213/output.log`
+- **result**: balanced 3×32 局，92,032 决策，所有检查通过，首轮 KL 0.00451。
+
+## 2026-12-13 05:18:12 — quiet_groups_512_probe_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_full16_32g_mb512_probe_20261213/iter0003.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_512_probe.json
+  ```
+- **output**: `training_history/runs/20261213_051812_quiet_groups_512_probe_20261213/output.log`
+- **result**: 原分支只重复棋盘与只重复 stats 各 0/768 次首选变化。
+
+## 2026-12-13 05:18:36 — quiet_rng_512_probe_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 31s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_512_probe.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_512_probe.json
+  ```
+- **output**: `training_history/runs/20261213_051836_quiet_rng_512_probe_20261213/output.log`
+- **result**: 原分支换流 0/3072 次首选变化。
+
+## 2026-12-13 05:19:09 — quiet_groups_512_balanced_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 20s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_full16_32g_mb512_balanced_20261213/iter0003.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_512_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_051909_quiet_groups_512_balanced_20261213/output.log`
+- **result**: balanced 只重复棋盘 0/768，重复 stats 1/768 次首选变化。
+
+## 2026-12-13 05:19:31 — quiet_rng_512_balanced_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 32s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_512_balanced.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_512_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_051931_quiet_rng_512_balanced_20261213/output.log`
+- **result**: balanced 换流 2/3072 次首选变化，涉及 1 个根。
