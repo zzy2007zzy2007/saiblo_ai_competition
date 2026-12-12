@@ -292,6 +292,61 @@ python code/cpp_engine/prof/compare_equiv.py eq_base.json eq_opt.json --labels b
   ~174 次 pop/计划的成本已经贴住算法下界。
 - `-march=native`：无增益（见 §3-⑥）。
 
+### 4.5 生产 pyd A/B 实测（2026-12-13，接入路径验证）
+
+上面 §4.3 是"独立可执行 + 三种构建"的数字。这一节是把优化**真的编成 pyd**、与**仓库里在用的旧 pyd**
+（`code/cpp_engine/native_game.pyd`，2026-11-29 22:40，sha256 `3488389…e957`）做同窗口 A/B 的结果。
+
+| 项 | 旧 pyd | 新 pyd | 倍数 |
+|---|---|---|---|
+| 源码状态 | `bb79380`（无优化） | 本轮 + `record_output` 门控（含 `game.cpp:2205`） | — |
+| 编译 | `-O2` | `-O3 -flto -ffp-contract=off`（`build.sh` 默认；`-march=native` 已排除） | — |
+| sha256（前 7 位） | `3488389` | `f7b024c` | — |
+| **纯引擎 µs/回合**（20 seed × 4911 回合，`advance_round` 计时） | **98.69**（sd 5.81） | **58.07**（sd 6.19） | **1.70×**（配对中位 1.74×，Δ=40.6±6.3 µs） |
+| 位级等价 | — | 逐回合 SHA-256 **0/4911 不一致** | — |
+| 官方 `main.exe` 锚点（30 回合，判题路径） | 通过 | 通过 | — |
+
+**s1hp 决策级等价 + 成本**（`_tmp_bench_s1hp_topk.py`，H=32，20 个真实闪电决策点，reps=2，同 seed）：
+
+| 项 | 旧 pyd | 新 pyd | 倍数 |
+|---|---|---|---|
+| 20 个决策点的选格（K=8 pick / K=24 pick / 全量 best 格）序列 | — | **逐项相同**；`round/player/n_legal/hold_hp/best_full_dhp`、每点候选列表也全同（0 处不一致） | — |
+| K=8 ms/决策（median） | 32.8 | **22.4** | **1.46×** |
+| K=24 ms/决策 | 91.7 | **61.8** | **1.48×** |
+| 全量 271 格 ms/决策 | 1016.7 | **667.2** | **1.52×** |
+| 整局 wall（seed 8300000 / 8300001） | 35.8 s / 77.5 s | 17.3 s / 45.9 s | 2.07× / 1.69× |
+
+**flat rollout 64 × H16**（`_tmp_profile_flat_rollout.py` + `c002_trace_s7.json`，9 个真实决策，3 reps 取 min）：
+
+| 项 | 旧 pyd | 新 pyd | 倍数 |
+|---|---|---|---|
+| 9 个决策合计 | 14994 ms | **10326 ms** | **1.45×**（配对中位 1.43×，区间 1.19–1.59×） |
+| 其中 `advance_round`（引擎） | 9435 ms | **5653 ms** | **1.67×** |
+| `advance_round` 占总耗时比例 | 64.3% | **54.7%** | — |
+| 编码 + 装配（board+stats+encobs） | 4505 ms | 4364 ms | 1.03×（本次未动） |
+| 新 pyd 的分项占比 | — | adv 54.7% / encobs 21.3% / board 18.3% / clone 8.1% / expand 5.6% / other 10.6% | — |
+
+**为什么决策级只有 1.45–1.52×，而不是引擎的 1.70×**：单次决策 = 引擎 rollout + 一批**不随引擎变快**的
+固定开销（候选生成、特征编码、网络前向、Python 记账）。由
+`1/D = f/E + (1−f)`（E=1.70、D=1.46…1.45）反解出**引擎占决策成本 f ≈ 75–76%**
+⇒ 决策级加速的上限就是 `1/(0.76/1.70+0.24) ≈ 1.45×`。s1hp 与 flat 两条路径独立反解出的 f 一致，
+说明这个口径自洽。想把决策级做到 1.6× 以上，必须动那 24%（= 搜索侧编码，见 S1 开关）。
+
+> 口径说明：本次 A/B 期间机器上有 3 个 `match_via_sdk` + 1 个 8 进程 ladder 在跑，
+> **绝对 ms 被抬高**，但新旧两版是**同窗口配对**测的，倍数可用。
+
+复现：
+
+```powershell
+pwsh -File code/cpp_engine/build.ps1 -Out _tmp/pyd_new/native_game.pyd   # -O3 -flto -ffp-contract=off
+python code/cpp_engine/prof/verify_equiv.py --pyd-dir _tmp/pyd_new --out _tmp/prof/eq_new.json --seeds 20 --rounds 250
+python code/cpp_engine/prof/compare_equiv.py _tmp/prof/eq_old.json _tmp/prof/eq_new.json --labels old,new
+python code/cpp_engine/prof/run_with_pyd.py --pyd-dir _tmp/pyd_new `
+    --script code/test_match/_tmp_bench_s1hp_topk.py -- --target-points 20 --max-games 2 --json out_new.json
+python code/cpp_engine/prof/run_with_pyd.py --pyd-dir _tmp/pyd_new `
+    --script code/test_match/_tmp_profile_flat_rollout.py -- --trace match_results/feature_profile_20261212/c002_trace_s7.json
+```
+
 ---
 
 ## §5 明确**不要做**的（会破坏位级等价）

@@ -2202,8 +2202,9 @@ bool Game::apply_operation(const std::vector<Operation> &op_list, int player,
             if (defensive_tower->get_type() == TowerType::Basic)
             {
                 map.destroy(defensive_tower->get_x(), defensive_tower->get_y());
-                output.add_tower(*defensive_tower, TOWER_DESTROY_TYPE,
-                                 defensive_tower->get_attack());
+                if (record_output)
+                    output.add_tower(*defensive_tower, TOWER_DESTROY_TYPE,
+                                     defensive_tower->get_attack());
                 defensive_tower->set_destroy();
                 mark_risk_fields_dirty();
             }
