@@ -27,3 +27,11 @@ def encode_quiet_future(state, player: int, feat) -> tuple[np.ndarray, np.ndarra
         stats[index] = obs["stats"]
         valid[index] = True
     return board, stats, valid
+
+
+def encode_quiet_future_fp16(state, player: int, feat) -> dict[str, np.ndarray]:
+    """Use the same rounded future values for collection, PPO updates and play."""
+    board, stats, valid = encode_quiet_future(state, player, feat)
+    return {"future_board": board.astype(np.float16),
+            "future_stats": stats.astype(np.float16),
+            "future_valid": valid}

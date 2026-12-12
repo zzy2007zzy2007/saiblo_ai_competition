@@ -317,7 +317,7 @@ class PpoDecider:
         from my_ai.az_intent.ppo_v3 import masked_log_softmax
         from my_ai.az_intent.ppo_v3_collect import policy_stats_dim
         from my_ai.az_intent.ppo_v3_collect import quantize_board
-        from my_ai.az_intent.ppo_hybrid_observation import encode_entities
+        from my_ai.az_intent.ppo_cls_prior import actor_observation
         from my_ai.az_intent.ppo_v3_pos import (DecodeMismatchError, HOLD_CLS, assert_cpp_engine,
                                                 available_classes, class_semantics, step_decision)
 
@@ -326,7 +326,7 @@ class PpoDecider:
         self.available_classes = available_classes
         self.step_decision = step_decision
         self.quantize_board = quantize_board
-        self.encode_entities = encode_entities
+        self.actor_observation = actor_observation
         self.class_semantics = class_semantics
         self.DecodeMismatchError = DecodeMismatchError
         self.assert_cpp_engine = assert_cpp_engine
@@ -439,11 +439,9 @@ class PpoDecider:
             if not avail_mask.any():
                 raise AssertionError(f"可用集为空（HOLD 恒在，不该发生）：player={self.player}")
             with torch.no_grad():
-                model_obs = {"board": torch.from_numpy(board_forward).to(self.device),
-                             "stats": torch.from_numpy(stats).to(self.device)}
-                if self.policy.arch == "hybrid":
-                    model_obs["entities"] = torch.from_numpy(
-                        self.encode_entities(state, self.player)).to(self.device)
+                model_obs = self.actor_observation(
+                    self.policy, state, self.player, self.feat, board_forward, stats,
+                    device=self.device, batched=False)
                 logits = self.policy(model_obs)
                 # **类 logit 偏置**（默认 `self.bias` 为空 ⇒ 这一行都不执行 ⇒ 逐位不变）。
                 #   位置：logits 已算出、`masked_log_softmax` **之前** ⇒ 偏置只是加数，

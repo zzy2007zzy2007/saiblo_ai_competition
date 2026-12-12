@@ -44,6 +44,8 @@ for _p in (_REPO_ROOT, _REPO_ROOT / "code", _REPO_ROOT / "Ant-Game"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+from my_ai.az_intent.ppo_cls_prior import actor_observation
+
 DEFAULT_CKPT = "training_history/ppo_v3_m5_long/iter0200.pt"
 LIGHT_QDISTILL_TOPK = 24
 MACRO_EXTRA_CKPT_SHA256 = "09b3957aa35e9ef0ca572855466fac6a0fe245cba72651d13f5a8d612efa2bd1"
@@ -216,6 +218,14 @@ class PpoMenu:
             self._stats_dim = int(policy_stats_dim(pol))
 
     # ── 类分布 ───────────────────────────────────────────────────────────────
+    def _menu_key(self, state: Any, player: int) -> tuple:
+        if getattr(self._pol, "quiet_future", False) or getattr(self._macro_extra_model, "quiet_future", False):
+            # Equal tower/ant counts can still give different future trajectories.
+            from c002_branch_common import state_fingerprint
+
+            return (int(player), *state_fingerprint(state))
+        return _fingerprint(state, player)
+
     def class_probs(self, state: Any, player: int) -> dict[int, float]:
         """`{cls: prob}`（只在**可用类**上归一化；与 `ppo_v3_ai` 同一条前向）。"""
         import torch
@@ -236,12 +246,11 @@ class PpoMenu:
         if stats.shape[0] != self._stats_dim:
             raise RuntimeError(f"obs stats {stats.shape[0]} ≠ 策略期望 {self._stats_dim}")
         with torch.no_grad():
-            logits = self._pol({"board": torch.from_numpy(board).unsqueeze(0),
-                                "stats": torch.from_numpy(stats).unsqueeze(0)})
+            logits = self._pol(actor_observation(self._pol, state, int(player), self._feat, board, stats))
             logp = masked_log_softmax(logits.view(1, -1),
                                      torch.from_numpy(mask).view(1, -1))[0]
         if self._class_logp_bonus_enabled:
-            key = _fingerprint(state, player)
+            key = self._menu_key(state, player)
             self._class_log_probs_by_state[key] = {
                 int(c): float(logp[i].item())
                 for i, c in enumerate(self._macro) if mask[i]}
@@ -256,7 +265,7 @@ class PpoMenu:
         forward. Unsupported/missing metadata raises instead of silently using
         a partial or differently normalized adjustment.
         """
-        key = _fingerprint(state, player)
+        key = self._menu_key(state, player)
         log_probs = self._class_log_probs_by_state.get(key)
         if log_probs is None:
             raise RuntimeError("C023 class log probabilities missing for the C022 root menu")
@@ -492,11 +501,12 @@ class PpoMenu:
         if not mask.any():
             return {}
         obs = self._feat.encode_observation(state, int(player), np.zeros(96, dtype=np.int8))
-        board = torch.as_tensor(np.asarray(obs["board"], dtype=np.float32)[None])
-        stats = torch.as_tensor(np.asarray(obs["stats"], dtype=np.float32)[None])
+        board = np.asarray(obs["board"], dtype=np.float32)
+        stats = np.asarray(obs["stats"], dtype=np.float32)
+        model_obs = actor_observation(self._macro_extra_model, state, int(player), self._feat, board, stats)
         t0 = _time.perf_counter()
         with torch.no_grad():
-            logits = self._macro_extra_model({"board": board, "stats": stats})
+            logits = self._macro_extra_model(model_obs)
             logp = masked_log_softmax(logits.view(1, -1), torch.from_numpy(mask).view(1, -1))[0]
         self.macro_extra_model_times_ms.append((_time.perf_counter() - t0) * 1000.0)
         self.n_macro_extra_model_forwards += 1
@@ -597,7 +607,7 @@ class PpoMenu:
 
         t0 = _time.perf_counter()
         self.n_calls += 1
-        key = _fingerprint(state, player)
+        key = self._menu_key(state, player) if self._cache else None
         if key in self._cache:
             self.n_hit += 1
             self.t_ms.append((_time.perf_counter() - t0) * 1000.0)
@@ -737,6 +747,9 @@ class PpoMenu:
             bundles = []
         if not bundles:
             self.n_empty += 1
+        # First call lazily loads the checkpoint and determines the key format.
+        if key is None:
+            key = self._menu_key(state, player)
         self._cache[key] = bundles
         if len(self._cache) > 4096:
             current_log_probs = self._class_log_probs_by_state.get(key)
