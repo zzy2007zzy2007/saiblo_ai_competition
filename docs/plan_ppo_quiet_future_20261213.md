@@ -23,3 +23,5 @@
 两局各 32 回合的 CUDA 冒烟完整跑过采集、共享内存写入、128 决策更新和 checkpoint 往返。CPU 更新前概率比最大误差 7.15e-7，跨设备检查 8.11e-5。保存重载的 logits 逐位一致，分支末层 265 个权重已变为非零。零非法，短局熵 0.215，触发 0.3 诊断阈值并导致进程返回 1。[短测原始日志](../training_history/runs/20261213_004634_ppo_quiet_future_smoke_20261213/output.log)
 
 开发试训从相同 E3 iter150 起点开始，真实 RNG 全帧与原 small 各 12 iter，每轮 8 个完整局，位置 s1hp，vsep、gamma 0.99、GAE lambda 1、无 Q 奖励、minibatch 128、4 epochs，同 seed 761。两臂顺序执行，等正在运行的冠军对战批次退出再开始。训练指标用于检查管线，棋力用独立种子换座对战验证。[试训脚本](../training_history/ppo_quiet_future_dev_20261213/run_pilot.ps1)
+
+采集提交 2f9a648 已检查共享内存、流式和旧配置路径，保存列逐位一致，非零分支重算 logp 最大误差 6.26e-7。部署提交 a55d337 用短测训练后的 FP16 checkpoint 在真实回放双座位 6 根上核对 M52 菜单和独立 actor 前向，均逐位一致。后台脚本等待正在运行的冠军对战队列退出再试训。
