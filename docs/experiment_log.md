@@ -21001,3 +21001,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_074914_quiet_rng_main512_frozen_20261213/output.log`
 - **result**: C065 换流改变首选 29/3072 次，涉及 15 个根。
+
+## 2026-12-13 07:52:34 — c065_first_disagreement_64_20261213
+
+- **commit**: `4f3f470` (dirty: 9 files)
+- **exit**: 0，用时 257s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c065_first_disagreement.py --seeds 32 --jobs 8 --out training_history/ppo_quiet_future_dev_20261213/c065_branch_64
+  ```
+- **output**: `training_history/runs/20261213_075234_c065_first_disagreement_64_20261213/output.log`
+- **result**: 64 局的 63 个首次分歧根均复现，后续统一 E3 时两支各 31 胜，C065 相对终局血差 +1.86。[诊断](c065_first_disagreement_20261213.md)
