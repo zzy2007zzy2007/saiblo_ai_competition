@@ -49,7 +49,7 @@
 | **C057 · M52-RebuildLightningReserve** | 自产挑战臂 | C055 静默选出拆建后，按整组执行后金币和剩余闪电冷却检查 90 金储备，再走原 N64/H16 复评 | 对冠军预登记 16 局，与 C055 同种子换座对照。[方案](plan_m52_lightning_reserve_20261212.md) |
 | **C058 · E3-QuietFuture16-PPO12** | 训练挑战臂 | E3 iter150 接完整 16 帧真实 RNG 静默观测，续训 12×8 局后以 top-1 选类、S1HP 选位，直接执行 | 对 C059 换座 16 胜 16 负，ΔHP −2.72。[分析](quiet_future_frozen_decisions_20261213.md) |
 | **C059 · E3-PPO12** | 训练对照臂 | E3 iter150 依同配方续训 12 iter，使用原 small 网络，top-1 选类、S1HP 选位，直接执行 | C058 同种子对照。[方案](plan_ppo_quiet_future_20261213.md) |
-| **C060 · E3-QuietFuture16-32g** | 训练挑战臂 | E3 iter150，种子 762，12×32 局，完整 16 帧静默未来，top-1 类 + S1HP，直接执行 | 预登记对 C061 换座 64 局，种子 8751200–8751231。[方案](plan_ppo_quiet_future_20261213.md) |
-| **C061 · E3-Small-32g** | 训练对照臂 | 同 C060 的训练和部署配方，原 small 网络仅看当前局面 | C060 同种子对照。[方案](plan_ppo_quiet_future_20261213.md) |
+| **C060 · E3-QuietFuture16-32g** | 训练挑战臂 | E3 iter150，种子 762，12×32 局，完整 16 帧静默未来，top-1 类 + S1HP，直接执行 | 对 C061 换座 13 胜 51 负，ΔHP −12.08，先手全负。[分析](quiet_future_frozen_decisions_20261213.md) |
+| **C061 · E3-Small-32g** | 训练对照臂 | 同 C060 的训练和部署配方，原 small 网络仅看当前局面 | 对 C060 换座 51 胜 13 负。[方案](plan_ppo_quiet_future_20261213.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。

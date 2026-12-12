@@ -20704,3 +20704,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_043130_ppo_quiet_future_balanced_smoke_20261213/output.log`
 - **result**: balanced 实采 512 决策，更新前 ratio 最大偏差 1.43e−6、近似 KL 0.007917，所有适用检查通过，checkpoint 重载 logits 逐位相同。
+
+## 2026-12-13 04:19:48 — ppo_quiet_future_full16_32g_20261213
+
+- **commit**: `63dbce6` (dirty: 9 files)
+- **exit**: 1，用时 1201s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 128 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 3 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_full16_32g_20261213
+  ```
+- **output**: `training_history/runs/20261213_041948_ppo_quiet_future_full16_32g_20261213/output.log`
+- **result**: C060 完成 12×32 局、242,870 决策，前两轮近似 KL 超阈值导致汇总 exit=1，后十轮通过，全部概率对齐、指纹和解码检查通过。完整 iter0012.pt 已评测固定面板。
+
+## 2026-12-13 04:39:51 — ppo_quiet_future_control_32g_20261213
+
+- **commit**: `2cadc15` (dirty: 9 files)
+- **exit**: 1，用时 1023s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 128 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 3 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_control_32g_20261213
+  ```
+- **output**: `training_history/runs/20261213_043951_ppo_quiet_future_control_32g_20261213/output.log`
+- **result**: C061 完成 12×32 局、308,042 决策，首轮 KL 超阈值导致汇总 exit=1，后十一轮通过。
+
+## 2026-12-13 04:57:20 — quiet_future_rng_c060_k4_20261213
+
+- **commit**: `550b531` (dirty: 9 files)
+- **exit**: 0，用时 31s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/ablate_32g_iter12.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_c060_k4.json
+  ```
+- **output**: `training_history/runs/20261213_045720_quiet_future_rng_c060_k4_20261213/output.log`
+- **result**: C060 换流 96/3072 次改变首选，涉及 45/768 个根。
+
+## 2026-12-13 04:56:58 — c060_vs_c061_direct_s1hp_8751200_20261213
+
+- **commit**: `550b531` (dirty: 9 files)
+- **exit**: 0，用时 259s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 AB_SEARCH_SUFFIX_TAG=c060_vs_c061_direct_s1hp_8751200_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751200 8751201 8751202 8751203 8751204 8751205 8751206 8751207 8751208 8751209 8751210 8751211 8751212 8751213 8751214 8751215 8751216 8751217 8751218 8751219 8751220 8751221 8751222 8751223 8751224 8751225 8751226 8751227 8751228 8751229 8751230 8751231 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c060_vs_c061_direct_s1hp_8751200_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_full16_32g_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_control_32g_20261213/iter0012.pt
+  ```
+- **output**: `training_history/runs/20261213_045658_c060_vs_c061_direct_s1hp_8751200_20261213/output.log`
+- **result**: C060 对 C061 13 胜 51 负，ΔHP −12.08，先手 0/32，后手 13/32。全部原生终局有效。[动作统计](quiet_future_frozen_decisions_20261213.md)
