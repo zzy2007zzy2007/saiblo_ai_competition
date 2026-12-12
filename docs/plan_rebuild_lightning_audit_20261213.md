@@ -16,4 +16,6 @@ python code/test_match/audit_rebuild_lightning_economy.py \
 
 默认 stderr 位于 match_results，以对局目录名为 tag。加 `--live` 后，`compared_pairs` 按两个配置均有有效终局的 seed 和座位组合计数，`complete_seeds` 仅列先后手均齐的种子。共同窗口的金币为逐决策操作前余额之和，除以 decisions 得均值。reserve_checks 包含通过保留门槛后在复评中落选的提案，reserve_veto 只计金币门槛拦截。
 
+每次门槛拒绝均核对 SDK 实际执行项与原首选一致。被挡后执行 HOLD 与单拆的次数分别列为 reserve_veto_to_hold 和 reserve_veto_to_downgrade。actual_hold 包括所有真实空操作，rebuild 只计 SDK 实际拆建。
+
 首批 8 对的逐窗计数、首个不同动作、冠军首分歧时的限时记录与旧诊断一致。共同窗口各 2,220 次决策，C056 和 C055 实放闪电 8 和 42 次。缺少一个 seed 双座的快照正确标记为 2/4。用真实拆建根构造 C057 拒绝、放行和金币记录错误，前两种通过，错误记录被拒绝。C057 实际终局待对局完成后另验。

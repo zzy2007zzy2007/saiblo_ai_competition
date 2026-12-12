@@ -110,6 +110,9 @@ def replay(path: Path, result: dict, stderr_dir: Path) -> tuple[dict, dict, list
                 spend = pre - int(state.coins[p])
                 kinds = [op[0] for op in ops]
                 added_single = kinds == [11] and row["reason"] == "accepted"
+                veto = row["reason"] == "lightning_reserve"
+                if veto and kinds not in ([], [13]):
+                    raise ValueError(f"{path}: unexpected reserve fallback at {r}")
                 observations.append(dict(
                     decisions=1, coins=pre, ready=cd == 0, ready_unaffordable=cd == 0 and pre < COST,
                     available=available, fired=21 in kinds, single=kinds == [11],
@@ -117,7 +120,8 @@ def replay(path: Path, result: dict, stderr_dir: Path) -> tuple[dict, dict, list
                     added_single_spend=spend if added_single else 0, downgrades=kinds == [13],
                     refund=-spend if kinds == [13] else 0, rebuild=kinds == [13, 11],
                     rebuild_spend=spend if kinds == [13, 11] else 0, reserve_checks=checked,
-                    reserve_veto=row["reason"] == "lightning_reserve"))
+                    reserve_veto=veto, reserve_veto_to_hold=veto and not kinds,
+                    reserve_veto_to_downgrade=veto and kinds == [13], actual_hold=not kinds))
         state.advance_round()
     hp = [int(state.bases[p].hp) for p in (seat, 1 - seat)]
     if (not state.terminal or state.winner != result["winner_side"]
