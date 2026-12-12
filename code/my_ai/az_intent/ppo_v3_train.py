@@ -144,8 +144,9 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
             p.requires_grad_(True)
         n_vh = int(sum(p.numel() for p in vh.parameters()))
     if arch in ("small", "hybrid"):
-        for p in policy.enc.parameters():          # 小骨干全量可训（内部**没有** BN）
-            p.requires_grad_(True)
+        policy.enc.requires_grad_(True)
+        if policy.quiet_future:
+            policy.quiet_future_branch.requires_grad_(True)
     elif scope in ("head+last_block", "full") and hasattr(policy.enc, "resblocks"):
         blocks = policy.enc.resblocks[-1:] if scope == "head+last_block" else policy.enc.resblocks
         for blk in blocks:
@@ -275,6 +276,8 @@ def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
             f"⇒ **拒绝静默丢弃已训的 V**。要接着训就传 `--critic {ck_critic}`")
     pol = C.build_policy({**spec, "device": device, "head_mlp": ck_head_mlp, "critic": ck_critic},
                          blob["policy_state"], seed=0)
+    if pol.quiet_future:
+        pol.board_dtype = str(spec.get("board_dtype") or "fp32")
     upgraded = False
     if want > ck_head_mlp:                                # 0 ⇒ 64：升级（线性头原样保留 + 零初始化残差）
         pol.add_head_mlp(want)
@@ -418,6 +421,10 @@ def ckpt_roundtrip(policy: Policy, path: str | os.PathLike, *, meta: dict[str, A
         entities = torch.zeros((4,) + ENTITY_SHAPE, device=device)
         entities[:, 0, :7] = entities.new_tensor([1, 9, 9, 1, 0.8, 0.25, 0])
         obs["entities"] = entities
+    if policy.quiet_future:
+        obs["future_board"] = torch.randn(4, 16, 28, 19, 19, generator=g).half().to(device)
+        obs["future_stats"] = torch.randn(4, 16, 42, generator=g).half().to(device)
+        obs["future_valid"] = torch.ones(4, 16, dtype=torch.bool, device=device)
     with torch.no_grad():
         a = policy(obs)
         b = pol2(obs)
@@ -645,6 +652,9 @@ def decompose_update_cost(policy: Policy, buf: RolloutBuffer, *, device: str,
     obs = {"board": board, "stats": stats}
     if entities is not None:
         obs["entities"] = entities
+    if policy.quiet_future:
+        for name in RolloutBuffer.FUTURE_COLUMNS:
+            obs[name] = cols[name][idx].to(device)
     avail = cols["avail_mask"][idx].to(device)
     mid = cols["macro_id"][idx].to(device)
     hidden = int(getattr(policy, "enc").LATENT_DIM) if hasattr(policy.enc, "LATENT_DIM") else 16
@@ -661,6 +671,8 @@ def decompose_update_cost(policy: Policy, buf: RolloutBuffer, *, device: str,
         _sync(); t0 = _t.perf_counter()
         # 用 `head_logits`（= 线性头 + **M9** 残差支路）：否则 `--head-mlp 64` 的额外成本会被漏算
         policy.head_logits(features)
+        if policy.quiet_future:
+            policy.quiet_future_branch(features, obs["future_board"], obs["future_stats"], obs["future_valid"])
         _sync(); out["head_fwd_s"] = _t.perf_counter() - t0
         _sync(); t0 = _t.perf_counter()
         logp = masked_log_softmax(policy(obs), avail)
@@ -2933,6 +2945,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="bb = 冻结大骨干 + 3k 头（M2a 现状）；small = **从零训的小 CNN**"
                          "；hybrid = CNN + 稀疏注意力和实体 token")
     ap.add_argument("--hybrid-m", type=int, default=0, choices=(0, 16), help="hybrid 的额外中介 token 数")
+    ap.add_argument("--quiet-future", action="store_true",
+                    help="在 small 动作网增加 16 回合静默轨迹分支，支持从已有 small checkpoint 续训")
     ap.add_argument("--hybrid-rope", action="store_true", help="在 hybrid 的部分注意力头加入二维 RoPE")
     ap.add_argument("--small-ch", type=int, default=None, help="small 的通道数（默认 32）")
     ap.add_argument("--small-conv", type=int, default=None, help="small 的卷积层数（默认 6）")
@@ -3463,8 +3477,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                         critic=str(args.critic), value_ch=args.vch, value_conv=args.vconv,
                         hybrid_m=args.hybrid_m, hybrid_rope=args.hybrid_rope)
         resume_meta = {}
+    if args.quiet_future and not policy.quiet_future:
+        policy.enable_quiet_future()
+    if policy.quiet_future:
+        if args.cf_adv_mode != "off":
+            ap.error("--quiet-future uses standard PPO advantages")
+        policy.board_dtype = str(args.board_dtype)
+        print("[train] quiet_future=1 H=16 full board/stats FP16", flush=True)
     if args.minibatch is None:
-        args.minibatch = 128 if policy.arch == "hybrid" else 2048
+        args.minibatch = 128 if policy.arch == "hybrid" or policy.quiet_future else 2048
     # ── **探索/偏置状态**（审计 Y5）：老 ckpt 没有这个键 ⇒ 默认**拒绝**续训（避免剂量爆表）──
     _resume_explore_state = (resume_meta.get("explore_state") if resume_meta else None)
     if args.resume and not _resume_explore_state:
@@ -3517,8 +3538,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 固定探针集（`--make-probe` 生成一次；缺失就跳过，不阻塞训练）
     probe_set = None
     probe_path = Path(str(getattr(args, "probe_npz", "") or ""))
-    if args.probe_npz and policy.arch == "hybrid":
-        print("[train] 跳过旧版固定探针（缺少 hybrid 所需的实体字段）", flush=True)
+    if args.probe_npz and (policy.arch == "hybrid" or policy.quiet_future):
+        print("[train] 跳过缺少额外观测的旧版固定探针", flush=True)
     elif args.probe_npz:
         try:
             from my_ai.az_intent.ppo_v3_probe import load_probe, make_probe
@@ -4414,7 +4435,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 t0 = time.perf_counter()
                 ep0_cpu = epoch0_ratio_dev(policy, buf, device="cpu", k=int(args.epoch0_rows),
                                            minibatch=min(int(args.epoch0_rows), int(args.minibatch))
-                                           if policy.arch == "hybrid" else int(args.epoch0_rows),
+                                           if policy.arch == "hybrid" or policy.quiet_future else int(args.epoch0_rows),
                                            aux_lam=float(args.aux_lambda), clip=float(args.clip),
                                            ent_coef=float(args.ent_coef),
                                            lr_head=float(args.lr_head),
