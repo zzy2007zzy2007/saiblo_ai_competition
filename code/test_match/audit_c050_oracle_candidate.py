@@ -174,9 +174,9 @@ def _type_counts(steps: list[dict]) -> dict[str, Any]:
 
 
 def _audit_arm(directory: Path, stderr_dir: Path, seeds: list[int], stderr_tag: str,
-               *, expect_oracle: bool) -> dict[str, Any]:
+               *, expect_oracle: bool, opponent_label: str) -> dict[str, Any]:
     errors: list[str] = []
-    arm = paired.audit_arm(directory, seeds, M52_LABEL, RUNNERUP_LABEL)
+    arm = paired.audit_arm(directory, seeds, M52_LABEL, opponent_label)
     diagnostics = []
     for seed in seeds:
         for seat in (0, 1):
@@ -247,13 +247,16 @@ def _match_sdk_steps(log_path: Path, seat: int, steps: list[dict]) -> dict[str, 
 
 
 def audit(candidate_dir: Path, stderr_dir: Path, seeds: list[int], candidate_tag: str,
-          baseline_dir: Path | None = None, baseline_tag: str | None = None) -> dict[str, Any]:
-    candidate = _audit_arm(candidate_dir, stderr_dir, seeds, candidate_tag, expect_oracle=True)
+          baseline_dir: Path | None = None, baseline_tag: str | None = None, *,
+          opponent_label: str = RUNNERUP_LABEL) -> dict[str, Any]:
+    candidate = _audit_arm(candidate_dir, stderr_dir, seeds, candidate_tag,
+                           expect_oracle=True, opponent_label=opponent_label)
     report: dict[str, Any] = {"seeds": seeds, "candidate": candidate, "baseline": None, "paired_effect": None}
     if baseline_dir is not None:
         if not baseline_tag:
             raise ValueError("baseline stderr tag is required with baseline-dir")
-        baseline = _audit_arm(baseline_dir, stderr_dir, seeds, baseline_tag, expect_oracle=False)
+        baseline = _audit_arm(baseline_dir, stderr_dir, seeds, baseline_tag,
+                              expect_oracle=False, opponent_label=opponent_label)
         report["baseline"] = baseline
         report["paired_effect"] = paired.paired_effect(candidate["native_results"],
             baseline["native_results"], seeds)
@@ -277,6 +280,8 @@ def main() -> int:
                         help="inclusive seed range or comma list; supports smaller covered blocks")
     parser.add_argument("--candidate-stderr-tag", default="C050A_8750500")
     parser.add_argument("--baseline-stderr-tag", default="C050B_8750500")
+    parser.add_argument("--opponent-label", default=RUNNERUP_LABEL,
+                        help="SDK label for the actual opponent, independent of the proposal source")
     parser.add_argument("--diagnostic-only", action="store_true",
                         help="allow nonterminal smoke logs; never counts them as match results")
     parser.add_argument("--out", type=Path, help="optional new JSON report path (exclusive create)")
@@ -285,7 +290,8 @@ def main() -> int:
         seeds = _seeds(args.seeds)
         report = audit(_resolve(args.candidate_dir), _resolve(args.stderr_dir), seeds,
             args.candidate_stderr_tag,
-            None if args.baseline_dir is None else _resolve(args.baseline_dir), args.baseline_stderr_tag)
+            None if args.baseline_dir is None else _resolve(args.baseline_dir), args.baseline_stderr_tag,
+            opponent_label=args.opponent_label)
     except ValueError as exc:
         parser.error(str(exc))
     if args.out:
