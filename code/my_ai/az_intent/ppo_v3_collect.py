@@ -67,6 +67,7 @@ import hashlib
 import json
 import multiprocessing as mp
 import os
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -1771,6 +1772,30 @@ def _collect_play(job: tuple) -> dict[str, Any]:
             "board_dtype": str(board_dtype)}
 
 
+def _play_to_file(job: tuple) -> dict[str, Any]:
+    """One game per job, so worker RAM does not scale with games per iteration."""
+    play_job, directory, layout, verify, reward_key = job
+    result = _collect_play(play_job)
+    (gid,) = result["n_rows"]
+    rows = _W["games"].pop(gid)
+    plan = column_plan(len(rows), **layout)
+    raw = np.memmap(Path(directory) / f"{gid}.bin", mode="w+", dtype=np.uint8,
+                    shape=(max(plan["nbytes"], 1),))
+    cols = columns_from_buffer(raw, plan)
+    if write_rows_into(cols, 0, rows, reward_key=reward_key) != len(rows):
+        raise RuntimeError(f"incomplete spool for game {gid}")
+    if verify:
+        result["fp"] = rows_fingerprint(rows, reward_key=reward_key,
+                                        board_dtype=plan["board_dtype"])
+    return result
+
+
+def _copy_game(path, plan, dest, offset):
+    raw = np.memmap(path, mode="r", dtype=np.uint8)
+    for key, src in columns_from_buffer(raw, plan).items():
+        dest[key][offset:offset + len(src)] = src
+
+
 def _collect_dump(job: tuple) -> dict[str, Any]:
     """**M13 阶段 3（shm）**：把自己那几局的行**逐行 memcpy 进共享内存的预分配列**。
 
@@ -1987,7 +2012,15 @@ class ResidentPool:
             return base if logit_bonus is None else base + (logit_bonus,)
         return base + (logit_bonus, True)
 
-    def collect_prealloc(self, state: dict | None, seeds: Iterable[int], *, n_macro: int,
+    def collect_prealloc(self, state, seeds, *, ipc="shm", spool_dir=None, **kwargs):
+        """File IPC stages individual games separately from the final mapped buffer."""
+        if ipc == "file":
+            with tempfile.TemporaryDirectory(dir=spool_dir, prefix="ppo-games-") as tmp:
+                return self._collect_prealloc(state, seeds, ipc=ipc, staging=Path(tmp), **kwargs)
+        return self._collect_prealloc(state, seeds, ipc=ipc, **kwargs)
+
+    def _collect_prealloc(self, state: dict | None, seeds: Iterable[int], *, n_macro: int,
+                         staging: Path | None = None,
                          max_rounds: int = DEFAULT_MAX_ROUNDS, game_id0: int = 0,
                          board_dtype: str = "fp32", ipc: str = "shm",
                          stats_dim: int | None = None, verify: bool = True,
@@ -2015,11 +2048,11 @@ class ResidentPool:
         seeds = [int(s) for s in seeds]
         if not seeds:
             raise ValueError("seeds 为空")
-        if str(ipc) not in ("shm", "stream"):
-            raise ValueError(f"ipc 只能是 ('shm','stream')，收到 {ipc!r}")
+        if ipc not in ("shm", "stream", "file"):
+            raise ValueError(f"unknown prealloc ipc {ipc!r}")
         bd = str(board_dtype).lower()
         # 同 `collect()`：开实时进度就一局一个 job（太粗的话进度会"卡在 0 然后跳满"）
-        n_chunk = (len(seeds) if live_path
+        n_chunk = (len(seeds) if live_path or ipc == "file"
                    else max(1, min(self.workers, len(seeds))))
         pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
         chunks = [pairs[i::n_chunk] for i in range(n_chunk)]
@@ -2031,8 +2064,20 @@ class ResidentPool:
                           record_replays=record_replays) for ch in chunks]
         t0 = time.perf_counter()
         # 粒度 = **每个 worker 块**（`n_chunk = min(workers, 局数)`，8 workers ⇒ 32 局 8 次更新）
-        results = self._map_tracked(_collect_play, jobs, live_path, iter_no=iter_no,
+        entity_shape = None
+        if self.spec.get("arch", "bb") == "hybrid":
+            from my_ai.az_intent.ppo_hybrid_observation import ENTITY_SHAPE
+            entity_shape = ENTITY_SHAPE
+        layout = dict(n_macro=n_macro, board_shape=board_shape, board_dtype=bd,
+                      stats_dim=int(stats_dim if stats_dim is not None else self.spec.get("stats_dim", 42)),
+                      entity_shape=entity_shape, quiet_future=bool(self.spec.get("quiet_future", False)))
+        play = _collect_play
+        if ipc == "file":
+            play = _play_to_file
+            jobs = [(job, staging, layout, verify, reward_key) for job in jobs]
+        results = self._map_tracked(play, jobs, live_path, iter_no=iter_no,
                                     total=len(seeds))
+        file_fps = {next(iter(r["n_rows"])): r["fp"] for r in results if "fp" in r}
         t_play = time.perf_counter() - t0
         n_of: dict[int, int] = {}
         stats: list[dict] = []
@@ -2052,15 +2097,7 @@ class ResidentPool:
             offsets[g] = off
             off += int(n_of[g])
         n_total = off
-        sd = int(stats_dim if stats_dim is not None else self.spec.get("stats_dim", 42))
-        entity_shape = None
-        if str((self.spec or {}).get("arch", "bb")) == "hybrid":
-            from my_ai.az_intent.ppo_hybrid_observation import ENTITY_SHAPE
-
-            entity_shape = ENTITY_SHAPE
-        plan = column_plan(n_total, n_macro, stats_dim=sd, board_dtype=bd,
-                           board_shape=board_shape, entity_shape=entity_shape,
-                           quiet_future=bool(self.spec.get("quiet_future", False)))
+        plan = column_plan(n_total, **layout)
         t0 = time.perf_counter()
         shm = None
         if str(ipc) == "shm":
@@ -2070,6 +2107,12 @@ class ResidentPool:
             cols = columns_from_buffer(shm.buf, plan)
             resources: list[Any] = [shm]
             shm_name: str | None = shm.name
+        elif ipc == "file":
+            # The mapping stays alive through ndarray views held by external tensors.
+            with tempfile.TemporaryFile(dir=staging.parent) as backing:
+                backing.truncate(max(plan["nbytes"], 1))
+                raw = np.memmap(backing, mode="r+", dtype=np.uint8)
+            cols, resources, shm_name = columns_from_buffer(raw, plan), [], None
         else:
             raw = np.empty(max(int(plan["nbytes"]), 1), dtype=np.uint8)
             cols, resources, shm_name = columns_from_buffer(raw, plan), [raw], None
@@ -2089,6 +2132,14 @@ class ResidentPool:
                 for res in self._map(_collect_dump, dump_jobs):
                     written += int(res["written"])
                     fps.extend(res["fps"])
+            elif ipc == "file":
+                for gid in gids:
+                    path = staging / f"{gid}.bin"
+                    _copy_game(path, column_plan(n_of[gid], **layout), cols, offsets[gid])
+                    path.unlink()
+                    written += n_of[gid]
+                    if verify:
+                        fps.append(dict(game_id=gid, offset=offsets[gid], fp=file_fps[gid]))
             else:
                 stream_jobs = [(offsets, bool(verify), reward_key, bd)
                                for _ in range(max(1, int(self.workers)))]

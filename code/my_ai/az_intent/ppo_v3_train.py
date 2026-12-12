@@ -2986,10 +2986,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="board 的 **buffer 存储**精度（默认 fp32）。fp16 在**编码时**量化、"
                          "rollout 与 update 吃同一份量化值（计算全程 fp32）；board 占 buffer 99%% ⇒ "
                          "128 局时 fp16 省一半内存")
-    ap.add_argument("--prealloc-ipc", default="shm", choices=("shm", "stream"),
+    ap.add_argument("--prealloc-ipc", default="shm", choices=("shm", "stream", "file"),
                     help="预分配路径的数据回传方式：shm（默认）= worker 直接写进**共享内存**里的"
                          "预分配列（board 常驻 ≈ 1×）；stream = 分块回传、主进程收到一块立刻写进"
-                         "预分配列（峰值 ≈ 2×，共享内存不可用时的退路）")
+                         "预分配列；file = 逐局落盘再合并到磁盘映射缓冲")
     ap.add_argument("--prealloc-verify", type=int, default=1,
                     help="1（默认）= 写入后逐局核对指纹（worker 算源、主进程算目标切片）；抓到"
                          "偏移写错这类真问题，代价 ~1-2 s/iter")
@@ -3941,6 +3941,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         state_now, seeds, n_macro=len(policy.macro_classes),
                         max_rounds=int(args.max_rounds), game_id0=it * 10000,
                         board_dtype=str(args.board_dtype), ipc=str(args.prealloc_ipc),
+                        **({"spool_dir": out_dir} if args.prealloc_ipc == "file" else {}),
                         verify=bool(int(args.prealloc_verify)), logit_bonus=lb_frozen,
                         record_replays=bool(args.save_replays),
                         live_path=_live_path, iter_no=it)
