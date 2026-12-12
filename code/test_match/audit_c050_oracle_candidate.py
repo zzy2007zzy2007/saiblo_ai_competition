@@ -31,6 +31,7 @@ SDK_OP_RE = re.compile(
 )
 ROUND_RE = re.compile(r"\[azai\]\s+round=(\d+)\b")
 STATS_RE = re.compile(r"\[oracle\]\s+注入(?:累计|统计):")
+DISCARD_RE = re.compile(r"\[oracle\]\s+proposal_discard round=(\d+) family=build action=(.*)$")
 TYPE_NAMES = {11: "BUILD_TOWER", 12: "UPGRADE_TOWER", 13: "DOWNGRADE_TOWER",
               21: "USE_LIGHTNING_STORM", 22: "USE_EMP_BLASTER", 23: "USE_DEFLECTOR",
               24: "USE_EMERGENCY_EVASION", 31: "UPGRADE_GENERATION_SPEED",
@@ -83,7 +84,8 @@ def _sdk_ops(raw: str) -> list[list[int]]:
     return found
 
 
-def _steps(path: Path, seed: int, seat: int, *, expect_enabled: bool) -> dict[str, Any]:
+def _steps(path: Path, seed: int, seat: int, *, expect_enabled: bool,
+           require_build_only: bool = False) -> dict[str, Any]:
     parsed = inject.parse_stderr(path)
     if not parsed.get("exists"):
         return {"stderr": str(path), "valid": False, "errors": ["missing stderr"], "details": []}
@@ -97,6 +99,12 @@ def _steps(path: Path, seed: int, seat: int, *, expect_enabled: bool) -> dict[st
         errors.append("oracle activation/disable failure marker present")
     if expect_enabled and not text.count(f"seed={seed} player={seat} timeout="):
         errors.append(f"activation identity does not name seed={seed} player={seat}")
+    if require_build_only and "proposal family gate enabled: family=build" not in text:
+        errors.append("build-only proposal family gate startup confirmation missing")
+    if not require_build_only and ("proposal family gate enabled:" in text
+                                   or "proposal_discard " in text
+                                   or "proposal_family=" in text):
+        errors.append("unexpected proposal-family filter evidence; use --require-build-only for this arm")
     if not expect_enabled and "AZAI_ORACLE_INJECT 为空" not in text:
         errors.append("C002 did not log that oracle injection is disabled")
 
@@ -125,6 +133,8 @@ def _steps(path: Path, seed: int, seat: int, *, expect_enabled: bool) -> dict[st
             continue
         if dup == new or not action:
             errors.append(f"round {round_no}: expected non-HOLD proposal with exactly one of dup/new")
+        if require_build_only and not any(op[0] == 11 for op in action):
+            errors.append(f"round {round_no}: accepted proposal contains no BUILD_TOWER: {action}")
         if (int(hit) == 1) != (chosen == action):
             errors.append(f"round {round_no}: hit flag disagrees with proposal/chosen action")
         steps.append({"round": round_no, "line": line_no, "action": action,
@@ -141,9 +151,42 @@ def _steps(path: Path, seed: int, seat: int, *, expect_enabled: bool) -> dict[st
 
     stats_lines = [(i, line) for i, line in enumerate(text.splitlines()) if STATS_RE.search(line)]
     latest_stats_line = stats_lines[-1][0] if stats_lines else None
+    discarded = []
+    for line_no, line in enumerate(text.splitlines(), 1):
+        match = DISCARD_RE.search(line)
+        if not match:
+            continue
+        try:
+            action = _parse_action(match.group(2))
+        except ValueError as exc:
+            errors.append(f"malformed build-family discarded bundle line {line_no}: {exc}")
+            continue
+        if not action:
+            errors.append(f"line {line_no}: discarded proposal is empty")
+        if any(op[0] == 11 for op in action):
+            errors.append(f"line {line_no}: discarded proposal contains BUILD_TOWER: {action}")
+        discarded.append({"round": int(match.group(1)), "line": line_no, "action": action})
+    all_rounds = [s["round"] for s in steps] + [d["round"] for d in discarded]
+    if len(all_rounds) != len(set(all_rounds)):
+        errors.append("accepted and discarded proposals have duplicate/overlapping round IDs")
+    cumulative_discarded = [d for d in discarded
+                            if latest_stats_line is not None and d["line"] - 1 <= latest_stats_line]
     coverage_start = 0 if latest_stats_line is None else latest_stats_line + 1
     trailing_rounds = [int(m.group(1)) for line in text.splitlines()[coverage_start:]
                        if (m := ROUND_RE.search(line))]
+    if require_build_only:
+        logged_discarded = int(cumulative.get("proposal_discarded", -1))
+        if latest_stats_line is not None and logged_discarded != len(cumulative_discarded):
+            errors.append(f"discarded proposal log/count mismatch through latest stats: "
+                          f"logs={len(cumulative_discarded)} stats={logged_discarded}")
+        if latest_stats_line is not None and not trailing_rounds:
+            covered_steps = sum(s["line"] - 1 <= latest_stats_line for s in steps)
+            accounted = (covered_steps + len(cumulative_discarded) + int(cumulative.get("skipped_hold", 0))
+                         + int(cumulative.get("illegal", 0)))
+            if parse_floor != accounted:
+                errors.append(f"complete query accounting mismatch: ok={parse_floor} accepted={covered_steps} "
+                              f"discarded={len(cumulative_discarded)} skipped_hold={cumulative.get('skipped_hold', 0)} "
+                              f"illegal={cumulative.get('illegal', 0)}")
     return {"stderr": str(path), "valid": not errors, "errors": errors,
             "activation_records": enabled, "steps": len(steps), "details": steps,
             "step_counts": {"new": sum(s["new"] == 1 for s in steps),
@@ -151,6 +194,7 @@ def _steps(path: Path, seed: int, seat: int, *, expect_enabled: bool) -> dict[st
                 "new_hit": sum(s["new"] == 1 and s["hit"] == 1 for s in steps)},
             "query_failures": query_failures,
             "latest_cumulative_stats": cumulative, "decision_time_seconds": parsed.get("dec"),
+            "discarded_proposals": len(discarded), "discarded_details": discarded,
             "latest_cumulative_line_number": None if latest_stats_line is None else latest_stats_line + 1,
             "uncovered_rounds_after_latest_cumulative": trailing_rounds,
             "type_counts": _type_counts(steps)}
@@ -174,7 +218,8 @@ def _type_counts(steps: list[dict]) -> dict[str, Any]:
 
 
 def _audit_arm(directory: Path, stderr_dir: Path, seeds: list[int], stderr_tag: str,
-               *, expect_oracle: bool, opponent_label: str) -> dict[str, Any]:
+               *, expect_oracle: bool, opponent_label: str,
+               require_build_only: bool = False) -> dict[str, Any]:
     errors: list[str] = []
     arm = paired.audit_arm(directory, seeds, M52_LABEL, opponent_label)
     diagnostics = []
@@ -186,7 +231,8 @@ def _audit_arm(directory: Path, stderr_dir: Path, seeds: list[int], stderr_tag: 
             except (OSError, UnicodeError, ValueError) as exc:
                 startup = {"valid": False, "error": str(exc), "stderr": str(path)}
                 errors.append(f"seed {seed} P{seat}: startup mismatch: {exc}")
-            candidate_stderr = _steps(path, seed, seat, expect_enabled=expect_oracle)
+            candidate_stderr = _steps(path, seed, seat, expect_enabled=expect_oracle,
+                                      require_build_only=require_build_only)
             if expect_oracle and not candidate_stderr.get("activation_records"):
                 errors.append(f"seed {seed} P{seat}: expected oracle-enabled arm")
             if not expect_oracle and candidate_stderr.get("activation_records"):
@@ -248,9 +294,10 @@ def _match_sdk_steps(log_path: Path, seat: int, steps: list[dict]) -> dict[str, 
 
 def audit(candidate_dir: Path, stderr_dir: Path, seeds: list[int], candidate_tag: str,
           baseline_dir: Path | None = None, baseline_tag: str | None = None, *,
-          opponent_label: str = RUNNERUP_LABEL) -> dict[str, Any]:
+          opponent_label: str = RUNNERUP_LABEL, require_build_only: bool = False) -> dict[str, Any]:
     candidate = _audit_arm(candidate_dir, stderr_dir, seeds, candidate_tag,
-                           expect_oracle=True, opponent_label=opponent_label)
+                           expect_oracle=True, opponent_label=opponent_label,
+                           require_build_only=require_build_only)
     report: dict[str, Any] = {"seeds": seeds, "candidate": candidate, "baseline": None, "paired_effect": None}
     if baseline_dir is not None:
         if not baseline_tag:
@@ -284,6 +331,8 @@ def main() -> int:
                         help="SDK label for the actual opponent, independent of the proposal source")
     parser.add_argument("--diagnostic-only", action="store_true",
                         help="allow nonterminal smoke logs; never counts them as match results")
+    parser.add_argument("--require-build-only", action="store_true",
+                        help="require candidate startup gate and audit accepted/discarded proposal families")
     parser.add_argument("--out", type=Path, help="optional new JSON report path (exclusive create)")
     args = parser.parse_args()
     try:
@@ -291,7 +340,7 @@ def main() -> int:
         report = audit(_resolve(args.candidate_dir), _resolve(args.stderr_dir), seeds,
             args.candidate_stderr_tag,
             None if args.baseline_dir is None else _resolve(args.baseline_dir), args.baseline_stderr_tag,
-            opponent_label=args.opponent_label)
+            opponent_label=args.opponent_label, require_build_only=args.require_build_only)
     except ValueError as exc:
         parser.error(str(exc))
     if args.out:

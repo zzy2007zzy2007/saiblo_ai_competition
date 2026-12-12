@@ -638,6 +638,7 @@ _ORACLE: dict = {
     #   只计 `skipped_hold`。用途：给"**真外部动作**"定价——HOLD 的功劳已经由 `AZAI_ALWAYS_HOLD`
     #   单独控制住（两臂都开），所以两臂之差 = 非 HOLD 外部动作的净价值。
     "skip_hold": 0, "skipped_hold": 0,
+    "proposal_family": "", "proposal_discarded": 0,
     "ms": [],             # 每次 ask 的墙钟（毫秒）
     "pending_opp": None,  # P1 用：本回合的对手操作块原文
     "last_bundle": None,  # 上一回合注入的 bundle（命中日志用）
@@ -941,6 +942,9 @@ def _oracle_stats_text() -> str:
            f"hit={st['hit']} hit_new={st['hit_new']} hit_dup={st['hit_dup']} "
            f"hit_sel={st['hit_sel']} illegal={st['illegal']} "
            f"timeout={st['timeouts']} dead={st['dead']}")
+    if st.get("proposal_family"):
+        txt += (f" proposal_family={st['proposal_family']}"
+                f" proposal_discarded={int(st.get('proposal_discarded', 0))}")
     # 2026-10-29：重建/重启/空过 三个读数（默认全 0 ⇒ 老批次那一行**逐字不变**）
     if int(st.get("rebuilds", 0)) or int(st.get("rebuild_fail", 0)) or int(st.get("restarts", 0)) \
             or int(st.get("hold", 0)) or int(st.get("skipped_hold", 0)):
@@ -1949,6 +1953,12 @@ def main() -> int:
         except ValueError:
             _ORACLE["skip_hold"] = 0
         _ORACLE["off"] = True
+        family = _env("AZAI_ORACLE_PROPOSAL_FAMILY", "").strip().lower()
+        if family not in ("", "build"):
+            _log(f"[oracle] ⚠️ AZAI_ORACLE_PROPOSAL_FAMILY={family!r} unsupported; expected 'build'")
+            raise ValueError(f"unsupported AZAI_ORACLE_PROPOSAL_FAMILY: {family!r}")
+        _ORACLE["proposal_family"] = family
+        _ORACLE["proposal_discarded"] = 0
         # 2026-10-28：**安慰剂臂**（`AZAI_ORACLE_PLACEBO=1`，见 docs/placebo_inject_ab_20261028.md）
         #   = 走**同一条**注入通道，但候选不由亚军给、本地随机抽一个合法 op（**不查 oracle、不起子进程**）。
         #   `AZAI_ORACLE_PLACEBO_HOLD_P`（默认 0）是该决策走 HOLD 的概率：P 臂 0（每次都给一个非 HOLD op，
@@ -2009,6 +2019,8 @@ def main() -> int:
             _log(f"[oracle] 注入已启用: exe={_exe} seed={seed} player={player} "
                  f"timeout={_ORACLE['timeout']:g}s（**每回合都要喂**，跳回合会永久错位）"
                  f" 重建上限={_ORACLE['rebuild_max']} 主动重启每={_ORACLE['restart_every'] or '关'}")
+            if _ORACLE["proposal_family"]:
+                _log(f"[oracle] proposal family gate enabled: family={_ORACLE['proposal_family']}")
         except Exception as exc:  # noqa: BLE001
             _ORACLE["off"] = True
             _ORACLE["obj"] = None
@@ -2163,6 +2175,18 @@ def main() -> int:
             st["illegal"] += 1
             st["last_bundle"] = None
             mcts.set_extra_bundles(None)
+            return
+        # Optional diagnostic gate: validate and translate the complete group first, then
+        # keep that whole group only when it contains BUILD_TOWER (opcode 11).
+        family = st.get("proposal_family", "")
+        if family == "build" and not any(int(op[0]) == int(OperationType.BUILD_TOWER) for op in bundle):
+            st["proposal_discarded"] = int(st.get("proposal_discarded", 0)) + 1
+            _log(f"[oracle] proposal_discard round={rnd} family=build action={bundle}")
+            st["last_bundle"] = None
+            st["round_log"] = None
+            st["round_new"] = st["round_dup"] = None
+            if hasattr(mcts, "set_extra_bundles"):
+                mcts.set_extra_bundles(None)
             return
         st["inject"] += 1
         st["pending"] = True
