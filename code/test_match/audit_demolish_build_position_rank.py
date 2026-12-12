@@ -159,8 +159,11 @@ def _evaluate(model, device, state, player: int, true_ops: list[list[int]],
     return row
 
 
-def _c050_rows(audit: Path, limit: int | None):
+def _c050_rows(audit: Path, limit: int | None, *, source_name: str = "c050_first_six",
+               expected_count: int | None = None, expected_opponent: str | None = None):
     audited = c050._load_targets(audit)
+    if expected_opponent is not None and any(target["opponent"] != expected_opponent for target in audited):
+        raise RuntimeError(f"expected all audited roots versus {expected_opponent}")
     eligible_n = sum([int(op[0]) for op in target["sdk_action"]] ==
                      [c042.collector.DOWNGRADE, c042.collector.BUILD] for target in audited)
     rows = []
@@ -169,9 +172,11 @@ def _c050_rows(audit: Path, limit: int | None):
         if [op[0] for op in ops] != [c042.collector.DOWNGRADE, c042.collector.BUILD]:
             continue
         state = c050._replay_state(Path(target["game_log"]), target["seed"], target["seat"], target["round"])
-        rows.append((state, target["seat"], ops, "c050_first_six", target["opponent"], target["seed"], target["round"]))
+        rows.append((state, target["seat"], ops, source_name, target["opponent"], target["seed"], target["round"]))
         if limit is not None and len(rows) >= limit:
             break
+    if limit is None and expected_count is not None and len(rows) != expected_count:
+        raise RuntimeError(f"expected {expected_count} exact DOWNGRADE->BUILD groups, got {len(rows)}")
     return rows, {"audited_multiop_denominator": len(audited), "strict_downgrade_build_groups": eligible_n,
                   "other_supported_multiop_groups": len(audited) - eligible_n,
                   "replay_attempted": len(rows), "replay_failures": 0}
@@ -242,7 +247,7 @@ def _summarize(rows: list[dict]) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--source", choices=("c050", "locked", "both"), default="both")
+    ap.add_argument("--source", choices=("c050", "c050_champion", "locked", "both"), default="both")
     ap.add_argument("--c050-audit", type=Path, default=DEFAULT_C050)
     ap.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     ap.add_argument("--checkpoint", type=Path, default=DEFAULT_CKPT)
@@ -265,11 +270,17 @@ def main() -> int:
     source_diagnostics = {}
     if args.source in ("c050", "both"):
         sources["c050_first_six"], source_diagnostics["c050_first_six"] = _c050_rows(args.c050_audit, args.limit)
+    if args.source == "c050_champion":
+        sources["c050_champion"], source_diagnostics["c050_champion"] = _c050_rows(
+            args.c050_audit, args.limit, source_name="c050_champion", expected_count=196,
+            expected_opponent="champion")
     if args.source in ("locked", "both"):
         locked, manifest, source_diagnostics["c042_locked_test"] = _locked_rows(args.dataset, args.limit)
         sources["c042_locked_test"] = locked
     records = []
     replays = {"c050_first_six": 0, "c042_locked_test": 0}
+    if args.source == "c050_champion":
+        replays["c050_champion"] = 0
     for source, items in sources.items():
         for i, (state, player, ops, _src, opponent, seed, rnd) in enumerate(items, 1):
             replays[source] += 1
@@ -293,6 +304,9 @@ def main() -> int:
         "by_source_seed": {f"{source}/{seed}": _summarize([r for r in records if r["source"] == source and r["seed"] == seed])
                             for source, seed in sorted({(r["source"], r["seed"]) for r in records})},
         "roots": records}
+    if args.source == "c050_champion":
+        out["by_source_seat"] = {f"{source}/P{seat}": _summarize([r for r in records if r["source"] == source and r["seat"] == seat])
+                                 for source, seat in sorted({(r["source"], r["seat"]) for r in records})}
     out_path = args.out if args.out.is_absolute() else ROOT / args.out
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -235,8 +235,11 @@ def _summary(rows: list[dict]) -> dict:
 def _load_targets(audit_path: Path) -> list[dict]:
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
     candidate = audit.get("candidate", {})
-    if not candidate.get("diagnostics_valid") or not candidate.get("native_results", {}).get("complete"):
-        raise RuntimeError("first-six C050 audit must have valid diagnostics and six native terminal games")
+    native = candidate.get("native_results", {})
+    champion_transfer = (audit.get("complete") is True and audit.get("native_results_complete") is True
+                        and candidate.get("diagnostics_valid") is True and native.get("opponent") == "champion")
+    if not candidate.get("diagnostics_valid") or not native.get("complete"):
+        raise RuntimeError("C050 audit must have valid diagnostics and complete native terminal games")
     valid_keys = {(int(r["seed"]), int(r["seat"])) for r in candidate["native_results"]["rows"]}
     logs = {(int(r["seed"]), int(r["seat"])): Path(r["log"])
             for r in candidate["native_results"]["rows"]}
@@ -265,13 +268,19 @@ def _load_targets(audit_path: Path) -> list[dict]:
             targets.append({"seed": seed, "seat": seat, "round": rnd,
                 "opponent": candidate["native_results"]["opponent"], "proposal": proposal,
                 "sdk_action": check["sdk_action"], "game_log": str(logs[(seed, seat)])})
-    if len(candidate["native_results"]["rows"]) != 6 or sorted(
-            {int(r["seed"]) for r in candidate["native_results"]["rows"]}) != [8750500, 8750501, 8750502]:
+    if champion_transfer:
+        expected_seeds = list(range(8750700, 8750708))
+        if len(native["rows"]) != 16 or sorted({int(r["seed"]) for r in native["rows"]}) != expected_seeds:
+            raise RuntimeError("champion transfer source must contain seeds 8750700-8750707 and 16 native games")
+    elif len(native["rows"]) != 6 or sorted(
+            {int(r["seed"]) for r in native["rows"]}) != [8750500, 8750501, 8750502]:
         raise RuntimeError("source must be the audited first six C050 games at seeds 8750500-8750502")
     if not targets:
         raise RuntimeError("no audited new+hit multi-operation C050 groups found")
-    if len(targets) != 71:
-        raise RuntimeError(f"first-six audit expected 71 executed multi-operation new+hit groups; got {len(targets)}")
+    expected_count = 266 if champion_transfer else 71
+    if len(targets) != expected_count:
+        label = "champion transfer" if champion_transfer else "first-six"
+        raise RuntimeError(f"{label} audit expected {expected_count} executed multi-operation new+hit groups; got {len(targets)}")
     return targets
 
 
