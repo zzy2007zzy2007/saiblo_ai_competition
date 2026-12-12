@@ -20946,3 +20946,58 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_070347_c064_vs_c015_direct_s1hp_8751400_20261213/output.log`
 - **result**: C064 对 C015 23 胜 41 负，平均血差 −2.06，64 局全部有效。
+
+## 2026-12-13 07:10:47 — ppo_quiet_future_frozen_smoke_20261213
+
+- **commit**: `12c8bbe` (dirty: 10 files)
+- **exit**: 0，用时 15s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --max-rounds 128 --minibatch 32 --epochs 2 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_frozen_smoke_20261213
+  ```
+- **output**: `training_history/runs/20261213_071047_ppo_quiet_future_frozen_smoke_20261213/output.log`
+- **result**: 冻结 E3 的 18 个原始张量，GPU 更新和 checkpoint 往返通过。
+
+## 2026-12-13 07:11:40 — ppo_quiet_future_frozen_32g_mb512_main_20261213
+
+- **commit**: `e43de02` (dirty: 9 files)
+- **exit**: 0，用时 1923s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_frozen_32g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_071140_ppo_quiet_future_frozen_32g_mb512_main_20261213/output.log`
+- **result**: C065 12×32 局完成，377,428 个决策，全部检查通过。E3 原始 18 张量未变。
+
+## 2026-12-13 07:43:50 — c065_vs_c015_direct_s1hp_8751400_20261213
+
+- **commit**: `e43de02` (dirty: 9 files)
+- **exit**: 0，用时 299s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c065_vs_c015_direct_s1hp_8751400_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751400 8751401 8751402 8751403 8751404 8751405 8751406 8751407 8751408 8751409 8751410 8751411 8751412 8751413 8751414 8751415 8751416 8751417 8751418 8751419 8751420 8751421 8751422 8751423 8751424 8751425 8751426 8751427 8751428 8751429 8751430 8751431 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c065_vs_c015_direct_s1hp_8751400_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_frozen_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_074350_c065_vs_c015_direct_s1hp_8751400_20261213/output.log`
+- **result**: C065 对 C015 换座 32 胜 32 负，平均血差 +0.17。
+
+## 2026-12-13 07:48:55 — quiet_groups_main512_frozen_20261213
+
+- **commit**: `e43de02` (dirty: 9 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_frozen_32g_mb512_main_20261213/iter0012.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_main512_frozen.json
+  ```
+- **output**: `training_history/runs/20261213_074855_quiet_groups_main512_frozen_20261213/output.log`
+- **result**: 冻结面板相较 E3 改变 14/768，重复棋盘与重复 stats 各改变 1、10 次。
+
+## 2026-12-13 07:49:14 — quiet_rng_main512_frozen_20261213
+
+- **commit**: `e43de02` (dirty: 9 files)
+- **exit**: 0，用时 27s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_main512_frozen.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_main512_frozen.json
+  ```
+- **output**: `training_history/runs/20261213_074914_quiet_rng_main512_frozen_20261213/output.log`
+- **result**: C065 换流改变首选 29/3072 次，涉及 15 个根。
