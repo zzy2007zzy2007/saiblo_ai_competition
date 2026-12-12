@@ -88,6 +88,7 @@ from my_ai.az_intent.ppo_v3_pos import (     # noqa: E402 —— 位置层/可�
     BUILD_CLS, DOWNGRADE_CLS, HOLD_CLS, NUM_CLASSES, assert_cpp_engine, available_classes,
     class_semantics, engine_tag, macro_classes, step_decision)
 from my_ai.az_intent import live_progress  # noqa: E402,F401 —— 采样实时进度（<run>/live.json）
+from my_ai.az_intent.quiet_future_obs import HORIZON, encode_quiet_future_fp16
 
 # ─── 常量 ───────────────────────────────────────────────────────────────────
 MAX_WORKERS = 8               # 仓库铁律：总进程 ≤ 16 ⇒ workers ≤ 8（训练/评估不叠加）
@@ -257,7 +258,8 @@ def aux_values(aux: Any, stats: torch.Tensor, avail_mask: torch.Tensor,
 COLUMN_NP_DTYPES = {"stats": "float32", "player": "int64", "seat": "int64",
                     "macro_id": "int64", "avail_mask": "bool", "logp_old": "float32",
                     "reward": "float64", "round": "int64", "game_id": "int64",
-                    "q_center": "float64"}
+                    "q_center": "float64", "future_board": "float16",
+                    "future_stats": "float16", "future_valid": "bool"}
 COLUMN_ALIGN = 64          # 每列起点按 64 B 对齐（SIMD/cache 友好；也让偏移好读）
 
 
@@ -284,7 +286,8 @@ def quantize_board(board: Any, board_dtype: str = "fp32") -> tuple[np.ndarray, n
 
 def column_shapes(n_rows: int, n_macro: int, *, stats_dim: int,
                   board_shape: Sequence[int] = BOARD_SHAPE,
-                  entity_shape: Sequence[int] | None = None) -> dict[str, tuple[int, ...]]:
+                  entity_shape: Sequence[int] | None = None,
+                  quiet_future: bool = False) -> dict[str, tuple[int, ...]]:
     """每个列的形状（**第一维恒为行数**）。"""
     n = int(n_rows)
     shapes = {"board": (n,) + tuple(int(x) for x in board_shape),
@@ -294,12 +297,17 @@ def column_shapes(n_rows: int, n_macro: int, *, stats_dim: int,
             "reward": (n,), "round": (n,), "game_id": (n,), "q_center": (n,)}
     if entity_shape is not None:
         shapes["entities"] = (n,) + tuple(int(x) for x in entity_shape)
+    if quiet_future:
+        shapes["future_board"] = (n, HORIZON, *BOARD_SHAPE)
+        shapes["future_stats"] = (n, HORIZON, 42)
+        shapes["future_valid"] = (n, HORIZON)
     return shapes
 
 
 def column_plan(n_rows: int, n_macro: int, *, stats_dim: int, board_dtype: str = "fp32",
                 board_shape: Sequence[int] = BOARD_SHAPE,
-                entity_shape: Sequence[int] | None = None) -> dict[str, Any]:
+                entity_shape: Sequence[int] | None = None,
+                quiet_future: bool = False) -> dict[str, Any]:
     """**列布局**（主进程与 worker 共用同一份 ⇒ 双方切出来的列逐位对齐）。
 
     `{"n", "n_macro", "stats_dim", "board_dtype", "nbytes", "specs": {col: {dtype, shape,
@@ -307,12 +315,14 @@ def column_plan(n_rows: int, n_macro: int, *, stats_dim: int, board_dtype: str =
     连续内存里（board 最大，排第一）。
     """
     shapes = column_shapes(n_rows, n_macro, stats_dim=stats_dim, board_shape=board_shape,
-                           entity_shape=entity_shape)
+                           entity_shape=entity_shape, quiet_future=quiet_future)
     specs: dict[str, dict[str, Any]] = {}
     off = 0
     columns = list(RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS)
     if entity_shape is not None:
         columns.append("entities")
+    if quiet_future:
+        columns.extend(RolloutBuffer.FUTURE_COLUMNS)
     for k in columns:
         dt = (board_np_dtype(board_dtype) if k == "board" else
               np.dtype("float32") if k == "entities" else np.dtype(COLUMN_NP_DTYPES[k]))
@@ -441,10 +451,11 @@ def _minnan(a: float, b: float) -> float:
 def allocate_columns(n_rows: int, n_macro: int, *, stats_dim: int, board_dtype: str = "fp32",
                      board_shape: Sequence[int] = BOARD_SHAPE,
                      entity_shape: Sequence[int] | None = None,
+                     quiet_future: bool = False,
                      ) -> tuple[dict[str, np.ndarray], dict[str, Any], np.ndarray]:
     """**一次 `np.empty`** 分配所有列（普通内存版；共享内存版见 `ResidentPool.collect_prealloc`）。"""
     plan = column_plan(n_rows, n_macro, stats_dim=stats_dim, board_dtype=board_dtype,
-                       board_shape=board_shape, entity_shape=entity_shape)
+                       board_shape=board_shape, entity_shape=entity_shape, quiet_future=quiet_future)
     raw = np.empty(max(int(plan["nbytes"]), 1), dtype=np.uint8)     # 页未 touch ⇒ 不占物理内存
     return columns_from_buffer(raw, plan), plan, raw
 
@@ -463,6 +474,7 @@ def write_rows_into(cols: dict[str, np.ndarray], off: int, rows: Sequence[dict],
         raise ValueError("rows 与 buffer 的 entities 列不一致")
     m_dim = int(cols["avail_mask"].shape[1])
     s_dim = int(cols_stats.shape[1])
+    future_keys = RolloutBuffer.FUTURE_COLUMNS if "future_board" in cols else ()
     for i, r in enumerate(rows):
         j = int(off) + i
         b = r["board"]
@@ -471,6 +483,12 @@ def write_rows_into(cols: dict[str, np.ndarray], off: int, rows: Sequence[dict],
         if int(np.shape(s)[-1]) != s_dim:
             raise ValueError(f"stats 宽 {np.shape(s)[-1]} ≠ 预分配的 {s_dim}（board_dtype/维度错？）")
         cols_stats[j] = s
+        if bool(future_keys) != any(k in r for k in RolloutBuffer.FUTURE_COLUMNS):
+            raise ValueError("rows 与 buffer 的静默未来列不一致")
+        for key in future_keys:
+            if key not in r or np.shape(r[key]) != cols[key].shape[1:]:
+                raise ValueError(f"静默未来列 {key} 缺失或形状不匹配")
+            cols[key][j] = r[key]
         if "entities" in cols:
             e = np.asarray(r["entities"], dtype=np.float32)
             if tuple(e.shape) != tuple(cols["entities"].shape[1:]):
@@ -516,7 +534,8 @@ def rows_to_buffer_prealloc(rows: Sequence[dict], *, n_macro: int | None = None,
     cols, _plan, _raw = allocate_columns(len(rows), n_macro, stats_dim=stats_dim,
                                          board_dtype=bd,
                                          board_shape=np.shape(rows[0]["board"]),
-                                         entity_shape=entity_shape)
+                                         entity_shape=entity_shape,
+                                         quiet_future="future_board" in rows[0])
     write_rows_into(cols, 0, rows, reward_key=reward_key)
     if int(cols["avail_mask"].shape[-1]) != n_macro:
         raise ValueError(f"avail_mask 宽 {cols['avail_mask'].shape[-1]} ≠ n_macro {n_macro}")
@@ -528,13 +547,21 @@ FP_COLUMNS = ("board", "stats", "player", "seat", "macro_id", "logp_old", "rewar
               "round", "game_id", "q_center")
 
 
-def _fp_of(arrays: dict[str, np.ndarray], columns: Sequence[str] = FP_COLUMNS) -> dict[str, Any]:
+def _fp_of(arrays: dict[str, np.ndarray], columns: Sequence[str] = FP_COLUMNS,
+           *, future_rows: Sequence[dict] | None = None) -> dict[str, Any]:
     h = hashlib.sha256()
     for k in columns:
         a = np.ascontiguousarray(arrays[k])
         h.update(k.encode())
         h.update(str(a.dtype).encode())
-        h.update(a.tobytes())
+        h.update(a)
+    # Hash each future frame sequence directly without stacking a game's large boards.
+    if future_rows:
+        for key in RolloutBuffer.FUTURE_COLUMNS:
+            h.update(key.encode())
+            h.update(COLUMN_NP_DTYPES[key].encode())
+            for row in future_rows:
+                h.update(np.ascontiguousarray(row[key], dtype=COLUMN_NP_DTYPES[key]))
     return {"sha256": h.hexdigest(), "n": int(np.shape(arrays["player"])[0])}
 
 
@@ -567,13 +594,16 @@ def rows_fingerprint(rows: Sequence[dict], *, reward_key: str = "reward",
         if "entities" in r:
             cols.setdefault("entities", []).append(np.asarray(r["entities"], dtype=np.float32))
     fp_columns = FP_COLUMNS + (("entities",) if "entities" in cols else ())
-    return _fp_of({k: np.asarray(v) for k, v in cols.items()}, fp_columns)
+    return _fp_of({k: np.asarray(v) for k, v in cols.items()}, fp_columns,
+                  future_rows=rows if rows and "future_board" in rows[0] else None)
 
 
 def columns_fingerprint(cols: dict[str, np.ndarray], off: int, n: int) -> dict[str, Any]:
     """预分配列里 `[off, off+n)` 那一段的指纹（**目标**侧，零拷贝切片）。"""
     lo, hi = int(off), int(off) + int(n)
     fp_columns = FP_COLUMNS + (("entities",) if "entities" in cols else ())
+    if "future_board" in cols:
+        fp_columns += RolloutBuffer.FUTURE_COLUMNS
     return _fp_of({k: cols[k][lo:hi] for k in fp_columns}, fp_columns)
 
 
@@ -680,9 +710,16 @@ def assert_buffers_equal(a: RolloutBuffer, b: RolloutBuffer, *, tag: str = "",
     bad: list[str] = []
     if len(a) != len(b):
         raise AssertionError(f"{tag} buffer 行数不同：{len(a)} vs {len(b)}")
-    for k in (RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS):
+    if ca.keys() != cb.keys():
+        raise AssertionError(f"{tag} buffer 列不同：{ca.keys() ^ cb.keys()}")
+    for k in ca:
         x, y = np.asarray(ca[k]), np.asarray(cb[k])
-        same = bool(x.dtype == y.dtype and x.shape == y.shape and np.array_equal(x, y))
+        same = x.dtype == y.dtype and x.shape == y.shape
+        if same and k == "future_board":
+            # Bound the comparison scratch space even for a multi-GiB rollout.
+            same = all(np.array_equal(x[i:i + 32], y[i:i + 32]) for i in range(0, len(x), 32))
+        elif same:
+            same = np.array_equal(x, y)
         report["cols"][k] = same
         if not same:
             bad.append(f"{k}（dtype {x.dtype} vs {y.dtype}）")
@@ -918,6 +955,9 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 from my_ai.az_intent.ppo_hybrid_observation import encode_entities
 
                 entities = np.asarray(encode_entities(state, player), dtype=np.float32)
+            future = None
+            if getattr(policy, "quiet_future", False):
+                future = encode_quiet_future_fp16(state, player, feat)
             t2 = time.perf_counter()
             if stats.shape[0] != want_stats:
                 raise RuntimeError(
@@ -936,6 +976,9 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 policy_obs = {"board": board_t, "stats": stats_t}
                 if entities is not None:
                     policy_obs["entities"] = torch.from_numpy(entities).to(device)
+                if future is not None:
+                    for key, array in future.items():
+                        policy_obs[key] = torch.from_numpy(array).to(device)
                 logits = policy(policy_obs)                                    # (M,)
                 if lb is not None:
                     # **变体 B**：`class_logits += λ·[f_j − mean_{j∈scope} f_j]`（mask 之前）
@@ -1078,6 +1121,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             })
             if entities is not None:
                 rows[-1]["entities"] = entities
+            if future is not None:
+                rows[-1].update(future)
             pending[player] = (len(rows) - 1, d_now)
             hist[cls] += 1
             if cls == HOLD_CLS:
@@ -1250,6 +1295,9 @@ def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
     rows = list(rows)
     if not rows:
         raise ValueError("空 rows")
+    if any(k in row for row in rows for k in RolloutBuffer.FUTURE_COLUMNS):
+        return rows_to_buffer_prealloc(rows, n_macro=n_macro, board_dtype=board_dtype,
+                                       reward_key=reward_key, check_fields=check_fields)
     missing = [k for k in ROW_FIELDS if k not in rows[0]] if check_fields else []
     if missing:
         raise KeyError(f"rows 缺字段 {missing}（不是 `collect_game_policy` 产的？）")
@@ -1291,6 +1339,9 @@ def buffer_fingerprint(rows: Sequence[dict]) -> dict[str, Any]:
         h.update(np.asarray(r["stats"], dtype=np.float32).tobytes())
         if "entities" in r:
             h.update(np.asarray(r["entities"], dtype=np.float32).tobytes())
+        if "future_board" in r:
+            for key in RolloutBuffer.FUTURE_COLUMNS:
+                h.update(np.ascontiguousarray(r[key]))
         h.update(int(r["macro_id"]).to_bytes(4, "little", signed=True))
         h.update(int(r["round"]).to_bytes(4, "little", signed=True))
     return {"n": len(rows), "board_stats_hash": h.hexdigest(),
@@ -1426,6 +1477,7 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None,
                     "gn_groups": int(getattr(enc, "gn_groups", 8)),
                     "stats_dim": int(getattr(enc, "STATS_DIM", 42))}
     spec = {"arch": arch,
+            "quiet_future": bool(getattr(policy, "quiet_future", False)),
             **({"hybrid_m": int(getattr(policy, "hybrid_m", 0)),
                 "hybrid_rope": bool(getattr(policy, "hybrid_rope", False))}
                if arch == "hybrid" else {}),
@@ -1476,7 +1528,8 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
                  arch=arch, small_ch=small.get("ch"), small_conv=small.get("n_conv"),
                  small_dropout=small.get("dropout"), head_mlp=head_mlp, critic=critic,
                  value_ch=vcnn.get("ch"), value_conv=vcnn.get("n_conv"),
-                 hybrid_m=spec.get("hybrid_m", 0), hybrid_rope=spec.get("hybrid_rope", False))
+                 hybrid_m=spec.get("hybrid_m", 0), hybrid_rope=spec.get("hybrid_rope", False),
+                 quiet_future=bool(spec.get("quiet_future", False)))
     backbone = spec.get("backbone")
     if backbone is not None and arch == "bb" and pol.backend == "full" and spec.get("ckpt_path") is None:
         from my_ai.network import AntWarNetwork
@@ -2006,7 +2059,8 @@ class ResidentPool:
 
             entity_shape = ENTITY_SHAPE
         plan = column_plan(n_total, n_macro, stats_dim=sd, board_dtype=bd,
-                           board_shape=board_shape, entity_shape=entity_shape)
+                           board_shape=board_shape, entity_shape=entity_shape,
+                           quiet_future=bool(self.spec.get("quiet_future", False)))
         t0 = time.perf_counter()
         shm = None
         if str(ipc) == "shm":
