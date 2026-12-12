@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only audit of C055 runtime telemetry and optional paired champion results.
+"""Read-only audit of C055 runtime telemetry and optional paired external results.
 
 Live mode is a snapshot: decisions without a complete telemetry line and games
 without a valid native terminal RESULT are excluded from their respective
@@ -69,7 +69,8 @@ def parse_ops(rendered: str) -> list[list[int]]:
     return result
 
 
-def parse_logs(directory: Path, stderr_dir: Path, tag: str, live: bool) -> dict:
+def parse_logs(directory: Path, stderr_dir: Path, tag: str, live: bool,
+               seeds: range = EXPECTED_SEEDS) -> dict:
     game_paths = [p for p in input_files(directory)
                   if re.fullmatch(r"\d+r?\.log", p.name)]
     stderr_paths = sorted(stderr_dir.glob(f"*az_bridge_ai_m52_c055_quiet_rebuild*{tag}*.stderr.log")) if stderr_dir.exists() else []
@@ -162,7 +163,7 @@ def parse_logs(directory: Path, stderr_dir: Path, tag: str, live: bool) -> dict:
         "startup_coverage_ai_by_seed": [{"seed": seed, "ai_process": ai}
              for seed, ai in sorted(startup_coverage)],
         "startup_coverage_missing": [{"seed": seed, "ai_process": ai}
-             for seed in EXPECTED_SEEDS for ai in (0, 1) if (seed, ai) not in startup_coverage],
+             for seed in seeds for ai in (0, 1) if (seed, ai) not in startup_coverage],
         "cutoff_round_gt": EXPECTED["cutoff_round_gt"], "decisions_at_or_below_cutoff": below_cutoff,
         "decision_rows": len(decisions), "by_seat": {str(seat): sum(int(row["p"]) == seat for row in decisions)
                                                           for seat in (0, 1)},
@@ -186,7 +187,8 @@ def parse_logs(directory: Path, stderr_dir: Path, tag: str, live: bool) -> dict:
 
 
 def audit_games(log_dir: Path, baseline_dir: Path | None, live: bool,
-                candidate_label: str, baseline_label: str) -> dict:
+                candidate_label: str, baseline_label: str, seeds: range = EXPECTED_SEEDS,
+                opponent_label: str = "champion") -> dict:
     arms = {"c055": {}, "c002": {}}
     all_pending = []
     for name, directory, label in (("c055", log_dir, candidate_label), ("c002", baseline_dir, baseline_label)):
@@ -195,18 +197,18 @@ def audit_games(log_dir: Path, baseline_dir: Path | None, live: bool,
         rows = []
         invalid = []
         pending = []
-        for seed in EXPECTED_SEEDS:
+        for seed in seeds:
             for seat, suffix in ((0, ""), (1, "r")):
                 path = directory / f"{seed}{suffix}.log"
                 try:
-                    rows.append(paired.read_engine_result(path, seed, seat, label, "champion"))
+                    rows.append(paired.read_engine_result(path, seed, seat, label, opponent_label))
                 except (FileNotFoundError, UnicodeError, ValueError, KeyError) as exc:
                     status = "not_yet_written" if not path.exists() else "incomplete_or_invalid_terminal"
                     item = {"seed": seed, "seat": seat, "path": str(path), "status": status, "reason": str(exc)}
                     (pending if status == "not_yet_written" and live else invalid).append(item)
         if live:
             all_pending.extend({"arm": name, **item} for item in [*pending, *invalid])
-        result = {"label": name, "expected_games": len(EXPECTED_SEEDS) * 2,
+        result = {"label": name, "expected_games": len(seeds) * 2,
                   "valid_terminal_games": len(rows), "wins": sum(r["win"] for r in rows),
                   "win_rate": sum(r["win"] for r in rows) / len(rows) if rows else None,
                   "mean_hp_diff": statistics.mean(r["hp_diff"] for r in rows) if rows else None,
@@ -216,7 +218,7 @@ def audit_games(log_dir: Path, baseline_dir: Path | None, live: bool,
         arms[name] = result
     comparison = None
     if baseline_dir is not None:
-        comparison = paired.paired_effect(arms["c055"], arms["c002"], EXPECTED_SEEDS)
+        comparison = paired.paired_effect(arms["c055"], arms["c002"], seeds)
     return {"mode": "live_snapshot" if live else "strict_full", "arms": arms,
             "paired": comparison, "pending_games": all_pending}
 
@@ -238,17 +240,23 @@ def main() -> int:
     ap.add_argument("--logs-dir", type=Path, default=DEFAULT_LOGS)
     ap.add_argument("--stderr-dir", type=Path, default=ROOT / "match_results")
     ap.add_argument("--tag", default="c055_quiet_rebuild_champion_8750940_20261212")
-    ap.add_argument("--baseline-dir", type=Path, help="optional C002 control logs for seeds 8750940-8750947")
+    ap.add_argument("--baseline-dir", type=Path, help="optional C002 control logs for the same seeds")
+    ap.add_argument("--seed-start", type=int, default=EXPECTED_SEEDS.start)
+    ap.add_argument("--seed-count", type=int, default=len(EXPECTED_SEEDS))
+    ap.add_argument("--opponent-label", default="champion")
     ap.add_argument("--candidate-label", default="az_bridge_ai_m52_c055_quiet_rebuild")
     ap.add_argument("--baseline-label", default="az_bridge_ai_m52_criticleaf")
     ap.add_argument("--run-command", type=Path, default=ROOT / "training_history/runs/20261212_142343_c055_quiet_rebuild_champion_8750940_20261212/cmd.txt")
     ap.add_argument("--live", action="store_true", help="snapshot mode: pending/nonterminal games are excluded, never treated as failures")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     args = ap.parse_args()
-    telemetry = parse_logs(args.logs_dir, args.stderr_dir, args.tag, args.live)
+    if args.seed_count <= 0:
+        ap.error("--seed-count must be positive")
+    seeds = range(args.seed_start, args.seed_start + args.seed_count)
+    telemetry = parse_logs(args.logs_dir, args.stderr_dir, args.tag, args.live, seeds)
     result = {"expected_config": EXPECTED, "launcher_command": command_evidence(args.run_command),
               "runtime": telemetry, "games": audit_games(args.logs_dir, args.baseline_dir, args.live,
-                  args.candidate_label, args.baseline_label)}
+                  args.candidate_label, args.baseline_label, seeds, args.opponent_label)}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, ensure_ascii=False, indent=2)
