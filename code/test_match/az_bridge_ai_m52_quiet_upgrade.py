@@ -9,6 +9,9 @@ from pathlib import Path
 MODE = os.environ.get("AZAI_M52_QUIET_UPGRADE", "0").strip().lower()
 if MODE not in {"0", "quiet", "ppo"}:
     raise ValueError("AZAI_M52_QUIET_UPGRADE must be 0, quiet, or ppo")
+FROM_ROUND = int(os.environ.get("AZAI_M52_QUIET_UPGRADE_FROM_ROUND", "0"))
+if FROM_ROUND < 0:
+    raise ValueError("AZAI_M52_QUIET_UPGRADE_FROM_ROUND must be nonnegative")
 
 # Pin the frozen deployment recipe used by the 48-root offline evaluation.
 os.environ["AZAI_M52_ACTOR_CKPT"] = "training_history/ppo_v3_e3_long/iter0150.pt"
@@ -44,7 +47,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import az_bridge_ai_m52_criticleaf as m52  # noqa: E402
 
 print(f"[m52_quiet_upgrade] mode={MODE} N64/H16/G99 actor={m52.CKPT} "
-      f"critic={m52.CRITIC_CKPT} gate=H16_idle_margin_gt_zero", file=sys.stderr, flush=True)
+      f"critic={m52.CRITIC_CKPT} gate=H16_idle_margin_gt_zero from_round={FROM_ROUND}",
+      file=sys.stderr, flush=True)
 
 if __name__ == "__main__":
     raise SystemExit(m52.az_bridge_ai.main())

@@ -1119,7 +1119,8 @@ class FlatRolloutGreedy(BundleMCTS):
         # This selector only appends behind the original root menu. Never combine it with
         # caller-supplied extras or the existing only-extra mode.
         if (_quiet_mode != "0" and not _only_extra and extra_bundles is None
-                and not _extras_in):
+                and not _extras_in
+                and int(state.round_index) >= int(_os.environ.get("AZAI_M52_QUIET_UPGRADE_FROM_ROUND", "0"))):
             _extras_in = self._m52_quiet_upgrade_extra(state, player, bundles, _quiet_mode)
         _extras = self._collect_extras(_extras_in, [] if _only_extra else bundles)
         if _only_extra:
