@@ -20605,3 +20605,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261210_150250_c046_lightning_terminal_order_20261210/output.log`
 - **result**: 16/16 根复现；冠军 3/4→2/4、regret 5.25→10.25 HP，亚军 14/24 和 6.83 HP 均不变。保留现役模拟。详见 [C046](plan_c046_opponent_lightning_rollout_20261210.md)。
+
+## 2026-12-12 21:20:29 — c054_build_only_champion_8750700_20261212
+
+- **commit**: `4be6e64` (dirty: 9 files)
+- **exit**: 0，用时 6572s
+- **cmd**:
+  ```bash
+  env AZAI_ORACLE_PROPOSAL_FAMILY=build AZAI_ORACLE_INJECT=D:/2026智能体大赛_新2_distill/其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe AZAI_ORACLE_SKIP_HOLD=1 AZAI_ORACLE_TIMEOUT=30 AZAI_ORACLE_REBUILD_MAX=0 AZAI_ORACLE_RESTART_EVERY=0 AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 AZAI_TORCH_THREADS=1 AZAI_PPO_V3_S1HP_H=32 AZAI_S1HP_H=32 AZAI_S1HP_TIEBREAK=x AZAI_POSPIN_PPO_HOLD=1 AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_C054_8750700 LADDER_TIMEOUT=14400 MVS_MAGICA_DLL_DIR=C:/mingw64/bin MVS_TIMEOUT_SECONDS=1800 AZAI_M52_QUIET_UPGRADE=0 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c054_build_only_champion_8750700_20261212 --jobs=6 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep 8750700 8750700r 8750701 8750701r 8750702 8750702r 8750703 8750703r 8750704 8750704r 8750705 8750705r 8750706 8750706r 8750707 8750707r
+  ```
+- **output**: `training_history/runs/20261212_212029_c054_build_only_champion_8750700_20261212/output.log`
+- **result**: 冠军双座位 C054 9/16，C002 6/16，配对 +6.00 HP。全部原生终局及提案审计通过。C050 同批 10/16。[审计](../match_results/ladder_logs/c054_build_only_champion_8750700_20261212/audit_vs_c002_with_proposals.json)
