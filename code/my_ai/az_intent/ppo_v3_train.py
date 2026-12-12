@@ -10,7 +10,7 @@
 | **D-M2-1** | **raw obs 是唯一真源**（board/stats fp32 + avail_mask + cls + logp_old + r_env + q_center）；`emb` 只在 `--emb-cache` 时存，且带 `encoder_hash`，hash 变了自动作废 | `buffer_bytes` / `_emb_cache` 注释见 §"emb 缓存" |
 | **D-M2-2** | **aux 只算一次**：rollout 存 λ-free `q_center`，update 乘 λ | `ppo_v3.Cols` + `PPOTrainer.update(aux_lam=λ)` |
 | **D-M2-3** | **常驻 worker 池**（spawn 只付一次） | `ppo_v3_collect.ResidentPool` |
-| **D-M2-4** | **update 默认 GPU**；`--train-scope ∈ {head, head+last_block, full}`（默认 `head`） | `configure_train_scope` / `--device` |
+| **D-M2-4** | **update 默认 GPU**；`--train-scope ∈ {head, head+last_block, full, quiet-only}` | `configure_train_scope` / `--device` |
 | **D-M2-4b** | 🔴 **任何 scope 都冻结 BN**（γ/β 不训 + `momentum=None` 不更新 running stats + 永远 eval） | `freeze_bn` / `assert_bn_frozen` |
 | **D-M2-5** | **类头热启动**（192 局 dump 的搜索选类分布，τ=2、floor 1%） | `ppo_v3_warm` |
 | **D-M2-6** | 日志加 `downgrade_pct`；`games/iter=32` | `gates_from_log` / `iter_log` |
@@ -60,7 +60,7 @@ from my_ai.az_intent.ppo_v3_pos import (                            # noqa: E402
 
 CKPT_FORMAT = "ppo_v3_ckpt/1"
 BN_TYPES = (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d, nn.SyncBatchNorm, nn.LayerNorm)
-TRAIN_SCOPES = ("head", "head+last_block", "full")
+TRAIN_SCOPES = ("head", "head+last_block", "full", "quiet-only")
 ROLLOUT_HOLD = 23          # HOLD 类号（`ppo_v3_pos.HOLD_CLS`；此处本地常量避开同名导入）
 #: 闸门（设计 §7.3 + §7.2.2）；`None` = "仅当启用基线时" ⇒ 本文件记 `None`（不判）
 GATE_SPEC = {
@@ -114,25 +114,26 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
     * `head`：只训 `class_head`（D-M2-4 默认）；
     * `head+last_block`：+ `enc.resblocks[-1]` 的非归一化参数；
     * `full`：+ 整个骨干的非归一化参数（`lr_backbone` 生效；解冻判据见 §7.0 D-M2-4c）；
-    * **M2c `arch="small"`：强制 `full`**（小 CNN 从零训 ⇒ 没有"冻骨干"这回事，也没有 BN 可冻）；
+    * `quiet-only`：冻结已有 small actor，仅训练静默残差分支与独立 vsep；
+    * small / hybrid 的其余训练范围均按 full 处理；
     * **M14 `critic=vsmall`**：value head 在**每一档 scope 都要可训**（否则 critic 永远学不到东西、
       而 `loss_v` 还会照常打印 —— 那是最坏的一种"看起来在跑"）。并断言它的 BN 数 = 0。
     """
     arch = str(getattr(policy, "arch", "bb"))
-    if arch in ("small", "hybrid") and scope != "full":
+    quiet_only = scope == "quiet-only"
+    if quiet_only and (arch != "small" or not policy.quiet_future or policy.critic != "vsep"):
+        raise ValueError("quiet-only requires a small actor with quiet_future and a vsep critic")
+    if arch in ("small", "hybrid") and scope != "full" and not quiet_only:
         print(f"[train] ⚠️ arch={arch} 从零训 ⇒ train_scope 强制 full（收到 {scope}）", flush=True)
         scope = "full"
     if scope not in TRAIN_SCOPES:
         raise ValueError(f"--train-scope 只能是 {TRAIN_SCOPES}，收到 {scope!r}")
     for p in policy.parameters():
         p.requires_grad_(False)
-    for p in policy.class_head.parameters():
-        p.requires_grad_(True)
-    # **M9**：残差 MLP 头的支路也必须可训（否则 `--head-mlp 64` 只是多了一堆冻结参数）
-    head_mlp_res = getattr(policy, "class_head_mlp", None)
-    if head_mlp_res is not None:
-        for p in head_mlp_res.parameters():
-            p.requires_grad_(True)
+    if not quiet_only:
+        policy.class_head.requires_grad_(True)
+        if policy.class_head_mlp is not None:
+            policy.class_head_mlp.requires_grad_(True)
     # **M14**：critic 的 value head —— 与 scope 无关，**永远可训**
     vh = getattr(policy, "value_head", None)
     n_vh = 0
@@ -144,7 +145,7 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
             p.requires_grad_(True)
         n_vh = int(sum(p.numel() for p in vh.parameters()))
     if arch in ("small", "hybrid"):
-        policy.enc.requires_grad_(True)
+        policy.enc.requires_grad_(not quiet_only)
         if policy.quiet_future:
             policy.quiet_future_branch.requires_grad_(True)
     elif scope in ("head+last_block", "full") and hasattr(policy.enc, "resblocks"):
@@ -2940,7 +2941,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--max-rounds", type=int, default=512)
     ap.add_argument("--aux-lambda", type=float, default=0.1)
-    ap.add_argument("--train-scope", default="head", choices=TRAIN_SCOPES)
+    ap.add_argument("--train-scope", choices=TRAIN_SCOPES,
+                    help="默认 head；quiet-only 仅续训 small 静默分支与 vsep，恢复该范围时默认沿用")
     ap.add_argument("--arch", default="bb", choices=("bb", "small", "hybrid"),
                     help="bb = 冻结大骨干 + 3k 头（M2a 现状）；small = **从零训的小 CNN**"
                          "；hybrid = CNN + 稀疏注意力和实体 token")
@@ -3341,6 +3343,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="不记 `upg_trans_hist / upg_l1 / upg_l2 / upg_producer_root`"
                          "（默认记：只统计、不改训练行为、不动动作空间）")
     args = ap.parse_args(argv)
+    if args.train_scope == "quiet-only" and (not args.resume or args.critic != "vsep"):
+        ap.error("--train-scope quiet-only requires --resume and --critic vsep")
 
     # ── **两个 M 的旧名/新名归一**（2026-11-26 用户要求改名避免歧义）────────────────
     #   `--explore-f-M1`  量纲 = **次数**（`N`）  ⇒ 管"形状"（谁该被奖励）
@@ -3479,6 +3483,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                         critic=str(args.critic), value_ch=args.vch, value_conv=args.vconv,
                         hybrid_m=args.hybrid_m, hybrid_rope=args.hybrid_rope)
         resume_meta = {}
+    if args.train_scope is None:
+        args.train_scope = "quiet-only" if resume_meta.get("train_scope") == "quiet-only" else "head"
+    if args.train_scope == "quiet-only":
+        if policy.arch != "small" or not (args.quiet_future or policy.quiet_future):
+            ap.error("quiet-only requires a small checkpoint and --quiet-future or an existing quiet branch")
     if args.quiet_future and not policy.quiet_future:
         policy.enable_quiet_future(variant=args.quiet_future_variant or "plain")
     if args.quiet_future_variant and not policy.quiet_future:
