@@ -2947,6 +2947,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--hybrid-m", type=int, default=0, choices=(0, 16), help="hybrid 的额外中介 token 数")
     ap.add_argument("--quiet-future", action="store_true",
                     help="在 small 动作网增加 16 回合静默轨迹分支，支持从已有 small checkpoint 续训")
+    ap.add_argument("--quiet-future-variant", choices=("plain", "balanced"),
+                    help="静默分支结构，新增时默认 plain，续训时默认沿用 checkpoint")
     ap.add_argument("--hybrid-rope", action="store_true", help="在 hybrid 的部分注意力头加入二维 RoPE")
     ap.add_argument("--small-ch", type=int, default=None, help="small 的通道数（默认 32）")
     ap.add_argument("--small-conv", type=int, default=None, help="small 的卷积层数（默认 6）")
@@ -3478,12 +3480,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                         hybrid_m=args.hybrid_m, hybrid_rope=args.hybrid_rope)
         resume_meta = {}
     if args.quiet_future and not policy.quiet_future:
-        policy.enable_quiet_future()
+        policy.enable_quiet_future(variant=args.quiet_future_variant or "plain")
+    if args.quiet_future_variant and not policy.quiet_future:
+        ap.error("--quiet-future-variant requires --quiet-future or a quiet-future checkpoint")
     if policy.quiet_future:
+        variant = policy.quiet_future_branch.variant
+        if args.quiet_future_variant and args.quiet_future_variant != variant:
+            ap.error(f"checkpoint uses --quiet-future-variant {variant}")
         if args.cf_adv_mode != "off":
             ap.error("--quiet-future uses standard PPO advantages")
         policy.board_dtype = str(args.board_dtype)
-        print("[train] quiet_future=1 H=16 full board/stats FP16", flush=True)
+        print(f"[train] quiet_future=1 variant={variant} H=16 full board/stats FP16", flush=True)
     if args.minibatch is None:
         args.minibatch = 128 if policy.arch == "hybrid" or policy.quiet_future else 2048
     # ── **探索/偏置状态**（审计 Y5）：老 ckpt 没有这个键 ⇒ 默认**拒绝**续训（避免剂量爆表）──

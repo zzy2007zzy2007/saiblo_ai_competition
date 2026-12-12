@@ -1479,6 +1479,8 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None,
                     "stats_dim": int(getattr(enc, "STATS_DIM", 42))}
     spec = {"arch": arch,
             "quiet_future": bool(getattr(policy, "quiet_future", False)),
+            **({"quiet_future_variant": policy.quiet_future_branch.variant}
+               if getattr(policy, "quiet_future", False) else {}),
             **({"hybrid_m": int(getattr(policy, "hybrid_m", 0)),
                 "hybrid_rope": bool(getattr(policy, "hybrid_rope", False))}
                if arch == "hybrid" else {}),
@@ -1530,7 +1532,8 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
                  small_dropout=small.get("dropout"), head_mlp=head_mlp, critic=critic,
                  value_ch=vcnn.get("ch"), value_conv=vcnn.get("n_conv"),
                  hybrid_m=spec.get("hybrid_m", 0), hybrid_rope=spec.get("hybrid_rope", False),
-                 quiet_future=bool(spec.get("quiet_future", False)))
+                 quiet_future=bool(spec.get("quiet_future", False)),
+                 quiet_future_variant=spec.get("quiet_future_variant", "plain"))
     backbone = spec.get("backbone")
     if backbone is not None and arch == "bb" and pol.backend == "full" and spec.get("ckpt_path") is None:
         from my_ai.network import AntWarNetwork
