@@ -95,6 +95,14 @@ class Game {
 
     Output output;
 
+    // Whether to feed the replay/web recorder (Output) while stepping rounds.
+    // The judger path (init()) needs it; the embedded/MCTS path (init_game())
+    // never reads it back (Output::next_round() is only called from
+    // dump_round_state()), so recording there is pure waste — see
+    // docs/engine_optimization_study_20261212.md.  The recorder is write-only
+    // w.r.t. game state, so skipping it cannot change the outcome.
+    bool record_output = true;
+
     void attack_ants();   // defensive towers attack ants
     void move_ants();     // get direction and move ants
     bool manage_ants();   // update game_data_output & manage ants by status
@@ -248,6 +256,11 @@ class Game {
     bool can_apply_dry(int player, const Operation &op,
                        const std::vector<Operation> &pending);
     Game deep_clone() const;
+    // Toggle the replay/web recorder.  Write-only w.r.t. game state: turning
+    // it off cannot change any round outcome (bit-level equivalence is
+    // verified in code/cpp_engine/prof/verify_equiv.py).
+    void set_record_output(bool enabled) { record_output = enabled; }
+    bool get_record_output() const { return record_output; }
 };
 
 #endif

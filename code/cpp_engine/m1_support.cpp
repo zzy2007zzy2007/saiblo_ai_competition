@@ -54,6 +54,11 @@ void Game::init_game(unsigned long long seed, const std::string &policy_str,
     movement_policy =
         (policy_str == "legacy") ? MovementPolicy::Legacy : MovementPolicy::Enhanced;
     cold_handle_rule_illegal = cold_handle_illegal;
+    // The embedded engine has no judger and no web player: the replay recorder
+    // (Output) is written every round but never read back (Output::next_round()
+    // is only reached from dump_round_state(), which the embedded path never
+    // calls).  Skipping it is a pure win and cannot change game state.
+    record_output = false;
     random_seed = seed;
     rng_state = (random_seed ^ RNG_MULTIPLIER) & RNG_MASK;
     map.init_pheromon(random_seed);
@@ -411,6 +416,7 @@ Game::Game(const Game &other)
       defensive_towers(other.defensive_towers), ants(other.ants),
       risk_fields_dirty(true), movement_policy(other.movement_policy),
       cold_handle_rule_illegal(other.cold_handle_rule_illegal),
+      record_output(other.record_output),
       enhanced_move_phase_active(other.enhanced_move_phase_active),
       enhanced_move_cache_dirty(true) {
     // Live state is copied directly rather than constructing an empty Game
