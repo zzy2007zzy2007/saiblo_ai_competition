@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import torch
 from torch import nn
+from torch.nn import functional as F
 
 
 class QuietFutureBranch(nn.Module):
     """Add the returned delta to the small actor's logits before legal masking."""
 
-    def __init__(self):
+    def __init__(self, variant: str = "plain"):
         super().__init__()
+        if variant not in ("plain", "balanced"):
+            raise ValueError(f"unknown quiet future variant: {variant!r}")
+        self.variant = variant
         self.frame_board = nn.Conv2d(28, 8, 1)
         self.board_fusion = nn.Sequential(
             nn.Conv2d(16 * 8, 16, 1), nn.ReLU(),
@@ -17,7 +21,8 @@ class QuietFutureBranch(nn.Module):
         )
         self.frame_stats = nn.Linear(42, 8)
         self.stats_fusion = nn.Linear(16 * 8 + 16, 16)
-        self.head = nn.Sequential(nn.Linear(74 + 16 + 16, 32), nn.ReLU(), nn.Linear(32, 24))
+        head_width = 74 + 16 + 16 + (16 if variant == "balanced" else 0)
+        self.head = nn.Sequential(nn.Linear(head_width, 32), nn.ReLU(), nn.Linear(32, 24))
         nn.init.zeros_(self.head[-1].weight)
         nn.init.zeros_(self.head[-1].bias)
 
@@ -39,10 +44,15 @@ class QuietFutureBranch(nn.Module):
         board = future_board.masked_fill(board_mask, 0).to(dtype)
         cells = self.frame_board(board.flatten(0, 1)).relu()
         cells = cells.unflatten(0, (batch, 16)).masked_fill(board_mask, 0)
-        spatial = self.board_fusion(cells.flatten(1, 2)).mean(dim=(2, 3))
+        spatial_map = self.board_fusion(cells.flatten(1, 2))
+        spatial = spatial_map.mean(dim=(2, 3))
 
         stats_mask = invalid.unsqueeze(-1)
         stats = future_stats.masked_fill(stats_mask, 0).to(dtype)
         frames = self.frame_stats(stats).relu().masked_fill(stats_mask, 0)
         temporal = self.stats_fusion(torch.cat((frames.flatten(1), valid.bool().to(dtype)), dim=1))
+        if self.variant == "balanced":
+            groups = (current.to(dtype), spatial, spatial_map.amax(dim=(2, 3)), temporal)
+            normalized = [F.layer_norm(x, (x.size(-1),), eps=1e-5) for x in groups]
+            return self.head(torch.cat(normalized, dim=1))
         return self.head(torch.cat((current.to(dtype), spatial, temporal), dim=1))

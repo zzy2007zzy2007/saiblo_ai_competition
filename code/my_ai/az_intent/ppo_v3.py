@@ -283,7 +283,7 @@ class Policy(nn.Module):
                  critic: str = CRITIC_DEFAULT,
                  value_ch: int | None = None, value_conv: int | None = None,
                  hybrid_m: int = 0, hybrid_rope: bool = False,
-                 quiet_future: bool = False,
+                 quiet_future: bool = False, quiet_future_variant: str = "plain",
                  device: str = "cpu", seed: int = 0):
         super().__init__()
         from my_ai.az_intent.ppo_v3_arch import ARCHS, make_small_net
@@ -369,19 +369,24 @@ class Policy(nn.Module):
         self.quiet_future = False
         self.quiet_future_branch = None
         if quiet_future:
-            self.enable_quiet_future()
+            self.enable_quiet_future(quiet_future_variant)
+        elif quiet_future_variant != "plain":
+            raise ValueError("quiet_future_variant requires quiet_future=True")
         self.to(self.device)
 
-    def enable_quiet_future(self) -> None:
+    def enable_quiet_future(self, variant: str = "plain") -> None:
         """Attach the zero-output branch to a loaded actor before creating its optimizer."""
         from my_ai.az_intent.ppo_quiet_future import QuietFutureBranch
 
         if self.quiet_future:
+            if self.quiet_future_branch.variant != variant:
+                raise ValueError(f"existing quiet future branch is {self.quiet_future_branch.variant!r}, "
+                                 f"requested {variant!r}")
             return
         if (self.arch != "small" or not self.head_stats or self.hidden != 32
                 or self.head_in != 74 or self.n_macro != 24 or self.critic not in ("none", "vsep")):
             raise ValueError("quiet_future requires small with 32 channels, 42 head stats, 24 classes and none/vsep")
-        self.quiet_future_branch = QuietFutureBranch().to(self.class_head.weight).train(self.training)
+        self.quiet_future_branch = QuietFutureBranch(variant).to(self.class_head.weight).train(self.training)
         self.quiet_future = True
 
     @staticmethod
