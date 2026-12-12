@@ -47,5 +47,7 @@
 | **C055 · M52-QuietRebuild+1** | 自产挑战臂 | 从第 161 回合起，C002 首选 HOLD 或单拆时，在至多两座自产 BASIC 拆后状态中用 H16/G99 静默评估合法异格建点。至多一组，经 N64/H16 与原首选同流复评后择优 | 对冠军合计 **12/32 对 10/32**，配对 +0.53 HP；对亚军 **12/16 对 8/16**，配对 +2.75 HP。[审计](plan_demolish_build_position_rank_20261211.md#c055-自产静默拆建实战) |
 | **C056 · M52-JointBuild+1** | 自产挑战臂 | C055 静默排序增加原生合法单建，和拆建共享一个 N64/H16 复评名额，沿用 C002 动作网和 G99 叶值 | 对冠军预登记 16 局，与 C055 同种子换座对照。[方案](plan_m52_joint_build_20261212.md) |
 | **C057 · M52-RebuildLightningReserve** | 自产挑战臂 | C055 静默选出拆建后，按整组执行后金币和剩余闪电冷却检查 90 金储备，再走原 N64/H16 复评 | 对冠军预登记 16 局，与 C055 同种子换座对照。[方案](plan_m52_lightning_reserve_20261212.md) |
+| **C058 · E3-QuietFuture16-PPO12** | 训练挑战臂 | E3 iter150 接完整 16 帧真实 RNG 静默观测，续训 12 iter 后以 top-1 选类、S1HP 选位，直接执行 | 预登记对 C059 镜像换座 32 局。[方案](plan_ppo_quiet_future_20261213.md) |
+| **C059 · E3-PPO12** | 训练对照臂 | E3 iter150 依同配方续训 12 iter，使用原 small 网络，top-1 选类、S1HP 选位，直接执行 | C058 同种子对照。[方案](plan_ppo_quiet_future_20261213.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。
