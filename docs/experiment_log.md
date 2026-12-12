@@ -20682,3 +20682,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_042210_quiet_future_rng_c058_k4_20261213/output.log`
 - **result**: C058 换流 4/3072 次改变首选，涉及 2/768 个根，平均 TV 0.002064。[诊断](quiet_future_frozen_decisions_20261213.md)
+
+## 2026-12-13 04:27:31 — quiet_future_rng_32g_iter3_k4_20261213
+
+- **commit**: `7e0a774` (dirty: 9 files)
+- **exit**: 0，用时 31s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/ablate_32g_iter3_start.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_32g_iter3_k4.json
+  ```
+- **output**: `training_history/runs/20261213_042731_quiet_future_rng_32g_iter3_k4_20261213/output.log`
+- **result**: full16 32 局组 iter3 换流后 76/3072 次首选改变，涉及 33/768 根，平均 TV 0.01632。
+
+## 2026-12-13 04:31:31 — ppo_quiet_future_balanced_smoke_20261213
+
+- **commit**: `f4768d6` (dirty: 13 files)
+- **exit**: 0，用时 24s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --max-rounds 128 --minibatch 32 --epochs 2 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_balanced_smoke_20261213
+  ```
+- **output**: `training_history/runs/20261213_043130_ppo_quiet_future_balanced_smoke_20261213/output.log`
+- **result**: balanced 实采 512 决策，更新前 ratio 最大偏差 1.43e−6、近似 KL 0.007917，所有适用检查通过，checkpoint 重载 logits 逐位相同。
