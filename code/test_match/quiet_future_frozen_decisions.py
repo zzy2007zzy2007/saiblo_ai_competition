@@ -59,7 +59,7 @@ def frozen_roots():
             raise ValueError(f"terminal mismatch in {game['game']}")
 
 
-def evaluate(full, small, feat, state, seat):
+def evaluate(full, small, feat, state, seat, *, ablate=False):
     before = state_fingerprint(state)
     macro = full.macro_classes
     legal = available_classes(state, seat, macro=macro)
@@ -81,10 +81,19 @@ def evaluate(full, small, feat, state, seat):
     scores = {"small": score(small, current), "full16": score(full, future)}
     # OOD sensitivity probe only. Preserve padding and early-terminal information.
     valid = future["future_valid"][0]
+    if ablate:
+        def base_only(inputs):
+            return full.head_logits(full.features(inputs["board"], inputs["stats"]))
+        scores["no_branch"] = score(base_only, future)
+    replacements = {}
     for key in ("board", "stats"):
-        frames = future["future_" + key][0]
-        frames[valid] = future[key][0].to(frames.dtype)
-    scores["repeat"] = score(full, future)
+        field = "future_" + key
+        repeated = future[field].clone()
+        repeated[0, valid] = future[key][0].to(repeated.dtype)
+        if ablate:
+            scores["repeat_" + key] = score(full, {**future, field: repeated})
+        replacements[field] = repeated
+    scores["repeat"] = score(full, {**future, **replacements})
     if before != state_fingerprint(state):
         raise ValueError("evaluation modified root state or RNG")
     return {"root": before[0], "legal": ids, "frames": int(valid.sum()),
@@ -96,9 +105,11 @@ def comparison(rows, source):
     """Class flow is from source to full16. KL uses natural logs and only legal entries."""
     flows = Counter()
     kl = []
+    tv = []
     for row in rows:
         a, b = (np.asarray(row["logp"][k]) for k in (source, "full16"))
         kl.append([np.exp(a) @ (a-b), np.exp(b) @ (b-a)])
+        tv.append(0.5 * np.abs(np.exp(a) - np.exp(b)).sum())
         flows[row["top"][source], row["top"]["full16"]] += 1
     changed = sum(n for (a, b), n in flows.items() if a != b)
     direction = {}
@@ -108,7 +119,7 @@ def comparison(rows, source):
                            "same": flows[cls, cls]}
     forward, reverse = np.mean(kl, axis=0)
     return {"n": len(rows), "changed": changed, "disagreement": changed/len(rows),
-            "kl_source_full16": forward, "kl_full16_source": reverse,
+            "kl_source_full16": forward, "kl_full16_source": reverse, "mean_tv": float(np.mean(tv)),
             "direction": direction, "transitions": {f"{i}->{j}": n for (i, j), n in sorted(flows.items())}}
 
 
@@ -117,6 +128,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("full16", "small", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--ablate", action="store_true", help="probe future board, stats and full residual separately")
     args = parser.parse_args()
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
@@ -125,13 +137,14 @@ def main():
         raise ValueError("need a full16 actor and a current-frame control with identical macro classes")
     feat = default_feat()
     rows = [{"seed": seed, "seat": seat, "round": rnd, "phase": phase,
-             **evaluate(full, small, feat, state, seat)} for seed, seat, rnd, phase, state in frozen_roots()]
+             **evaluate(full, small, feat, state, seat, ablate=args.ablate)}
+            for seed, seat, rnd, phase, state in frozen_roots()]
     if len(rows) != 768 or len({(r["root"], r["seat"]) for r in rows}) != 768:
         raise ValueError("incomplete or duplicate decision panel")
     groups = {"all": rows, **{f"p{s}": [r for r in rows if r["seat"] == s] for s in (0, 1)},
               **{p: [r for r in rows if r["phase"] == p] for p in PHASES}}
     summary = {source: {k: comparison(group, source) for k, group in groups.items()}
-               for source in ("small", "repeat")}
+               for source in rows[0]["logp"] if source != "full16"}
     models = {k: {"file": str(p), "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
               for k, p in (("full16", args.full16), ("small", args.small))}
     report = {"models": models, "summary": summary, "rows": rows}
