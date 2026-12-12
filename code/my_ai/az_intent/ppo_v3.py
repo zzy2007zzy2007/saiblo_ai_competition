@@ -190,6 +190,9 @@ def logprobs_by_macro(policy: "Policy", board: torch.Tensor, stats: torch.Tensor
                       avail_mask: torch.Tensor, macro_id: torch.Tensor,
                       class_bias: torch.Tensor | None = None,
                       *, entities: torch.Tensor | None = None,
+                      future_board: torch.Tensor | None = None,
+                      future_stats: torch.Tensor | None = None,
+                      future_valid: torch.Tensor | None = None,
                       ) -> tuple[torch.Tensor, torch.Tensor]:
     """`logp = masked_log_softmax(logits [+ class_bias], mask)` ⇒ `(logp, logp[被选中的类])`。
 
@@ -200,6 +203,8 @@ def logprobs_by_macro(policy: "Policy", board: torch.Tensor, stats: torch.Tensor
     obs = {"board": board, "stats": stats}
     if entities is not None:
         obs["entities"] = entities
+    if future_board is not None:
+        obs.update(future_board=future_board, future_stats=future_stats, future_valid=future_valid)
     logits = policy(obs)
     if class_bias is not None:
         logits = logits + class_bias
@@ -278,6 +283,7 @@ class Policy(nn.Module):
                  critic: str = CRITIC_DEFAULT,
                  value_ch: int | None = None, value_conv: int | None = None,
                  hybrid_m: int = 0, hybrid_rope: bool = False,
+                 quiet_future: bool = False,
                  device: str = "cpu", seed: int = 0):
         super().__init__()
         from my_ai.az_intent.ppo_v3_arch import ARCHS, make_small_net
@@ -360,7 +366,23 @@ class Policy(nn.Module):
                 ch=value_ch, n_conv=value_conv, seed=int(seed))
         else:
             self.value_head = None
+        self.quiet_future = False
+        self.quiet_future_branch = None
+        if quiet_future:
+            self.enable_quiet_future()
         self.to(self.device)
+
+    def enable_quiet_future(self) -> None:
+        """Attach the zero-output branch to a loaded actor before creating its optimizer."""
+        from my_ai.az_intent.ppo_quiet_future import QuietFutureBranch
+
+        if self.quiet_future:
+            return
+        if (self.arch != "small" or not self.head_stats or self.hidden != 32
+                or self.head_in != 74 or self.n_macro != 24 or self.critic not in ("none", "vsep")):
+            raise ValueError("quiet_future requires small with 32 channels, 42 head stats, 24 classes and none/vsep")
+        self.quiet_future_branch = QuietFutureBranch().to(self.class_head.weight).train(self.training)
+        self.quiet_future = True
 
     @staticmethod
     def _ckpt_metadata(ckpt: dict) -> dict:
@@ -425,7 +447,15 @@ class Policy(nn.Module):
             entities = torch.as_tensor(obs["entities"], dtype=torch.float32, device=board.device)
             if single:
                 entities = entities.unsqueeze(0)
-        logits = self.head_logits(self.features(board, stats, entities))
+        features = self.features(board, stats, entities)
+        logits = self.head_logits(features)
+        if self.quiet_future:
+            if not isinstance(obs, dict) or any(obs.get(k) is None for k in RolloutBuffer.FUTURE_COLUMNS):
+                raise ValueError("quiet_future requires future_board, future_stats and future_valid")
+            future = [torch.as_tensor(obs[k], device=board.device) for k in RolloutBuffer.FUTURE_COLUMNS]
+            if single:
+                future = [x.unsqueeze(0) for x in future]
+            logits = logits + self.quiet_future_branch(features, *future)
         return logits.squeeze(0) if single else logits
 
     def value_logits(self, x: torch.Tensor, detach: bool = False) -> torch.Tensor:
@@ -509,6 +539,8 @@ class Policy(nn.Module):
         want = str(critic).lower()
         if self.arch == "hybrid" and want != "vsep":
             raise ValueError("hybrid requires an independent vsep critic")
+        if self.quiet_future and want != "vsep":
+            raise ValueError("quiet_future requires an independent vsep critic")
         if want not in ("vsmall", "vsep"):
             raise ValueError(f"add_value_head 的 critic 只能是 vsmall/vsep，收到 {critic!r}")
         if want == "vsep":
@@ -530,10 +562,12 @@ class Policy(nn.Module):
         n_res = (0 if self.class_head_mlp is None
                  else int(sum(p.numel() for p in self.class_head_mlp.parameters())))
         n_v = 0 if self.value_head is None else int(self.value_head.n_params())
+        n_future = sum(p.numel() for p in self.quiet_future_branch.parameters()) if self.quiet_future else 0
         return {"backbone": int(sum(p.numel() for p in self.enc.parameters())),
                 "trainable": int(sum(p.numel() for p in self.parameters() if p.requires_grad)),
                 "total": int(sum(p.numel() for p in self.parameters())),
-                "head_linear": n_lin, "head_mlp_branch": n_res, "head": n_lin + n_res,
+                "head_linear": n_lin, "head_mlp_branch": n_res, "head": n_lin + n_res + n_future,
+                **({"quiet_future_branch": n_future} if self.quiet_future else {}),
                 "value_head": n_v, "n_macro": int(self.n_macro)}
 
 # ─── 4. buffer（按列存；只有被执行的动作进 buffer） ─────────────────────────
@@ -556,6 +590,8 @@ class RolloutBuffer:
                "logp_old", "reward", "round", "game_id")
     #: 可选列（缺省 0.0；只有 M2 的采集器会填 `q_center`）
     EXTRA_COLUMNS = ("q_center",)
+    FUTURE_COLUMNS = ("future_board", "future_stats", "future_valid")
+    FUTURE_DTYPES = {"future_board": torch.float16, "future_stats": torch.float16, "future_valid": torch.bool}
     #: **默认真源**（fp32 board）；实例的实际 dtype 在 `self.dtypes`（M13 之后**不要**再直接吃类属性）
     DTYPES = {"board": torch.float32, "stats": torch.float32, "player": torch.int64,
               "seat": torch.int64, "macro_id": torch.int64, "avail_mask": torch.bool,
@@ -565,7 +601,7 @@ class RolloutBuffer:
                  resources: Sequence[Any] | None = None):
         self.n_macro = int(n_macro)
         self.board_dtype = str(board_dtype).lower()
-        self.dtypes = {**RolloutBuffer.DTYPES,
+        self.dtypes = {**RolloutBuffer.DTYPES, **self.FUTURE_DTYPES,
                        "board": board_torch_dtype(self.board_dtype)}   # ← 会校验取值
         #: 外部内存的所有者（shared memory 句柄等）：buffer 活着就**别让它们被 GC**
         self._res: list[Any] = list(resources or [])
@@ -574,10 +610,16 @@ class RolloutBuffer:
         self._cache: dict[str, torch.Tensor] | None = None
     def add(self, *, board: Any, stats: Any, player: int, seat: int, macro_id: int,
             avail_mask: Any, logp_old: float, reward: float, round: int, game_id: int,
-            q_center: float = 0.0, entities: Any = None) -> None:
+            q_center: float = 0.0, entities: Any = None, future_board: Any = None,
+            future_stats: Any = None, future_valid: Any = None) -> None:
         row = {"board": board, "stats": stats, "player": player, "seat": seat,
                "macro_id": macro_id, "avail_mask": avail_mask, "logp_old": logp_old,
                "reward": reward, "round": round, "game_id": game_id, "q_center": q_center}
+        future = (future_board, future_stats, future_valid)
+        has_future = any(v is not None for v in future)
+        if ((has_future and any(v is None for v in future))
+                or (len(self) and has_future != ("future_board" in self._cols))):
+            raise ValueError("all three future columns must be present for every row or absent together")
         if entities is not None:
             if len(self._cols.get("entities", ())) != len(self):
                 raise ValueError("entities must be present for every row")
@@ -586,6 +628,10 @@ class RolloutBuffer:
             self.dtypes["entities"] = torch.float32
         elif "entities" in self._cols:
             raise ValueError("entities must be present for every row")
+        if has_future:
+            for key, value in zip(self.FUTURE_COLUMNS, future):
+                self._cols.setdefault(key, [])
+                row[key] = value
         for k, v in row.items():
             t = torch.as_tensor(v)
             self._cols[k].append((t if t.dtype == self.dtypes[k] else t.to(self.dtypes[k])).clone())
@@ -602,6 +648,9 @@ class RolloutBuffer:
                 kw["q_center"] = columns["q_center"][i]
             if "entities" in columns:
                 kw["entities"] = columns["entities"][i]
+            for key in cls.FUTURE_COLUMNS:
+                if key in columns:
+                    kw[key] = columns[key][i]
             buf.add(**kw)
         return buf
     @classmethod
@@ -627,6 +676,11 @@ class RolloutBuffer:
             cache[k] = t if t.dtype == buf.dtypes[k] else t.to(buf.dtypes[k])
         if "entities" in cols:
             cache["entities"] = torch.as_tensor(cols["entities"], dtype=torch.float32)
+        if any(k in cols for k in cls.FUTURE_COLUMNS):
+            for key in cls.FUTURE_COLUMNS:
+                if key not in cols or len(cols[key]) != len(cache["reward"]):
+                    raise ValueError(f"missing or misaligned quiet future column: {key}")
+                cache[key] = torch.as_tensor(cols[key], dtype=buf.dtypes[key])
         buf._cache = cache
         return buf
     def __len__(self) -> int:
@@ -890,7 +944,7 @@ class PPOTrainer:
         out: list[torch.Tensor] = []
         for s in range(0, n, int(VALUE_CHUNK)):
             e = min(s + int(VALUE_CHUNK), n)
-            v = self.policy.forward_value({"board": cols["board"][s:e],
+            v = self.policy.forward_value({"board": cols["board"][s:e].to(self.device),
                                            "stats": cols["stats"][s:e]})
             out.append(v.detach().double().cpu())
         return torch.cat(out)
@@ -939,7 +993,14 @@ class PPOTrainer:
                              f"（policy 上没有对应的 V 头 ⇒ 算不出 GAE）")
         critic_ = p_critic
         check_critic_lam(critic_, lam, ret_norm, vf_detach)  # ← lam<1 & critic=none 在这里 raise
-        cols = {k: v.to(self.device) for k, v in buf.tensors().items()}
+        # Future frames alone occupy ~9 GiB for 30k decisions. Keep the large
+        # columns on the host and use the same shuffled indices as logp_old.
+        source = buf.tensors()
+        quiet = self.policy.quiet_future
+        if quiet and not all(k in source for k in RolloutBuffer.FUTURE_COLUMNS):
+            raise ValueError("quiet_future PPO update requires all three future columns")
+        cols = {k: v if quiet and k == "board" else v.to(self.device)
+                for k, v in source.items() if k not in RolloutBuffer.FUTURE_COLUMNS}
         n = int(cols["reward"].shape[0])
         if n == 0:
             raise ValueError("空 buffer")
@@ -1248,19 +1309,19 @@ class PPOTrainer:
                 mb = indices.to(self.device)
                 bias_mb = None if bias_all is None else bias_all[mb]
                 entities_mb = cols["entities"][mb] if "entities" in cols else None
-                if critic_ == "none":            # ← **老路径一字不改**（M14 的向后兼容就靠这条分支）
+                if critic_ in ("none", "vsep"):
+                    board_mb = cols["board"][indices].to(self.device) if quiet else cols["board"][mb]
+                    stats_mb = cols["stats"][mb]
+                    future_mb = {k: source[k][indices].to(self.device)
+                                 for k in RolloutBuffer.FUTURE_COLUMNS} if quiet else {}
                     logp, logp_taken = logprobs_by_macro(
-                        self.policy, cols["board"][mb], cols["stats"][mb],
+                        self.policy, board_mb, stats_mb,
                         cols["avail_mask"][mb], cols["macro_id"][mb], class_bias=bias_mb,
-                        entities=entities_mb)
+                        entities=entities_mb, **future_mb)
+                    del future_mb
                     v_mb = None
-                elif critic_ == "vsep":          # **独立骨干**：V 走自己的一次前向（不共享特征）
-                    logp, logp_taken = logprobs_by_macro(
-                        self.policy, cols["board"][mb], cols["stats"][mb],
-                        cols["avail_mask"][mb], cols["macro_id"][mb], class_bias=bias_mb,
-                        entities=entities_mb)
-                    v_mb = self.policy.forward_value({"board": cols["board"][mb],
-                                                      "stats": cols["stats"][mb]})
+                    if critic_ == "vsep":
+                        v_mb = self.policy.forward_value({"board": board_mb, "stats": stats_mb})
                 else:                            # critic：**一次**前向同时出 logits 与 V（共享特征）
                     x = self.policy.features(cols["board"][mb], cols["stats"][mb])
                     _lg = self.policy.head_logits(x)
@@ -1372,6 +1433,10 @@ def make_synthetic_buffer(policy: Policy, n_samples: int, *, seed: int = 0, game
         from my_ai.az_intent.ppo_hybrid_observation import ENTITY_SHAPE
 
         obs["entities"] = torch.zeros((n,) + ENTITY_SHAPE)
+    if policy.quiet_future:
+        obs["future_board"] = torch.randn(n, 16, 28, 19, 19, generator=g, dtype=torch.float16)
+        obs["future_stats"] = torch.randn(n, 16, 42, generator=g, dtype=torch.float16)
+        obs["future_valid"] = torch.arange(16) < torch.randint(1, 17, (n, 1), generator=g)
     with torch.no_grad():
         _logp, taken = logprobs_by_macro(policy, boards, stats, avail, macro_id, **obs)
     pos = torch.arange(n) % max(1, int(game_len))
