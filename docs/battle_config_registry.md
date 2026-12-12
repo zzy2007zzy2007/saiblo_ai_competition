@@ -51,8 +51,9 @@
 | **C059 · E3-PPO12** | 训练对照臂 | E3 iter150 依同配方续训 12 iter，使用原 small 网络，top-1 选类、S1HP 选位，直接执行 | C058 同种子对照。[方案](plan_ppo_quiet_future_20261213.md) |
 | **C060 · E3-QuietFuture16-32g** | 训练挑战臂 | E3 iter150，种子 762，12×32 局，完整 16 帧静默未来，top-1 类 + S1HP，直接执行 | 对 C061 换座 13 胜 51 负，ΔHP −12.08，先手全负。[分析](quiet_future_frozen_decisions_20261213.md) |
 | **C061 · E3-Small-32g** | 训练对照臂 | 同 C060 的训练和部署配方，原 small 网络仅看当前局面 | 对 C060 换座 51 胜 13 负。[方案](plan_ppo_quiet_future_20261213.md) |
-| **C062 · E3-Small-32g-MB512** | 训练对照臂 | C061 训练中 minibatch 调至 512。E3 iter150 起点，12×32 局，top-1 + S1HP 直接执行 | C063、C064 共用对照。[方案](plan_ppo_quiet_future_20261213.md) |
-| **C063 · E3-Quiet16-32g-MB512** | 训练挑战臂 | 同 C062 加原版完整静默未来分支，真实 RNG、16 帧 | 预登记对 C062 换座 64 局，种子 8751300–8751331。[方案](plan_ppo_quiet_future_20261213.md) |
-| **C064 · E3-Balanced16-32g-MB512** | 训练挑战臂 | 同 C063，改用分组归一化和均值、最大值双池化 | 预登记对 C062 同批换座 64 局，短测通过后启动。[方案](plan_ppo_quiet_future_20261213.md) |
+| **C062 · E3-Small-32g-MB512** | 训练对照臂 | C061 训练中 minibatch 调至 512。E3 iter150 起点，12×32 局，top-1 + S1HP 直接执行 | 对 C015 得 26/64，ΔHP −2.08。[分析](quiet_future_frozen_decisions_20261213.md) |
+| **C063 · E3-Quiet16-32g-MB512** | 训练挑战臂 | 同 C062 加原版完整静默未来分支，真实 RNG、16 帧 | 对 C062 得 29/64，ΔHP −0.80。对 C015 得 22/64，ΔHP −2.28。[分析](quiet_future_frozen_decisions_20261213.md) |
+| **C064 · E3-Balanced16-32g-MB512** | 训练挑战臂 | 同 C063，改用分组归一化和均值、最大值双池化 | 对 C062 得 32/64，ΔHP −0.42。对 C015 得 23/64，ΔHP −2.06。[分析](quiet_future_frozen_decisions_20261213.md) |
+| **C065 · E3-Balanced16-Frozen** | 训练挑战臂 | 同 C064，冻结 E3 原 actor，只更新未来分支和独立 critic | 预登记对 C015 换座 64 局，种子 8751400–8751431。[方案](plan_ppo_quiet_future_20261213.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。

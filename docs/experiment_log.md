@@ -20914,3 +20914,35 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
 - **output**: `training_history/runs/20261213_064717_c064_vs_c062_direct_s1hp_8751300_20261213/output.log`
 - **result**: C064 对 C062 32 胜 32 负，平均血差 −0.42 HP。
 
+## 2026-12-13 06:53:28 — c062_vs_c015_direct_s1hp_8751400_20261213
+
+- **commit**: `e164aa5` (dirty: 9 files)
+- **exit**: 0，用时 297s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c062_vs_c015_direct_s1hp_8751400_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751400 8751401 8751402 8751403 8751404 8751405 8751406 8751407 8751408 8751409 8751410 8751411 8751412 8751413 8751414 8751415 8751416 8751417 8751418 8751419 8751420 8751421 8751422 8751423 8751424 8751425 8751426 8751427 8751428 8751429 8751430 8751431 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c062_vs_c015_direct_s1hp_8751400_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_control_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_065328_c062_vs_c015_direct_s1hp_8751400_20261213/output.log`
+- **result**: C062 对 C015 26 胜 38 负，平均血差 −2.08，64 局全部有效。
+
+## 2026-12-13 06:58:30 — c063_vs_c015_direct_s1hp_8751400_20261213
+
+- **commit**: `306319b` (dirty: 9 files)
+- **exit**: 0，用时 312s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c063_vs_c015_direct_s1hp_8751400_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751400 8751401 8751402 8751403 8751404 8751405 8751406 8751407 8751408 8751409 8751410 8751411 8751412 8751413 8751414 8751415 8751416 8751417 8751418 8751419 8751420 8751421 8751422 8751423 8751424 8751425 8751426 8751427 8751428 8751429 8751430 8751431 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c063_vs_c015_direct_s1hp_8751400_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_full16_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_065830_c063_vs_c015_direct_s1hp_8751400_20261213/output.log`
+- **result**: C063 对 C015 22 胜 42 负，平均血差 −2.28，64 局全部有效。
+
+## 2026-12-13 07:03:47 — c064_vs_c015_direct_s1hp_8751400_20261213
+
+- **commit**: `306319b` (dirty: 9 files)
+- **exit**: 0，用时 336s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c064_vs_c015_direct_s1hp_8751400_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751400 8751401 8751402 8751403 8751404 8751405 8751406 8751407 8751408 8751409 8751410 8751411 8751412 8751413 8751414 8751415 8751416 8751417 8751418 8751419 8751420 8751421 8751422 8751423 8751424 8751425 8751426 8751427 8751428 8751429 8751430 8751431 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c064_vs_c015_direct_s1hp_8751400_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_balanced_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_070347_c064_vs_c015_direct_s1hp_8751400_20261213/output.log`
+- **result**: C064 对 C015 23 胜 41 负，平均血差 −2.06，64 局全部有效。
