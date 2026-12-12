@@ -20814,3 +20814,103 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_051931_quiet_rng_512_balanced_20261213/output.log`
 - **result**: balanced 换流 2/3072 次首选变化，涉及 1 个根。
+
+## 2026-12-13 05:18:12 — quiet_groups_512_probe_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_full16_32g_mb512_probe_20261213/iter0003.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_512_probe.json
+  ```
+- **output**: `training_history/runs/20261213_051812_quiet_groups_512_probe_20261213/output.log`
+- **result**: 原分支只重复棋盘与只重复 stats 各 0/768 次首选变化。
+
+## 2026-12-13 05:18:36 — quiet_rng_512_probe_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 31s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_512_probe.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_512_probe.json
+  ```
+- **output**: `training_history/runs/20261213_051836_quiet_rng_512_probe_20261213/output.log`
+- **result**: 原分支换流 0/3072 次首选变化。
+
+## 2026-12-13 05:19:09 — quiet_groups_512_balanced_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 20s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_full16_32g_mb512_balanced_20261213/iter0003.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_512_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_051909_quiet_groups_512_balanced_20261213/output.log`
+- **result**: balanced 只重复棋盘 0/768，重复 stats 1/768 次首选变化。
+
+## 2026-12-13 05:19:31 — quiet_rng_512_balanced_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 32s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_512_balanced.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_512_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_051931_quiet_rng_512_balanced_20261213/output.log`
+- **result**: balanced 换流 2/3072 次首选变化，涉及 1 个根。
+
+## 2026-12-13 05:18:12 — ppo_quiet_future_control_32g_mb512_main_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 1212s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 512 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 3 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_control_32g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_051812_ppo_quiet_future_control_32g_mb512_main_20261213/output.log`
+- **result**: C062 完成 12×32 局，共 369,986 决策，全部检查通过。
+
+## 2026-12-13 05:38:26 — ppo_quiet_future_full16_32g_mb512_main_20261213
+
+- **commit**: `21daad6` (dirty: 9 files)
+- **exit**: 0，用时 1895s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 512 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 3 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_full16_32g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_053826_ppo_quiet_future_full16_32g_mb512_main_20261213/output.log`
+- **result**: C063 完成 12×32 局，共 361,558 决策，全部检查通过。
+
+## 2026-12-13 06:10:03 — c063_vs_c062_direct_s1hp_8751300_20261213
+
+- **commit**: `21daad6` (dirty: 9 files)
+- **exit**: 0，用时 314s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c063_vs_c062_direct_s1hp_8751300_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751300 8751301 8751302 8751303 8751304 8751305 8751306 8751307 8751308 8751309 8751310 8751311 8751312 8751313 8751314 8751315 8751316 8751317 8751318 8751319 8751320 8751321 8751322 8751323 8751324 8751325 8751326 8751327 8751328 8751329 8751330 8751331 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c063_vs_c062_direct_s1hp_8751300_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_full16_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_control_32g_mb512_main_20261213/iter0012.pt
+  ```
+- **output**: `training_history/runs/20261213_061003_c063_vs_c062_direct_s1hp_8751300_20261213/output.log`
+- **result**: C063 对 C062 29 胜 35 负，平均血差 −0.80 HP。
+
+## 2026-12-13 06:15:24 — ppo_quiet_future_balanced_32g_mb512_main_20261213
+
+- **commit**: `21daad6` (dirty: 9 files)
+- **exit**: 0，用时 1912s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 512 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 3 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_balanced_32g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_061523_ppo_quiet_future_balanced_32g_mb512_main_20261213/output.log`
+- **result**: C064 完成 12×32 局，共 365,128 决策，全部检查通过。
+
+## 2026-12-13 06:47:17 — c064_vs_c062_direct_s1hp_8751300_20261213
+
+- **commit**: `21daad6` (dirty: 9 files)
+- **exit**: 0，用时 334s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c064_vs_c062_direct_s1hp_8751300_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751300 8751301 8751302 8751303 8751304 8751305 8751306 8751307 8751308 8751309 8751310 8751311 8751312 8751313 8751314 8751315 8751316 8751317 8751318 8751319 8751320 8751321 8751322 8751323 8751324 8751325 8751326 8751327 8751328 8751329 8751330 8751331 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c064_vs_c062_direct_s1hp_8751300_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_balanced_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_control_32g_mb512_main_20261213/iter0012.pt
+  ```
+- **output**: `training_history/runs/20261213_064717_c064_vs_c062_direct_s1hp_8751300_20261213/output.log`
+- **result**: C064 对 C062 32 胜 32 负，平均血差 −0.42 HP。
+
