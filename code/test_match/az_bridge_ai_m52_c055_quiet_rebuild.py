@@ -59,8 +59,19 @@ def _single_build_groups(state, player: int, tie_rank: int) -> list[dict]:
     return groups
 
 
+def _lightning_reserve(round_index: int, cooldown: int) -> int:
+    from SDK.utils.constants import MAX_ROUND, SUPER_WEAPON_STATS, SuperWeaponType
+
+    # The engine accepts actions at indices 0 through MAX_ROUND - 1.
+    if round_index + cooldown >= MAX_ROUND:
+        return 0
+    cost = int(SUPER_WEAPON_STATS[SuperWeaponType.LIGHTNING_STORM].cost)
+    return max(0, cost - 3 * (cooldown // 2))
+
+
 def propose_quiet_rebuild(searcher, state, player: int, stock_ops: list[list[int]],
-                          deadline: float | None = None, *, joint_build: bool = False) -> dict:
+                          deadline: float | None = None, *, joint_build: bool = False,
+                          lightning_reserve: bool = False) -> dict:
     """Use the frozen offline generator and C002 G99 scorer; return one fixed group or a skip."""
     started = time.perf_counter()
     _check_deadline(deadline)
@@ -103,6 +114,20 @@ def propose_quiet_rebuild(searcher, state, player: int, stock_ops: list[list[int
         return {"accepted": False, "reason": "native_full_list_rejected", "elapsed_s": time.perf_counter()-started,
                 "candidate_groups_n": len(groups), "selected_group": selected_ops, "accepted_n": int(accepted_n)}
 
+    reserve = {}
+    if lightning_reserve and selected_idx < rebuild_count:
+        from SDK.utils.constants import SuperWeaponType
+
+        cooldown = int(state.weapon_cooldowns[player, SuperWeaponType.LIGHTNING_STORM])
+        minimum = _lightning_reserve(int(state.round_index), cooldown)
+        coins_after = int(child._g.coin(player))
+        reserve = {"lightning_cd": cooldown, "reserve_min": minimum, "coins_after": coins_after}
+        if coins_after < minimum:
+            return {"accepted": False, "reason": "lightning_reserve", "reserve": reserve,
+                    "candidate_groups_n": len(groups), "selected_group": selected_ops,
+                    "selected_candidate_id": f"group_{selected_idx:03d}",
+                    "elapsed_s": time.perf_counter() - started}
+
     _check_deadline(deadline)
     group_score, group_score_s, group_nodes = c030.score_action(
         searcher, state, int(player), int(state.round_index), selected_ops, SELECTION_SALT, lightweight_menu=True)
@@ -112,7 +137,7 @@ def propose_quiet_rebuild(searcher, state, player: int, stock_ops: list[list[int
     _check_deadline(deadline)
     delta = float(group_score) - float(stock_score)
     return {"accepted": delta > 0.0, "reason": "accepted" if delta > 0.0 else "score_not_strictly_better",
-        "selected_group": selected_ops, "selected_demolitions": demos,
+        "selected_group": selected_ops, "selected_demolitions": demos, "reserve": reserve,
         "single_build_count": len(groups) - rebuild_count,
         "selected_family": "rebuild" if selected_idx < rebuild_count else "build",
         "all_basic_demolition_scores": all_demo_scores, "candidate_groups_n": len(groups),
@@ -138,6 +163,9 @@ def install_c055(searcher, enabled: bool | None = None) -> None:
     if getattr(searcher, "_c055_quiet_rebuild_installed", False):
         return
     joint_build = os.environ.get("AZAI_C056_JOINT_BUILD", "0").strip() == "1"
+    lightning_reserve = os.environ.get("AZAI_C057_LIGHTNING_RESERVE", "0").strip() == "1"
+    if joint_build and lightning_reserve:
+        raise ValueError("C057 requires C055 with AZAI_C056_JOINT_BUILD=0")
     stock_search = searcher.search
     shadow = copy(searcher)
     critic = getattr(searcher, "critic_leaf", None)
@@ -173,7 +201,8 @@ def install_c055(searcher, enabled: bool | None = None) -> None:
         menu_before = tuple(tuple(tuple(int(v) for v in op) for op in bundle) for bundle in ordinary.bundles)
         deadline = started + SOFT_SECONDS
         try:
-            proposal = propose_quiet_rebuild(shadow, state, int(player), stock, deadline, joint_build=joint_build)
+            proposal = propose_quiet_rebuild(shadow, state, int(player), stock, deadline,
+                                             joint_build=joint_build, lightning_reserve=lightning_reserve)
             scores_after = np.asarray(getattr(searcher, "last_scores", []), dtype=np.float64)
             if (not np.array_equal(scores_before, scores_after) or int(searcher.rollout_seed) != seed_before
                     or int(getattr(searcher, "_decision_idx", 0)) != decision_before):
@@ -196,8 +225,10 @@ def install_c055(searcher, enabled: bool | None = None) -> None:
                    "total_s": time.perf_counter()-started}
         if joint_build:
             details.update(family=proposal.get("selected_family"), single_builds=proposal.get("single_build_count"))
-            if "error" in proposal:
-                details["error"] = proposal["error"]
+        if lightning_reserve:
+            details.update(proposal.get("reserve", {}))
+        if (joint_build or lightning_reserve) and "error" in proposal:
+            details["error"] = proposal["error"]
         print(f"[c055] {details}", file=sys.stderr, flush=True)
         if not proposal.get("accepted"):
             return ordinary
@@ -221,6 +252,8 @@ def main():
     if enabled:
         if os.environ.get("AZAI_C056_JOINT_BUILD", "0").strip() == "1":
             print("[c056] joint_build=1 tie_preference=rebuild", file=sys.stderr, flush=True)
+        if os.environ.get("AZAI_C057_LIGHTNING_RESERVE", "0").strip() == "1":
+            print("[c057] lightning_reserve=1 income_per_two_rounds=3", file=sys.stderr, flush=True)
         original_build = bridge.build_engine
 
         def build(seed, player):
