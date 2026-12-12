@@ -29,3 +29,9 @@
 C002 对照 **8 胜 8 负**，平均终局血差 **+2.75 HP**。两臂各 16 个有效原生终局，零非法。八种子双座位配对后，C050 胜率高 **50.0 个百分点**，平均终局血差增加 **17.875 HP**。按种子簇重采样的 95% 区间分别是 **[25.0, 75.0] 个百分点**和 **[10.69, 24.13] HP**。C002 率先结束的六局是 4 胜 2 负，同样六局的配对血差为 +11.00 HP。 [全量配对](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/audit_vs_c002.json) · [首六局配对](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/audit_paired_first_six.json)
 
 逐局复核了两臂的模型和搜索启动参数、C002 的查询关闭状态、C050 的候选和实际原生操作。这一差异支持研究候选来源和覆盖。C050 依赖同一亚军程序生成提案，结果用于诊断。自产升级 C051/C052 用独立冠军种子另行对战。 [原生、启动及使用核验](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/audit_with_proposals.json) · [采用分解](../match_results/ladder_logs/c050_oracle_runnerup_8750500_20261211/candidate_full_adoption_summary.json) · [自产对战](plan_m52_quiet_upgrade_proposal_20261212.md)
+
+### 换冠军对手的迁移诊断
+
+C051/C052 各在冠军 16 局中赢 5 局，C002 赢 6 局。补做 **原 C050 配置对冠军**，复用该批 `8750700–8750707` 的 16 个对照终局。提案源始终是并行同步、与我方同座位的亚军 C++，真正的对手是冠军 `magica_v3_O0.exe`。沿用 C050 原有 N64/H16/G99、跳过 HOLD、追加上限一条，核验冠军和亚军二进制 SHA 与正式方案一致。6 局并发，只启动这一个批次。配对报告胜场、终局血差及原生合法性，并用实际操作表核对每个新增采用的候选。若只对亚军有效，优先研究对手适配，若对冠军也有配对增益，再用两边实际采用的交集确定首个自产候选族。其结果按诊断记录，不进入正式参赛候选里的胜率。
+
+本批于 2026-12-12 10:19:40 启动。 [完整命令](../training_history/runs/20261212_101940_c050_oracle_transfer_champion_8750700_20261212/cmd.txt) · [运行日志](../training_history/runs/20261212_101940_c050_oracle_transfer_champion_8750700_20261212/output.log)
