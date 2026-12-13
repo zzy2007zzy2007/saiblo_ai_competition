@@ -21155,3 +21155,58 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_124314_quiet_jac_c066_20261213/output.log`
 - **result**: C066 相同测量结果 0.30375、0.02113，训练轮数不同。
+
+## 2026-12-13 12:26:09 — ppo_quiet_balanced_48g_mb512_20261213
+
+- **commit**: `74a68e6` (dirty: 9 files)
+- **exit**: 0，用时 2914s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 48 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_balanced_48g_mb512_20261213
+  ```
+- **output**: `training_history/runs/20261213_122609_ppo_quiet_balanced_48g_mb512_20261213/output.log`
+- **result**: C070 565092 决策，12×48 局，零失败门槛。
+
+## 2026-12-13 13:14:52 — quiet_groups_main48g_balanced_20261213
+
+- **commit**: `b3ff2e4` (dirty: 9 files)
+- **exit**: 0，用时 39s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_balanced_48g_mb512_20261213/iter0012.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_main48g_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_131452_quiet_groups_main48g_balanced_20261213/output.log`
+- **result**: C070 相对 E3 改首选 20/768，替换未来棋盘 0，stats 6。
+
+## 2026-12-13 13:15:32 — quiet_rng_main48g_balanced_20261213
+
+- **commit**: `b3ff2e4` (dirty: 9 files)
+- **exit**: 0，用时 32s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_main48g_balanced.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_main48g_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_131532_quiet_rng_main48g_balanced_20261213/output.log`
+- **result**: C070 仅换 RNG，12 根共 16/3072 次首选改变。
+
+## 2026-12-13 13:16:06 — quiet_jac_c070_20261213
+
+- **commit**: `b3ff2e4` (dirty: 9 files)
+- **exit**: 0，用时 18s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_jacobian.py training_history/ppo_quiet_future_dev_20261213/groups_main48g_balanced.json training_history/ppo_quiet_future_dev_20261213/jac_c070.json
+  ```
+- **output**: `training_history/runs/20261213_131606_quiet_jac_c070_20261213/output.log`
+- **result**: C070 棋盘和 stats 的概率雅可比范数均值分别为 0.003844 和 0.005990。
+
+## 2026-12-13 13:14:52 — c069_vs_c070_direct_s1hp_8751900_20261213
+
+- **commit**: `b3ff2e4` (dirty: 9 files)
+- **exit**: 0，用时 321s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c069_vs_c070_direct_s1hp_8751900_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751900 8751901 8751902 8751903 8751904 8751905 8751906 8751907 8751908 8751909 8751910 8751911 8751912 8751913 8751914 8751915 8751916 8751917 8751918 8751919 8751920 8751921 8751922 8751923 8751924 8751925 8751926 8751927 8751928 8751929 8751930 8751931 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c069_vs_c070_direct_s1hp_8751900_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_stconv_48g_mb512_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_balanced_48g_mb512_20261213/iter0012.pt
+  ```
+- **output**: `training_history/runs/20261213_131452_c069_vs_c070_direct_s1hp_8751900_20261213/output.log`
+- **result**: C069 对 C070 29 胜 35 负，ΔHP −0.69，所有 64 局有效。
