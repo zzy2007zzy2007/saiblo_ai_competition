@@ -21056,3 +21056,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_093224_quiet_rng_main512_frozen48_20261213/output.log`
 - **result**: C066 换流改变 216/3072 次首选，涉及 113 个根。
+
+## 2026-12-13 09:33:19 — c066_vs_c015_direct_s1hp_8751600_20261213
+
+- **commit**: `5cf9380` (dirty: 9 files)
+- **exit**: 0，用时 642s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c066_vs_c015_direct_s1hp_8751600_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751600 8751601 8751602 8751603 8751604 8751605 8751606 8751607 8751608 8751609 8751610 8751611 8751612 8751613 8751614 8751615 8751616 8751617 8751618 8751619 8751620 8751621 8751622 8751623 8751624 8751625 8751626 8751627 8751628 8751629 8751630 8751631 8751632 8751633 8751634 8751635 8751636 8751637 8751638 8751639 8751640 8751641 8751642 8751643 8751644 8751645 8751646 8751647 8751648 8751649 8751650 8751651 8751652 8751653 8751654 8751655 8751656 8751657 8751658 8751659 8751660 8751661 8751662 8751663 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c066_vs_c015_direct_s1hp_8751600_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213/iter0048.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_093319_c066_vs_c015_direct_s1hp_8751600_20261213/output.log`
+- **result**: C066 对 C015 新种子独立复测 78/128，平均血差 +2.84。累计 118/192，原生回放均通过。
