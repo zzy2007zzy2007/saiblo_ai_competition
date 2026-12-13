@@ -200,6 +200,16 @@ class PpoMenu:
         self.build_extra_path_times_ms: list[float] = []
         self.last_build_extra: dict[str, Any] | None = None
         self.t_ms: list[float] = []
+        no_producer = _env("AZAI_POSPIN_NO_BASIC_PRODUCER", "0").strip()
+        if no_producer not in ("0", "1"):
+            raise ValueError(f"invalid AZAI_POSPIN_NO_BASIC_PRODUCER={no_producer!r}")
+        self.no_basic_producer = no_producer == "1"
+        if self.no_basic_producer:
+            if (self.topk_cls != 1 or not self.add_hold or self.hold_runnerup_build
+                    or self.macro_extra_mode != "off" or self.build_extra_mode != "off"
+                    or (self._posnet_ckpt and 13 in self._posnet_classes)):
+                raise ValueError("C077 requires top-1, standard HOLD, catalog upgrades and no extra proposals")
+            print("[pospin=ppo] C077 AZAI_POSPIN_NO_BASIC_PRODUCER=1", file=sys.stderr, flush=True)
 
     # ── 懒加载（避免 import 期就吃 torch/ckpt）───────────────────────────────
     def _load(self) -> None:
@@ -581,7 +591,7 @@ class PpoMenu:
         return None
 
     def _catalog_positions(self, state: Any, player: int,
-                           cls: int) -> list[tuple[int, int, int]]:
+                           cls: int, *, uncapped: bool = False) -> list[tuple[int, int, int]]:
         """其它类：用 catalog 的候选生成器打分取 top-K（**不**跑 build，不 rerank）。"""
         from my_ai.az_intent import ppo_v3_pos as P
 
@@ -594,10 +604,35 @@ class PpoMenu:
                 continue
             rows.append((float(bundle.score), P._op_to_pos(op)))
         if not rows:                                       # 门槛把候选全筛掉 ⇒ 走合法性兜底
+            if uncapped and cls == 13:
+                # C077 must not stop at the first legal tower if its target is 4.
+                # This helper lists direct children in tower-id order without sampling.
+                return [P._op_to_pos(op) for op in P._random_candidate_ops(state, int(player), cls)
+                        if state.can_apply_operation(int(player), op)]
             pos = P._pos_legal_fallback(state, int(player), int(cls))
             return [] if pos is None else [pos]
         rows.sort(key=lambda t: (-t[0], t[1][1], t[1][2]))
-        return [p for _s, p in rows[: self.k_pos]]
+        return [p for _s, p in (rows if uncapped else rows[:self.k_pos])]
+
+    def _without_basic_producer(self, state: Any, player: int, ranked: list) -> tuple[list, list]:
+        """C077 only. Class 13 merges targets 4 and 41. Filter before the position cap."""
+        from SDK.utils.constants import OperationType, TowerType
+
+        positions = self._catalog_positions(state, player, 13, uncapped=True)
+
+        def banned(pos):
+            return pos[0] == int(OperationType.UPGRADE_TOWER) and pos[2] == int(TowerType.PRODUCER)
+
+        removed = sum(banned(pos) for pos in positions[:self.k_pos])
+        kept = [pos for pos in positions if not banned(pos)][:self.k_pos]
+        if not kept:
+            # Ranking already contains only legal classes, including HOLD.
+            ranked = ranked[1:]
+        if removed:
+            print(f"[pospin=ppo] C077 round={int(state.round_index)} player={int(player)} "
+                  f"original_top1=13 selected_top1={int(ranked[0][0])} removed={removed}",
+                  file=sys.stderr, flush=True)
+        return ranked, kept
 
     # ── candidate_fn ─────────────────────────────────────────────────────────
     def __call__(self, state: Any, player: int, k: int = 1) -> list:
@@ -619,6 +654,9 @@ class PpoMenu:
         try:
             probs = self.class_probs(state, player)
             ranked = sorted(probs.items(), key=lambda kv: -kv[1])
+            producer_positions = None
+            if self.no_basic_producer and ranked and ranked[0][0] == 13:
+                ranked, producer_positions = self._without_basic_producer(state, player, ranked)
             top = ranked[: max(1, self.topk_cls)]
             top1_cls = int(top[0][0]) if top else None
             if self.hold_runnerup_build and self.topk_cls == 1 and len(probs) > 1:
@@ -639,7 +677,10 @@ class PpoMenu:
                     if int(cls) == int(top[0][0]):
                         top1_is_hold = True
                     continue
-                if int(cls) == P.BUILD_CLS and self.build_extra_mode == "s1hp_next":
+                if int(cls) == 13 and producer_positions is not None:
+                    base_positions = producer_positions
+                    extra_positions = []
+                elif int(cls) == P.BUILD_CLS and self.build_extra_mode == "s1hp_next":
                     ranked_positions = self.positions(state, player, int(cls), extra_build=1)
                     base_positions = ranked_positions[:self.k_pos]
                     extra_positions = ranked_positions[self.k_pos:self.k_pos + 1]
@@ -738,6 +779,8 @@ class PpoMenu:
                     self.n_hold_build_runnerup_added += 1
                     self.n_hold_build_runnerup_positions += len(builds)
         except Exception as exc:                            # noqa: BLE001 —— fail-closed
+            if self.no_basic_producer:
+                raise RuntimeError(f"C077 strict menu generation failed: {type(exc).__name__}: {exc}") from exc
             if self.build_extra_mode != "off":
                 raise RuntimeError(f"C033 strict menu generation failed: {type(exc).__name__}: {exc}") from exc
             if self.macro_extra_mode != "off":
