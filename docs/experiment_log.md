@@ -21100,3 +21100,58 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_111854_ppo_quiet_stconv_smoke_20261213/output.log`
 - **result**: STConv CUDA 两局共 512 决策，所有门槛通过，重载 logits 逐位相等。
+
+## 2026-12-13 11:19:19 — ppo_quiet_stconv_48g_mb512_20261213
+
+- **commit**: `5967b14` (dirty: 9 files)
+- **exit**: 0，用时 3997s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant stconv --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 48 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_stconv_48g_mb512_20261213
+  ```
+- **output**: `training_history/runs/20261213_111919_ppo_quiet_stconv_48g_mb512_20261213/output.log`
+- **result**: C069 12×48 局，564358 个决策，全部检查通过。冻结的 E3 18 个张量未变。
+
+## 2026-12-13 12:26:26 — quiet_groups_main512_stconv_20261213
+
+- **commit**: `74a68e6` (dirty: 9 files)
+- **exit**: 0，用时 37s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_stconv_48g_mb512_20261213/iter0012.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_main512_stconv.json
+  ```
+- **output**: `training_history/runs/20261213_122626_quiet_groups_main512_stconv_20261213/output.log`
+- **result**: 768 根替换棋盘 0 个首选改变，替换 stats 17 个。
+
+## 2026-12-13 12:27:04 — quiet_rng_main512_stconv_20261213
+
+- **commit**: `74a68e6` (dirty: 9 files)
+- **exit**: 0，用时 38s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_main512_stconv.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_main512_stconv.json
+  ```
+- **output**: `training_history/runs/20261213_122704_quiet_rng_main512_stconv_20261213/output.log`
+- **result**: 768 根各 4 组随机流，共 42/3072 次首选改变，涉及 26 根。
+
+## 2026-12-13 12:42:47 — quiet_jac_c069_20261213
+
+- **commit**: `c53b620` (dirty: 9 files)
+- **exit**: 0，用时 21s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_jacobian.py training_history/ppo_quiet_future_dev_20261213/groups_main512_stconv.json training_history/ppo_quiet_future_dev_20261213/jac_c069.json
+  ```
+- **output**: `training_history/runs/20261213_124247_quiet_jac_c069_20261213/output.log`
+- **result**: C069 合法概率关于未来棋盘与 stats 的平均雅可比范数分别为 0.000434、0.004712。
+
+## 2026-12-13 12:43:14 — quiet_jac_c066_20261213
+
+- **commit**: `f2360c3` (dirty: 9 files)
+- **exit**: 0，用时 13s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_jacobian.py training_history/ppo_quiet_future_dev_20261213/groups_main512_frozen48.json training_history/ppo_quiet_future_dev_20261213/jac_c066.json
+  ```
+- **output**: `training_history/runs/20261213_124314_quiet_jac_c066_20261213/output.log`
+- **result**: C066 相同测量结果 0.30375、0.02113，训练轮数不同。
