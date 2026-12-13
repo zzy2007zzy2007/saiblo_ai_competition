@@ -62,6 +62,6 @@
 | **C070 · E3-Balanced16-48g12** | 同配方对照 | C069 仅将静默分支换回 balanced | 同上 |
 | **C071 · C066-RepeatBoard** | 输入消融 | C066 有效未来棋盘用当前棋盘替换，其他不变 | 对 C066 64/128，平均血差 −1.23。[方案](plan_quiet_stconv_20261213.md) |
 | **C072 · C066-RepeatStats** | 输入消融 | C066 有效未来 stats 用当前 stats 替换，其他不变 | 对 C066 62/128，平均血差 −1.02。 |
-| **C073 · C066-RepeatBoth** | 输入消融 | C066 有效未来棋盘和 stats 一起用当前值替换 | 预登记对 C066，8752000–8752063 换座 128 局。[方案](plan_quiet_stconv_20261213.md) |
+| **C073 · C066-RepeatBoth** | 输入消融 | C066 有效未来棋盘和 stats 一起用当前值替换 | 对 C066 52/128，平均血差 −4.02。[方案](plan_quiet_stconv_20261213.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。

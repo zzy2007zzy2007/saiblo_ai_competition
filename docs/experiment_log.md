@@ -21232,3 +21232,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_133216_c072_vs_c066_direct_s1hp_8752000_20261213/output.log`
 - **result**: C072 替换 stats 对 C066 为 62/128，平均血差 −1.02。
+
+## 2026-12-13 13:42:10 — c073_vs_c066_direct_s1hp_8752000_20261213
+
+- **commit**: `d52b844` (dirty: 9 files)
+- **exit**: 0，用时 569s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c073_vs_c066_direct_s1hp_8752000_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752000 8752001 8752002 8752003 8752004 8752005 8752006 8752007 8752008 8752009 8752010 8752011 8752012 8752013 8752014 8752015 8752016 8752017 8752018 8752019 8752020 8752021 8752022 8752023 8752024 8752025 8752026 8752027 8752028 8752029 8752030 8752031 8752032 8752033 8752034 8752035 8752036 8752037 8752038 8752039 8752040 8752041 8752042 8752043 8752044 8752045 8752046 8752047 8752048 8752049 8752050 8752051 8752052 8752053 8752054 8752055 8752056 8752057 8752058 8752059 8752060 8752061 8752062 8752063 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c073_vs_c066_direct_s1hp_8752000_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt;AZAI_PPO_FUTURE_INPUT=repeat_both --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt;AZAI_PPO_FUTURE_INPUT=real
+  ```
+- **output**: `training_history/runs/20261213_134210_c073_vs_c066_direct_s1hp_8752000_20261213/output.log`
+- **result**: C073 同时替换棋盘和 stats，52/128，ΔHP −4.02，逐局启动及原生结果通过。
+
+## 2026-12-13 13:44:18 — c066_learning_trajectory_20261213
+
+- **commit**: `d52b844` (dirty: 9 files)
+- **exit**: 0，用时 539s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 bash -ec d=training_history/ppo_quiet_future_dev_20261213; py=/d/anaconda3/envs/pytorch-gpu/python.exe; for n in 3 6 9 12 15 18 21 24 27 30 33 36 39 42 45 48; do dir=training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213; if ((n<=12)); then dir=training_history/ppo_quiet_future_frozen_32g_mb512_main_20261213; fi; ck=$(printf iter%04d.pt $n); echo iter=$n; $py code/test_match/quiet_future_frozen_decisions.py --full16 $dir/$ck --small training_history/ppo_v3_e3_long/iter0150.pt --out $d/curve$n.json --ablate; $py code/test_match/quiet_future_jacobian.py $d/curve$n.json $d/curvejac$n.json; done
+  ```
+- **output**: `training_history/runs/20261213_134418_c066_learning_trajectory_20261213/output.log`
+- **result**: C066 沿同一训练轨迹 16 份 checkpoint 各 768 根，iter12 到 48 替换棋盘平均 TV 上升约 74 倍。
