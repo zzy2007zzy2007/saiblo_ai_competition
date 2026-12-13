@@ -21012,3 +21012,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_075234_c065_first_disagreement_64_20261213/output.log`
 - **result**: 64 局的 63 个首次分歧根均复现，后续统一 E3 时两支各 31 胜，C065 相对终局血差 +1.86。[诊断](c065_first_disagreement_20261213.md)
+
+## 2026-12-13 07:58:04 — ppo_quiet_future_frozen48_32g_mb512_main_20261213
+
+- **commit**: `5cf9380` (dirty: 9 files)
+- **exit**: 0，用时 5320s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume training_history/ppo_quiet_future_frozen_32g_mb512_main_20261213/iter0012.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters-mode total --iters 48 --games-per-iter 32 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_075804_ppo_quiet_future_frozen48_32g_mb512_main_20261213/output.log`
+- **result**: C066 累计 48 轮。新增 36 轮共 1,147,600 决策，检查全部通过，原 E3 18 张量不变。
+
+## 2026-12-13 09:26:52 — c066_vs_c015_direct_s1hp_8751500_20261213
+
+- **commit**: `5cf9380` (dirty: 9 files)
+- **exit**: 0，用时 303s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c066_vs_c015_direct_s1hp_8751500_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751500 8751501 8751502 8751503 8751504 8751505 8751506 8751507 8751508 8751509 8751510 8751511 8751512 8751513 8751514 8751515 8751516 8751517 8751518 8751519 8751520 8751521 8751522 8751523 8751524 8751525 8751526 8751527 8751528 8751529 8751530 8751531 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c066_vs_c015_direct_s1hp_8751500_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213/iter0048.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_092652_c066_vs_c015_direct_s1hp_8751500_20261213/output.log`
+- **result**: C066 对 C015 换座 40 胜 24 负，平均血差 +4.17 HP，64 局有效。
+
+## 2026-12-13 09:32:00 — quiet_groups_main512_frozen48_20261213
+
+- **commit**: `5cf9380` (dirty: 9 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213/iter0048.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_main512_frozen48.json
+  ```
+- **output**: `training_history/runs/20261213_093200_quiet_groups_main512_frozen48_20261213/output.log`
+- **result**: C066 冻结面板与 E3 首选不同 138/768 次。重复棋盘改变 37 次，重复 stats 改变 58 次。
+
+## 2026-12-13 09:32:24 — quiet_rng_main512_frozen48_20261213
+
+- **commit**: `5cf9380` (dirty: 9 files)
+- **exit**: 0，用时 35s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_main512_frozen48.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_main512_frozen48.json
+  ```
+- **output**: `training_history/runs/20261213_093224_quiet_rng_main512_frozen48_20261213/output.log`
+- **result**: C066 换流改变 216/3072 次首选，涉及 113 个根。

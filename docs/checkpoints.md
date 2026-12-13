@@ -608,3 +608,9 @@ e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
 - 源文件 `training_history/ppo_runnerup_mixture_20261211/pilot_mixed/iter0008.pt`。与 C048 同一起点续训 8 轮，每轮采 6 局自博弈和 2 局亚军，累计更新 16,384 条我方决策，其中 3,795 条来自对亚军。全部 64 局达到原生终局，适用训练检查全部通过。
 - 对战加载此 actor 和冻结的 C002 G99 叶 critic。棋力待三组固定配对验证。[训练和评测方案](plan_ppo_runnerup_mixture_20261211.md)
 - SHA256 `7b3849a5fbffdd732dbec8a8e2804600eb402d761a40b128b740ab6a9f395f28`
+
+## 2026-12-13 C066 冻结 E3 的静默未来候选
+
+- [c066_e3_quiet_balanced_frozen48.pt](../checkpoints/c066_e3_quiet_balanced_frozen48.pt) 来自 training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213/iter0048.pt，445,461 字节。
+- E3 iter150 原始 actor 全部冻结。16 帧真实 RNG 静默观测，balanced 残差，独立 vsep，12 + 36 轮，32 局/轮，minibatch 512，γ=0.99、λ=1。续训时 Adam 重置。直接 top-1 + S1HP 对 C015 首测 40/64，未验证搜索部署增益。[方案](plan_ppo_quiet_future_20261213.md)
+- SHA256 2f4000d5aa027e6844d5c035a7d38a92d288162e577642ee2a4d3d260af4f001
