@@ -673,7 +673,8 @@ def decompose_update_cost(policy: Policy, buf: RolloutBuffer, *, device: str,
         # 用 `head_logits`（= 线性头 + **M9** 残差支路）：否则 `--head-mlp 64` 的额外成本会被漏算
         policy.head_logits(features)
         if policy.quiet_future:
-            policy.quiet_future_branch(features, obs["future_board"], obs["future_stats"], obs["future_valid"])
+            policy.quiet_future_branch(features, obs["future_board"], obs["future_stats"],
+                                       obs["future_valid"], current_board=board)
         _sync(); out["head_fwd_s"] = _t.perf_counter() - t0
         _sync(); t0 = _t.perf_counter()
         logp = masked_log_softmax(policy(obs), avail)
@@ -2949,7 +2950,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--hybrid-m", type=int, default=0, choices=(0, 16), help="hybrid 的额外中介 token 数")
     ap.add_argument("--quiet-future", action="store_true",
                     help="在 small 动作网增加 16 回合静默轨迹分支，支持从已有 small checkpoint 续训")
-    ap.add_argument("--quiet-future-variant", choices=("plain", "balanced"),
+    ap.add_argument("--quiet-future-variant", choices=("plain", "balanced", "stconv"),
                     help="静默分支结构，新增时默认 plain，续训时默认沿用 checkpoint")
     ap.add_argument("--hybrid-rope", action="store_true", help="在 hybrid 的部分注意力头加入二维 RoPE")
     ap.add_argument("--small-ch", type=int, default=None, help="small 的通道数（默认 32）")

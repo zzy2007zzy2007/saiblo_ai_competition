@@ -460,7 +460,7 @@ class Policy(nn.Module):
             future = [torch.as_tensor(obs[k], device=board.device) for k in RolloutBuffer.FUTURE_COLUMNS]
             if single:
                 future = [x.unsqueeze(0) for x in future]
-            logits = logits + self.quiet_future_branch(features, *future)
+            logits = logits + self.quiet_future_branch(features, *future, current_board=board)
         return logits.squeeze(0) if single else logits
 
     def value_logits(self, x: torch.Tensor, detach: bool = False) -> torch.Tensor:
