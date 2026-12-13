@@ -614,3 +614,8 @@ e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
 - [c066_e3_quiet_balanced_frozen48.pt](../checkpoints/c066_e3_quiet_balanced_frozen48.pt) 来自 training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213/iter0048.pt，445,461 字节。
 - E3 iter150 原始 actor 全部冻结。16 帧真实 RNG 静默观测，balanced 残差，独立 vsep，12 + 36 轮，32 局/轮，minibatch 512，γ=0.99、λ=1。续训时 Adam 重置。直接 top-1 + S1HP 对 C015 首测 40/64，未验证搜索部署增益。[方案](plan_ppo_quiet_future_20261213.md)
 - SHA256 2f4000d5aa027e6844d5c035a7d38a92d288162e577642ee2a4d3d260af4f001
+
+## 2026-12-13 C074 静默未来独立选类候选
+
+- [c074_e3_quiet_balanced_frozen96.pt](../checkpoints/c074_e3_quiet_balanced_frozen96.pt) 来自 training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0096.pt，SHA256 1885691d9c516486550177d554e25aa978dd11437e2083246f9dced3dc8fa85b。
+- 从 C066 载入 actor 和 vsep，重置 Adam，续 48 轮，每轮 48 局，仍冻结 E3。直接用 top-1 + S1HP 对 C066 得 86/128，收益主要在后手。[训练与对战](plan_ppo_quiet_future_20261213.md)

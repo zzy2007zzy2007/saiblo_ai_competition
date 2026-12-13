@@ -21265,3 +21265,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_135724_quiet_svd_20261213/output.log`
 - **result**: 5 份 checkpoint × 768 根。C066 在至少 3 个合法动作的 550 根上，棋盘概率雅可比首项占 97.1%，中心化 logits 约 72.2%。
+
+## 2026-12-13 15:35:01 — quiet_iter72_diagnostics_20261213
+
+- **commit**: `d150902` (dirty: 9 files)
+- **exit**: 0，用时 85s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 bash -ec d=training_history/ppo_quiet_future_dev_20261213; py=/d/anaconda3/envs/pytorch-gpu/python.exe; $py code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0072.pt --small training_history/ppo_v3_e3_long/iter0150.pt --out $d/curve72.json --ablate; $py code/test_match/quiet_future_jacobian.py $d/curve72.json $d/curvejac72.json; $py code/test_match/quiet_future_rng_probe.py --reference $d/curve72.json --k 4 --out $d/longrng72.json
+  ```
+- **output**: `training_history/runs/20261213_153501_quiet_iter72_diagnostics_20261213/output.log`
+- **result**: C068 棋盘替换使 106/768 个首选改变，换随机流 499/3072。
+
+## 2026-12-13 13:54:19 — ppo_quiet_future_frozen96_48g_mb512_main_20261213
+
+- **commit**: `08facb8` (dirty: 9 files)
+- **exit**: 0，用时 12261s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume checkpoints/c066_e3_quiet_balanced_frozen48.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters-mode total --iters 96 --games-per-iter 48 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_135419_ppo_quiet_future_frozen96_48g_mb512_main_20261213/output.log`
+- **result**: C066 续至 96 轮，2304 局共 2298658 个决策，16 份 checkpoint 和采样指纹均通过。
+
+## 2026-12-13 17:19:01 — quiet_iter96_diagnostics_20261213
+
+- **commit**: `4b41f27` (dirty: 9 files)
+- **exit**: 0，用时 90s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 bash -ec d=training_history/ppo_quiet_future_dev_20261213; py=/d/anaconda3/envs/pytorch-gpu/python.exe; $py code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0096.pt --small training_history/ppo_v3_e3_long/iter0150.pt --out $d/curve96.json --ablate; $py code/test_match/quiet_future_jacobian.py $d/curve96.json $d/curvejac96.json; $py code/test_match/quiet_future_rng_probe.py --reference $d/curve96.json --k 4 --out $d/longrng96.json
+  ```
+- **output**: `training_history/runs/20261213_171901_quiet_iter96_diagnostics_20261213/output.log`
+- **result**: C074 棋盘替换使 162/768 个首选改变，换随机流 522/3072。
+
+## 2026-12-13 17:19:01 — c074_vs_c066_direct_s1hp_8752200_20261213
+
+- **commit**: `4b41f27` (dirty: 9 files)
+- **exit**: 0，用时 547s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c074_vs_c066_direct_s1hp_8752200_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752200 8752201 8752202 8752203 8752204 8752205 8752206 8752207 8752208 8752209 8752210 8752211 8752212 8752213 8752214 8752215 8752216 8752217 8752218 8752219 8752220 8752221 8752222 8752223 8752224 8752225 8752226 8752227 8752228 8752229 8752230 8752231 8752232 8752233 8752234 8752235 8752236 8752237 8752238 8752239 8752240 8752241 8752242 8752243 8752244 8752245 8752246 8752247 8752248 8752249 8752250 8752251 8752252 8752253 8752254 8752255 8752256 8752257 8752258 8752259 8752260 8752261 8752262 8752263 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c074_vs_c066_direct_s1hp_8752200_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0096.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt
+  ```
+- **output**: `training_history/runs/20261213_171901_c074_vs_c066_direct_s1hp_8752200_20261213/output.log`
+- **result**: C074 对 C066 86/128，ΔHP +5.625，先手 34/64，后手 52/64。
