@@ -53,6 +53,7 @@ op     = step_decision(state, player, cls, av=av, macro=macro) # 只给被采到
 | `AZAI_PPO_TEMP` | `0` | 0 = argmax（确定）；>0 = 按温度采样，种子 = `sha256("ppov3\\|seed\\|player\\|dec_n")` ⇒ 可复现 |
 | `AZAI_PPO_POS_SOURCE` | `catalog` | 位置层来源，写进 `AZAI_PPO_V3_POS_SOURCE`。**评测默认 catalog**（亚毫秒）；`s1hp` 建塔/闪电各 ~107/67 ms |
 | `AZAI_PPO_DEVICE` | `cpu` | **评测时别抢 GPU**（训练在用） |
+| `AZAI_PPO_FUTURE_INPUT` | `real` | 静默未来消融。仅评测用，`repeat_board` 或 `repeat_stats` 将对应有效帧替换为当前值，保留终局时刻及填充。 |
 | `AZAI_PPO_TRACE` | `0` | 每回合一行轨迹（stderr） |
 | `AZAI_PPO_LOG_EVERY` | `25` | 每 N 个决策打一行累计 `p50/p95/illegal`（收尾 REPORT 常被 bridge 硬杀） |
 | `AZAI_PPO_DEC_LOG` | 空 | 目录：逐决策 JSONL（`dec_seed*_p*.jsonl`）⇒ 评测器**精确**算 p50/p95/非法数 |
@@ -299,6 +300,30 @@ class ProtocolIO:
 
 
 # ─── 3. 决策层（**PPO 自己的**：一次前向 + 规则位置，无搜索） ─────────────────
+FUTURE_ENV = "AZAI_PPO_FUTURE_INPUT"
+
+
+def _future_input_mode(policy) -> str:
+    """Validate before the SDK's per-decision HOLD fallback can hide a bad configuration."""
+    mode = _env(FUTURE_ENV, "real")
+    if mode not in ("real", "repeat_board", "repeat_stats"):
+        raise ValueError(f"{FUTURE_ENV}={mode!r} requires real, repeat_board or repeat_stats")
+    if mode != "real" and not getattr(policy, "quiet_future", False):
+        raise ValueError(f"{FUTURE_ENV}={mode!r} requires a quiet_future checkpoint")
+    return mode
+
+
+def _future_input(obs: dict, mode: str) -> dict:
+    """Intervene on unbatched SDK observations after the ordinary quiet simulation."""
+    if mode == "real":
+        return obs
+    key = {"repeat_board": "board", "repeat_stats": "stats"}[mode]
+    field = "future_" + key
+    frames = obs[field].clone()
+    frames[obs["future_valid"]] = obs[key].to(frames)
+    return {**obs, field: frames}
+
+
 def _pct(vals: list[float], q: float) -> float:
     if not vals:
         return float("nan")
@@ -333,6 +358,9 @@ class PpoDecider:
         self.HOLD_CLS = int(HOLD_CLS)
 
         self.policy, self.feat = policy, feat
+        self.future_input = _future_input_mode(policy)
+        if FUTURE_ENV in os.environ:
+            _log(f"{FUTURE_ENV}={self.future_input}")
         self.macro = tuple(int(c) for c in macro)
         self.seed, self.player, self.temp = int(seed), int(player), float(temp)
         self.device = torch.device(getattr(policy, "device", "cpu"))
@@ -442,7 +470,7 @@ class PpoDecider:
                 model_obs = self.actor_observation(
                     self.policy, state, self.player, self.feat, board_forward, stats,
                     device=self.device, batched=False)
-                logits = self.policy(model_obs)
+                logits = self.policy(_future_input(model_obs, self.future_input))
                 # **类 logit 偏置**（默认 `self.bias` 为空 ⇒ 这一行都不执行 ⇒ 逐位不变）。
                 #   位置：logits 已算出、`masked_log_softmax` **之前** ⇒ 偏置只是加数，
                 #   不可用的类仍被掩成 -inf（**不会**因为偏置变成可选的）。
