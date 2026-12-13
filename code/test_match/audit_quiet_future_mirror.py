@@ -26,7 +26,7 @@ SUMMARY = re.compile(r"^\[bridge\] illegal-summary seed=(\d+) cold=False illegal
                      r"by_kind=\{\} mismatch=0 .* rounds=(\d+)$", re.M)
 
 
-def verify_config(text, seed, a_seat, actors):
+def verify_config(text, seed, a_seat, actors, intervention=None):
     if (f"[bridge] max_rounds=512  seeds=[({seed}, False, '{seed}')]" not in text or
             "[bridge] judge=cpp_engine (in-process GameStateFacade)" not in text):
         raise ValueError("expected one unswapped SDK seed and native judge")
@@ -38,7 +38,10 @@ def verify_config(text, seed, a_seat, actors):
             raise ValueError(f"bad AI{i} entry point or spec")
         env = ast.literal_eval(specs[0])
         arm = "A" if i == a_seat else "B"
-        if _path_key(env.pop("AZAI_PPO_CKPT")) != _path_key(actors[arm]) or env != COMMON:
+        expected = COMMON.copy()
+        if intervention:
+            expected["AZAI_PPO_FUTURE_INPUT"] = intervention if arm == "A" else "real"
+        if _path_key(env.pop("AZAI_PPO_CKPT")) != _path_key(actors[arm]) or env != expected:
             raise ValueError(f"AI{i} does not match {arm} checkpoint or direct top-1 S1HP recipe")
 
 
@@ -59,9 +62,9 @@ def parse_action(raw, rendered):
     return ops
 
 
-def audit_game(path, seed, seat, actors):
+def audit_game(path, seed, seat, actors, intervention=None):
     text = path.read_text(encoding="utf-8")
-    verify_config(text, seed, seat, actors)
+    verify_config(text, seed, seat, actors, intervention)
     result = read_engine_result(path, seed, seat, LABEL, LABEL)
     n = result["rounds"]
     counts = {arm: {"all": Counter(), "first200": Counter(), "first_lightning": None} for arm in actors}
@@ -111,9 +114,12 @@ def actions(games, arm):
     return result
 
 
-def audit(directory, seeds, actors):
-    if _path_key(actors["A"]) == _path_key(actors["B"]):
-        raise ValueError("expected distinct checkpoints")
+def audit(directory, seeds, actors, intervention=None):
+    if intervention not in (None, "repeat_board", "repeat_stats"):
+        raise ValueError("unknown future input intervention")
+    same = _path_key(actors["A"]) == _path_key(actors["B"])
+    if same != bool(intervention):
+        raise ValueError("identical checkpoints required only for future input interventions")
     expected = {f"seed{s}_p{p}.log" for s in seeds for p in (0, 1)}
     files = {path.name for path in directory.glob("seed*_p*.log")}
     if files != expected:
@@ -124,7 +130,7 @@ def audit(directory, seeds, actors):
         for seat in (0, 1):
             path = directory / f"seed{seed}_p{seat}.log"
             try:
-                pair.append(audit_game(path, seed, seat, actors))
+                pair.append(audit_game(path, seed, seat, actors, intervention))
             except Exception as exc:
                 raise ValueError(f"{path}: {exc}") from exc
         games.extend(pair)
@@ -136,7 +142,10 @@ def audit(directory, seeds, actors):
                "paired": {"a_sweeps": wins[2], "b_sweeps": wins[0], "split": wins[1],
                           "mean_hp_a_minus_b": mean(p["mean_hp_a_minus_b"] for p in pairs)},
                "actions": {arm: actions(games, arm) for arm in actors}}
-    return {"actors": actors, "recipe": COMMON, "summary": summary, "pairs": pairs, "games": games}
+    recipe = COMMON.copy()
+    if intervention:
+        recipe["AZAI_PPO_FUTURE_INPUT"] = {"A": intervention, "B": "real"}
+    return {"actors": actors, "recipe": recipe, "summary": summary, "pairs": pairs, "games": games}
 
 
 if __name__ == "__main__":
@@ -146,8 +155,9 @@ if __name__ == "__main__":
     parser.add_argument("--b", required=True, help="control checkpoint as logged by the SDK")
     parser.add_argument("--seeds", type=_seed_values, required=True, help="inclusive range or comma-separated")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--a-future-input", choices=("repeat_board", "repeat_stats"))
     args = parser.parse_args()
-    report = audit(args.directory, args.seeds, {"A": args.a, "B": args.b})
+    report = audit(args.directory, args.seeds, {"A": args.a, "B": args.b}, args.a_future_input)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("x", encoding="utf-8") as stream:
         json.dump(report, stream, ensure_ascii=False, indent=2)
