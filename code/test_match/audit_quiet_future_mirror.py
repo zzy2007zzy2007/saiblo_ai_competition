@@ -65,6 +65,19 @@ def parse_action(raw, rendered):
 def audit_game(path, seed, seat, actors, intervention=None):
     text = path.read_text(encoding="utf-8")
     verify_config(text, seed, seat, actors, intervention)
+    if intervention:
+        # Experiment launchers use AB_SEARCH_SUFFIX_TAG equal to the run directory name.
+        for player in (0, 1):
+            suffix = f"{seed}{path.parent.name}_p{seat}"
+            stderr = ROOT / "match_results" / f"ai{player}_{LABEL}_seed{suffix}.stderr.log"
+            startup = stderr.read_text(encoding="utf-8", errors="replace")
+            mode = intervention if player == seat else "real"
+            if re.findall(r"^\[ppo\] AZAI_PPO_FUTURE_INPUT=(\S+)$", startup, re.M) != [mode]:
+                raise ValueError(f"missing or unexpected future mode in {stderr}")
+            if f"[ppo] init: player={player} seed={seed} " not in startup:
+                raise ValueError(f"wrong seed or seat in {stderr}")
+            if "⇒ 本回合 HOLD" in startup or "Traceback" in startup:
+                raise ValueError(f"policy failure in {stderr}")
     result = read_engine_result(path, seed, seat, LABEL, LABEL)
     n = result["rounds"]
     counts = {arm: {"all": Counter(), "first200": Counter(), "first_lightning": None} for arm in actors}
