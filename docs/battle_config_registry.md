@@ -65,6 +65,6 @@
 | **C073 · C066-RepeatBoth** | 输入消融 | C066 有效未来棋盘和 stats 一起用当前值替换 | 对 C066 52/128，平均血差 −4.02。[方案](plan_quiet_stconv_20261213.md) |
 | **C074 · E3-Balanced16-Frozen96** | 直接选类挑战臂 | 从 C066 连续增加 48×48 局，冻结 E3，直接 top-1 + S1HP | 对 C066 86/128，ΔHP +5.625。[方案](plan_ppo_quiet_future_20261213.md) |
 | **C075 · M52-Balanced16-Frozen96** | 搜索挑战臂 | C002 仅替换 C074 选类，固定 E3 critic 与位置搜索 | 预登记对 C002，8752300–8752331 换座 64 局。[方案](plan_ppo_quiet_future_20261213.md) |
-| **C076 · M52-Frozen96-NoExtraHold** | 搜索消融 | C075 关闭额外 HOLD，保留 PPO 自选 HOLD | 预登记对 C075，8752400–8752431 换座 64 局。[方案](plan_ppo_quiet_future_20261213.md) |
+| **C076 · M52-Frozen96-NoExtraHold** | 搜索消融 | C075 关闭额外 HOLD，保留 PPO 自选 HOLD | 复用 8752300–8752331，先对 C002 逐局配对比较，再直接对 C075，各 64 局。[方案](plan_ppo_quiet_future_20261213.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。
