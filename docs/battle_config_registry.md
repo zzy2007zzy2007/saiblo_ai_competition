@@ -67,7 +67,7 @@
 | **C075 · M52-Balanced16-Frozen96** | ★ 搜索候选 | C002 仅替换 C074 选类，固定 E3 critic 与位置搜索 | 对 C002 43/64，ΔHP +5.30。[对亚军 13/32](plan_c075_producer_20261213.md)，同种子 C002 为 17/32。[方案](plan_ppo_quiet_future_20261213.md) |
 | **C076 · M52-Frozen96-NoExtraHold** | 搜索消融 | C075 关闭额外 HOLD，保留 PPO 自选 HOLD | 对 C002 同种子 30/64，直接对 C075 按用户指示取消。[方案](plan_ppo_quiet_future_20261213.md) |
 | **C077 · M52-Frozen96-NoProducer** | 生产塔消融 | C075 根菜单仅剔除 Basic→Producer，保留额外 HOLD 和原 critic | 对亚军 11/32，C075 同种子 13/32，未见胜率收益。[方案](plan_c075_producer_20261213.md) |
-| **C078 · Quiet108-Ban13** | 禁生产塔续训 | C074 禁类 13 续训至 iter108，推理禁 13，top-1 + S1HP，无额外搜索或叶值 | 待测 C079。[方案](plan_c075_producer_20261213.md) |
-| **C079 · Quiet96-Ban13** | 同掩码对照 | C074 iter96 仅推理禁 13，top-1 + S1HP，无额外搜索或叶值 | 待测 C078。[方案](plan_c075_producer_20261213.md) |
+| **C078 · Quiet108-Ban13** | 禁生产塔续训 | C074 禁类 13 续训至 iter108，推理禁 13，top-1 + S1HP，无额外搜索或叶值 | 对 C079 39/64，ΔHP +3.08。[方案](plan_c075_producer_20261213.md) |
+| **C079 · Quiet96-Ban13** | 同掩码对照 | C074 iter96 仅推理禁 13，top-1 + S1HP，无额外搜索或叶值 | 对 C078 25/64。[方案](plan_c075_producer_20261213.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。

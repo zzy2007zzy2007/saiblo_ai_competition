@@ -21397,3 +21397,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_204750_c077_runnerup_7_22_20261213/output.log`
 - **result**: C077 对亚军 11/32，C075 同种子 13/32。生产塔 48→0，闪电 422→427，其他升级 12→38。平均血差变化 +1.53，合计 +49 中 +46 来自 15 号先手。
+
+## 2026-12-13 22:00:49 — ppo_quiet_future_ban13_108_48g_20261213
+
+- **commit**: `9017214` (dirty: 9 files)
+- **exit**: 0，用时 3155s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume checkpoints/c074_e3_quiet_balanced_frozen96.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters-mode total --iters 108 --ban-classes 13 --games-per-iter 48 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_ban13_108_48g_20261213
+  ```
+- **output**: `training_history/runs/20261213_220049_ppo_quiet_future_ban13_108_48g_20261213/output.log`
+- **result**: C074 禁 13 续训至 108，576 局 570736 决策，生产塔升级为零，原 E3 冻结，分支和 critic 均更新。[核查](plan_c075_producer_20261213.md)
+
+## 2026-12-13 22:53:40 — c078_vs_c079_direct_s1hp_8752500_20261213
+
+- **commit**: `e30cdf1` (dirty: 9 files)
+- **exit**: 0，用时 247s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c078_vs_c079_direct_s1hp_8752500_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752500 8752501 8752502 8752503 8752504 8752505 8752506 8752507 8752508 8752509 8752510 8752511 8752512 8752513 8752514 8752515 8752516 8752517 8752518 8752519 8752520 8752521 8752522 8752523 8752524 8752525 8752526 8752527 8752528 8752529 8752530 8752531 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c078_vs_c079_direct_s1hp_8752500_20261213 --flat-env AZAI_PPO_V3_BAN_CLASSES=13;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_ban13_108_48g_20261213/iter0108.pt --mcts-env AZAI_PPO_V3_BAN_CLASSES=13;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c074_e3_quiet_balanced_frozen96.pt
+  ```
+- **output**: `training_history/runs/20261213_225340_c078_vs_c079_direct_s1hp_8752500_20261213/output.log`
+- **result**: 同禁 13 的直接对照 C078 胜 C079 39/64，平均 ΔHP +3.08，32 对种子中双胜 10、双负 3、平分 19。[结果](plan_c075_producer_20261213.md)
