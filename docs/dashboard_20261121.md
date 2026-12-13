@@ -636,7 +636,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 543 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 1851 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/progress_web/app.js` | 1882 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
 | `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 |（v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / 真 NaN run） |
 | `code/test_match/_live_progress_check.py` | 125 |（v1.16/1.17）`live.json` 端到端回归：正常 / 过期 / 100 s 仍显示 / idle / 坏文件 / 心跳 / finish / 真跑递增 |
@@ -647,6 +647,16 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.19（2026-12-13，修 y 轴刻度"1000 以上全是 1.0K"）** 用户报「局长度好像显示有点小问题，1000 以上全是 1.0K」。
+  根因：`tickFmt()` **按单个刻度值**决定格式 —— 978/986/994 走"<1000"分支打成整数，1002/1010 走">=1000"
+  分支打成 `1.0k` ⇒ 同一根轴上出现 `978 / 986 / 994 / 1.0k / 1.0k`（两个一模一样的标签）。
+  修法：新增 **`makeTickFmt(lo, hi)`**，**按整条轴的量程一次性决定"单位 + 小数位"**再逐刻度套用：
+  - 单位：`maxAbs ≥ 1e4` 才用 k，`≥1e6` 用 M，`≥1e9` 用 G，否则就用原数（窄量程不再缩写）；
+  - 小数位 = 让"刻度间隔（量程/4）"能区分开：间隔 8 ⇒ 0 位、0.02 ⇒ 2 位、0.0002 ⇒ 4 位、再小 ⇒ 科学计数。
+  - 实测：`978..1010` ⇒ `978 | 986 | 994 | 1002 | 1010`；`0..64000` ⇒ `0 | 16k | 32k | 48k | 64k`；
+    `0.99..1.01` ⇒ `0.990 … 1.010`（旧版这里也会撞成 `1.00 | 1.00`）。
+  - 顺带把 iter 详情窗里迷你折线的上下标签（`fmtShort` → 同一个 `makeTickFmt`）一起修了；
+    主图与迷你图各 14/若干处，`node --check` + 逐面板截图核对通过。`tickFmt()` 保留给零散单点显示，不再用于 y 轴。
 * **v1.18（2026-11-29，按用户要求去掉动作类表格里多余的「每iter」）** 动作类 run 的数字表本来就有
   `rollout` / `update` 两列，再并一列 `每iter`（≈ 两者之和 + 存盘）是冗余。改成
   **`tableColsFor()`**：有 `wall_rollout_s` **且** 有 `wall_train_s` ⇒ **不显示** `每iter`

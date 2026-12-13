@@ -54,7 +54,9 @@ function fmtSlope(b) {
   return b > 0 ? "+" + s : s;
 }
 
-/* 坐标轴刻度：别太啰嗦（187.2 / 54.63 / -12.99 这种） */
+/* 坐标轴刻度：别太啰嗦（187.2 / 54.63 / -12.99 这种）
+ * ⚠️ 单值版本，**已经不再用于 y 轴**（会出 `1.0k / 1.0k` 重复，见 makeTickFmt 的注释）；
+ * 保留它只给"单点数值"的零散显示用。*/
 function tickFmt(v) {
   if (!isNum(v)) return "";
   const a = Math.abs(v);
@@ -68,6 +70,33 @@ function tickFmt(v) {
   if (a >= 1) return v.toFixed(2);
   if (a >= 1e-3) return v.toFixed(3);
   return v.toExponential(0);
+}
+
+/** y 轴刻度格式器：**按整条轴的量程**一次性决定"单位 + 小数位"，再逐刻度套用。
+ *
+ *  为什么不能按单个刻度值决定（v1.19 修）：局长度在 978~1010 之间时，978/986/994 按 "<1000"
+ *  打成整数，1002/1010 走 ">=1000" 分支打成 `1.0k` ⇒ 同一根轴出现 `978 / 986 / 994 / 1.0k / 1.0k`
+ *  （两个一模一样的标签，用户看到的就是"1000 以上全是 1.0K"）。
+ *  现在：量程窄于一个数量级就不缩写（直接写 1010），宽了才用 k/M/G，且小数位由**刻度间隔**决定
+ *  （间隔 8 ⇒ 0 位小数；间隔 0.02 ⇒ 2 位），保证相邻刻度一定不同。
+ */
+function makeTickFmt(lo, hi) {
+  const a = Math.max(Math.abs(lo), Math.abs(hi));
+  const u = a >= 1e9 ? 1e9 : a >= 1e6 ? 1e6 : a >= 1e4 ? 1e3 : 1;
+  const su = u === 1e9 ? "G" : u === 1e6 ? "M" : u === 1e3 ? "k" : "";
+  const step = Math.abs(hi - lo) / 4 || Math.abs(hi) / 4 || 1;      // 主图固定 5 个刻度
+  const ss = step / u;                                              // 换算到显示单位后的间隔
+  const need = Math.ceil(-Math.log10(ss));                          // 需要几位小数才能区分
+  if (need > 4) {                                                   // 太小了：直接科学计数
+    return (v) => (isNum(v) ? (v === 0 ? "0" : v.toExponential(1)) : "");
+  }
+  let d = Math.max(0, Math.min(4, need));
+  if (u === 1 && a < 100 && d === 0) d = 1;                         // 小量程保留 1 位（和旧行为一致）
+  return (v) => {
+    if (!isNum(v)) return "";
+    if (v === 0) return "0";
+    return (v / u).toFixed(d) + su;
+  };
 }
 
 /* log 轴刻度是 10 的整数次幂 */
@@ -632,13 +661,14 @@ function drawPanel(p) {
   ctx.strokeStyle = C.grid;
   ctx.fillStyle = C.dim;
   ctx.lineWidth = 1;
+  const fmtTick = makeTickFmt(lo, hi);          // 单位/小数位整条轴统一决定
   for (const v of ticks) {
     const y = Math.round(Y(v)) + 0.5;
     ctx.beginPath();
     ctx.moveTo(padL, y);
     ctx.lineTo(padL + pw, y);
     ctx.stroke();
-    ctx.fillText(def.ylog ? logTickFmt(v) : tickFmt(v), padL - 8, y);
+    ctx.fillText(def.ylog ? logTickFmt(v) : fmtTick(v), padL - 8, y);
   }
 
   // x 刻度（iter 值）
@@ -1296,13 +1326,15 @@ function miniChart(series, opts) {
   let mn = Math.min(...all), mx = Math.max(...all);
   if (mn === mx) { mn -= 1; mx += 1; }
   const pad = (mx - mn) * 0.12; mn -= pad; mx += pad;
+  // 同样按"整条轴"决定格式（只有上下两个标签，但 978/986/1.0k 混排一样难看）
+  const ft = makeTickFmt(mn, mx);
   const n = Math.max(1, series[0].ys.length);
   const X = (i) => L + (n <= 1 ? (W - L - R) / 2 : (W - L - R) * i / (n - 1));
   const Y = (v) => T + (H - T - B) * (1 - (v - mn) / (mx - mn));
   let g = `<line x1="${L}" y1="${Y(mx - pad).toFixed(1)}" x2="${W - R}" y2="${Y(mx - pad).toFixed(1)}" stroke="#232d38"/>`;
   g += `<line x1="${L}" y1="${(H - B).toFixed(1)}" x2="${W - R}" y2="${(H - B).toFixed(1)}" stroke="#232d38"/>`;
-  g += `<text x="${L - 5}" y="${(Y(mx - pad) + 3).toFixed(1)}" fill="#6b7b8b" font-size="9" text-anchor="end">${esc(fmtShort(mx - pad))}</text>`;
-  g += `<text x="${L - 5}" y="${(H - B + 3).toFixed(1)}" fill="#6b7b8b" font-size="9" text-anchor="end">${esc(fmtShort(mn + pad))}</text>`;
+  g += `<text x="${L - 5}" y="${(Y(mx - pad) + 3).toFixed(1)}" fill="#6b7b8b" font-size="9" text-anchor="end">${esc(ft(mx - pad))}</text>`;
+  g += `<text x="${L - 5}" y="${(H - B + 3).toFixed(1)}" fill="#6b7b8b" font-size="9" text-anchor="end">${esc(ft(mn + pad))}</text>`;
   if (band) {
     for (const v of band) {
       if (v < mn || v > mx) continue;
