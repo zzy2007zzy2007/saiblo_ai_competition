@@ -125,7 +125,7 @@ HTTP API（全只读）：
 
 | 区块 | 内容 | 数据来源 |
 |---|---|---|
-| **① 金币** | `coins_p10 / p50 / p90`、`coins_ge90_pct`；有 `coins_hist` 时画 5 桶直方图（<50 / 50-100 / 100-150 / 150-200 / 200+），并标两条虚线：**⚡闪电门票 90**、**L2 二级塔门票 200** | `train.jsonl` 的 `coins_*`（直方图是新字段，见下） |
+| **① 金币** | `coins_p10 / p50 / p90`、`coins_ge90_pct`、`coins_ge260_pct`（新 run）；有 `coins_hist` 时画直方图（**新 run 6 桶**：<50 / 50-100 / 100-150 / 150-200 / 200-260 / 260+；**老 run 5 桶**：末尾 200+），并标虚线：**⚡闪电门票 90**、**L2 二级塔门票 200**、**连升两级 260**（260 只在 6 桶数据上画） | `train.jsonl` 的 `coins_*`（直方图是新字段，见下） |
 | **② 目标条件探索（goal-bias）** | `p_eff`、`η_scale`、`c`、`w_sum`、门控（`gate_open` / `t_open` / `K₁=gate_min_hit` / `gate_min_draw`），`η_eff` 按目标类列出；折线 = **p_eff 与 η_scale 从 iter 0 到当前** | `train.jsonl` 的 `goal_bias_*` + `meta_rows`（`goal_bias_eta_eff`） |
 | **③ 低频动作奖励（explore）** | `β_eff`（实际 `explore_beta`）、`f` 模式 / `f_shift` / `scope`、`K₂=explore_beta_gate_min`、门控、`dose_std`（`explore_dose_std_env_pct`）、`dose_ratio`（`explore_dose_ratio_agg_pct`）；**两张折线**：β_eff 一张、剂量一张（剂量那张画 **目标带 [10, 25] 的两条虚线**） | `train.jsonl` 的 `explore_*` |
 | **④ 这一 iter 抽到的目标类** | 按**类名**显示局数（例：`none 17 · UP_QUICK 7 · UP_MORTAR 4 · UP_SNIPER 4`），最下一行注明来源与总局数 | 优先 `<run>/goal_bias_games.csv`（按 `iter` 分组数 `goal_name`）→ 退化成 `train.jsonl` 的 `goal_bias_group_cnt` |
@@ -635,18 +635,36 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 543 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 1882 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/check_progress_web.py` | 559 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
+| `code/progress_web/app.js` | 1903 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
 | `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 |（v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / 真 NaN run） |
 | `code/test_match/_live_progress_check.py` | 125 |（v1.16/1.17）`live.json` 端到端回归：正常 / 过期 / 100 s 仍显示 / idle / 坏文件 / 心跳 / finish / 真跑递增 |
 | `code/my_ai/az_intent/live_progress.py` | 94 |（v1.16/1.17）采样实时进度旁路文件（原子写、10 s 心跳、异常全吞） |
-| `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
-| `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
+| `code/my_ai/az_intent/ppo_v3_collect.py` | 1850 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
+| `code/my_ai/az_intent/ppo_v3_train.py` | 4134 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 / §11 附录 |
 
 ## 10. 变更记录
 
+* **v1.20（2026-12-13，金币直方图加第三档「260 = 连升两级」）** 用户要求"金币能不能再加一个档，260 以上？
+  相当于连升两级的金币，现在只有 90 和 200"。原来最右一桶是**没有上界**的 `200+`，光画一条 260 的线会从
+  那根柱子中间切过去、而数据里其实分不出来 ⇒ 必须**先把桶拆开**：
+  - `ppo_v3_collect`：`coins_hist` 从 5 桶扩到 **6 桶**（`[0,50) [50,100) [100,150) [150,200) [200,260) [260,∞)`），
+    每局另记 `n_coins_ge260`（与既有 `n_coins_ge90` 并列）；
+  - `ppo_v3_train`：逐 iter 求和时**桶数自适应**（`nb = max(len(g["coins_hist"]))`），并新增
+    `coins_ge260_pct = 100·Σ≥260 / 决策数`（老 run 没有该计数 ⇒ 字段写 `None`，不是 0）；
+  - `check_progress_web`：`coins_hist` 改用新的 `_ints_any()`（**不截断**，长度原样给前端），
+    这样 5 桶老 run 与 6 桶新 run 都能过；`coins_ge260_pct` 自动成为可画指标（自定义指标里能选）；
+  - `app.js`：`coinHistSvg()` 按 `hist.length` 选桶边界（6 桶画 `200-260` / `260+` 两根，5 桶仍是 `200+` 一根）；
+    门槛线加到三条并给 260 打 `need260` 标记 —— **只有在 6 桶数据上才画**，5 桶老 run 的脚注会写
+    "该 run 的 coins_hist 只有 5 桶（末尾 = 200+），260 档要新跑的训练才有"；① 里多一格 `≥260 占比`
+    （老 run 显示 `—` 并标"该 run 无此字段"）。
+  - 验证：新跑 1 iter×4 局（`_tmp_coin6`）的 jsonl `coins_hist = [1500, 498, 12, 0, 0, 0]`（6 个数，
+    和 = 2010 = `decisions`）、`coins_ge260_pct = 0.0`；面板显示 6 根柱 + 三条虚线与 `≥260 占比`；
+    老 run `ppo_quiet_future_frozen96_48g_mb512_main_20261213` 仍是 5 根柱、只有两条虚线、`≥260 占比 —`。
+  - ⚠️ 改完要**重启 dash 后端**才会生效（`payload_progress` 是 Python，进程启动时导入）；
+    `app.js` 不用重启，但浏览器要强刷。
 * **v1.19（2026-12-13，修 y 轴刻度"1000 以上全是 1.0K"）** 用户报「局长度好像显示有点小问题，1000 以上全是 1.0K」。
   根因：`tickFmt()` **按单个刻度值**决定格式 —— 978/986/994 走"<1000"分支打成整数，1002/1010 走">=1000"
   分支打成 `1.0k` ⇒ 同一根轴上出现 `978 / 986 / 994 / 1.0k / 1.0k`（两个一模一样的标签）。

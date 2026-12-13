@@ -168,7 +168,7 @@ const state = {
   cols: [],
   rows: [],
   classHist: [],        // 每 iter 的 24 类原始计数（payload.class_hist；给"点数字看桶内明细"用）
-  coinsHist: [],        // 每 iter 的 5 桶金币直方图（payload.coins_hist；老 run 为 null）
+  coinsHist: [],        // 每 iter 的金币直方图（5 桶老 run / 6 桶新 run；payload.coins_hist；没有则 null）
   exploreCounts: [],    // 每类的**累计**执行次数 N_i（payload.explore_counts；退火 f 用的那个值）
   exploreAvail: [],     // 每类的累计"可用"次数（payload.explore_avail）
   goalGames: {},        // {iter: {目标类名: 局数}}（payload.goal_games，来自 goal_bias_games.csv）
@@ -1255,9 +1255,12 @@ function closeBucketPop() {
         ③ 低频动作奖励状态（+ β/剂量折线 + [10,25] 目标带）④ 该 iter 抽到哪些目标类（按类名）
    缺字段就优雅降级：整块标"该 run 无此字段"，不报错。 */
 const DET = { el: null, iter: -1, skipEvt: null };
-//: 金币直方图的桶（与 `ppo_v3_collect` 里 `coins_hist` 的 bins 一致：<50/50-100/100-150/150-200/200+）
-const COIN_BINS = [[0, 50], [50, 100], [100, 150], [150, 200], [200, 300]];
-const COIN_GATES = [{ v: 90, l: "⚡闪电 90" }, { v: 200, l: "L2 塔 200" }];
+//: 金币直方图的桶（与 `ppo_v3_collect` 里 `coins_hist` 的 bins 一致）。
+//: 新 run 6 桶（2026-12-13 起，把 200+ 拆成 200-260 / 260+）；老 run 5 桶（末尾 200+）。
+//: 具体用哪套由 `coinHistSvg` 按 `hist.length` 决定。
+//: 门槛线：闪电 90 / 二级塔 200 / **连升两级 260**（`need260` ⇒ 只有在数据里有 6 桶时才画）。
+const COIN_GATES = [{ v: 90, l: "⚡闪电 90" }, { v: 200, l: "L2 塔 200" },
+  { v: 260, l: "连升两级 260", need260: true }];
 
 function _detEl() {
   if (!DET.el) {
@@ -1367,16 +1370,26 @@ function fmtShort(v) {
   if (a >= 1) return v.toFixed(2);
   return v.toPrecision(2);
 }
-/** 金币直方图（5 桶）+ 90/200 两条门槛线 */
+/** 金币直方图（5 或 6 桶）+ 90 / 200 / 260 门槛线
+ *
+ *  6 桶（新 run，2026-12-13 起）：<50 / 50-100 / 100-150 / 150-200 / 200-260 / 260+
+ *  5 桶（老 run）：末尾那一桶是 200+，**没有 260 的拆分** ⇒ 不画 260 线（画了会从 200+ 那根
+ *  柱子中间切过去，但数据里其实分不出来），只在脚注里说明。
+ */
 function coinHistSvg(hist) {
   const W = 520, H = 92, L = 34, R = 10, T = 12, B = 20;
-  const D = 300;                       // 横轴 = 金币 0..300（最后一桶画到 300，标注 200+）
+  const D = 300;                       // 横轴 = 金币 0..300（最后一桶画到 300）
+  const has260 = hist.length >= 6;
+  const bins = has260
+    ? [[0, 50], [50, 100], [100, 150], [150, 200], [200, 260], [260, 300]]
+    : [[0, 50], [50, 100], [100, 150], [150, 200], [200, 300]];
+  const nb = bins.length;
   const mx = Math.max(1, ...hist);
   const X = (v) => L + (W - L - R) * Math.min(1, Math.max(0, v / D));
   let g = "";
   g += `<line x1="${L}" y1="${(H - B)}" x2="${W - R}" y2="${(H - B)}" stroke="#2b303a"/>`;
-  for (let b = 0; b < 5; b++) {
-    const [lo, hi] = COIN_BINS[b];
+  for (let b = 0; b < nb; b++) {
+    const [lo, hi] = bins[b];
     const x0 = X(lo), x1 = X(Math.min(hi, D));
     const h = (H - T - B) * (hist[b] / mx);
     g += `<rect x="${(x0 + 1).toFixed(1)}" y="${(H - B - h).toFixed(1)}" width="${Math.max(1, x1 - x0 - 2).toFixed(1)}" ` +
@@ -1384,15 +1397,21 @@ function coinHistSvg(hist) {
     if (hist[b]) {
       g += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${(H - B - h - 2).toFixed(1)}" fill="#9fd2ff" font-size="8.5" text-anchor="middle">${hist[b]}</text>`;
     }
-    g += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${H - 6}" fill="#6b7b8b" font-size="8.5" text-anchor="middle">${b === 4 ? "200+" : lo + "-" + hi}</text>`;
+    const lab = b === nb - 1 ? `${lo}+` : `${lo}-${hi}`;
+    g += `<text x="${((x0 + x1) / 2).toFixed(1)}" y="${H - 6}" fill="#6b7b8b" font-size="8.5" text-anchor="middle">${lab}</text>`;
   }
+  const noteGates = [];
   for (const gt of COIN_GATES) {
+    if (gt.need260 && !has260) continue;
+    noteGates.push(gt.l);
     g += `<line x1="${X(gt.v).toFixed(1)}" y1="${T - 4}" x2="${X(gt.v).toFixed(1)}" y2="${H - B}" stroke="#e0b341" stroke-dasharray="3 3" opacity="0.85"/>`;
     g += `<text x="${X(gt.v).toFixed(1)}" y="${T - 6}" fill="#e0b341" font-size="8.5" text-anchor="middle">${esc(gt.l)}</text>`;
   }
   const tot = hist.reduce((a, b) => a + b, 0);
+  const tail = has260 ? ""
+    : "；⚠️ 该 run 的 coins_hist 只有 5 桶（末尾 = 200+），260 档要**新跑的训练**才有（采集器 2026-12-13 起 6 桶）";
   return `<svg viewBox="0 0 ${W} ${H}" class="rdet-svg">${g}</svg>` +
-    `<div class="rdet-note">逐决策金币分布（${tot.toLocaleString("en-US")} 个决策）；虚线 = 闪电门票 90 / 二级塔门票 200</div>`;
+    `<div class="rdet-note">逐决策金币分布（${tot.toLocaleString("en-US")} 个决策）；虚线 = ${noteGates.join(" / ")}${tail}</div>`;
 }
 /** ④ 该 iter 抽到哪些目标类：CSV（goal_games）优先 → train.jsonl 的 goal_bias_group_cnt → 无 */
 function goalGroupsHtml() {
@@ -1509,7 +1528,7 @@ function rowDetailHtml(i) {
   const itv = val(i, "iter");
   const ent = [];
   // ── ① 金币 ────────────────────────────────────────────────────────────────
-  const coinKeys = ["coins_p10", "coins_p50", "coins_p90", "coins_ge90_pct"];
+  const coinKeys = ["coins_p10", "coins_p50", "coins_p90", "coins_ge90_pct", "coins_ge260_pct"];
   const hasCoin = coinKeys.some((k) => _has(k));
   const hist = (state.coinsHist || [])[i];
   ent.push(`<section class="rdet-sec"><h4>① 金币</h4>`);
@@ -1518,8 +1537,10 @@ function rowDetailHtml(i) {
   } else {
     ent.push(`<div class="rdet-kvs">` +
       _cell("p10", "coins_p10", 1) + _cell("p50", "coins_p50", 1) + _cell("p90", "coins_p90", 1) +
-      _cell("≥90 占比", "coins_ge90_pct", 2, "%") + `</div>`);
-    ent.push(hist && hist.length === 5
+      _cell("≥90 占比", "coins_ge90_pct", 2, "%") +
+      // 260 = 一次连升两级；老 run 没这个计数 ⇒ `_cell` 显示 "—" 并标注"该 run 无此字段"
+      _cell("≥260 占比", "coins_ge260_pct", 2, "%") + `</div>`);
+    ent.push(hist && hist.length >= 5
       ? coinHistSvg(hist)
       : `<div class="rdet-miss">该 run 无逐决策金币直方图（字段 coins_hist，老 run 没记；只显示上面的分位数）</div>`);
   }

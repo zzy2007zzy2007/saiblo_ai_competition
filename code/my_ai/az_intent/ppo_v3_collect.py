@@ -872,8 +872,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
            "n_chose_build_there": 0,
            # ③ 闪电：条件概率才是"学没学会放闪电"的正确读数
            "n_light_avail": 0, "n_light_chosen": 0,
-           # ④ 金币轨迹
-           "n_coins_ge90": 0, "coins": [],
+           # ④ 金币轨迹（`ge260` = 一次连升两级的门票，直方图最右桶靠它拆成两段）
+           "n_coins_ge90": 0, "n_coins_ge260": 0, "coins": [],
            # ② 动作的金币效应（退款比例）：只量 op 本身，不含回合收入
            "build_dcoin": 0.0, "n_build": 0, "down_dcoin": 0.0, "n_down": 0,
            # ⑤ **判据①（升级类采纳率）的两个口径** —— 分母 = `av` 里含 ≥1 个升级类(1..15)：
@@ -1091,6 +1091,10 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             dia["coins"].append(coins_before)
             if coins_before >= 90:
                 dia["n_coins_ge90"] += 1
+            # ⭐ 260 = "一次连升两级"的门票（2026-12-13 应看板需求加）：单独计数，
+            # 这样直方图最右桶能拆成 200-260 / 260+ 两段，看板就能画第三根门槛线。
+            if coins_before >= 260:
+                dia["n_coins_ge260"] += 1
             if cls == BUILD_CLS:
                 dia["build_dcoin"] += coins_after - coins_before
                 dia["n_build"] += 1
@@ -1246,15 +1250,18 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "n_upg_argmax": int(dia["n_upg_argmax"]),
             "n_upg_chosen": int(dia["n_upg_chosen"]),
             "n_coins_ge90": int(dia["n_coins_ge90"]),
+            "n_coins_ge260": int(dia["n_coins_ge260"]),
             "coins_p10": float(np.percentile(dia["coins"], 10)) if dia["coins"] else float("nan"),
             "coins_p50": float(np.percentile(dia["coins"], 50)) if dia["coins"] else float("nan"),
             "coins_p90": float(np.percentile(dia["coins"], 90)) if dia["coins"] else float("nan"),
-            # 逐决策金币直方图（**只统计**）：桶 = [0,50) [50,100) [100,150) [150,200) [200,∞)
-            # 给看板的"iter 详情窗"画金币分布用（门槛：闪电 90 / 二级塔 200）。
+            # 逐决策金币直方图（**只统计**）：桶 = [0,50) [50,100) [100,150) [150,200) [200,260) [260,∞)
+            # 给看板的"iter 详情窗"画金币分布用；三条门槛：闪电 90 / 二级塔 200 / 连升两级 260。
+            # ⚠️ 2026-12-13 从 5 桶扩到 6 桶（把原来的 200+ 拆成 200-260 / 260+）：
+            #    老 run 的 jsonl 里还是 5 个数，看板按长度自适应（见 `app.js` 的 `coinBins()`）。
             "coins_hist": ([int(x) for x in np.histogram(
                 np.clip(np.asarray(dia["coins"], dtype=np.float64), 0, None),
-                bins=[0.0, 50.0, 100.0, 150.0, 200.0, np.inf])[0]]
-                if dia["coins"] else [0, 0, 0, 0, 0]),
+                bins=[0.0, 50.0, 100.0, 150.0, 200.0, 260.0, np.inf])[0]]
+                if dia["coins"] else [0, 0, 0, 0, 0, 0]),
             "build_dcoin_sum": float(dia["build_dcoin"]), "n_build": int(dia["n_build"]),
             "down_dcoin_sum": float(dia["down_dcoin"]), "n_down": int(dia["n_down"]),
             # ⭐ coin shaping 的剂量读数（`β_c=0` ⇒ 恒 0 ⇒ 与改动前同值）

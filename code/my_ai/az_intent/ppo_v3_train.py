@@ -571,6 +571,8 @@ def aggregate_diagnostics(stats: list[dict], n_dec: int) -> dict[str, Any]:
     #    `upg_argmax_pct` 与基线 **3.9%** 同口径（`diag_upgrade_availability_20261122.md` 的 B1）；
     #    `upg_sampled_pct` 是 rollout **真的**选了升级类的比例（本训练是多项采样，不是 argmax）。
     n_ua, n_ua_argmax, n_ua_chosen = s("n_upg_avail"), s("n_upg_argmax"), s("n_upg_chosen")
+    # 金币直方图的桶数：新 run 6 桶（200+ 拆成 200-260 / 260+），老 run 5 桶
+    nb = max([len(g.get("coins_hist") or []) for g in stats] or [5]) or 5
     return {
         "n_upg_avail": int(n_ua),
         "upg_argmax_pct": (100.0 * n_ua_argmax / n_ua if n_ua else float("nan")),
@@ -585,9 +587,13 @@ def aggregate_diagnostics(stats: list[dict], n_dec: int) -> dict[str, Any]:
         "coins_p50": float(np.mean([g.get("coins_p50", np.nan) for g in stats])),
         "coins_p90": float(np.mean([g.get("coins_p90", np.nan) for g in stats])),
         "coins_ge90_pct": 100.0 * s("n_coins_ge90") / n,
-        # 金币直方图（5 桶：<50 / 50-100 / 100-150 / 150-200 / 200+），给看板的 iter 详情窗画分布
-        "coins_hist": [int(sum(int((g.get("coins_hist") or [0] * 5)[i]) for g in stats))
-                       for i in range(5)],
+        # 金币直方图（**桶数按 stats 自适应**：新 run 6 桶 <50/50-100/100-150/150-200/200-260/260+，
+        # 老 run 只有 5 桶、最右是 200+）。给看板的 iter 详情窗画分布。
+        "coins_hist": [int(sum(int((g.get("coins_hist") or [0] * nb)[i]) for g in stats))
+                       for i in range(nb)],
+        # 260 = 一次连升两级的门票（2026-12-13 加；老 run 没这个计数 ⇒ 字段为 None）
+        "coins_ge260_pct": (100.0 * s("n_coins_ge260") / n
+                            if all("n_coins_ge260" in g for g in stats) else None),
         "build_dcoin_per_op": (b_d / n_b if n_b else float("nan")),
         "down_dcoin_per_op": (d_d / n_d if n_d else float("nan")),
         "cycle_dcoin": ((b_d / n_b if n_b else 0.0) + (d_d / n_d if n_d else 0.0)),
