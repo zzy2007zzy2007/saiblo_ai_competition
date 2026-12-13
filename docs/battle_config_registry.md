@@ -58,5 +58,7 @@
 | **C066 · E3-Balanced16-Frozen48** | ★ 直接选类候选 | C065 从 iter12 恢复，Adam 重置，继续 36 轮，仅更新未来分支和独立 critic，直接 top-1 + S1HP | 对 C015 首测 40/64，独立复测 78/128，合计 118/192，平均血差 +3.29。[分析](quiet_future_frozen_decisions_20261213.md) |
 | **C067 · M52-Balanced16-Frozen48** | 搜索挑战臂 | C002 仅替换为 C066 选类，原 E3 iter50 γ=.99 critic 叶，H16，每候选 64 次，8 格加 HOLD | 对 C002 33/64，ΔHP −0.84。冠军开发组 8750980–87 换座 16 局待核验。[方案](plan_ppo_quiet_future_20261213.md) |
 | **C068 · E3-Balanced16-Frozen72** | 直接选类挑战臂 | C066 续训 24 轮，每轮 48 局，仍冻结 E3，直接 top-1 + S1HP | 预登记对 C066，8751800–8751863 换座 128 局。[方案](plan_ppo_quiet_future_20261213.md) |
+| **C069 · E3-STConv16-Frozen12** | 直接选类挑战臂 | 冻结 E3，逐帧空间卷积、时间卷积、当前棋盘早融合，12×48 局，top-1 + S1HP | 预登记对 C070，8751900–8751931 换座 64 局。[方案](plan_quiet_stconv_20261213.md) |
+| **C070 · E3-Balanced16-48g12** | 同配方对照 | C069 仅将静默分支换回 balanced | 同上 |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。
