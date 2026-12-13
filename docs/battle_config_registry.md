@@ -56,7 +56,7 @@
 | **C064 · E3-Balanced16-32g-MB512** | 训练挑战臂 | 同 C063，改用分组归一化和均值、最大值双池化 | 对 C062 得 32/64，ΔHP −0.42。对 C015 得 23/64，ΔHP −2.06。[分析](quiet_future_frozen_decisions_20261213.md) |
 | **C065 · E3-Balanced16-Frozen** | 训练挑战臂 | 同 C064，冻结 E3 原 actor，只更新未来分支和独立 critic | 对 C015 换座 32 胜 32 负，平均血差 +0.17。[分析](quiet_future_frozen_decisions_20261213.md) |
 | **C066 · E3-Balanced16-Frozen48** | ★ 直接选类候选 | C065 从 iter12 恢复，Adam 重置，继续 36 轮，仅更新未来分支和独立 critic，直接 top-1 + S1HP | 对 C015 首测 40/64，独立复测 78/128，合计 118/192，平均血差 +3.29。[分析](quiet_future_frozen_decisions_20261213.md) |
-| **C067 · M52-Balanced16-Frozen48** | 搜索挑战臂 | C002 仅替换为 C066 选类，原 E3 iter50 γ=.99 critic 叶，H16，每候选 64 次，8 格加 HOLD | 对 C002 33/64，ΔHP −0.84。冠军开发组 8750980–87 换座 16 局待核验。[方案](plan_ppo_quiet_future_20261213.md) |
+| **C067 · M52-Balanced16-Frozen48** | 搜索挑战臂 | C002 仅替换为 C066 选类，原 E3 iter50 γ=.99 critic 叶，H16，每候选 64 次，8 格加 HOLD | 对 C002 33/64，ΔHP −0.84。[冠军开发组](../match_results/ladder_logs/c067_champion_8750980_20261213/c067_paired.json) 3/16，C002 同种子 5/16。[方案](plan_ppo_quiet_future_20261213.md) |
 | **C068 · E3-Balanced16-Frozen72** | 直接选类挑战臂 | C066 续训 24 轮，每轮 48 局，仍冻结 E3，直接 top-1 + S1HP | 预登记对 C066，8751800–8751863 换座 128 局。[方案](plan_ppo_quiet_future_20261213.md) |
 | **C069 · E3-STConv16-Frozen12** | 直接选类挑战臂 | 冻结 E3，逐帧空间卷积、时间卷积、当前棋盘早融合，12×48 局，top-1 + S1HP | 预登记对 C070，8751900–8751931 换座 64 局。[方案](plan_quiet_stconv_20261213.md) |
 | **C070 · E3-Balanced16-48g12** | 同配方对照 | C069 仅将静默分支换回 balanced | 同上 |

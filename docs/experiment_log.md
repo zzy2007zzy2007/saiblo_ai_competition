@@ -21078,3 +21078,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_094455_c067_vs_c002_m52_8751700_20261213/output.log`
 - **result**: C067 对 C002 33 胜 31 负，先手 14/32，后手 19/32，平均血差 −0.84，64 局有效且启动核验通过。
+
+## 2026-12-13 10:37:14 — c067_champion_8750980_20261213
+
+- **commit**: `8929005` (dirty: 9 files)
+- **exit**: 0，用时 2492s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 AZAI_TORCH_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_M52_ROLLOUTS=64 AZAI_M52_HORIZON=16 AZAI_M52_KPOS=8 AZAI_M52_UCB1_C=0 AZAI_FLAT_SPARSE_UCB=0 AZAI_FLAT_CLASS_LOGP_BONUS_HP=0 AZAI_S1HP_H=32 AZAI_PPO_V3_S1HP_H=32 AZAI_S1HP_TIEBREAK=x AZAI_S1HP_TOPK=24 AZAI_S1HP_LEAF_SOURCE=hp AZAI_POSPIN_PPO_HOLD=1 AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0 AZAI_C055_QUIET_REBUILD=0 AZAI_M52_QUIET_UPGRADE=0 AZAI_M52_ACTOR_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt AZAI_ORACLE_INJECT= MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_c067_champion_8750980_20261213 MVS_TIMEOUT_SECONDS=1800 MVS_MAGICA_DLL_DIR=C:/mingw64/bin LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c067_champion_8750980_20261213 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep 8750980 8750980r 8750981 8750981r 8750982 8750982r 8750983 8750983r 8750984 8750984r 8750985 8750985r 8750986 8750986r 8750987 8750987r
+  ```
+- **output**: `training_history/runs/20261213_103714_c067_champion_8750980_20261213/output.log`
+- **result**: C067 冠军开发组 3/16，平均血差 −13.38。历史 C002 同种子 5/16，配对胜率差 −12.5 个百分点，95% 区间 −37.5 至 +18.75 个百分点。
+
+## 2026-12-13 11:18:54 — ppo_quiet_stconv_smoke_20261213
+
+- **commit**: `5967b14` (dirty: 9 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant stconv --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --max-rounds 128 --minibatch 512 --epochs 2 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_stconv_smoke_20261213
+  ```
+- **output**: `training_history/runs/20261213_111854_ppo_quiet_stconv_smoke_20261213/output.log`
+- **result**: STConv CUDA 两局共 512 决策，所有门槛通过，重载 logits 逐位相等。
