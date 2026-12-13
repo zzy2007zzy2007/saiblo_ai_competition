@@ -21254,3 +21254,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_134418_c066_learning_trajectory_20261213/output.log`
 - **result**: C066 沿同一训练轨迹 16 份 checkpoint 各 768 根，iter12 到 48 替换棋盘平均 TV 上升约 74 倍。
+
+## 2026-12-13 13:57:24 — quiet_svd_20261213
+
+- **commit**: `760a65e` (dirty: 9 files)
+- **exit**: 0，用时 91s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 bash -ec d=training_history/ppo_quiet_future_dev_20261213; for i in curve12 curve36 curve48 groups_main512_stconv groups_main48g_balanced; do /d/anaconda3/envs/pytorch-gpu/python.exe code/test_match/quiet_future_jacobian.py $d/$i.json $d/svd_$i.json; done
+  ```
+- **output**: `training_history/runs/20261213_135724_quiet_svd_20261213/output.log`
+- **result**: 5 份 checkpoint × 768 根。C066 在至少 3 个合法动作的 550 根上，棋盘概率雅可比首项占 97.1%，中心化 logits 约 72.2%。
