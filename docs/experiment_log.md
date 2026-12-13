@@ -21386,3 +21386,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_204234_c075_producer_128_20261213/output.log`
 - **result**: 128 局回放核验通过。C075 塔产蚁内战到达 17/38，对亚军 11/59，未产即主动降级分别 5 和 20 次。
+
+## 2026-12-13 20:47:50 — c077_runnerup_7_22_20261213
+
+- **commit**: `22a9992` (dirty: 9 files)
+- **exit**: 0，用时 4227s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 AZAI_TORCH_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_M52_ROLLOUTS=64 AZAI_M52_HORIZON=16 AZAI_M52_KPOS=8 AZAI_M52_UCB1_C=0 AZAI_FLAT_SPARSE_UCB=0 AZAI_FLAT_CLASS_LOGP_BONUS_HP=0 AZAI_S1HP_H=32 AZAI_PPO_V3_S1HP_H=32 AZAI_S1HP_TIEBREAK=x AZAI_S1HP_TOPK=24 AZAI_S1HP_LEAF_SOURCE=hp AZAI_POSPIN_PPO_HOLD=1 AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0 AZAI_C055_QUIET_REBUILD=0 AZAI_M52_QUIET_UPGRADE=0 AZAI_M52_ACTOR_CKPT=checkpoints/c074_e3_quiet_balanced_frozen96.pt AZAI_ORACLE_INJECT= AZAI_POSPIN_NO_BASIC_PRODUCER=1 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_c077_runnerup_7_22_20261213 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c077_runnerup_7_22_20261213 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261213_204750_c077_runnerup_7_22_20261213/output.log`
+- **result**: C077 对亚军 11/32，C075 同种子 13/32。生产塔 48→0，闪电 422→427，其他升级 12→38。平均血差变化 +1.53，合计 +49 中 +46 来自 15 号先手。
