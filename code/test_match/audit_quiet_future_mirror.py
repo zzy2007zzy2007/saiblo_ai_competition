@@ -128,7 +128,7 @@ def actions(games, arm):
 
 
 def audit(directory, seeds, actors, intervention=None):
-    if intervention not in (None, "repeat_board", "repeat_stats"):
+    if intervention not in (None, "repeat_board", "repeat_stats", "repeat_both"):
         raise ValueError("unknown future input intervention")
     same = _path_key(actors["A"]) == _path_key(actors["B"])
     if same != bool(intervention):
@@ -168,7 +168,7 @@ if __name__ == "__main__":
     parser.add_argument("--b", required=True, help="control checkpoint as logged by the SDK")
     parser.add_argument("--seeds", type=_seed_values, required=True, help="inclusive range or comma-separated")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--a-future-input", choices=("repeat_board", "repeat_stats"))
+    parser.add_argument("--a-future-input", choices=("repeat_board", "repeat_stats", "repeat_both"))
     args = parser.parse_args()
     report = audit(args.directory, args.seeds, {"A": args.a, "B": args.b}, args.a_future_input)
     args.out.parent.mkdir(parents=True, exist_ok=True)

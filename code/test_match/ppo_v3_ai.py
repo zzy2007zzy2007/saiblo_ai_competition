@@ -53,7 +53,7 @@ op     = step_decision(state, player, cls, av=av, macro=macro) # 只给被采到
 | `AZAI_PPO_TEMP` | `0` | 0 = argmax（确定）；>0 = 按温度采样，种子 = `sha256("ppov3\\|seed\\|player\\|dec_n")` ⇒ 可复现 |
 | `AZAI_PPO_POS_SOURCE` | `catalog` | 位置层来源，写进 `AZAI_PPO_V3_POS_SOURCE`。**评测默认 catalog**（亚毫秒）；`s1hp` 建塔/闪电各 ~107/67 ms |
 | `AZAI_PPO_DEVICE` | `cpu` | **评测时别抢 GPU**（训练在用） |
-| `AZAI_PPO_FUTURE_INPUT` | `real` | 静默未来消融。仅评测用，`repeat_board` 或 `repeat_stats` 将对应有效帧替换为当前值，保留终局时刻及填充。 |
+| `AZAI_PPO_FUTURE_INPUT` | `real` | 静默未来消融。仅评测用，`repeat_board` 、`repeat_stats` 或 `repeat_both` 将对应有效帧替换为当前值，保留终局时刻及填充。 |
 | `AZAI_PPO_TRACE` | `0` | 每回合一行轨迹（stderr） |
 | `AZAI_PPO_LOG_EVERY` | `25` | 每 N 个决策打一行累计 `p50/p95/illegal`（收尾 REPORT 常被 bridge 硬杀） |
 | `AZAI_PPO_DEC_LOG` | 空 | 目录：逐决策 JSONL（`dec_seed*_p*.jsonl`）⇒ 评测器**精确**算 p50/p95/非法数 |
@@ -306,8 +306,8 @@ FUTURE_ENV = "AZAI_PPO_FUTURE_INPUT"
 def _future_input_mode(policy) -> str:
     """Validate before the SDK's per-decision HOLD fallback can hide a bad configuration."""
     mode = _env(FUTURE_ENV, "real")
-    if mode not in ("real", "repeat_board", "repeat_stats"):
-        raise ValueError(f"{FUTURE_ENV}={mode!r} requires real, repeat_board or repeat_stats")
+    if mode not in ("real", "repeat_board", "repeat_stats", "repeat_both"):
+        raise ValueError(f"{FUTURE_ENV}={mode!r} requires real, repeat_board, repeat_stats or repeat_both")
     if mode != "real" and not getattr(policy, "quiet_future", False):
         raise ValueError(f"{FUTURE_ENV}={mode!r} requires a quiet_future checkpoint")
     return mode
@@ -317,6 +317,8 @@ def _future_input(obs: dict, mode: str) -> dict:
     """Intervene on unbatched SDK observations after the ordinary quiet simulation."""
     if mode == "real":
         return obs
+    if mode == "repeat_both":
+        return _future_input(_future_input(obs, "repeat_board"), "repeat_stats")
     key = {"repeat_board": "board", "repeat_stats": "stats"}[mode]
     field = "future_" + key
     frames = obs[field].clone()

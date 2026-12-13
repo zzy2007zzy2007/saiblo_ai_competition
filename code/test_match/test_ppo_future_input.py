@@ -20,7 +20,7 @@ class FutureInputTest(unittest.TestCase):
         with patch.dict(os.environ):
             os.environ.pop(sdk.FUTURE_ENV, None)
             self.assertEqual(sdk._future_input_mode(None), "real")
-            for value in ("", "repeat", "repeat_board", "repeat_stats"):
+            for value in ("", "repeat", "repeat_board", "repeat_stats", "repeat_both"):
                 os.environ[sdk.FUTURE_ENV] = value
                 with self.assertRaisesRegex(ValueError, sdk.FUTURE_ENV):
                     sdk.PpoDecider(None, None, (), seed=1, player=0, temp=0)
@@ -57,21 +57,24 @@ class FutureInputTest(unittest.TestCase):
         handle = policy.register_forward_pre_hook(lambda _, args: seen.append(args[0]))
         self.addCleanup(handle.remove)
         with patch.dict(os.environ), patch.dict(sdk.STATS, dec_times=[], class_hist=[0]*24):
-            for mode in ("real", "repeat_board", "repeat_stats"):
+            for mode in ("real", "repeat_board", "repeat_stats", "repeat_both"):
                 os.environ[sdk.FUTURE_ENV] = mode
                 decider = sdk.PpoDecider(policy, feat, policy.macro_classes,
                                          seed=seed, player=0, temp=0)
                 decider.step_decision = lambda *a, **kw: (None, None)
                 decider(state)
-        self.assertEqual(len(seen), 3)
+        self.assertEqual(len(seen), 4)
         real = {k: v[0] for k, v in panel.items()}
         torch.testing.assert_close(seen[0], real, rtol=0, atol=0)
+        combined = dict(real)
         for key, actual in zip(("board", "stats"), seen[1:]):
             field = "future_" + key
             expected = real[field].clone()
             expected[real["future_valid"]] = real[key].to(expected.dtype)
             self.assertFalse(torch.equal(expected, real[field]))
+            combined[field] = expected
             torch.testing.assert_close(actual, {**real, field: expected}, rtol=0, atol=0)
+        torch.testing.assert_close(seen[3], combined, rtol=0, atol=0)
 
 
 if __name__ == "__main__":
