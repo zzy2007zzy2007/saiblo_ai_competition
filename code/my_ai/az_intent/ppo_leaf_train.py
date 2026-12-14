@@ -64,11 +64,13 @@ def gather(job):
                                  tau_pos=args.tau_pos, action_seed=seed + 100000000)
     t1 = time.perf_counter()
     active, combos, actions = [], Counter(), Counter()
+    timing = Counter(summary.get('timing', {}))
     nforced = fallback = 0
     g = 0.
     for r in reversed(rows):
         g = float(r['reward']) + args.gamma*g
         m = r['menu']
+        timing.update(m['timing'])
         fallback += int(m['fallback'])
         labels = list(dict.fromkeys(map(int, m['cls'])))
         combos[','.join(map(str,labels))] += 1
@@ -80,7 +82,8 @@ def gather(job):
     meta = dict(game=idx, seed=seed, seat=seat, win=float(summary['win']),
                 hp_diff=float(summary['hp_diff']), decisions=len(rows), forced=nforced,
                 fallback=fallback, combos=dict(combos), actions=dict(actions),
-                timing=summary.get('timing',{}), collect_s=t1-t0, pack_s=time.perf_counter()-t1)
+                winner=summary.get('winner'), terminal=summary['terminal'],
+                timing=dict(timing), collect_s=t1-t0, pack_s=time.perf_counter()-t1)
     return meta, active[::-1]
 
 
