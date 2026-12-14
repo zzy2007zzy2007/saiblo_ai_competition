@@ -21760,3 +21760,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261214_162815_quiet_distill_cross_20261214_fix/output.log`
 - **result**: 重跑通过，前后 JSON SHA256 相同。按 Q 评测静默网闪电 @24 54.10%，建塔 @8 44.21%。[记录](plan_quiet_distill_20261214.md)
+
+## 2026-12-14 16:33:28 — lightning_rng_swap_192_20261214
+
+- **commit**: `ae85ff9` (dirty: 9 files)
+- **exit**: 0，用时 2940s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_lightning_rng_swap.py --workers 10 --out training_history/lightning_rng_swap_192_20261214
+  ```
+- **output**: `training_history/runs/20261214_163328_lightning_rng_swap_192_20261214/output.log`
+- **result**: 验证 192 局 4634 次闪电，原流所有候选 FP32 误差 0。[记录](plan_lightning_rng_swap_20261214.md)
+
+## 2026-12-14 17:22:30 — analyze_lightning_rng_swap_20261214
+
+- **commit**: `70a1d8f` (dirty: 9 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/analyze_lightning_rng_swap.py --data-dir training_history/lightning_rng_swap_192_20261214 --out training_history/lightning_rng_swap_192_20261214/report.json
+  ```
+- **output**: `training_history/runs/20261214_172230_analyze_lightning_rng_swap_20261214/output.log`
+- **result**: 跨引擎 RNG 闪电 @24 41.40%，去共同偏移后随机方差占 46.04%。[记录](plan_lightning_rng_swap_20261214.md)
+
+## 2026-12-14 17:22:30 — lightning_rng_swap_train_128_20261214
+
+- **commit**: `70a1d8f` (dirty: 9 files)
+- **exit**: 0，用时 2143s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_lightning_rng_swap.py --split train --games-per-iter 16 --workers 10 --out training_history/lightning_rng_swap_train_128_20261214
+  ```
+- **output**: `training_history/runs/20261214_172230_lightning_rng_swap_train_128_20261214/output.log`
+- **result**: 独立训练 128 局 3139 次闪电，每个根 9 条流各 271 格。[记录](plan_lightning_rng_swap_20261214.md)
+
+## 2026-12-14 17:58:14 — lightning_rng_swap_equal_train_20261214
+
+- **commit**: `70a1d8f` (dirty: 9 files)
+- **exit**: 0，用时 155s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_lightning_rng_swap.py --train-dir training_history/lightning_rng_swap_train_128_20261214 --val-dir training_history/lightning_rng_swap_192_20261214 --out-dir training_history/lightning_rng_swap_equal_train_20261214 --device cuda
+  ```
+- **output**: `training_history/runs/20261214_175814_lightning_rng_swap_equal_train_20261214/output.log`
+- **result**: 8 流均分训练相对单流，原流 @24 +1.38 个百分点，独立均分 +4.94。[记录](plan_lightning_rng_swap_20261214.md)
