@@ -74,5 +74,7 @@
 | **C082 · E3-Pos150** | 原位置对照 | 同 E3 top-1，原位置 PPO iter150 合法位置 top-1，无搜索和叶值 | 对 C081 26/64。[记录](plan_position_future_20261214.md) |
 | **C083 · E3-S1HP-Direct** | 位置基准 | 固定 E3 iter150 top-1，直接 S1HP 位置路径，无额外搜索及叶值 | 对 C081 56/64。[记录](plan_position_future_20261214.md) |
 | **C084 · E3-PosConv3d50** | 时空卷积位置网 | E3 top-1，冻结旧位置网加 H16 双层 3D 卷积分支 50 轮，合法位置 top-1，无搜索和叶值 | 对 C081 34/64，ΔHP +1.47。对 C083 3/64，ΔHP −12.25。[记录](plan_position_conv3d_20261214.md) |
+| **C085 · E3-QuietTop2-H16** | 零修正对照 | E3 iter150 合法前两类，HOLD 占名额，闪电密度前 24，其余展开。双方静默推进至多 16 轮，按叶血差加折扣 G99 critic 全局取最大 | [联合评分方案](plan_ppo_leaf_scorer_20261214.md) |
+| **C086 · E3-QuietTop2-H16-PPO20** | 叶子修正挑战臂 | 仅在 C085 的非终局分数上加根、动作和叶子联合修正。每轮对 C015 采集 64 局，取第 20 轮，贪心执行 | [联合评分方案](plan_ppo_leaf_scorer_20261214.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。
