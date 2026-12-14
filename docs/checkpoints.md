@@ -623,3 +623,7 @@ e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
 ## 2026-12-14 C081 静默未来位置网试验
 
 [c081_position_future_iter0050.pt](../checkpoints/c081_position_future_iter0050.pt) 来自 training_history/ppo_position_future_e3_total50x32_20261214/iter0050.pt，SHA256 5CB00D7DA2081008D2ADEAE633E6AB945C87487C8F2DF5EEDD7E220927FBCAC2 。此文件为位置网，搭配固定 ppo_e3_s1hp_mlp_iter0150.pt 动作类网。保留旧位置 iter150 网络，训练 H16 未来分支 50×32 局。用 AZAI_PPO_POSITION_CKPT 加载，非 M52 叶值。对旧位置网 38/64，作为后续研究起点。[结果](plan_position_future_20261214.md)
+
+## 2026-12-14 静默未来位置网的 Q 蒸馏
+
+[position_q_conv3d_h16_ep05_20261214.pt](../checkpoints/position_q_conv3d_h16_ep05_20261214.pt) 来自 training_history/conv3d_q_distill_12ep_20261214/position_q.pt，SHA256 A31B916EB6AEC8F8014C3E7BB25915DFBFFD0B53610DA095FD4B38CB7E1B03FE 。使用 ppo_position_future.load_position_checkpoint，未来分支与当前棋盘 CNN 一同从头训练，H16 双层时空卷积。仅建塔与类 17–20 有监督，不能直接部署到拆塔和升级。第 5 epoch 闪电 Q Recall@24 为 55.11%，尚未实战。[记录](plan_conv3d_q_distill_20261214.md)
