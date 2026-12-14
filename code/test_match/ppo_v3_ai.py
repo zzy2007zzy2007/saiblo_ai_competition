@@ -53,6 +53,7 @@ op     = step_decision(state, player, cls, av=av, macro=macro) # 只给被采到
 | `AZAI_PPO_TEMP` | `0` | 0 = argmax（确定）；>0 = 按温度采样，种子 = `sha256("ppov3\\|seed\\|player\\|dec_n")` ⇒ 可复现 |
 | `AZAI_PPO_POS_SOURCE` | `catalog` | 位置层来源，写进 `AZAI_PPO_V3_POS_SOURCE`。**评测默认 catalog**（亚毫秒）；`s1hp` 建塔/闪电各 ~107/67 ms |
 | `AZAI_PPO_DEVICE` | `cpu` | **评测时别抢 GPU**（训练在用） |
+| `AZAI_PPO_POSITION_CKPT` | 空 | 可选独立位置策略 checkpoint；给已选 E3 类在合法位置中做 top-1 |
 | `AZAI_PPO_FUTURE_INPUT` | `real` | 静默未来消融。仅评测用，`repeat_board` 、`repeat_stats` 或 `repeat_both` 将对应有效帧替换为当前值，保留终局时刻及填充。 |
 | `AZAI_PPO_TRACE` | `0` | 每回合一行轨迹（stderr） |
 | `AZAI_PPO_LOG_EVERY` | `25` | 每 N 个决策打一行累计 `p50/p95/illegal`（收尾 REPORT 常被 bridge 硬杀） |
@@ -360,12 +361,26 @@ class PpoDecider:
         self.HOLD_CLS = int(HOLD_CLS)
 
         self.policy, self.feat = policy, feat
+        self.device = torch.device(getattr(policy, "device", "cpu"))
+        # Optional independent position top-1. Class selection remains the frozen
+        # E3 class policy above; only its selected spatial action is reranked.
+        self.position_net = None
+        self.position_ckpt = _env("AZAI_PPO_POSITION_CKPT", "").strip()
+        if self.position_ckpt:
+            from my_ai.az_intent.ppo_position_future import (FuturePositionNet,
+                                                             load_position_checkpoint)
+            self.position_ckpt = _resolve(self.position_ckpt)
+            self.position_net = load_position_checkpoint(self.position_ckpt, device=self.device)
+            self.position_is_future = isinstance(self.position_net, FuturePositionNet)
+            _log(f"position_top1=on ckpt={self.position_ckpt} future={self.position_is_future} "
+                 f"device={self.device}")
+        else:
+            self.position_is_future = False
         self.future_input = _future_input_mode(policy)
         if FUTURE_ENV in os.environ:
             _log(f"{FUTURE_ENV}={self.future_input}")
         self.macro = tuple(int(c) for c in macro)
         self.seed, self.player, self.temp = int(seed), int(player), float(temp)
-        self.device = torch.device(getattr(policy, "device", "cpu"))
         self.want_stats = policy_stats_dim(policy)
         self.trace, self.log_every = bool(trace), int(log_every)
         self.times_ms: list[float] = []
@@ -442,6 +457,41 @@ class PpoDecider:
         probs = probs / probs.sum().clamp(min=1e-12)
         return int(torch.multinomial(probs.cpu(), 1, generator=gen))
 
+    def _position_top1(self, state, cls: int, board: np.ndarray):
+        """Score only actual legal positions for the selected class; return its op."""
+        from my_ai.az_intent.ppo_position_train import legal_position_ops
+        candidates = legal_position_ops(state, self.player, int(cls))
+        if not candidates:
+            raise self.DecodeMismatchError(f"available class {cls} has no legal position")
+        mask = np.zeros((19, 19), dtype=np.bool_)
+        for x, y in candidates:
+            mask[x, y] = True
+        # The position trainer receives board_in after an fp16 round trip.
+        board16 = np.asarray(board).astype(np.float16).astype(np.float32)
+        board_t = self.torch.from_numpy(board16)[None].to(self.device)
+        with self.torch.inference_mode():
+            if self.position_is_future:
+                from my_ai.az_intent.ppo_position_future import future_inputs
+                future = future_inputs(state, self.player)
+                args = [self.torch.from_numpy(future["future_board"])[None].to(
+                            self.device, dtype=self.torch.float32),
+                        self.torch.from_numpy(future["future_stats"])[None].to(
+                            self.device, dtype=self.torch.float32),
+                        self.torch.from_numpy(future["future_valid"])[None].to(self.device)]
+                logits = self.position_net(board_t, *args)["action_map"][0, int(cls)]
+            else:
+                logits = self.position_net(board_t)["action_map"][0, int(cls)]
+        legal = self.torch.from_numpy(mask).to(self.device)
+        cell = int(logits.masked_fill(~legal, -self.torch.inf).reshape(-1).argmax().item())
+        xy = (cell // 19, cell % 19)
+        chosen = candidates[xy]
+        return chosen, xy, len(candidates)
+
+    @staticmethod
+    def _chosen_position(op):
+        from my_ai.az_intent.ppo_v3_pos import _op_to_pos
+        return _op_to_pos(op)
+
     def __call__(self, state) -> list:
         """一个决策点 ⇒ `[]`（HOLD）或 `[Operation]`。**任何异常都退化成 HOLD**（fail-closed）。"""
         torch = self.torch
@@ -487,7 +537,18 @@ class PpoDecider:
             if self.bias and cls in self.bias:
                 self.bias_sel[cls] = int(self.bias_sel.get(cls, 0)) + 1
             # 位置层：**只给被采到的类**算一次；内含 B3 守卫（类不在可用集 / decode 不出 ⇒ 抛）
-            op, snap = self.step_decision(state, self.player, cls, av=av, macro=self.macro)
+            if self.position_net is not None and 0 <= cls <= 20:
+                chosen, xy, n_legal = self._position_top1(state, cls, board_forward)
+                op, snap = self.step_decision(
+                    state, self.player, cls, av=av, macro=self.macro,
+                    pos_fn=lambda *_: self._chosen_position(chosen))
+                if self._chosen_position(op) != self._chosen_position(chosen):
+                    raise RuntimeError(f"position decode mismatch: selected={xy} op={op}")
+                if self.trace:
+                    _log(f"position_top1 cls={cls} xy={xy} legal={n_legal} "
+                         f"ckpt={self.position_ckpt}")
+            else:
+                op, snap = self.step_decision(state, self.player, cls, av=av, macro=self.macro)
             if op is not None and not state.can_apply_operation(int(self.player), op):
                 # 理论上 `step_decision` 已保证；这里是"发出去之前"的最后一道复核
                 STATS["illegal_self"] += 1
