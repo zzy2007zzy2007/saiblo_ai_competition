@@ -70,6 +70,9 @@ def score_game(scores, logits):
     metrics = {
         "score_orig_vs_swap": compare(orig, x, zeros, ids),
         "score_swap_vs_other": compare(swapped, x, left, right),
+        "score_mean7_vs_heldout": compare(
+            rankings(np.stack([np.delete(x, i, axis=1).mean(1) for i in ids], axis=1)),
+            x, ids, ids),
         "net_orig_vs_orig": compare(orig_net, scores[:, :1], one, one),
         "net_orig_vs_swap": compare(orig_net, x, zeros, ids),
         "net_swap_matched": compare(swapped_net, x, ids, ids),
