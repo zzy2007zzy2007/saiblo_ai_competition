@@ -164,6 +164,7 @@ LEAF_ORDER = [
     "max_candidates", "calc.trainable_pct", "calc.win_rate_pct",
     "calc.hold_pct", "calc.build_pct", "calc.downgrade_pct", "calc.upgrade_pct",
     "calc.lightning_pct", "calc.other_pct", "calc.leaves_per_active",
+    "calc.decisions_per_game",
     "entropy", "class_entropy", "pos_entropy", "sample_nll",
     "approx_kl", "clip_frac", "ratio_epoch0_logerr", "loss_pi", "grad_norm",
     "mean_abs_correction", "saturated_frac", "gap_over6",
@@ -197,6 +198,8 @@ def _leaf_pcts(row: dict) -> dict:
     out["calc.trainable_pct"] = _num(100.0 * a / d) if d and a is not None else None
     out["calc.win_rate_pct"] = _num(100.0 * (_num(row.get("wins")) or 0) / g) if g else None
     out["calc.leaves_per_active"] = _num(lv / a) if a and lv is not None else None
+    # 局长度 = 决策/局（与动作类模式同一个列名 `calc.decisions_per_game`）
+    out["calc.decisions_per_game"] = _num(d / g) if d and g else None
     return out
 
 

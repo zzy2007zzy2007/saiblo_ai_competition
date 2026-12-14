@@ -348,9 +348,9 @@ wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —`�
 | | |
 |---|---|
 | 判定 | `"leaves" in last and "class_entropy" in last` ⇒ `leaf`（`build_table` / `payload_progress` / `_common.ppo_runs` 三处同一口径） |
-| 数字表 | `iter 局 决策 可训练 候选叶 叶/根 胜率% 血差 改动作% 跨类% |f|均值 熵 KL clip% 采样 更新` |
+| 数字表 | `iter 局 决策 决策/局 可训练 候选叶 叶/根 胜率% 血差 改动作% 跨类% |f|均值 熵 KL clip% 采样 更新`（**v1.22 加 `决策/局`**） |
 | 卡片 | 进度 · **训练胜率**（wins/games，含采样温度）· **候选叶/根**（p50/p95/max）· **贪心改动作**（vs 零修正）· ETA · 状态（可训练/回退）· ckpt · 决策数 |
-| 图（15 张 + 自定义） | 耗时（总/rollout/update）、候选叶（均值/p95/max）、决策数、候选叶总数、联合熵（总/类/位置）、PPO 诊断、采样损失（nll/类内 gap）、贪心改动作（改动作/跨类/二类采样）、修正幅度（\|f\|/grad）、饱和与类差>6、训练胜率、平均血差、行为构成（`actions` 换算，log 轴）、原始优势（seat0/1 均值）、内存（CUDA/叶棋盘） |
+| 图（16 张 + 自定义，**v1.22 加「局长度 (决策/局)」**） | 耗时（总/rollout/update）、候选叶（均值/p95/max）、决策数、候选叶总数、**局长度 = `calc.decisions_per_game`**、联合熵（总/类/位置）、PPO 诊断、采样损失（nll/类内 gap）、贪心改动作（改动作/跨类/二类采样）、修正幅度（\|f\|/grad）、饱和与类差>6、训练胜率、平均血差、行为构成（`actions` 换算，log 轴）、原始优势（seat0/1 均值）、内存（CUDA/叶棋盘） |
 | iter 明细 | 全部 105 列（含 `timing.*` 6 个阶段、`actions.*`、`pairs.*`、`class_changes.*`）都在右侧「iter 明细」的筛选框里 |
 
 **派生列（`check_progress_web._leaf_pcts`）**：
@@ -677,12 +677,12 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
 | `code/dash/sources/_common.py` | 728 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
 | `code/dash/sources/overview.py` | 167 | 总览来源 |
-| `code/dash/sources/ppo_train.py` | 373 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
+| `code/dash/sources/ppo_train.py` | 375 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 657 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 2027 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/check_progress_web.py` | 659 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
+| `code/progress_web/app.js` | 2031 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
 | `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 |（v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / 真 NaN run） |
 | `code/test_match/_live_progress_check.py` | 125 |（v1.16/1.17）`live.json` 端到端回归：正常 / 过期 / 100 s 仍显示 / idle / 坏文件 / 心跳 / finish / 真跑递增 |
@@ -693,6 +693,14 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.22（2026-12-14，叶子模式补「局长度」）** 用户："我看好像没有局长度？能不能把局长度加上？"。
+  v1.21 的 `LEAF_PANELS` 漏了它（class 模式有 `len` 这张图，leaf 那份列表把它落下了）。
+  - `_leaf_pcts()` 加 `calc.decisions_per_game = decisions / games`（和动作类同名同口径），并进 `LEAF_ORDER`；
+  - `LEAF_PANELS` 加 `{ id: "len", title: "局长度 (决策/局)", trend: true, series: [{k: "calc.decisions_per_game", l: "决策/局"}] }`
+    （紧跟在「候选叶总数」后面）；`LEAF_TABLE_COLS` 在 `决策` 后面加 `决策/局` 一列；
+  - `ppo_train._leaf_tables()` 的逐 iter 表也补 `决策/局`（第 4 列）；
+  - 实测 `ppo_leaf_top2_h16_20x64_20261214`：iter19 = 29312/64 = **458** 决策/局，曲线 476→480→…→458（斜率 −1.00/iter）；
+    `kind=leaf`，106 列、17 张图（含自定义），`dash.py --check` 通过。
 * **v1.21（2026-12-14，新版 PPO「叶子评分 / 根叶共享修正器」的可视化）** 用户："最近PPO训练又更新了一个版本，
   你要不看看，补一下可视化相关的内容"。新入口 `ppo_leaf_train.py`（`docs/plan_ppo_leaf_scorer_20261214.md`）
   的 `train.jsonl` 和旧的动作类/位置模式都不一样 ⇒ 看板之前把它当 class 模式渲染（表里一片 `—`、图基本空、kind 标错）。

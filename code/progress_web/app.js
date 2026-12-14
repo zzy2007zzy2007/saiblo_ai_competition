@@ -372,6 +372,9 @@ const LEAF_PANELS = [
     series: [{ k: "decisions", l: "全部决策" }, { k: "active", l: "可训练（active）" }] },
   { id: "leaves", title: "候选叶总数 / iter", trend: true,
     series: [{ k: "leaves", l: "叶数" }] },
+  // 局长度 = decisions / games（和动作类模式同一张图、同一个派生列名）
+  { id: "len", title: "局长度 (决策/局)", trend: true,
+    series: [{ k: "calc.decisions_per_game", l: "决策/局" }] },
   { id: "entropy", title: "联合策略熵（nats）", trend: true,
     series: [{ k: "entropy", l: "总" }, { k: "class_entropy", l: "类 H" },
              { k: "pos_entropy", l: "位置 H" }] },
@@ -414,6 +417,7 @@ const LEAF_TABLE_COLS = [
   { k: "iter", h: "iter", f: f0 },
   { k: "games", h: "局", f: f0 },
   { k: "decisions", h: "决策", f: f0 },
+  { k: "calc.decisions_per_game", h: "决策/局", f: f0, title: "局长度 = decisions / games" },
   { k: "active", h: "可训练", f: f0, title: "参与更新的决策数 = decisions − 强制步（只剩一个候选 / 所有叶都终局）" },
   { k: "leaves", h: "候选叶", f: f0, title: "该 iter 全部根展开出的候选叶总数（每个候选一次静默 H16）" },
   { k: "mean_candidates", h: "叶/根", f: (v) => (isNum(v) ? v.toFixed(1) : "—") },

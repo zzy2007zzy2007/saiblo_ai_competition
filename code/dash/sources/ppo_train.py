@@ -165,14 +165,16 @@ class PpoTrain(BaseSource):
     def _leaf_tables(self, sel) -> list[Table]:
         """叶子评分 PPO（ppo_leaf）的两张表：逐 iter 指标 + 最新 iter 的采样耗时分解。"""
         rows_all = cache.cached("jsonl", Path(sel["dir"]) / "train.jsonl", cache.load_jsonl) or []
-        cols = ["iter", "局", "决策", "可训练", "候选叶", "叶/根", "胜率%", "血差", "改动作%", "跨类%",
+        cols = ["iter", "局", "决策", "决策/局", "可训练", "候选叶", "叶/根", "胜率%", "血差", "改动作%", "跨类%",
                 "二类采样%", "|f|均值", "饱和%", "熵", "类H", "位置H", "KL", "clip%", "采样(s)", "更新(s)"]
         rows = []
         for r in rows_all[-100:]:
             d = _num(r.get("decisions"), 1.0) or 1.0
             g = _num(r.get("games"), 0.0)
             rows.append([
-                r.get("iter"), int(g), int(_num(r.get("decisions"))), int(_num(r.get("active"))),
+                r.get("iter"), int(g), int(_num(r.get("decisions"))),
+                _f(d / g if g else None, 1),
+                int(_num(r.get("active"))),
                 int(_num(r.get("leaves"))), _f(r.get("mean_candidates"), 1),
                 _f(100 * _num(r.get("wins")) / g if g else None, 1), _f(r.get("hp_diff"), 2),
                 _f(100 * _num(r.get("greedy_action_change")), 1),
