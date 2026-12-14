@@ -37,11 +37,18 @@ def main():
     rows = load_rows(files, q_temperature=0.25)
     cache = FutureCache(CACHE, files)
     ix = np.flatnonzero(rows["cls"] == 17)
-    pred, fresh, games, checks = [], [], [], []
+    pred, fresh, games, checks, quiet = [], [], [], [], []
     for i, path in enumerate(files):
         with np.load(path) as src, np.load(args.repeat / path.name) as z:
             ids = np.flatnonzero(src["cls"] == 17)
             np.testing.assert_array_equal(ids, z["ids"])
+            ops, offsets, values = src["candidate_ops"], src["offsets"], src["quiet"]
+            for j in ids:
+                lo, hi = offsets[j:j+2]
+                xy = ops[lo:hi, 1:3].astype(int)
+                row = np.full(361, -np.inf, dtype=np.float32)
+                row[xy[:, 0]*19 + xy[:, 1]] = values[lo:hi]
+                quiet.append(row)
             fresh.append(z["q"])
             checks.extend(z["errors"])
             games.extend([i]*len(ids))
@@ -50,6 +57,7 @@ def main():
         pred.append(logits_for(net, b, c, mask, future).cpu().numpy())
     netq, q1, q2 = np.concatenate(pred), rows["q"][ix], np.concatenate(fresh)
     np.testing.assert_array_equal(np.isfinite(q1), np.isfinite(q2))
+    np.testing.assert_array_equal(np.isfinite(q1), np.isfinite(quiet))
     assert np.isfinite(q1).sum(1).min() >= 24 and len(games) == len(ix)
     res = dict(n=len(ix), games=len(files), controls=len(checks), max_error=max(checks),
                tied_best=float(((q1 == q1.max(1, keepdims=True)).sum(1)>1).mean()))
@@ -63,7 +71,9 @@ def main():
 
     a, b = compare(q1, q2), compare(q2, q1)
     m1, m2 = compare(netq, q1), compare(netq, q2)
-    for label, data in (("orig_to_repeat", a), ("repeat_to_orig", b), ("net_orig", m1), ("net_repeat", m2)):
+    for label, data in (("orig_to_repeat", a), ("repeat_to_orig", b), ("net_orig", m1),
+                        ("net_repeat", m2), ("quiet_repeat", compare(np.asarray(quiet), q2)),
+                        ("net_two_search_mean", compare(netq, (q1+q2)/2))):
         res[label] = {key: float(val.mean()) for key, val in data.items()}
         res[label]["ci24"] = interval(data["hit24"])
     res["ci_repeat_minus_net24"] = interval(a["hit24"]-m2["hit24"])
