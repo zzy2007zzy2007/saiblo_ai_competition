@@ -1027,9 +1027,8 @@ function renderCards() {
     cards.push(`<div class="card"><div class="k">候选叶 / 根</div>
       <div class="v">${f1(val(i, "mean_candidates"))}</div>
       <div class="k">p95 ${f0(val(i, "p95_candidates"))} · max ${f0(val(i, "max_candidates"))} · ${f0(val(i, "leaves"))} 叶</div></div>`);
-    cards.push(`<div class="card"><div class="k">贪心改动作（vs 零修正）</div>
-      <div class="v">${asPct(val(i, "greedy_action_change"))}%</div>
-      <div class="k">跨类 ${asPct(val(i, "greedy_class_change"))}% · 平均|f| ${f3(val(i, "mean_abs_correction"))}</div></div>`);
+    // 用户要求（2026-12-14）：「决策数」和「贪心改动作」两张卡从顶部卡片栏删掉
+    // （信息没丢：决策/局在数字表 col，改动作% / 跨类% 在数字表 + 「贪心改动作」那张图里）
     cards.push(`<div class="card"><div class="k">ETA</div>
       <div class="v">${st.eta_s ? dur(st.eta_s) : "—"}</div>
       <div class="k">每 iter ≈ ${dur(st.per_iter_avg_s)}</div></div>`);
@@ -1038,8 +1037,6 @@ function renderCards() {
       <div class="k">可训练 ${f0(val(i, "active"))}/${f0(val(i, "decisions"))} · 回退 ${f0(val(i, "fallback"))}</div></div>`);
     cards.push(`<div class="card"><div class="k">ckpt</div><div class="v">${state.ckptCount} 个</div>
       <div class="k">${ck ? `${esc(ck.name)} · ${ck.mb} MB · ${ago(ck.age_s)}` : "还没有"}</div></div>`);
-    cards.push(`<div class="card"><div class="k">决策数</div><div class="v">${f0(st.decisions_total)}</div>
-      <div class="k">每 iter ${f0(val(i, "decisions"))} 决策 · ${f0(val(i, "games"))} 局</div></div>`);
     host.innerHTML = cards.join("");
     return;
   }
