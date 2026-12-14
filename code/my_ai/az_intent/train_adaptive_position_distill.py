@@ -38,7 +38,9 @@ def manifest(data_dir: Path, train_iters: tuple[int, ...],
             [p for it in val_iters for p in by_iter[it]])
 
 
-def load_rows(files: list[Path], *, q_temperature: float, max_samples: int = 0) -> dict:
+def load_rows(files: list[Path], *, q_temperature: float, max_samples: int = 0,
+              include_quiet: bool = False) -> dict:
+    quiet_rows = []
     boards, classes, masks, qs, ns, tq, tn = [], [], [], [], [], [], []
     selected, sizes, counters = [], [], Counter()
     for path in files:
@@ -48,6 +50,10 @@ def load_rows(files: list[Path], *, q_temperature: float, max_samples: int = 0) 
             offsets = z["offsets"]
             ops = z["candidate_ops"]
             q = z["q"]
+            if include_quiet:
+                quiet = z["quiet"]
+                if quiet.shape != q.shape or not np.isfinite(quiet).all():
+                    raise ValueError(f"invalid quiet scores in {path}")
             visits = z["random_visits"]
             file_selected = z["selected"]
             if len(offsets) != len(cls) + 1 or offsets[-1] != len(ops) or len(q) != len(ops):
@@ -74,6 +80,10 @@ def load_rows(files: list[Path], *, q_temperature: float, max_samples: int = 0) 
                 mask = np.zeros(361, dtype=np.bool_)
                 mask[cells] = True
                 qrow = np.full(361, -np.inf, dtype=np.float32)
+                if include_quiet:
+                    silent = qrow.copy()
+                    silent[cells] = quiet[lo:hi]
+                    quiet_rows.append(silent)
                 qrow[cells] = qi
                 nrow = np.zeros(361, dtype=np.float32)
                 nrow[cells] = ni
@@ -106,6 +116,14 @@ def load_rows(files: list[Path], *, q_temperature: float, max_samples: int = 0) 
         raise AssertionError("N targets do not sum to 1")
     if not np.all(rows["mask"][np.arange(len(boards)), rows["selected"]]):
         raise AssertionError("selected action is not a legal candidate")
+    if include_quiet:
+        rows["quiet"] = np.stack(quiet_rows)
+        weights = (rows["quiet"] - rows["quiet"].max(1, keepdims=True)) / q_temperature
+        np.clip(weights, -80, 0, out=weights)
+        np.exp(weights, out=weights)
+        weights[~rows["mask"]] = 0
+        weights /= weights.sum(1, keepdims=True)
+        rows["target_quiet"] = weights
     return rows
 
 
@@ -140,6 +158,8 @@ def summarize(net, rows: dict, target_name: str, device: str, batch_size: int,
     pred = np.concatenate(all_pred)
     scores = np.concatenate(all_scores)
     loss = np.concatenate(ce)
+    if target_name == "quiet":
+        rows = dict(rows, q=rows["quiet"])
     oracle_q = rows["q"].max(1)
     got_q = rows["q"][np.arange(len(pred)), pred]
     q_argmax = rows["q"].argmax(1)
@@ -158,6 +178,11 @@ def summarize(net, rows: dict, target_name: str, device: str, batch_size: int,
             topk = ranked[:, :k]
             recall[f"q_recall@{k}_pct"] = float(
                 q_top_mask[np.arange(len(pred))[:, None], topk][ix].any(1).mean() * 100)
+        if target_name == "quiet":
+            return {"n": int(ix.sum()), "teacher_ce": float(loss[ix].mean()),
+                    "quiet_top1_pct": float((got_q[ix] == oracle_q[ix]).mean() * 100),
+                    "quiet_regret_mean": float((oracle_q[ix] - got_q[ix]).mean()),
+                    **{k.replace("q_", "quiet_"): v for k, v in recall.items()}}
         return {"n": int(ix.sum()), "teacher_ce": float(loss[ix].mean()), **recall,
                 "q_top1_pct": float((pred[ix] == q_argmax[ix]).mean() * 100),
                 "n_top1_pct": float((pred[ix] == n_argmax[ix]).mean() * 100),
@@ -254,6 +279,7 @@ def train_arm(name: str, initial: dict | None, train: dict, val: dict, args, out
     extra = {}
     if args.games_per_iter < 64:
         checkpoint["subset"] = args.subset
+    if args.games_per_iter < 64 or name == "quiet":
         net.load_state_dict(best_state)
         extra["train_at_best"] = summarize(net, train, name, args.device, args.batch_size,
                                           future_cache=train_future_cache)
@@ -284,7 +310,7 @@ def main() -> int:
                     help="enable quiet-future Q distillation using a prepared cache directory")
     ap.add_argument("--future-variant", choices=("linear", "conv3d"),
                     help="future board encoder (default with --future-cache: conv3d)")
-    ap.add_argument("--arms", nargs="+", choices=("q", "n"), default=("q", "n"),
+    ap.add_argument("--arms", nargs="+", choices=("q", "n", "quiet"), default=("q", "n"),
                     help="arms to train; default preserves the historical Q/N run")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
@@ -296,8 +322,10 @@ def main() -> int:
         ap.error("--future-variant requires --future-cache")
     if args.future_cache is not None and args.future_variant is None:
         args.future_variant = "conv3d"
-    if args.future_cache is not None and args.arms != ["q"]:
-        ap.error("--future-cache requires --arms q")
+    if args.future_cache is not None and args.arms not in (["q"], ["quiet"]):
+        ap.error("--future-cache requires --arms q or --arms quiet")
+    if "quiet" in args.arms and args.top1_aux_weight:
+        ap.error("quiet distillation uses soft targets only")
     args.train_iters = tuple(args.train_iters)
     args.val_iters = tuple(args.val_iters)
     torch.set_num_threads(2)
@@ -316,8 +344,10 @@ def main() -> int:
         tr_files = selected
         args.subset = {"seed": args.subset_seed, "games_per_iter": args.games_per_iter,
                        "files": [p.name for p in tr_files]}
-    train = load_rows(tr_files, q_temperature=args.q_temperature, max_samples=args.max_samples)
-    val = load_rows(va_files, q_temperature=args.q_temperature, max_samples=args.max_samples)
+    options = dict(q_temperature=args.q_temperature, max_samples=args.max_samples,
+                   include_quiet="quiet" in args.arms)
+    train = load_rows(tr_files, **options)
+    val = load_rows(va_files, **options)
     train_future_cache = val_future_cache = None
     if args.future_cache is not None:
         from my_ai.az_intent.distill_future_cache import FutureCache
