@@ -21639,3 +21639,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261214_132534_q_distill_gap_20261214/output.log`
 - **result**: 最佳权重完整训练集与验证集闪电 @24 差距，旧 CNN 3.09、普通 5.45、3D 4.07 个百分点。[记录](plan_conv3d_q_distill_20261214.md)
+
+## 2026-12-14 13:43:37 — conv3d_q_g16_20261214
+
+- **commit**: `0e04727` (dirty: 9 files)
+- **exit**: 0，用时 458s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/conv3d_q_g16_20261214 --epochs 12 --batch-size 128 --seed 20261130 --arms q --device cuda --future-variant conv3d --games-per-iter 16
+  ```
+- **output**: `training_history/runs/20261214_134337_conv3d_q_g16_20261214/output.log`
+- **result**: 128 局，第 5 轮闪电 @24 51.45%，建塔 @8 36.49%。[记录](plan_conv3d_q_distill_20261214.md)
+
+## 2026-12-14 13:51:17 — conv3d_q_g32_20261214
+
+- **commit**: `0bc28c9` (dirty: 9 files)
+- **exit**: 0，用时 649s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/conv3d_q_g32_20261214 --epochs 12 --batch-size 128 --seed 20261130 --arms q --device cuda --future-variant conv3d --games-per-iter 32
+  ```
+- **output**: `training_history/runs/20261214_135117_conv3d_q_g32_20261214/output.log`
+- **result**: 256 局，第 7 轮闪电 @24 53.54%，建塔 @8 38.85%。[记录](plan_conv3d_q_distill_20261214.md)
+
+## 2026-12-14 14:02:16 — q_distill_scale_pair_20261214
+
+- **commit**: `0bc28c9` (dirty: 9 files)
+- **exit**: 0，用时 117s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_future_q_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --baseline training_history/top1_position_distill_20261206/control_repro/position_q.pt --checkpoint training_history/conv3d_q_distill_12ep_20261214/position_q.pt --out training_history/conv3d_q_distill_12ep_20261214/scale_pair.json --device cuda --compare-future training_history/conv3d_q_g32_20261214/position_q.pt
+  ```
+- **output**: `training_history/runs/20261214_140215_q_distill_scale_pair_20261214/output.log`
+- **result**: 512 对 256 局闪电 @24 多命中 73/4634，提升 1.58 个百分点，按局配对区间 [+0.51,+2.65]。[记录](plan_conv3d_q_distill_20261214.md)

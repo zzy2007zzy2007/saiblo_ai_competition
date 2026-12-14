@@ -13,7 +13,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-RUN_NAMES = ("小样本", "中样本", "大样本")
+RUN_NAMES = ("25%", "50%", "100%")
 COLORS = ("#2878B5", "#E6862A", "#2A9D70")
 MARKERS = ("o", "s", "D")
 DATA_RE = re.compile(r"^\[data\].*?train_games=(\d+).*?train=(\d+).*?val=(\d+)")
@@ -60,20 +60,6 @@ def parse_log(path: Path, run_name: str) -> dict:
             "selected": epochs[selected_epoch]}
 
 
-def _annotate_points(ax, xs, ys, color: str, run_index: int, *, sample_curve: bool = False):
-    for i, (x, y) in enumerate(zip(xs, ys)):
-        if sample_curve:
-            label = f"{y:.1f}% · E{int(x)}"
-            offset = (0, 10 + run_index * 10)
-        else:
-            label = f"{y:.1f}"
-            # Alternating offsets keep labels readable when the nested runs are close.
-            offset = (0, 8 + ((i + run_index) % 2) * 9)
-        ax.annotate(label, (x, y), xytext=offset, textcoords="offset points",
-                    ha="center", va="bottom", fontsize=7.5, color=color,
-                    bbox={"boxstyle": "round,pad=0.15", "fc": "white", "ec": "none", "alpha": 0.78})
-
-
 def make_figure(runs: list[dict], output: Path) -> None:
     plt.rcParams.update({
         "font.family": "sans-serif",
@@ -93,6 +79,7 @@ def make_figure(runs: list[dict], output: Path) -> None:
     )
     for ax, metric, title, xlabel, ylabel, selected_curve in panel_defs:
         ax.set_title(title, fontsize=11, pad=12)
+        ax.margins(y=0.19)
         ax.set_xlabel(xlabel)
         ax.set_ylabel(ylabel)
         ax.grid(True, color="#DCE3EA", linewidth=0.8, alpha=0.8)
@@ -109,13 +96,13 @@ def make_figure(runs: list[dict], output: Path) -> None:
                            edgecolor="white", linewidth=0.8, zorder=3,
                            label=f"{run['name']} · {run['train_samples']:,} 条")
                 ax.annotate(f"{y:.1f}% · E{run['selected_epoch']}", (x, y),
-                            xytext=(0, 10 + run_index * 10), textcoords="offset points",
+                            xytext=(0, 10), textcoords="offset points",
                             ha="center", va="bottom", fontsize=8, color=color,
                             bbox={"boxstyle": "round,pad=0.15", "fc": "white", "ec": "none", "alpha": 0.82})
             if len(set(xs)) == 1:
                 ax.set_xlim(xs[0] * 0.94, xs[0] * 1.06)
             else:
-                ax.set_xlim(min(xs) * 0.9, max(xs) * 1.1)
+                ax.set_xlim(min(xs) * 0.7, max(xs) * 1.1)
             ax.legend(loc="best", fontsize=8, frameon=False)
         else:
             for i, run in enumerate(runs):
@@ -123,7 +110,7 @@ def make_figure(runs: list[dict], output: Path) -> None:
                 ys = [run["epochs"][ep][metric] for ep in epoch_ids]
                 ax.plot(epoch_ids, ys, color=color, linewidth=2, marker=MARKERS[i],
                         markersize=4, label=(f"{run['name']} · {run['train_samples']:,} 条"))
-                _annotate_points(ax, epoch_ids, ys, color, i)
+
                 best_epoch = run["selected_epoch"]
                 best_y = run["epochs"][best_epoch][metric]
                 ax.scatter([best_epoch], [best_y], s=88, facecolors="none",
@@ -131,7 +118,7 @@ def make_figure(runs: list[dict], output: Path) -> None:
             ax.set_xticks(epoch_ids)
             ax.set_xlim(0.5, 12.5)
             ax.legend(loc="best", fontsize=8, frameon=False)
-    fig.text(0.5, -0.015, "选模：在 epoch 1–12 中取验证 balanced CE 最低的一轮；点旁标注该轮数值与 epoch。",
+    fig.text(0.5, -0.015, "空心圈标记验证 balanced CE 最低的一轮。右图显示该轮的召回率及轮次。",
              ha="center", fontsize=9, color="#526170")
     output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output, format="svg", bbox_inches="tight")
