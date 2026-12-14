@@ -191,7 +191,7 @@ def train_arm(name: str, initial: dict | None, train: dict, val: dict, args, out
     if train_future_cache is not None:
         from my_ai.az_intent.ppo_position_future import FuturePositionNet
 
-        net = FuturePositionNet(variant="conv3d", train_base=True).to(args.device)
+        net = FuturePositionNet(variant=args.future_variant, train_base=True).to(args.device)
     else:
         net = make_small_posnet(in_ch=28, ch=32, n_conv=6, n_out=24, dropout=0.0).to(args.device)
         net.load_state_dict(initial, strict=True)
@@ -244,7 +244,7 @@ def train_arm(name: str, initial: dict | None, train: dict, val: dict, args, out
                 "q_temperature": args.q_temperature,
                 "top1_aux_weight": args.top1_aux_weight if name == "q" else 0.0}
     if future_mode:
-        checkpoint["config"] = {"future_variant": "conv3d", "train_base": True}
+        checkpoint["config"] = {"future_variant": args.future_variant, "train_base": True}
         checkpoint["train_config"] = {"epochs": args.epochs, "batch_size": args.batch_size,
                                        "lr": args.lr, "seed": args.seed,
                                        "q_temperature": args.q_temperature,
@@ -272,7 +272,9 @@ def main() -> int:
     ap.add_argument("--top1-aux-weight", type=float, default=0.0,
                     help="Q arm auxiliary weight on mass assigned to exact teacher-max legal cells")
     ap.add_argument("--future-cache", type=Path, default=None,
-                    help="enable conv3d quiet-future Q distillation using a prepared cache directory")
+                    help="enable quiet-future Q distillation using a prepared cache directory")
+    ap.add_argument("--future-variant", choices=("linear", "conv3d"),
+                    help="future board encoder (default with --future-cache: conv3d)")
     ap.add_argument("--arms", nargs="+", choices=("q", "n"), default=("q", "n"),
                     help="arms to train; default preserves the historical Q/N run")
     ap.add_argument("--dry-run", action="store_true")
@@ -281,6 +283,10 @@ def main() -> int:
         ap.error("invalid temperature, epochs, or batch size")
     if set(args.val_iters) & set(args.train_iters):
         ap.error("validation iters must be excluded from training")
+    if args.future_variant and args.future_cache is None:
+        ap.error("--future-variant requires --future-cache")
+    if args.future_cache is not None and args.future_variant is None:
+        args.future_variant = "conv3d"
     if args.future_cache is not None and args.arms != ["q"]:
         ap.error("--future-cache requires --arms q")
     args.train_iters = tuple(args.train_iters)
@@ -319,7 +325,7 @@ def main() -> int:
               "q_temperature": args.q_temperature, "seed": args.seed,
               "top1_aux_weight": args.top1_aux_weight, "arms": {}}
     if train_future_cache is not None:
-        result["future_config"] = {"future_variant": "conv3d", "train_base": True,
+        result["future_config"] = {"future_variant": args.future_variant, "train_base": True,
                                    "cache_dir": str(args.future_cache)}
     for name in args.arms:
         result["arms"][name] = train_arm(
