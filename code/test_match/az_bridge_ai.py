@@ -638,6 +638,7 @@ _ORACLE: dict = {
     #   只计 `skipped_hold`。用途：给"**真外部动作**"定价——HOLD 的功劳已经由 `AZAI_ALWAYS_HOLD`
     #   单独控制住（两臂都开），所以两臂之差 = 非 HOLD 外部动作的净价值。
     "skip_hold": 0, "skipped_hold": 0,
+    "proposal_family": "", "proposal_discarded": 0,
     "ms": [],             # 每次 ask 的墙钟（毫秒）
     "pending_opp": None,  # P1 用：本回合的对手操作块原文
     "last_bundle": None,  # 上一回合注入的 bundle（命中日志用）
@@ -941,6 +942,9 @@ def _oracle_stats_text() -> str:
            f"hit={st['hit']} hit_new={st['hit_new']} hit_dup={st['hit_dup']} "
            f"hit_sel={st['hit_sel']} illegal={st['illegal']} "
            f"timeout={st['timeouts']} dead={st['dead']}")
+    if st.get("proposal_family"):
+        txt += (f" proposal_family={st['proposal_family']}"
+                f" proposal_discarded={int(st.get('proposal_discarded', 0))}")
     # 2026-10-29：重建/重启/空过 三个读数（默认全 0 ⇒ 老批次那一行**逐字不变**）
     if int(st.get("rebuilds", 0)) or int(st.get("rebuild_fail", 0)) or int(st.get("restarts", 0)) \
             or int(st.get("hold", 0)) or int(st.get("skipped_hold", 0)):
@@ -1403,7 +1407,11 @@ def build_engine(seed: int, player: int):
         _log("[pospin=ppo] 阶段 1 = PPO 类先验菜单（topk_cls="
              + _env("AZAI_POSPIN_PPO_TOPK", "1") + ", k_pos="
              + _env("AZAI_POSPIN_PPO_KPOS", "8") + ", build_score="
-             + _env("AZAI_POSPIN_PPO_BUILD_SCORE", "s1hp") + "）；阶段 2 不变")
+             + _env("AZAI_POSPIN_PPO_BUILD_SCORE", "s1hp") + "；闪电预筛="
+             + ("position_q_top24:" + _env("AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT", "").strip()
+                if _env("AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT", "").strip()
+                else "s1hp_ant_density(topk=" + _env("AZAI_S1HP_TOPK", "24") + ")")
+             + "，保留格由 S1HP 重排；阶段 2(flat)不变")
 
     # ── E3 小位置网（2026-11-17；`AZAI_POS_SMALL_CKPT=<path>`；**默认空 = 一个字节都不执行**）──
     #   `checkpoints/posnet_rng_smallgeo_20261117.pt` = 58,584 参数的从零小 CNN + 12 张现算几何图
@@ -1586,6 +1594,8 @@ def build_engine(seed: int, player: int):
             rollout_share_prefix=bool(int(_env("AZAI_FLAT_SHARE_PREFIX", "0"))),
             rollout_dedupe_weight=bool(int(_env("AZAI_FLAT_DEDUPE", "0"))),
             qnet_scorer=_qnet_scorer,
+            class_logp_bonus_hp_per_nat=float(
+                _env("AZAI_FLAT_CLASS_LOGP_BONUS_HP", "0") or 0.0),
         )
         mcts = _searcher_cls(
             net_fn,
@@ -1629,6 +1639,17 @@ def build_engine(seed: int, player: int):
              f"batch={_env('AZAI_FLAT_BATCH','32')} eval={_env('AZAI_FLAT_EVAL','net')} "
              f"rounds={_env('AZAI_FLAT_ROUNDS','39000')}"
              + (f" cand_mode={_cand_mode}" if _cand_mode in ("unified", "shape_pin", "unified_noupg", "unified_single") else ""))
+        if mcts.class_logp_bonus_hp_per_nat:
+            _log(f"[class_logp_bonus] armed lambda_hp_per_nat="
+                 f"{mcts.class_logp_bonus_hp_per_nat:.6g} scope=C022-single-action-plus-HOLD")
+        if mcts.flat_ucb1_c:
+            _budget_arms = int(os.environ.get("AZAI_FLAT_UCB1_BUDGET_ARMS", "0") or 0)
+            _budget_expr = (f"min(m,{_budget_arms})*AZAI_FLAT_ROLLOUTS"
+                            if _budget_arms else "m*AZAI_FLAT_ROLLOUTS")
+            _log(f"[flat_ucb1] armed c_hp={mcts.flat_ucb1_c:.6g} "
+                 f"warm={mcts.flat_ucb1_warm} batch={mcts.flat_ucb1_batch} "
+                 f"budget={_budget_expr} horizon={mcts.horizon} "
+                 f"scope=C002-flat-random-prefix")
     elif _search_kind == "unified":
         # **统一动作搜索**（2026-10-21）：不做类仲裁，直接枚举原子动作
         # （建塔/升级/降级/闪电/HOLD）逐个 rollout 打分，剩余预算复评 top-k。
@@ -1757,11 +1778,58 @@ def main() -> int:
     STATS["seed"] = int(seed)   # 2026-10-28：过滤闸门/日志要带 seed（原来只有局部变量）
     _log(f"init: player={player} seed={seed} pid={os.getpid()}")
 
+    # Default-off one-shot same-state counterfactual hook. It runs after the
+    # ordinary C002 decision but before this bridge sends/applies the action,
+    # so the SDK judge and both persistent AI shadows see the same intervention.
+    _branch_spec = None
+    _branch_path = _env("AZAI_BRANCH_SPEC", "").strip()
+    if _branch_path:
+        import json as _branch_json
+        _bp = Path(_branch_path)
+        if not _bp.is_absolute():
+            _bp = Path(MVS.REPO_ROOT) / _bp
+        _branch_spec = _branch_json.loads(_bp.read_text(encoding="utf-8"))
+        if int(_branch_spec.get("seed", -1)) != seed or int(_branch_spec.get("player", -1)) != player:
+            raise RuntimeError(f"branch spec seed/player mismatch: init=({seed},{player}) spec={_branch_spec}")
+        if int(_branch_spec.get("round", -1)) < 0:
+            raise RuntimeError(f"branch spec has invalid round: {_branch_spec}")
+        _branch_spec["applied"] = False
+        _branch_followup = _branch_spec.get("followup")
+        if _branch_followup is not None:
+            _follow_kind = str(_branch_followup.get("kind", "sniper"))
+            if _follow_kind == "sniper" and int(_branch_followup.get("tower_id", -1)) < 0:
+                raise RuntimeError(f"branch followup has invalid tower id: {_branch_followup}")
+            if _follow_kind == "lightning" and int(_branch_followup.get("class_id", 17)) != 17:
+                raise RuntimeError(f"C032 followup must target Lightning class 17: {_branch_followup}")
+            if _follow_kind not in ("sniper", "lightning"):
+                raise RuntimeError(f"unsupported branch followup kind: {_branch_followup}")
+            _branch_followup["status"] = "waiting"
+            _branch_followup["checks"] = 0
+            _branch_followup["applied_round"] = None
+        _log(f"[branch] armed id={_branch_spec.get('id')} round={_branch_spec['round']} "
+             f"expected_stock={_branch_spec.get('expected_stock')} replacement={_branch_spec.get('replacement')}")
+
     from SDK.backend.model import Operation
     from SDK.utils.constants import OperationType
 
     mcts, model, feat = build_engine(seed, player)
     _ENGINE["mcts"] = mcts   # 供 _report 读取（原来是 main 的局部变量 ⇒ _report 里 NameError 被吞）
+
+    # C029 diagnostic: arm the per-leaf bonus only for an explicit delayed
+    # branch. The score path itself remains unchanged unless the later SNIPER
+    # operation is accepted below.
+    _c029_bonus_hp = float(_env("AZAI_C029_SNIPER_LEAF_BONUS_HP", "0") or 0.0)
+    if _c029_bonus_hp != 0.0:
+        import math as _math
+        if not _math.isfinite(_c029_bonus_hp) or not _c029_bonus_hp > 0.0:
+            raise ValueError("AZAI_C029_SNIPER_LEAF_BONUS_HP must be finite and positive")
+        if (getattr(mcts, "critic_leaf", None) is None or _branch_spec is None
+                or _branch_spec.get("followup") is None):
+            raise RuntimeError("C029 requires the canonical critic and a delayed branch followup")
+        mcts.c029_sniper_leaf_bonus_hp = _c029_bonus_hp
+        mcts.c029_sniper_bonus_active = False
+        _log(f"[c029_sniper_bonus] armed hp={_c029_bonus_hp:g} "
+             "scope=post-followup-any-owned-sniper-nonterminal-leaf")
 
     facade = GameState.initial(seed=seed, cold_handle_rule_illegal=True)
     # 裸观测 dump（可选）：**边打边追加**（见文件头注释：结束时写会赶不上 bridge 的硬杀）
@@ -1885,6 +1953,12 @@ def main() -> int:
         except ValueError:
             _ORACLE["skip_hold"] = 0
         _ORACLE["off"] = True
+        family = _env("AZAI_ORACLE_PROPOSAL_FAMILY", "").strip().lower()
+        if family not in ("", "build"):
+            _log(f"[oracle] ⚠️ AZAI_ORACLE_PROPOSAL_FAMILY={family!r} unsupported; expected 'build'")
+            raise ValueError(f"unsupported AZAI_ORACLE_PROPOSAL_FAMILY: {family!r}")
+        _ORACLE["proposal_family"] = family
+        _ORACLE["proposal_discarded"] = 0
         # 2026-10-28：**安慰剂臂**（`AZAI_ORACLE_PLACEBO=1`，见 docs/placebo_inject_ab_20261028.md）
         #   = 走**同一条**注入通道，但候选不由亚军给、本地随机抽一个合法 op（**不查 oracle、不起子进程**）。
         #   `AZAI_ORACLE_PLACEBO_HOLD_P`（默认 0）是该决策走 HOLD 的概率：P 臂 0（每次都给一个非 HOLD op，
@@ -1945,6 +2019,8 @@ def main() -> int:
             _log(f"[oracle] 注入已启用: exe={_exe} seed={seed} player={player} "
                  f"timeout={_ORACLE['timeout']:g}s（**每回合都要喂**，跳回合会永久错位）"
                  f" 重建上限={_ORACLE['rebuild_max']} 主动重启每={_ORACLE['restart_every'] or '关'}")
+            if _ORACLE["proposal_family"]:
+                _log(f"[oracle] proposal family gate enabled: family={_ORACLE['proposal_family']}")
         except Exception as exc:  # noqa: BLE001
             _ORACLE["off"] = True
             _ORACLE["obj"] = None
@@ -2099,6 +2175,18 @@ def main() -> int:
             st["illegal"] += 1
             st["last_bundle"] = None
             mcts.set_extra_bundles(None)
+            return
+        # Optional diagnostic gate: validate and translate the complete group first, then
+        # keep that whole group only when it contains BUILD_TOWER (opcode 11).
+        family = st.get("proposal_family", "")
+        if family == "build" and not any(int(op[0]) == int(OperationType.BUILD_TOWER) for op in bundle):
+            st["proposal_discarded"] = int(st.get("proposal_discarded", 0)) + 1
+            _log(f"[oracle] proposal_discard round={rnd} family=build action={bundle}")
+            st["last_bundle"] = None
+            st["round_log"] = None
+            st["round_new"] = st["round_dup"] = None
+            if hasattr(mcts, "set_extra_bundles"):
+                mcts.set_extra_bundles(None)
             return
         st["inject"] += 1
         st["pending"] = True
@@ -3139,6 +3227,193 @@ def main() -> int:
                 _t = time.monotonic()
                 _ops = decide()
                 _dt = time.monotonic() - _t
+            if _branch_spec is not None and not _branch_spec["applied"]:
+                _target_round = int(_branch_spec["round"])
+                _now_round = int(facade.round_index)
+                if _now_round > _target_round:
+                    raise RuntimeError(f"branch root passed: target={_target_round} now={_now_round}")
+                if player == int(_branch_spec["player"]) and _now_round == _target_round:
+                    from c002_branch_common import operation_triples as _branch_triples
+                    from c002_branch_common import state_fingerprint as _branch_fingerprint
+                    _stock = _branch_triples(_ops)
+                    _fingerprint, _rng_state = _branch_fingerprint(facade)
+                    _want_stock = [[int(v) for v in op] for op in _branch_spec["expected_stock"]]
+                    if _stock != _want_stock:
+                        raise RuntimeError(f"branch stock action mismatch id={_branch_spec.get('id')} "
+                                           f"round={_now_round} expected={_want_stock} got={_stock}")
+                    if _fingerprint != str(_branch_spec["expected_state_sha256"]):
+                        raise RuntimeError(f"branch state/RNG fingerprint mismatch id={_branch_spec.get('id')} "
+                                           f"round={_now_round} expected={_branch_spec['expected_state_sha256']} "
+                                           f"got={_fingerprint} rng={_rng_state}")
+                    from SDK.backend.model import Operation as _BranchOperation
+                    from SDK.utils.constants import OperationType as _BranchOperationType
+                    _replacement = [_BranchOperation(_BranchOperationType(int(op[0])), int(op[1]), int(op[2]))
+                                    for op in _branch_spec["replacement"]]
+                    _branch_accepted = []
+                    for _op in _replacement:
+                        if not facade.can_apply_operation(player, _op, pending=_branch_accepted):
+                            raise RuntimeError(f"branch replacement illegal id={_branch_spec.get('id')} "
+                                               f"op={(int(_op.op_type), int(_op.arg0), int(_op.arg1))}")
+                        _branch_accepted.append(_op)
+                    _replacement_tokens = _branch_triples(_replacement)
+                    _log(f"[branch] applied id={_branch_spec.get('id')} round={_now_round} "
+                         f"stock={_stock} replacement={_replacement_tokens} "
+                         f"state_sha256={_fingerprint} rng={_rng_state}")
+                    _ops = _replacement
+                    _branch_spec["applied"] = True
+            if (_branch_spec is not None and _branch_spec["applied"]
+                    and _branch_spec.get("followup") is not None):
+                _follow = _branch_spec["followup"]
+                _follow_state = str(_follow.get("status", "waiting"))
+                _now_round = int(facade.round_index)
+                _root_round = int(_branch_spec["round"])
+                if (_follow_state == "waiting" and player == int(_branch_spec["player"])
+                        and _now_round > _root_round):
+                    _follow["checks"] = int(_follow.get("checks", 0)) + 1
+                    if (str(_follow.get("kind", "sniper")) == "lightning"
+                            and _now_round != _root_round + 1):
+                        _follow["status"] = "missed_next_own_round"
+                        _log(f"[branch_followup] unavailable id={_branch_spec.get('id')} "
+                             f"kind=lightning round={_now_round} reason=not_immediate_next_own_round "
+                             f"root_round={_root_round} checks={_follow['checks']}")
+                    elif str(_follow.get("kind", "sniper")) == "lightning":
+                        # C032: one Lightning-only S1HP/KPOS8 + canonical flat-score
+                        # query at the first later own decision. Preserve the main
+                        # C002 decision index and all published `last_*` diagnostics.
+                        from my_ai.az_intent import ppo_v3_pos as _C032P
+                        from SDK.backend.model import Operation as _C032Operation
+                        from SDK.utils.constants import OperationType as _C032OperationType
+                        _menu = getattr(mcts, "candidate_fn", None)
+                        _expected_kpos = int(_follow.get("max_positions", 8))
+                        if (_menu is None or int(getattr(_menu, "k_pos", -1)) != _expected_kpos
+                                or _expected_kpos != 8):
+                            raise RuntimeError(f"C032 requires the canonical S1HP KPOS8 menu: "
+                                               f"menu={_menu} expected={_expected_kpos}")
+                        _light_rows = []
+                        _light_positions = _menu.positions(facade, int(player), 17)
+                        if len(_light_positions) > _expected_kpos:
+                            raise RuntimeError(f"C032 Lightning position cap exceeded: "
+                                               f"{len(_light_positions)} > {_expected_kpos}")
+                        for _pos in _light_positions:
+                            _light_op = _C032P._pos_to_operation(_pos)
+                            if _light_op is None or int(_light_op.op_type) != 21:
+                                continue
+                            _triple = (21, int(_light_op.arg0), int(_light_op.arg1))
+                            if any(row[0] == _triple for row in _light_rows):
+                                continue
+                            if facade.can_apply_operation(int(player), _light_op):
+                                _light_rows.append((_triple, _light_op))
+                        if not _light_rows:
+                            _cd = int(facade.weapon_cooldowns[int(player)][1])
+                            _coins = int(facade.coins[int(player)])
+                            _why = "cooldown" if _cd > 0 else ("insufficient_coins" if _coins < 90 else "no_legal_position")
+                            _follow["status"] = "lightning_unavailable"
+                            _log(f"[branch_followup] unavailable id={_branch_spec.get('id')} "
+                                 f"kind=lightning round={_now_round} reason={_why} cooldown={_cd} "
+                                 f"coins={_coins} checks={_follow['checks']}")
+                        else:
+                            import numpy as _C032np
+                            _bundles = [[list(_triple)] for _triple, _op in _light_rows]
+                            _saved_idx = int(getattr(mcts, "_decision_idx", 0))
+                            _saved_only_extra = bool(getattr(mcts, "only_extra", False))
+                            _saved_mc_root = getattr(mcts, "_mc_root", None)
+                            _saved_last = {key: value for key, value in vars(mcts).items()
+                                           if key.startswith("last_")}
+                            try:
+                                mcts.set_only_extra(True)
+                                # `search()` increments before constructing candidate
+                                # streams; setting round-1 recreates the canonical round index.
+                                mcts._decision_idx = _saved_idx - 1
+                                _light_result = mcts.search(
+                                    facade, int(player), temperature=1e-6,
+                                    extra_bundles=_bundles)
+                                _light_scores = _C032np.asarray(mcts.last_scores, dtype=_C032np.float64)
+                            finally:
+                                mcts._decision_idx = _saved_idx
+                                mcts.set_only_extra(_saved_only_extra)
+                                mcts._mc_root = _saved_mc_root
+                                for _key, _value in _saved_last.items():
+                                    setattr(mcts, _key, _value)
+                            _finite = [i for i, score in enumerate(_light_scores)
+                                       if _C032np.isfinite(score)]
+                            _bundle_triples = [
+                                [[int(op[0]), int(op[1]), int(op[2])] for op in bundle]
+                                for bundle in _light_result.bundles
+                            ]
+                            _expected_bundles = [[list(row[0])] for row in _light_rows]
+                            if (not _finite or len(_light_result.bundles) != len(_light_rows)
+                                    or _bundle_triples != _expected_bundles):
+                                _follow["status"] = "lightning_score_unavailable"
+                                _log(f"[branch_followup] unavailable id={_branch_spec.get('id')} "
+                                     f"kind=lightning round={_now_round} reason=nonfinite_or_candidate_mismatch "
+                                     f"positions={len(_light_rows)} scores={len(_light_scores)}")
+                            else:
+                                _best_i = max(_finite, key=lambda i: (float(_light_scores[i]), -i))
+                                _best_triple, _best_proto = _light_rows[_best_i]
+                                _best_op = _C032Operation(
+                                    _C032OperationType(int(_best_triple[0])),
+                                    int(_best_triple[1]), int(_best_triple[2]))
+                                if not facade.can_apply_operation(int(player), _best_op):
+                                    _follow["status"] = "lightning_unavailable"
+                                    _log(f"[branch_followup] unavailable id={_branch_spec.get('id')} "
+                                         f"kind=lightning round={_now_round} reason=became_illegal "
+                                         f"position={_best_triple}")
+                                else:
+                                    from c002_branch_common import operation_triples as _c032_triples
+                                    _stock_follow = _c032_triples(_ops)
+                                    _ops = [_best_op]
+                                    _follow["status"] = "applied"
+                                    _follow["applied_round"] = _now_round
+                                    _follow["applied_action"] = [list(_best_triple)]
+                                    _log(f"[branch_followup] applied id={_branch_spec.get('id')} "
+                                         f"kind=lightning round={_now_round} action={[[int(v) for v in _best_triple]]} "
+                                         f"q={float(_light_scores[_best_i]):.6f} candidates={len(_light_rows)} "
+                                         f"scores={[round(float(v), 6) for v in _light_scores]} "
+                                         f"stock={_stock_follow} same_as_stock="
+                                         f"{int(_stock_follow == [list(_best_triple)])}")
+                    if str(_follow.get("kind", "sniper")) == "sniper":
+                        _tower_id = int(_follow["tower_id"])
+                        _tower = next((t for t in facade.towers
+                                       if int(t.tower_id) == _tower_id
+                                       and int(t.player) == int(_branch_spec["player"])), None)
+                        if _tower is None:
+                            _follow["status"] = "tower_destroyed"
+                            _log(f"[branch_followup] id={_branch_spec.get('id')} round={_now_round} "
+                                 f"status=tower_destroyed tower_id={_tower_id} checks={_follow['checks']}")
+                        elif int(_tower.tower_type) != 2:
+                            _follow["status"] = "tower_changed"
+                            _log(f"[branch_followup] id={_branch_spec.get('id')} round={_now_round} "
+                                 f"status=tower_changed tower_id={_tower_id} "
+                                 f"tower_type={int(_tower.tower_type)} checks={_follow['checks']}")
+                        else:
+                            from SDK.backend.model import Operation as _BranchOperation
+                            from SDK.utils.constants import (OperationType as _BranchOperationType,
+                                                             TowerType as _BranchTowerType)
+                            _coins = int(facade.coins[int(_branch_spec["player"])])
+                            _sniper = _BranchOperation(_BranchOperationType.UPGRADE_TOWER,
+                                                       _tower_id, int(_BranchTowerType.SNIPER))
+                            _can_sniper = (_coins >= 200
+                                           and facade.can_apply_operation(int(_branch_spec["player"]), _sniper))
+                            if _can_sniper:
+                                from c002_branch_common import operation_triples as _branch_triples
+                                _stock_follow = _branch_triples(_ops)
+                                _ops = [_sniper]
+                                _follow["status"] = "applied"
+                                _follow["applied_round"] = _now_round
+                                _log(f"[branch_followup] applied id={_branch_spec.get('id')} round={_now_round} "
+                                     f"tower_id={_tower_id} coins={_coins} checks={_follow['checks']} "
+                                     f"stock={_stock_follow} replacement={_branch_triples(_ops)} "
+                                     f"same_as_stock={int(_stock_follow == _branch_triples(_ops))}")
+                                if _c029_bonus_hp > 0.0:
+                                    mcts.c029_sniper_bonus_active = True
+                                    _log(f"[c029_sniper_bonus] active id={_branch_spec.get('id')} "
+                                         f"round={_now_round} hp={_c029_bonus_hp:g} "
+                                         "condition=any-owned-sniper-in-nonterminal-leaf")
+                            else:
+                                _why = "insufficient_coins" if _coins < 200 else "not_legal"
+                                _log(f"[branch_followup] waiting id={_branch_spec.get('id')} round={_now_round} "
+                                     f"reason={_why} tower_id={_tower_id} tower_type=2 coins={_coins} "
+                                     f"checks={_follow['checks']}")
             T.finish()
             # 2026-10-31（`AZAI_CAND_VERBOSE=1`，**纯日志、默认关**）：把**真的发出去的**那串 op
             #   逐回合落盘。动机：统一候选 A/B 要报"行为差异"（HOLD 率 / 降级 churn / 升级次数 /
@@ -3358,6 +3633,25 @@ def main() -> int:
         _log(f"[pospin=ppo] 阶段 1 核对: stage1_from_ppo={_n_ppo} dec_n={_n_dec} "
              f"menu_empty={_bad} ⇒ {'✓ 全部决策都来自 ppo 菜单' if (_n_ppo == _n_dec and _bad <= 0) else '!! 不一致'}")
         _log(_mn.summary())
+    _bonus = float(getattr(mcts, "class_logp_bonus_hp_per_nat", 0.0))
+    if _bonus:
+        _log(f"[class_logp_bonus] coverage lambda_hp_per_nat={_bonus:.6g} "
+             f"decisions={int(getattr(mcts, 'n_class_logp_bonus_decisions', 0))} "
+             f"candidates={int(getattr(mcts, 'n_class_logp_bonus_candidates', 0))} "
+             f"changed_selections={int(getattr(mcts, 'n_class_logp_bonus_changed', 0))}")
+    _ucb1_c = float(getattr(mcts, "flat_ucb1_c", 0.0))
+    if _ucb1_c:
+        _log(f"[flat_ucb1] coverage c_hp={_ucb1_c:.6g} "
+             f"decisions={int(getattr(mcts, 'n_flat_ucb1_decisions', 0))} "
+             f"multi_candidate_decisions={int(getattr(mcts, 'n_flat_ucb1_multi_decisions', 0))} "
+             f"single_candidate_fixed_decisions={int(getattr(mcts, 'n_flat_ucb1_single_decisions', 0))} "
+             f"candidates={int(getattr(mcts, 'n_flat_ucb1_candidates', 0))} "
+             f"pulls={int(getattr(mcts, 'n_flat_ucb1_pulls', 0))} "
+             f"budget={int(getattr(mcts, 'n_flat_ucb1_budget', 0))} "
+             f"prefix_nodes={int(getattr(mcts, 'n_flat_ucb1_prefix_nodes', 0))} "
+             f"selected_new_positions={int(getattr(mcts, 'n_flat_ucb1_selected_new_positions', 0))} "
+             f"elapsed_s={float(getattr(mcts, '_flat_ucb1_elapsed_s', 0.0)):.3f} "
+             f"selected={getattr(mcts, 'n_flat_ucb1_selected', {})}")
     # **M52**：critic 叶子的收尾读数（**只在 `AZAI_LEAF_SRC=critic` 时打** ⇒ 默认日志逐字不变）。
     #   `n_states` = critic **真的**给多少个叶子打过分的正面证据（=0 ⇒ 机制没接上 ⇒ FATAL）。
     _clobj = _LEAF.get("obj")
@@ -3415,6 +3709,11 @@ def main() -> int:
     if int(_env("AZAI_MC_LEGACY", "0") or 0) == 1:
         _log(f"[legacy] mc_legacy_taken={int(getattr(mcts, 'legacy_taken', 0))} "
              f"（= MC 仲裁选中的次数；LEGACY 下这些走的是 2026-10-22 之前的解析路径）")
+    if _branch_spec is not None and _branch_spec.get("followup") is not None:
+        _follow = _branch_spec["followup"]
+        _log(f"[branch_followup] final id={_branch_spec.get('id')} "
+             f"status={_follow.get('status', 'waiting')} checks={_follow.get('checks', 0)} "
+             f"applied_round={_follow.get('applied_round')} terminal={facade.terminal}")
     _log(f"结束: rounds={STATS['rounds']} terminal={facade.terminal} winner={facade.winner} "
          f"hp={[b.hp for b in facade.bases]} mismatch={STATS['mismatch']} "
          f"illegal={STATS['illegal']} illegal_checked={STATS.get('illegal_checked', 0)} "

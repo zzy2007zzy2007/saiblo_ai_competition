@@ -53,6 +53,8 @@ op     = step_decision(state, player, cls, av=av, macro=macro) # 只给被采到
 | `AZAI_PPO_TEMP` | `0` | 0 = argmax（确定）；>0 = 按温度采样，种子 = `sha256("ppov3\\|seed\\|player\\|dec_n")` ⇒ 可复现 |
 | `AZAI_PPO_POS_SOURCE` | `catalog` | 位置层来源，写进 `AZAI_PPO_V3_POS_SOURCE`。**评测默认 catalog**（亚毫秒）；`s1hp` 建塔/闪电各 ~107/67 ms |
 | `AZAI_PPO_DEVICE` | `cpu` | **评测时别抢 GPU**（训练在用） |
+| `AZAI_PPO_POSITION_CKPT` | 空 | 可选独立位置策略 checkpoint；给已选 E3 类在合法位置中做 top-1 |
+| `AZAI_PPO_FUTURE_INPUT` | `real` | 静默未来消融。仅评测用，`repeat_board` 、`repeat_stats` 或 `repeat_both` 将对应有效帧替换为当前值，保留终局时刻及填充。 |
 | `AZAI_PPO_TRACE` | `0` | 每回合一行轨迹（stderr） |
 | `AZAI_PPO_LOG_EVERY` | `25` | 每 N 个决策打一行累计 `p50/p95/illegal`（收尾 REPORT 常被 bridge 硬杀） |
 | `AZAI_PPO_DEC_LOG` | 空 | 目录：逐决策 JSONL（`dec_seed*_p*.jsonl`）⇒ 评测器**精确**算 p50/p95/非法数 |
@@ -240,6 +242,7 @@ def load_policy_from_ckpt(path: str, device: str = "cpu"):
     pol = build_policy(spec, blob["policy_state"], seed=0)
     pol.to(torch.device(device))
     pol.device = torch.device(device)
+    pol.board_dtype = str(spec.get("board_dtype", blob.get("board_dtype", "fp32"))).lower()
     pol.eval()
     # ⚠️ 2026-11-19（M20）：`stats_dim` 原来直接读 `pol.enc.stats_mlp[0].in_features`
     #   —— 那只对 **arch="bb"** 成立；`arch="small"` 的编码器是 `SmallPolicyNet`，**没有**
@@ -298,6 +301,32 @@ class ProtocolIO:
 
 
 # ─── 3. 决策层（**PPO 自己的**：一次前向 + 规则位置，无搜索） ─────────────────
+FUTURE_ENV = "AZAI_PPO_FUTURE_INPUT"
+
+
+def _future_input_mode(policy) -> str:
+    """Validate before the SDK's per-decision HOLD fallback can hide a bad configuration."""
+    mode = _env(FUTURE_ENV, "real")
+    if mode not in ("real", "repeat_board", "repeat_stats", "repeat_both"):
+        raise ValueError(f"{FUTURE_ENV}={mode!r} requires real, repeat_board, repeat_stats or repeat_both")
+    if mode != "real" and not getattr(policy, "quiet_future", False):
+        raise ValueError(f"{FUTURE_ENV}={mode!r} requires a quiet_future checkpoint")
+    return mode
+
+
+def _future_input(obs: dict, mode: str) -> dict:
+    """Intervene on unbatched SDK observations after the ordinary quiet simulation."""
+    if mode == "real":
+        return obs
+    if mode == "repeat_both":
+        return _future_input(_future_input(obs, "repeat_board"), "repeat_stats")
+    key = {"repeat_board": "board", "repeat_stats": "stats"}[mode]
+    field = "future_" + key
+    frames = obs[field].clone()
+    frames[obs["future_valid"]] = obs[key].to(frames)
+    return {**obs, field: frames}
+
+
 def _pct(vals: list[float], q: float) -> float:
     if not vals:
         return float("nan")
@@ -315,6 +344,8 @@ class PpoDecider:
 
         from my_ai.az_intent.ppo_v3 import masked_log_softmax
         from my_ai.az_intent.ppo_v3_collect import policy_stats_dim
+        from my_ai.az_intent.ppo_v3_collect import quantize_board
+        from my_ai.az_intent.ppo_cls_prior import actor_observation
         from my_ai.az_intent.ppo_v3_pos import (DecodeMismatchError, HOLD_CLS, assert_cpp_engine,
                                                 available_classes, class_semantics, step_decision)
 
@@ -322,15 +353,34 @@ class PpoDecider:
         self.masked_log_softmax = masked_log_softmax
         self.available_classes = available_classes
         self.step_decision = step_decision
+        self.quantize_board = quantize_board
+        self.actor_observation = actor_observation
         self.class_semantics = class_semantics
         self.DecodeMismatchError = DecodeMismatchError
         self.assert_cpp_engine = assert_cpp_engine
         self.HOLD_CLS = int(HOLD_CLS)
 
         self.policy, self.feat = policy, feat
+        self.device = torch.device(getattr(policy, "device", "cpu"))
+        # Optional independent position top-1. Class selection remains the frozen
+        # E3 class policy above; only its selected spatial action is reranked.
+        self.position_net = None
+        self.position_ckpt = _env("AZAI_PPO_POSITION_CKPT", "").strip()
+        if self.position_ckpt:
+            from my_ai.az_intent.ppo_position_future import (FuturePositionNet,
+                                                             load_position_checkpoint)
+            self.position_ckpt = _resolve(self.position_ckpt)
+            self.position_net = load_position_checkpoint(self.position_ckpt, device=self.device)
+            self.position_is_future = isinstance(self.position_net, FuturePositionNet)
+            _log(f"position_top1=on ckpt={self.position_ckpt} future={self.position_is_future} "
+                 f"device={self.device}")
+        else:
+            self.position_is_future = False
+        self.future_input = _future_input_mode(policy)
+        if FUTURE_ENV in os.environ:
+            _log(f"{FUTURE_ENV}={self.future_input}")
         self.macro = tuple(int(c) for c in macro)
         self.seed, self.player, self.temp = int(seed), int(player), float(temp)
-        self.device = torch.device(getattr(policy, "device", "cpu"))
         self.want_stats = policy_stats_dim(policy)
         self.trace, self.log_every = bool(trace), int(log_every)
         self.times_ms: list[float] = []
@@ -407,6 +457,41 @@ class PpoDecider:
         probs = probs / probs.sum().clamp(min=1e-12)
         return int(torch.multinomial(probs.cpu(), 1, generator=gen))
 
+    def _position_top1(self, state, cls: int, board: np.ndarray):
+        """Score only actual legal positions for the selected class; return its op."""
+        from my_ai.az_intent.ppo_position_train import legal_position_ops
+        candidates = legal_position_ops(state, self.player, int(cls))
+        if not candidates:
+            raise self.DecodeMismatchError(f"available class {cls} has no legal position")
+        mask = np.zeros((19, 19), dtype=np.bool_)
+        for x, y in candidates:
+            mask[x, y] = True
+        # The position trainer receives board_in after an fp16 round trip.
+        board16 = np.asarray(board).astype(np.float16).astype(np.float32)
+        board_t = self.torch.from_numpy(board16)[None].to(self.device)
+        with self.torch.inference_mode():
+            if self.position_is_future:
+                from my_ai.az_intent.ppo_position_future import future_inputs
+                future = future_inputs(state, self.player)
+                args = [self.torch.from_numpy(future["future_board"])[None].to(
+                            self.device, dtype=self.torch.float32),
+                        self.torch.from_numpy(future["future_stats"])[None].to(
+                            self.device, dtype=self.torch.float32),
+                        self.torch.from_numpy(future["future_valid"])[None].to(self.device)]
+                logits = self.position_net(board_t, *args)["action_map"][0, int(cls)]
+            else:
+                logits = self.position_net(board_t)["action_map"][0, int(cls)]
+        legal = self.torch.from_numpy(mask).to(self.device)
+        cell = int(logits.masked_fill(~legal, -self.torch.inf).reshape(-1).argmax().item())
+        xy = (cell // 19, cell % 19)
+        chosen = candidates[xy]
+        return chosen, xy, len(candidates)
+
+    @staticmethod
+    def _chosen_position(op):
+        from my_ai.az_intent.ppo_v3_pos import _op_to_pos
+        return _op_to_pos(op)
+
     def __call__(self, state) -> list:
         """一个决策点 ⇒ `[]`（HOLD）或 `[Operation]`。**任何异常都退化成 HOLD**（fail-closed）。"""
         torch = self.torch
@@ -419,6 +504,10 @@ class PpoDecider:
             obs = self.feat.encode_observation(state, self.player, np.zeros(96))
             board = np.asarray(obs["board"], dtype=np.float32)
             stats = np.asarray(obs["stats"], dtype=np.float32)
+            board_forward = board
+            if self.policy.arch == "hybrid":
+                _board_stored, board_forward = self.quantize_board(
+                board, getattr(self.policy, "board_dtype", "fp32"))
             if stats.shape[0] != self.want_stats:
                 raise RuntimeError(
                     f"obs stats 维度 {stats.shape[0]} ≠ 策略期望 {self.want_stats}"
@@ -430,8 +519,10 @@ class PpoDecider:
             if not avail_mask.any():
                 raise AssertionError(f"可用集为空（HOLD 恒在，不该发生）：player={self.player}")
             with torch.no_grad():
-                logits = self.policy({"board": torch.from_numpy(board).to(self.device),
-                                      "stats": torch.from_numpy(stats).to(self.device)})
+                model_obs = self.actor_observation(
+                    self.policy, state, self.player, self.feat, board_forward, stats,
+                    device=self.device, batched=False)
+                logits = self.policy(_future_input(model_obs, self.future_input))
                 # **类 logit 偏置**（默认 `self.bias` 为空 ⇒ 这一行都不执行 ⇒ 逐位不变）。
                 #   位置：logits 已算出、`masked_log_softmax` **之前** ⇒ 偏置只是加数，
                 #   不可用的类仍被掩成 -inf（**不会**因为偏置变成可选的）。
@@ -446,7 +537,18 @@ class PpoDecider:
             if self.bias and cls in self.bias:
                 self.bias_sel[cls] = int(self.bias_sel.get(cls, 0)) + 1
             # 位置层：**只给被采到的类**算一次；内含 B3 守卫（类不在可用集 / decode 不出 ⇒ 抛）
-            op, snap = self.step_decision(state, self.player, cls, av=av, macro=self.macro)
+            if self.position_net is not None and 0 <= cls <= 20:
+                chosen, xy, n_legal = self._position_top1(state, cls, board_forward)
+                op, snap = self.step_decision(
+                    state, self.player, cls, av=av, macro=self.macro,
+                    pos_fn=lambda *_: self._chosen_position(chosen))
+                if self._chosen_position(op) != self._chosen_position(chosen):
+                    raise RuntimeError(f"position decode mismatch: selected={xy} op={op}")
+                if self.trace:
+                    _log(f"position_top1 cls={cls} xy={xy} legal={n_legal} "
+                         f"ckpt={self.position_ckpt}")
+            else:
+                op, snap = self.step_decision(state, self.player, cls, av=av, macro=self.macro)
             if op is not None and not state.can_apply_operation(int(self.player), op):
                 # 理论上 `step_decision` 已保证；这里是"发出去之前"的最后一道复核
                 STATS["illegal_self"] += 1
@@ -566,10 +668,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # ⚠️ 位置层来源必须在**任何** `ppo_v3_pos` 调用之前写进环境（`pos_source()` 每次现读）
     pos_src = (args.pos_source or _env("AZAI_PPO_POS_SOURCE", "catalog")).strip()
-    if pos_src not in ("catalog", "s1hp"):
-        _log(f"!! AZAI_PPO_POS_SOURCE={pos_src!r} 不认识（catalog|s1hp）")
+    if pos_src not in ("catalog", "s1hp", "adaptive_flat"):
+        _log(f"!! AZAI_PPO_POS_SOURCE={pos_src!r} 不认识（catalog|s1hp|adaptive_flat）")
         return 2
     os.environ["AZAI_PPO_V3_POS_SOURCE"] = pos_src
+    if pos_src == "adaptive_flat":
+        from my_ai.az_intent.ppo_v3_pos import set_random_game_seed
+        set_random_game_seed(seed)
     STATS["pos_source"] = pos_src
     temp = float(args.temp if args.temp is not None else _env("AZAI_PPO_TEMP", "0"))
     STATS["temp"] = temp

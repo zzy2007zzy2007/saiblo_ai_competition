@@ -136,6 +136,13 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
     obs = feat.encode_observation(state, player, np.zeros(96))
     board = np.asarray(obs["board"], dtype=np.float32)
     stats = np.asarray(obs["stats"], dtype=np.float32)
+    policy_obs = {"board": torch.from_numpy(board).unsqueeze(0),
+                  "stats": torch.from_numpy(stats).unsqueeze(0)}
+    if str(getattr(pol, "arch", "bb")) == "hybrid":
+        from my_ai.az_intent.ppo_hybrid_observation import encode_entities
+
+        entities = np.asarray(encode_entities(state, player), dtype=np.float32)
+        policy_obs["entities"] = torch.from_numpy(entities).unsqueeze(0)
     want = _W["stats_dim"][side]
     if stats.shape[0] != want:
         raise RuntimeError(f"side {side}: obs stats 维度 {stats.shape[0]} ≠ 策略期望 {want}"
@@ -146,8 +153,7 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
     if not mask.any():
         raise AssertionError(f"side {side}: 可用集为空（HOLD 恒在，不该发生）player={player}")
     with torch.no_grad():
-        logits = pol({"board": torch.from_numpy(board).unsqueeze(0),
-                      "stats": torch.from_numpy(stats).unsqueeze(0)})
+        logits = pol(policy_obs)
         # **M36 hold-bias**：softmax 前给 HOLD(类 23) 的 logit 加常数 `--hold-bias-*`（默认 0.0）
         #   ⇒ 逐位不变；>0 让网络更倾向"少动"（对应 BASE 78% HOLD 的行为形态）
         _hbmap = _W.get("hold_bias") or {}
@@ -177,6 +183,9 @@ def actor_decision(side: str, state: Any, player: int, *, gen: torch.Generator,
     set_pos_source_override(cfg["pos"], cfg["light"], cfg["build"],
                             cfg["downgrade"], cfg["upgrade"], cfg["cat_tie"],
                             cfg["ban_down_build"], cfg["posnet_ckpt"] or None)
+    eval_batch = _W.get("adaptive_eval_batch")
+    if eval_batch is not None:
+        os.environ["AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH"] = str(eval_batch[side])
     op, _snap = step_decision(state, player, cls, av=av, macro=macro)
     _W["t"][side]["avail"] += t_enc - t_av
     _W["t"][side]["encode"] += time.perf_counter() - t_enc
@@ -207,6 +216,7 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
     hist = {s: {} for s in SIDES}
     decided = {s: False for s in SIDES}
     dec_ms: list[float] = []
+    dec_ms_by_side = {s: 0.0 for s in SIDES}
     n_illegal = 0
     t0 = time.perf_counter()
     for _r in range(max_rounds):
@@ -223,7 +233,9 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
             t_d = time.perf_counter()
             ops, cls = actor_decision(
                 side, state, player, gen=(gen[int(player)] if _actor_rng else gen[side]))
-            dec_ms.append((time.perf_counter() - t_d) * 1000.0)
+            elapsed_ms = (time.perf_counter() - t_d) * 1000.0
+            dec_ms.append(elapsed_ms)
+            dec_ms_by_side[side] += elapsed_ms
             hist[side][cls] = hist[side].get(cls, 0) + 1
             if _tr_fh is not None:
                 # `ops=[]` = HOLD（保留：分母要用）。t/a0/a1 = (OperationType, arg0, arg1)；
@@ -259,6 +271,7 @@ def play_one(job: tuple[int, int, int]) -> dict[str, Any]:
             "hp": hp, "a_hp": hp[seat_a], "b_hp": hp[b_seat], "winner": winner,
             "terminal": bool(state.terminal), "rounds": int(state.round_index),
             "decisions": len(dec_ms), "dec_ms": dec_ms, "illegal": n_illegal,
+            "dec_ms_by_side": dec_ms_by_side,
             "engine": engine_tag(state), "wall_s": time.perf_counter() - t0,
             "hist_a": {str(k): int(v) for k, v in hist["a"].items()},
             "hist_b": {str(k): int(v) for k, v in hist["b"].items()},
@@ -289,6 +302,10 @@ def _worker_init(spec_a: dict, state_a: dict, spec_b: dict, state_b: dict,
             p, tuple(int(c) for c in spec["macro"]), int(policy_stats_dim(p)),
             str(modes[0] if side == "a" else modes[1]))
     _W.update({"rng_mode": str(os.environ.get("AZAI_RNG_MODE", "seat")),
+               "adaptive_eval_batch": (
+                   {"a": int(os.environ["M10_ADAPTIVE_EVAL_BATCH_A"]),
+                    "b": int(os.environ["M10_ADAPTIVE_EVAL_BATCH_B"])}
+                   if os.environ.get("M10_ADAPTIVE_EVAL_BATCH_A") else None),
                "hold_bias": {"a": float(hbs[0]) if hbs else 0.0,
                              "b": float(hbs[1]) if hbs else 0.0},
                "pol": pol, "macro": macro, "stats_dim": sd, "mode": mode,
@@ -432,6 +449,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "⇒ 用它回答「部署侧到底有没有升 SNIPER」（`code/_e11_trace_count.py`）")
     ap.add_argument("--tag", default="", help="只用于日志前缀")
     args = ap.parse_args(argv)
+    batch_a = os.environ.get("M10_ADAPTIVE_EVAL_BATCH_A", "").strip()
+    batch_b = os.environ.get("M10_ADAPTIVE_EVAL_BATCH_B", "").strip()
+    if bool(batch_a) != bool(batch_b):
+        raise ValueError("M10_ADAPTIVE_EVAL_BATCH_A/B must be set together")
+    if batch_a and any(not 1 <= int(x) <= 64 for x in (batch_a, batch_b)):
+        raise ValueError("M10 adaptive eval batches must be in [1, 64]")
     for s in (sys.stdout, sys.stderr):
         try:
             s.reconfigure(encoding="utf-8", errors="replace")
@@ -505,6 +528,8 @@ def main(argv: Sequence[str] | None = None) -> int:
               f"down {down_a}, up {up_a}) / B={pos_b}(build {build_b}, light {light_b}, "
               f"down {down_b}, up {up_b})"
               f"（非训练同口径；位置层可能明显变慢）", flush=True)
+    if batch_a:
+        print(f"{tag} adaptive eval batch A={batch_a} B={batch_b}", flush=True)
     if int(args.workers) > 8:
         print(f"{tag} ⚠️ workers={args.workers} > 8（仓库铁律：总进程 ≤16）", file=sys.stderr,
               flush=True)
@@ -594,6 +619,7 @@ def main(argv: Sequence[str] | None = None) -> int:
           f"hp_A 均值 {np.mean([r['a_hp'] for r in res]):.1f} / "
           f"hp_B 均值 {np.mean([r['b_hp'] for r in res]):.1f}", flush=True)
     same_cfg = (str(args.ckpt_a) == str(args.ckpt_b)
+                and batch_a == batch_b
                 and pos_a == pos_b and light_a == light_b and build_a == build_b
                 and down_a == down_b and up_a == up_b and tie_a == tie_b
                 and int(ban_a) == int(ban_b) and str(pn_a) == str(pn_b) and float(hb_a) == float(hb_b)
@@ -623,6 +649,12 @@ def main(argv: Sequence[str] | None = None) -> int:
           f"决策 {min(r['decisions'] for r in res)}-{max(r['decisions'] for r in res)}；"
           f"{min(r['wall_s'] for r in res):.1f}-{max(r['wall_s'] for r in res):.1f}s/局；"
           f"每决策 p50 {p50:.2f} ms / p95 {p95:.2f} ms", flush=True)
+    if batch_a:
+        for side in SIDES:
+            total_ms = sum(r["dec_ms_by_side"][side] for r in res)
+            count = sum(sum(r["hist_" + side].values()) for r in res)
+            print(f"{tag} {side.upper()} 侧决策耗时 {total_ms / 1000:.2f}s / "
+                  f"{count} 次 = {total_ms / max(count, 1):.2f}ms/次", flush=True)
     for side in SIDES:
         agg: dict[str, int] = {}
         for r in res:
@@ -643,7 +675,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                       sorted({r["engine"] for r in res})),
            "decisions": int(sum(r["decisions"] for r in res)),
            "p50_ms": p50, "p95_ms": p95, "illegal": illegal,
+           "decision_s_a": float(sum(r["dec_ms_by_side"]["a"] for r in res) / 1000.0),
+           "decision_s_b": float(sum(r["dec_ms_by_side"]["b"] for r in res) / 1000.0),
            "policy_mode_a": str(args.policy_mode_a), "policy_mode_b": str(args.policy_mode_b),
+           "adaptive_eval_batch_a": batch_a, "adaptive_eval_batch_b": batch_b,
            "pos_source": str(args.pos_source), "max_rounds": int(args.max_rounds),
            "pos_a": pos_a, "pos_b": pos_b, "pos_light_a": light_a, "pos_light_b": light_b,
            "pos_build_a": build_a, "pos_build_b": build_b,

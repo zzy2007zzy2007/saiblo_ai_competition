@@ -10,7 +10,7 @@
 | **D-M2-1** | **raw obs 是唯一真源**（board/stats fp32 + avail_mask + cls + logp_old + r_env + q_center）；`emb` 只在 `--emb-cache` 时存，且带 `encoder_hash`，hash 变了自动作废 | `buffer_bytes` / `_emb_cache` 注释见 §"emb 缓存" |
 | **D-M2-2** | **aux 只算一次**：rollout 存 λ-free `q_center`，update 乘 λ | `ppo_v3.Cols` + `PPOTrainer.update(aux_lam=λ)` |
 | **D-M2-3** | **常驻 worker 池**（spawn 只付一次） | `ppo_v3_collect.ResidentPool` |
-| **D-M2-4** | **update 默认 GPU**；`--train-scope ∈ {head, head+last_block, full}`（默认 `head`） | `configure_train_scope` / `--device` |
+| **D-M2-4** | **update 默认 GPU**；`--train-scope ∈ {head, head+last_block, full, quiet-only}` | `configure_train_scope` / `--device` |
 | **D-M2-4b** | 🔴 **任何 scope 都冻结 BN**（γ/β 不训 + `momentum=None` 不更新 running stats + 永远 eval） | `freeze_bn` / `assert_bn_frozen` |
 | **D-M2-5** | **类头热启动**（192 局 dump 的搜索选类分布，τ=2、floor 1%） | `ppo_v3_warm` |
 | **D-M2-6** | 日志加 `downgrade_pct`；`games/iter=32` | `gates_from_log` / `iter_log` |
@@ -60,7 +60,7 @@ from my_ai.az_intent.ppo_v3_pos import (                            # noqa: E402
 
 CKPT_FORMAT = "ppo_v3_ckpt/1"
 BN_TYPES = (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d, nn.SyncBatchNorm, nn.LayerNorm)
-TRAIN_SCOPES = ("head", "head+last_block", "full")
+TRAIN_SCOPES = ("head", "head+last_block", "full", "quiet-only")
 ROLLOUT_HOLD = 23          # HOLD 类号（`ppo_v3_pos.HOLD_CLS`；此处本地常量避开同名导入）
 #: 闸门（设计 §7.3 + §7.2.2）；`None` = "仅当启用基线时" ⇒ 本文件记 `None`（不判）
 GATE_SPEC = {
@@ -84,8 +84,9 @@ def freeze_bn(policy: Policy, *, momentum: float | None = None) -> dict[str, Any
       下次 eval 就用被污染的统计量；所以必须 `momentum=None` **且模型永远 eval**。
     """
     n_mod = n_param = 0
+    types = BN_TYPES[:-1] if policy.arch == "hybrid" else BN_TYPES
     for mod in policy.modules():
-        if isinstance(mod, BN_TYPES):
+        if isinstance(mod, types):
             n_mod += 1
             mod.momentum = momentum                 # None = 累计平均（且 eval 下根本不更新）
             for p in mod.parameters(recurse=False):
@@ -100,8 +101,9 @@ def assert_bn_frozen(policy: Policy) -> None:
     """硬检查：所有归一化层都在 eval 且 `momentum is None`（违反 ⇒ 直接 raise）。"""
     if policy.training:
         raise RuntimeError("policy.training=True：BN 会用 batch 统计量 ⇒ logp_old 必然不一致（P1）")
+    types = BN_TYPES[:-1] if policy.arch == "hybrid" else BN_TYPES
     bad = [type(m).__name__ for m in policy.modules()
-           if isinstance(m, BN_TYPES) and (m.training or m.momentum is not None)]
+           if isinstance(m, types) and (m.training or m.momentum is not None)]
     if bad:
         raise RuntimeError(f"有 {len(bad)} 个归一化层没冻住（{set(bad)}）⇒ P1 会复发")
 
@@ -112,25 +114,26 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
     * `head`：只训 `class_head`（D-M2-4 默认）；
     * `head+last_block`：+ `enc.resblocks[-1]` 的非归一化参数；
     * `full`：+ 整个骨干的非归一化参数（`lr_backbone` 生效；解冻判据见 §7.0 D-M2-4c）；
-    * **M2c `arch="small"`：强制 `full`**（小 CNN 从零训 ⇒ 没有"冻骨干"这回事，也没有 BN 可冻）；
+    * `quiet-only`：冻结已有 small actor，仅训练静默残差分支与独立 vsep；
+    * small / hybrid 的其余训练范围均按 full 处理；
     * **M14 `critic=vsmall`**：value head 在**每一档 scope 都要可训**（否则 critic 永远学不到东西、
       而 `loss_v` 还会照常打印 —— 那是最坏的一种"看起来在跑"）。并断言它的 BN 数 = 0。
     """
     arch = str(getattr(policy, "arch", "bb"))
-    if arch == "small" and scope != "full":
-        print(f"[train] ⚠️ arch=small 从零训 ⇒ train_scope 强制 full（收到 {scope}）", flush=True)
+    quiet_only = scope == "quiet-only"
+    if quiet_only and (arch != "small" or not policy.quiet_future or policy.critic != "vsep"):
+        raise ValueError("quiet-only requires a small actor with quiet_future and a vsep critic")
+    if arch in ("small", "hybrid") and scope != "full" and not quiet_only:
+        print(f"[train] ⚠️ arch={arch} 从零训 ⇒ train_scope 强制 full（收到 {scope}）", flush=True)
         scope = "full"
     if scope not in TRAIN_SCOPES:
         raise ValueError(f"--train-scope 只能是 {TRAIN_SCOPES}，收到 {scope!r}")
     for p in policy.parameters():
         p.requires_grad_(False)
-    for p in policy.class_head.parameters():
-        p.requires_grad_(True)
-    # **M9**：残差 MLP 头的支路也必须可训（否则 `--head-mlp 64` 只是多了一堆冻结参数）
-    head_mlp_res = getattr(policy, "class_head_mlp", None)
-    if head_mlp_res is not None:
-        for p in head_mlp_res.parameters():
-            p.requires_grad_(True)
+    if not quiet_only:
+        policy.class_head.requires_grad_(True)
+        if policy.class_head_mlp is not None:
+            policy.class_head_mlp.requires_grad_(True)
     # **M14**：critic 的 value head —— 与 scope 无关，**永远可训**
     vh = getattr(policy, "value_head", None)
     n_vh = 0
@@ -141,9 +144,10 @@ def configure_train_scope(policy: Policy, scope: str) -> dict[str, Any]:
         for p in vh.parameters():
             p.requires_grad_(True)
         n_vh = int(sum(p.numel() for p in vh.parameters()))
-    if arch == "small":
-        for p in policy.enc.parameters():          # 小骨干全量可训（内部**没有** BN）
-            p.requires_grad_(True)
+    if arch in ("small", "hybrid"):
+        policy.enc.requires_grad_(not quiet_only)
+        if policy.quiet_future:
+            policy.quiet_future_branch.requires_grad_(True)
     elif scope in ("head+last_block", "full") and hasattr(policy.enc, "resblocks"):
         blocks = policy.enc.resblocks[-1:] if scope == "head+last_block" else policy.enc.resblocks
         for blk in blocks:
@@ -271,8 +275,10 @@ def load_ckpt(path: str | os.PathLike, *, device: str = "cpu",
         raise ValueError(
             f"❌ ckpt {path} 是 critic={ck_critic}（训过 value head），但本次要求 critic=none "
             f"⇒ **拒绝静默丢弃已训的 V**。要接着训就传 `--critic {ck_critic}`")
-    pol = C.build_policy({**spec, "head_mlp": ck_head_mlp, "critic": ck_critic},
+    pol = C.build_policy({**spec, "device": device, "head_mlp": ck_head_mlp, "critic": ck_critic},
                          blob["policy_state"], seed=0)
+    if pol.quiet_future:
+        pol.board_dtype = str(spec.get("board_dtype") or "fp32")
     upgraded = False
     if want > ck_head_mlp:                                # 0 ⇒ 64：升级（线性头原样保留 + 零初始化残差）
         pol.add_head_mlp(want)
@@ -409,9 +415,20 @@ def ckpt_roundtrip(policy: Policy, path: str | os.PathLike, *, meta: dict[str, A
     g = torch.Generator().manual_seed(7)
     board = torch.randn(4, 28, 19, 19, generator=g).to(device)
     stats = torch.randn(4, 42, generator=g).to(device)
+    obs = {"board": board, "stats": stats}
+    if policy.arch == "hybrid":
+        from my_ai.az_intent.ppo_hybrid_observation import ENTITY_SHAPE
+
+        entities = torch.zeros((4,) + ENTITY_SHAPE, device=device)
+        entities[:, 0, :7] = entities.new_tensor([1, 9, 9, 1, 0.8, 0.25, 0])
+        obs["entities"] = entities
+    if policy.quiet_future:
+        obs["future_board"] = torch.randn(4, 16, 28, 19, 19, generator=g).half().to(device)
+        obs["future_stats"] = torch.randn(4, 16, 42, generator=g).half().to(device)
+        obs["future_valid"] = torch.ones(4, 16, dtype=torch.bool, device=device)
     with torch.no_grad():
-        a = policy({"board": board, "stats": stats})
-        b = pol2({"board": board, "stats": stats})
+        a = policy(obs)
+        b = pol2(obs)
     d = float((a - b).abs().max())
     checks = {
         "train_scope": m2["train_scope"] == meta.get("train_scope"),
@@ -554,6 +571,8 @@ def aggregate_diagnostics(stats: list[dict], n_dec: int) -> dict[str, Any]:
     #    `upg_argmax_pct` 与基线 **3.9%** 同口径（`diag_upgrade_availability_20261122.md` 的 B1）；
     #    `upg_sampled_pct` 是 rollout **真的**选了升级类的比例（本训练是多项采样，不是 argmax）。
     n_ua, n_ua_argmax, n_ua_chosen = s("n_upg_avail"), s("n_upg_argmax"), s("n_upg_chosen")
+    # 金币直方图的桶数：新 run 6 桶（200+ 拆成 200-260 / 260+），老 run 5 桶
+    nb = max([len(g.get("coins_hist") or []) for g in stats] or [5]) or 5
     return {
         "n_upg_avail": int(n_ua),
         "upg_argmax_pct": (100.0 * n_ua_argmax / n_ua if n_ua else float("nan")),
@@ -568,9 +587,13 @@ def aggregate_diagnostics(stats: list[dict], n_dec: int) -> dict[str, Any]:
         "coins_p50": float(np.mean([g.get("coins_p50", np.nan) for g in stats])),
         "coins_p90": float(np.mean([g.get("coins_p90", np.nan) for g in stats])),
         "coins_ge90_pct": 100.0 * s("n_coins_ge90") / n,
-        # 金币直方图（5 桶：<50 / 50-100 / 100-150 / 150-200 / 200+），给看板的 iter 详情窗画分布
-        "coins_hist": [int(sum(int((g.get("coins_hist") or [0] * 5)[i]) for g in stats))
-                       for i in range(5)],
+        # 金币直方图（**桶数按 stats 自适应**：新 run 6 桶 <50/50-100/100-150/150-200/200-260/260+，
+        # 老 run 只有 5 桶、最右是 200+）。给看板的 iter 详情窗画分布。
+        "coins_hist": [int(sum(int((g.get("coins_hist") or [0] * nb)[i]) for g in stats))
+                       for i in range(nb)],
+        # 260 = 一次连升两级的门票（2026-12-13 加；老 run 没这个计数 ⇒ 字段为 None）
+        "coins_ge260_pct": (100.0 * s("n_coins_ge260") / n
+                            if all("n_coins_ge260" in g for g in stats) else None),
         "build_dcoin_per_op": (b_d / n_b if n_b else float("nan")),
         "down_dcoin_per_op": (d_d / n_d if n_d else float("nan")),
         "cycle_dcoin": ((b_d / n_b if n_b else 0.0) + (d_d / n_d if n_d else 0.0)),
@@ -632,6 +655,13 @@ def decompose_update_cost(policy: Policy, buf: RolloutBuffer, *, device: str,
     #    （`Policy.forward` 内部会抬，但这里直接调 `encode_parts`，不抬就 dtype 不匹配直接崩）
     board = cols["board"][idx].to(device).float()
     stats = cols["stats"][idx].to(device)
+    entities = cols["entities"][idx].to(device) if "entities" in cols else None
+    obs = {"board": board, "stats": stats}
+    if entities is not None:
+        obs["entities"] = entities
+    if policy.quiet_future:
+        for name in RolloutBuffer.FUTURE_COLUMNS:
+            obs[name] = cols[name][idx].to(device)
     avail = cols["avail_mask"][idx].to(device)
     mid = cols["macro_id"][idx].to(device)
     hidden = int(getattr(policy, "enc").LATENT_DIM) if hasattr(policy.enc, "LATENT_DIM") else 16
@@ -643,19 +673,22 @@ def decompose_update_cost(policy: Policy, buf: RolloutBuffer, *, device: str,
     out: dict[str, float] = {"n": float(n)}
     with torch.no_grad():
         _sync(); t0 = _t.perf_counter()
-        be, se = policy.encode_parts(board, stats)               # CNN 前向
+        features = policy.features(board, stats, entities)
         _sync(); out["cnn_fwd_s"] = _t.perf_counter() - t0
         _sync(); t0 = _t.perf_counter()
         # 用 `head_logits`（= 线性头 + **M9** 残差支路）：否则 `--head-mlp 64` 的额外成本会被漏算
-        policy.head_logits(torch.cat([be, se], dim=-1) if policy.head_stats else be)   # 头前向
+        policy.head_logits(features)
+        if policy.quiet_future:
+            policy.quiet_future_branch(features, obs["future_board"], obs["future_stats"],
+                                       obs["future_valid"], current_board=board)
         _sync(); out["head_fwd_s"] = _t.perf_counter() - t0
         _sync(); t0 = _t.perf_counter()
-        logp = masked_log_softmax(policy({"board": board, "stats": stats}), avail)  # 整条前向
+        logp = masked_log_softmax(policy(obs), avail)
         _sync(); out["full_fwd_s"] = _t.perf_counter() - t0
     # 头反传 + Adam（train_scope=head 时唯一有梯度的地方）
     opt = torch.optim.Adam([p for p in policy.parameters() if p.requires_grad], lr=0.0)
     _sync(); t0 = _t.perf_counter()
-    lp = masked_log_softmax(policy({"board": board, "stats": stats}), avail)
+    lp = masked_log_softmax(policy(obs), avail)
     loss = lp.gather(1, mid.view(-1, 1)).squeeze(1).sum()
     loss.backward()
     opt.step()
@@ -2915,10 +2948,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--max-rounds", type=int, default=512)
     ap.add_argument("--aux-lambda", type=float, default=0.1)
-    ap.add_argument("--train-scope", default="head", choices=TRAIN_SCOPES)
-    ap.add_argument("--arch", default="bb", choices=("bb", "small"),
+    ap.add_argument("--train-scope", choices=TRAIN_SCOPES,
+                    help="默认 head；quiet-only 仅续训 small 静默分支与 vsep，恢复该范围时默认沿用")
+    ap.add_argument("--arch", default="bb", choices=("bb", "small", "hybrid"),
                     help="bb = 冻结大骨干 + 3k 头（M2a 现状）；small = **从零训的小 CNN**"
-                         "（~56k 参数、零 BN，M2c；train_scope 自动 full）")
+                         "；hybrid = CNN + 稀疏注意力和实体 token")
+    ap.add_argument("--hybrid-m", type=int, default=0, choices=(0, 16), help="hybrid 的额外中介 token 数")
+    ap.add_argument("--quiet-future", action="store_true",
+                    help="在 small 动作网增加 16 回合静默轨迹分支，支持从已有 small checkpoint 续训")
+    ap.add_argument("--quiet-future-variant", choices=("plain", "balanced", "stconv"),
+                    help="静默分支结构，新增时默认 plain，续训时默认沿用 checkpoint")
+    ap.add_argument("--hybrid-rope", action="store_true", help="在 hybrid 的部分注意力头加入二维 RoPE")
     ap.add_argument("--small-ch", type=int, default=None, help="small 的通道数（默认 32）")
     ap.add_argument("--small-conv", type=int, default=None, help="small 的卷积层数（默认 6）")
     ap.add_argument("--small-dropout", type=float, default=None, help="small 的 Dropout2d（默认 0.1）")
@@ -2942,6 +2982,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "η/β/门控的退火进度按**总进度** `t/T` 算 ⇒ 不会重来）")
     ap.add_argument("--collect-only", action="store_true",
                     help="只采集 + 建 buffer + 报内存/耗时（不跑 epoch0/update）——测 128 局上限用")
+    ap.add_argument("--cf-adv-mode", choices=("off", "gae", "h16"), default="off",
+                    help="反事实 actor 小试：off=原 PPO；gae=采样子集仍用 GAE；h16=采样子集用 H16 raw CF advantage。"
+                         "仅支持 small/vsep/gamma=.99/gae-lam=1/aux=0/ret-norm=0")
+    ap.add_argument("--collect-iter-index", type=int, default=None,
+                    help="仅 collect-only：从无 explore_state 的对应 ckpt 复现指定零基 iter 的游戏种子；"
+                         "要求 --resume ckpt 的 iter 字段等于此值，--iters 等于此值+1")
     # **M13**：buffer 内存（128 局/iter 的前提）
     ap.add_argument("--buffer-mode", default="prealloc", choices=C.BUFFER_MODES,
                     help="prealloc（默认）= **两阶段预分配**（worker 直接写进预分配列，零整表拷贝）；"
@@ -2951,15 +2997,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="board 的 **buffer 存储**精度（默认 fp32）。fp16 在**编码时**量化、"
                          "rollout 与 update 吃同一份量化值（计算全程 fp32）；board 占 buffer 99%% ⇒ "
                          "128 局时 fp16 省一半内存")
-    ap.add_argument("--prealloc-ipc", default="shm", choices=("shm", "stream"),
+    ap.add_argument("--prealloc-ipc", default="shm", choices=("shm", "stream", "file"),
                     help="预分配路径的数据回传方式：shm（默认）= worker 直接写进**共享内存**里的"
                          "预分配列（board 常驻 ≈ 1×）；stream = 分块回传、主进程收到一块立刻写进"
-                         "预分配列（峰值 ≈ 2×，共享内存不可用时的退路）")
+                         "预分配列；file = 逐局落盘再合并到磁盘映射缓冲")
     ap.add_argument("--prealloc-verify", type=int, default=1,
                     help="1（默认）= 写入后逐局核对指纹（worker 算源、主进程算目标切片）；抓到"
                          "偏移写错这类真问题，代价 ~1-2 s/iter")
     ap.add_argument("--save-buffer", default="",
                     help="把本 iter 的 buffer torch.save 到这里（冒烟时用来逐位比对 copy vs prealloc）")
+    ap.add_argument("--save-replays", action="store_true",
+                    help="保存每 iter 的 RPLS 对局回放到 <out-dir>/replays/iterNNNN.rpls（默认关闭）")
     ap.add_argument("--profile", action="store_true", help="每 iter 拆一次 update 成本（CNN/头/反传）")
     ap.add_argument("--ckpt-every", type=int, default=10)
     ap.add_argument("--probe-npz", default=str(_REPO_ROOT / "training_history" / "ppo_v3_probe"
@@ -2973,7 +3021,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--ckpt-roundtrip", action="store_true", help="跑一次 ckpt 存/读往返自检")
     # 优化器/PPO 超参（设计 §7.2）
     ap.add_argument("--epochs", type=int, default=4)
-    ap.add_argument("--minibatch", type=int, default=2048)
+    ap.add_argument("--minibatch", type=int, default=None, help="更新批大小，默认 hybrid 128，其他 2048")
+    ap.add_argument("--update-decisions-per-iter", type=int, default=0,
+                    help="0=更新完整 rollout；正偶数=GAE/归一化后从两个座位各无放回抽一半行")
     ap.add_argument("--lr-head", type=float, default=3e-4)
     ap.add_argument("--lr-backbone", type=float, default=1e-4)
     ap.add_argument("--clip", type=float, default=0.2)
@@ -3092,16 +3142,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                          "2 = **剂量跟踪**：`β_t = clamp(β_{t−1} · target/dose_{t−1}, 0.25β0, 8β0)`，"
                          "`target` = `--explore-dose-band-pct` 的中点（没给带则 `--explore-beta-loop-target`）。"
                          "⚠️ **实测 mode 1 不够**：`r_aux_std` 本身也会随策略变（E22c′ 在 mode 1 下 "
-                         "iter2 的 dose 掉到 6.37%）⇒ 要恒定剂量必须**跟踪实测 dose**（mode 2）。")
+                         "iter2 的 dose 掉到 6.37%%）⇒ 要恒定剂量必须**跟踪实测 dose**（mode 2）。")
     ap.add_argument("--explore-dose-band-skip-iters", type=int, default=0,
                     help="**带护栏的豁免期**（默认 0 = 从 iter0 就查）：前 N 个 iter 不查带。"
                          "存在理由：闭环 β 有**一拍延迟**（β_t 用 dose_{t−1}）⇒ 前 2-3 个 iter "
-                         "dose 会短暂落到带外（E22c′ 实测 iter1=6.4%）⇒ 给回路收敛时间。"
+                         "dose 会短暂落到带外（E22c′ 实测 iter1=6.4%%）⇒ 给回路收敛时间。"
                          "⚠️ 只豁免前 N 个 iter，之后照查（不是放宽带）。")
     ap.add_argument("--explore-beta-loop-clamp-max", type=float, default=8.0,
                     help="闭环 mode 2 的 **β 上限倍数**（默认 **8.0** ⇒ 逐位不变）："
                          "`β ≤ clamp_max·β0`。为什么需要它：`r_aux_std` 会随策略塌，β 追不上时"
-                         "剂量就会掉出带外（E22c′/E27/E28 都是 β 撞 8×β0 后仍掉到 8% 而死的）。"
+                         "剂量就会掉出带外（E22c′/E27/E28 都是 β 撞 8×β0 后仍掉到 8%% 而死的）。"
                          "⚠️ 放到 64 会让 β 很大（`r_aux` 幅度大）⇒ 只在**明确要看「剂量能不能被钉住」**时用")
     ap.add_argument("--explore-beta-loop-target", type=float, default=17.5,
                     help="闭环 mode 2 的目标剂量（百分数，默认 17.5）。给了 `--explore-dose-band-pct` 时"
@@ -3135,13 +3185,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="**剂量的闸门**（默认 0 = 不检查）：本 iter 的 "
                          "`100·Σ|r_aux|/Σ|r_true|` 低于它就 **raise**（防止"
                          "『静默归零跑完 160 iter』）。单位是百分数，例如 `--explore-dose-min-pct 1` "
-                         "= 低于 1% 就炸")
+                         "= 低于 1%% 就炸")
     ap.add_argument("--explore-dose-band-pct", default="",
                     help="**剂量带护栏**（默认空 = 不检查），格式 `\"lo,hi\"`（百分数，如 `\"10,25\"`）："
                          "指标 = `100·r_aux_std / adv_std_env`，其中 **`adv_std_env` 只用 r_env"
                          "（不含 r_aux）算**（= `ppo_v3.update()` 里的 `g_env`）⇒ 落在带外就 **raise**"
                          "（打印 iter 与实测值）。为什么不用 `Σ|r_aux|/Σ|r_true|`：那个比值在"
-                         "『奖励稠密、真实奖励稀疏』时天然失真（E22 的 iter0 = 360%，但它不是过剂量）"
+                         "『奖励稠密、真实奖励稀疏』时天然失真（E22 的 iter0 = 360%%，但它不是过剂量）"
                          "⇒ 2026-11-26 起**弃用它当护栏**，只作诊断（`explore_dose_ratio_agg_pct`）")
     # **变体 B（2026-11-23）**：把 f(N) 从**奖励**搬到 **class_logits**（默认关 ⇒ 逐位不变）
     ap.add_argument("--logit-bonus-lambda", type=float, default=0.0,
@@ -3218,13 +3268,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--goal-bias-eta-end", type=float, default=GOAL_BIAS_ETA_END_DEFAULT,
                     help="**η 的退火（时间排程，不是计数）**：末 iter 保留比例 r，"
                          "`η_eff(t) = η_table·[(1−r)(1−t/(T−1)) + r]`（默认 1.0 = **不退火**；"
-                         "例 0.2 ⇒ 末期保留 20%）。"
+                         "例 0.2 ⇒ 末期保留 20%%）。"
                          "⚠️ 禁止用 f(N_j) 缩放 η —— 那正是 `inv_cum`（1 个 iter 塌 22× 并反向）")
     ap.add_argument("--goal-bias-avail-weight", type=float, default=GOAL_BIAS_AVAIL_WEIGHT_DEFAULT,
                     help=f"γ（默认 {GOAL_BIAS_AVAIL_WEIGHT_DEFAULT} = 关）：>0 时 "
                          "`w_j ← w_j·(可用率_j)^γ`，可用率 = 上一 iter 的"
                          "\"抽到 j 且 j 可用的次数 / 抽到 j 的次数\"（按 iter 统计、用**上一 iter**的值"
-                         "以免抖动）。⚠️ γ=1 时可用率 0.14% 的目标（如 SNIPER）会被压到 ~0 "
+                         "以免抖动）。⚠️ γ=1 时可用率 0.14%% 的目标（如 SNIPER）会被压到 ~0 "
                          "⇒ 想保留它就用 γ≤0.5")
     # ── **覆盖驱动门控**（2026-11-25 用户提的改进；只决定"p 从哪个 iter 开始降"）────────────
     ap.add_argument("--goal-bias-min-count", type=int, default=GOAL_BIAS_MIN_COUNT_DEFAULT,
@@ -3300,6 +3350,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="不记 `upg_trans_hist / upg_l1 / upg_l2 / upg_producer_root`"
                          "（默认记：只统计、不改训练行为、不动动作空间）")
     args = ap.parse_args(argv)
+    if args.train_scope == "quiet-only" and (not args.resume or args.critic != "vsep"):
+        ap.error("--train-scope quiet-only requires --resume and --critic vsep")
 
     # ── **两个 M 的旧名/新名归一**（2026-11-26 用户要求改名避免歧义）────────────────
     #   `--explore-f-M1`  量纲 = **次数**（`N`）  ⇒ 管"形状"（谁该被奖励）
@@ -3318,6 +3370,43 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.goal_bias_anneal_M = _resolve_alias(args.goal_bias_anneal_M2,
                                              args.goal_bias_anneal_M_old, 0.0,
                                              "--goal-bias-anneal-M2", "--goal-bias-anneal-M")
+
+    # First counterfactual PPO pass is deliberately isolated from other reward
+    # shaping so the H16 advantage remains in the same raw units as GAE.
+    args.cf_adv_mode = str(args.cf_adv_mode).lower()
+    if int(args.update_decisions_per_iter) < 0 or int(args.update_decisions_per_iter) % 2:
+        raise SystemExit("--update-decisions-per-iter must be zero or a positive even integer")
+    if int(args.update_decisions_per_iter) and args.cf_adv_mode != "off":
+        raise SystemExit("--update-decisions-per-iter supports ordinary PPO only; "
+                         "--cf-adv-mode has separate subset weighting")
+    if int(args.update_decisions_per_iter) and bool(args.collect_only):
+        raise SystemExit("--update-decisions-per-iter requires PPO update and cannot be used with --collect-only")
+    if args.cf_adv_mode != "off":
+        _bad_cf = []
+        if str(args.arch) != "small": _bad_cf.append("--arch small")
+        if str(args.critic) != "vsep": _bad_cf.append("--critic vsep")
+        if abs(float(args.gamma) - 0.99) > 1e-12: _bad_cf.append("--gamma 0.99")
+        if abs(float(args.gae_lam) - 1.0) > 1e-12: _bad_cf.append("--gae-lam 1")
+        if abs(float(args.aux_lambda)) > 1e-12: _bad_cf.append("--aux-lambda 0")
+        if int(args.ret_norm) != 0: _bad_cf.append("--ret-norm 0")
+        _active_shape = []
+        if float(args.explore_beta) != 0.0 or args.explore_beta_end is not None:
+            _active_shape.append("explore-beta")
+        if float(args.coin_shape_beta) != 0.0: _active_shape.append("coin-shape-beta")
+        if float(args.logit_bonus_lambda) != 0.0 or float(args.logit_bonus_subset_p) != 0.0:
+            _active_shape.append("logit-bonus")
+        if float(args.goal_bias_p) != 0.0: _active_shape.append("goal-bias-p")
+        if _active_shape:
+            _bad_cf.append("no active shaping (" + ", ".join(_active_shape) + ")")
+        if _bad_cf:
+            raise SystemExit("--cf-adv-mode requires " + ", ".join(_bad_cf))
+    # Resident workers inherit this at spawn time. Keep off as the default so
+    # legacy collection and collect-only behavior remain unchanged.
+    os.environ["AZAI_PPO_CF_ADV_MODE"] = args.cf_adv_mode
+    if args.cf_adv_mode != "off":
+        # The candidate experiment uses the unmodified downgrade action set;
+        # an inherited ban would change the action policy and reward units.
+        os.environ["AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING"] = "0"
 
     # `--no-upg-hist` ⇒ 写 env（worker 由 spawn 继承，必须在建池之前设）
     os.environ[C.UPG_HIST_ENV] = "0" if bool(args.no_upg_hist) else "1"
@@ -3398,8 +3487,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                         seed=int(args.seed), device=str(device), arch=str(args.arch),
                         small_ch=args.small_ch, small_conv=args.small_conv,
                         small_dropout=args.small_dropout, head_mlp=int(args.head_mlp),
-                        critic=str(args.critic), value_ch=args.vch, value_conv=args.vconv)
+                        critic=str(args.critic), value_ch=args.vch, value_conv=args.vconv,
+                        hybrid_m=args.hybrid_m, hybrid_rope=args.hybrid_rope)
         resume_meta = {}
+    if args.train_scope is None:
+        args.train_scope = "quiet-only" if resume_meta.get("train_scope") == "quiet-only" else "head"
+    if args.train_scope == "quiet-only":
+        if policy.arch != "small" or not (args.quiet_future or policy.quiet_future):
+            ap.error("quiet-only requires a small checkpoint and --quiet-future or an existing quiet branch")
+    if args.quiet_future and not policy.quiet_future:
+        policy.enable_quiet_future(variant=args.quiet_future_variant or "plain")
+    if args.quiet_future_variant and not policy.quiet_future:
+        ap.error("--quiet-future-variant requires --quiet-future or a quiet-future checkpoint")
+    if policy.quiet_future:
+        variant = policy.quiet_future_branch.variant
+        if args.quiet_future_variant and args.quiet_future_variant != variant:
+            ap.error(f"checkpoint uses --quiet-future-variant {variant}")
+        if args.cf_adv_mode != "off":
+            ap.error("--quiet-future uses standard PPO advantages")
+        policy.board_dtype = str(args.board_dtype)
+        print(f"[train] quiet_future=1 variant={variant} H=16 full board/stats FP16", flush=True)
+    if args.minibatch is None:
+        args.minibatch = 128 if policy.arch == "hybrid" or policy.quiet_future else 2048
     # ── **探索/偏置状态**（审计 Y5）：老 ckpt 没有这个键 ⇒ 默认**拒绝**续训（避免剂量爆表）──
     _resume_explore_state = (resume_meta.get("explore_state") if resume_meta else None)
     if args.resume and not _resume_explore_state:
@@ -3430,7 +3539,8 @@ def main(argv: Sequence[str] | None = None) -> int:
           f"head_mlp={int(getattr(policy, 'head_mlp', 0) or 0)}；"
           f"critic={policy.critic}；gae_lam={float(args.gae_lam)}；"
           f"vf_coef={float(args.vf_coef)}；clip_vloss={float(args.clip_vloss)}；"
-          f"ret_norm={int(args.ret_norm)}；vf_detach={int(args.vf_detach)}", flush=True)
+          f"ret_norm={int(args.ret_norm)}；vf_detach={int(args.vf_detach)}；"
+          f"update_decisions_per_iter={int(args.update_decisions_per_iter)}", flush=True)
 
     # ② 类头热启动（D-M2-5）+ **热启动前后对照**（同 seed，各 `--warm-probe` 局）
     #    ③ 常驻 worker 池（D-M2-3）：**worker 永远 CPU**（单线程采样，GPU 留给 update）
@@ -3451,7 +3561,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 固定探针集（`--make-probe` 生成一次；缺失就跳过，不阻塞训练）
     probe_set = None
     probe_path = Path(str(getattr(args, "probe_npz", "") or ""))
-    if args.probe_npz:
+    if args.probe_npz and (policy.arch == "hybrid" or policy.quiet_future):
+        print("[train] 跳过缺少额外观测的旧版固定探针", flush=True)
+    elif args.probe_npz:
         try:
             from my_ai.az_intent.ppo_v3_probe import load_probe, make_probe
 
@@ -3786,16 +3898,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     #: **续训的 iter 起点**（`--iters-mode total` ⇒ 从 ckpt 的 `iters_done` 接着跑到 `--iters`；
     #: `relative`（默认）= 现行为：从 0 开始跑 `--iters` 个 iter ⇒ 与改动前逐位相同）
     _it_begin = 0
-    if str(args.iters_mode) == "total" and _resume_explore_state is not None:
-        _it_begin = int(_resume_explore_state.get("iters_done") or 0)
+    if str(args.iters_mode) == "total" and args.resume:
+        # Runs without explore/goal-bias deliberately save explore_state=None.
+        # Their checkpoint iter still identifies the next rollout seed and
+        # checkpoint index; restarting at zero would replay games and overwrite
+        # completed checkpoints.  Missing *active* exploration state remains
+        # guarded above by --resume-allow-missing-explore-state.
+        if _resume_explore_state is not None:
+            _it_begin = int(_resume_explore_state.get("iters_done") or 0)
+        elif resume_meta.get("iter") is not None:
+            _it_begin = int(resume_meta["iter"])
+            print(f"[train] `--iters-mode total`：无 explore_state，按 ckpt iter={_it_begin} "
+                  "恢复采集 seed 与 checkpoint 序号", flush=True)
+        else:
+            raise ValueError("--iters-mode total 续训需要 explore_state.iters_done 或 ckpt iter")
         print(f"[train] `--iters-mode total`：从 iter **{_it_begin}** 接着跑到 **{int(args.iters)}**"
-              f"（退火/门控的进度按**总进度** `t/T` 算 ⇒ 不会重来）", flush=True)
+              + ("（退火/门控按总进度接续）" if _resume_explore_state is not None
+                 else "（无活动探索状态；seed 与 checkpoint 序号接续）"), flush=True)
         if _it_begin >= int(args.iters):
             print(f"[train] ⚠️ ckpt 已完成 {_it_begin} iter ≥ 目标 {int(args.iters)} ⇒ 什么都不用跑",
                   flush=True)
-        _adv_env0 = (_resume_explore_state.get("adv_std_env_0")
-                     if _resume_explore_state.get("adv_std_env_0") is not None else _adv_env0)
-        _ex_t_open = _resume_explore_state.get("t_open1", _ex_t_open)
+        if _resume_explore_state is not None:
+            _adv_env0 = (_resume_explore_state.get("adv_std_env_0")
+                         if _resume_explore_state.get("adv_std_env_0") is not None else _adv_env0)
+            _ex_t_open = _resume_explore_state.get("t_open1", _ex_t_open)
+    if args.collect_iter_index is not None:
+        replay_it = int(args.collect_iter_index)
+        if (not args.collect_only or not args.resume or replay_it < 0
+                or str(args.iters_mode) != "total" or int(args.iters) != replay_it + 1
+                or resume_meta.get("iter") is None
+                or int(resume_meta["iter"]) != replay_it):
+            raise ValueError("--collect-iter-index 仅能用于对应 ckpt 的单轮 collect-only："
+                             "--iters-mode total --iters INDEX+1 --resume ckpt(iter=INDEX)")
+        _it_begin = replay_it
+        print(f"[train] 固定种子重采：iter={replay_it}（ckpt iter 字段一致）", flush=True)
     t_start = time.perf_counter()
     try:
         for it in range(int(_it_begin), int(args.iters)):
@@ -3828,7 +3964,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         state_now, seeds, n_macro=len(policy.macro_classes),
                         max_rounds=int(args.max_rounds), game_id0=it * 10000,
                         board_dtype=str(args.board_dtype), ipc=str(args.prealloc_ipc),
+                        **({"spool_dir": out_dir} if args.prealloc_ipc == "file" else {}),
                         verify=bool(int(args.prealloc_verify)), logit_bonus=lb_frozen,
+                        record_replays=bool(args.save_replays),
                         live_path=_live_path, iter_no=it)
                     n_dec = len(buf)
                     rss_rows = float(rtime.get("rss_mb_after_play", rss_mb()))
@@ -3838,7 +3976,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     rows, stats, rtime = pool.collect(
                         state_now, seeds, max_rounds=int(args.max_rounds), game_id0=it * 10000,
                         board_dtype=str(args.board_dtype), sort_by_game=True,
-                        logit_bonus=lb_frozen, live_path=_live_path, iter_no=it)
+                        logit_bonus=lb_frozen, record_replays=bool(args.save_replays),
+                        live_path=_live_path, iter_no=it)
                     n_dec = len(rows)
                     rss_rows = rss_mb()
                     worker_rss = children_rss_mb()     # 8 个 rollout worker 的 RSS 之和
@@ -3853,6 +3992,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 p.unlink()
                             except OSError:
                                 pass
+                if args.save_replays:
+                    replay_path = C.write_replay_shard(
+                        stats, out_dir, iter_index=it, run_name=Path(out_dir).name,
+                        config_id=f"ppo_v3;arch={args.arch};pos={args.pos_source};buffer={args.buffer_mode}",
+                        notes=f"max_rounds={int(args.max_rounds)};board_dtype={args.board_dtype}")
+                    if replay_path is None:
+                        raise RuntimeError(f"--save-replays enabled but iter {it} returned no replay rows")
+                    for _s in stats:
+                        _s.pop("replay", None)
+                    print(f"[train] replay shard -> {replay_path}", flush=True)
             except BaseException:                  # 采样线程是 daemon，但显式停掉更干净
                 sampler.stop()
                 raise
@@ -4262,11 +4411,55 @@ def main(argv: Sequence[str] | None = None) -> int:
                                    "sigma": None, "v_target_std": None,
                                    "loss_v_scaled": None, "vf_grad_ratio": None,
                                    "adv_mean_scaled": None, "adv_std_scaled": None}
+            log["class_adv_raw"] = []
+            if str(args.cf_adv_mode) != "off":
+                _cf_rows = [(int(g.get("game_id", -1)), int(r[0]), int(r[1]), r[2])
+                            for g in stats for r in (g.get("cf_advantage_samples") or [])]
+                _cf_raw = [float(r[3]) for r in _cf_rows if r[3] is not None]
+                _cf_cls: dict[str, int] = {}
+                _bc = buf.tensors()
+                _bkeys: dict[tuple[int, int, int], list[int]] = {}
+                for _i, (_g, _s, _r) in enumerate(zip(_bc["game_id"].tolist(),
+                                                       _bc["seat"].tolist(),
+                                                       _bc["round"].tolist())):
+                    _bkeys.setdefault((int(_g), int(_s), int(_r)), []).append(_i)
+                _stats_gids = {int(g["game_id"]) for g in stats if "game_id" in g}
+                _buffer_gids = {key[0] for key in _bkeys}
+                if _stats_gids != _buffer_gids:
+                    raise ValueError("collect-only counterfactual stats do not cover buffer games: "
+                                     f"stats-only={sorted(_stats_gids - _buffer_gids)[:8]}, "
+                                     f"buffer-only={sorted(_buffer_gids - _stats_gids)[:8]}")
+                for _g, _s, _r, _v in _cf_rows:
+                    _key = (_g, _s, _r)
+                    _matches = _bkeys.get(_key, ())
+                    if len(_matches) != 1:
+                        raise ValueError(f"collect-only counterfactual key={_key} joined "
+                                         f"{len(_matches)} buffer rows; expected exactly one")
+                    _cls = int(policy.macro_classes[int(_bc["macro_id"][_matches[0]])])
+                    _cf_cls[str(_cls)] = _cf_cls.get(str(_cls), 0) + 1
+                log.update({
+                    "cf_advantage_mode": str(args.cf_adv_mode),
+                    "cf_advantage_samples": len(_cf_rows),
+                    "cf_advantage_coverage": len(_cf_rows) / float(max(n_dec, 1)),
+                    "cf_advantage_seat_coverage": {
+                        "0": sum(r[1] == 0 for r in _cf_rows),
+                        "1": sum(r[1] == 1 for r in _cf_rows)},
+                    "cf_advantage_class_coverage": _cf_cls,
+                    "cf_advantage_raw_mean": float(np.mean(_cf_raw)) if _cf_raw else None,
+                    "cf_advantage_raw_std": float(np.std(_cf_raw)) if _cf_raw else None,
+                    "cf_advantage_raw_min": float(np.min(_cf_raw)) if _cf_raw else None,
+                    "cf_advantage_raw_max": float(np.max(_cf_raw)) if _cf_raw else None,
+                    "cf_advantage_seconds": sum(float(g.get("cf_advantage_seconds", 0.0))
+                                                 for g in stats),
+                    "cf_advantage_branches": sum(int(g.get("cf_advantage_branches", 0))
+                                                  for g in stats),
+                })
             prof = None
             if not bool(args.collect_only):
                 t0 = time.perf_counter()
                 ep0_cpu = epoch0_ratio_dev(policy, buf, device="cpu", k=int(args.epoch0_rows),
-                                           minibatch=int(args.epoch0_rows),
+                                           minibatch=min(int(args.epoch0_rows), int(args.minibatch))
+                                           if policy.arch == "hybrid" or policy.quiet_future else int(args.epoch0_rows),
                                            aux_lam=float(args.aux_lambda), clip=float(args.clip),
                                            ent_coef=float(args.ent_coef),
                                            lr_head=float(args.lr_head),
@@ -4298,6 +4491,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                                     vf_detach=bool(int(args.vf_detach)),
                                     engine="cpp_native",
                                     logit_bonus=lb_frozen,
+                                    cf_advantage_mode=str(args.cf_adv_mode),
+                                    cf_advantage_stats=stats,
+                                    update_decisions_per_iter=int(args.update_decisions_per_iter),
+                                    update_decisions_seed=(int(args.seed) + int(it)
+                                                           if int(args.update_decisions_per_iter) else None),
                                     # **注入 r_aux 之前的那一列**（= 纯环境奖励）⇒ `adv_std_env`
                                     # 才是"不含 r_aux"的口径（剂量带护栏的分母）。没开奖励时是 None
                                     # ⇒ 与改动前逐位相同。
@@ -4407,6 +4605,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "vf_grad_ratio": log.get("vf_grad_ratio"),
                 "adv_std_scaled": log.get("adv_std_scaled"),
                 "adv_mean": log["adv_mean"], "adv_std": log["adv_std"],
+                "class_adv_raw": log.get("class_adv_raw", []),
                 #: **只用 r_env 算的 adv std**（剂量带护栏的分母；`critic=none` 时是 None）
                 "adv_std_env": log.get("adv_std_env"),
                 "adv_mean_seat0": log["adv_mean_seat0"], "adv_mean_seat1": log["adv_mean_seat1"],
@@ -4473,7 +4672,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "wall_rollout_s": rtime["total_s"], "wall_epoch0_s": t_epoch0,
                 "wall_train_s": t_update, "wall_iter_s": time.perf_counter() - t_it,
                 "decisions_per_s": n_dec / max(rtime["total_s"], 1e-9),
-                "update_decisions_per_s": n_dec * int(args.epochs) / max(t_update, 1e-9),
+                "update_decisions_per_s": int(log.get("update_sample_n", n_dec))
+                                           * int(args.epochs) / max(t_update, 1e-9),
                 "buffer_mb": bbytes["total_mb"], "buffer_mb_board": bbytes["board"] / 1e6,
                 "rss_mb_before": rss0, "rss_mb_after_rows": rss_rows, "rss_mb_after": rss1,
                 # **M13**：峰值 & 最小可用内存（后台 0.25 s 轮询；固定点采样抓不到组装瞬间）
@@ -4484,6 +4684,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "cuda_alloc_mb_before": cuda0[0], "cuda_reserved_mb_before": cuda0[1],
                 "n": log["n"], "epochs": log["epochs"], "n_minibatch": log["n_minibatch"],
             }
+            if int(args.update_decisions_per_iter):
+                rec.update({"update_decisions_per_iter": int(args.update_decisions_per_iter),
+                            "n_full": log["n_full"],
+                            "update_sample_n": log["update_sample_n"],
+                            "update_sample_n_seat0": log["update_sample_n_seat0"],
+                            "update_sample_n_seat1": log["update_sample_n_seat1"],
+                            "update_sample_seed": log["update_sample_seed"],
+                            "update_optimizer_steps": log["update_optimizer_steps"]})
+            if args.cf_adv_mode != "off":
+                rec.update({name: value for name, value in log.items()
+                            if name.startswith("cf_advantage_")})
             if _ex_dose_log:
                 # `r_aux_std/adv_std` 只能在 update 之后算（`adv_std` 是 update 的读数）⇒ 这里补。
                 # 口径与 E20/E21 的标定表**同一个**（`_e21_dose_table.py` 用的就是这个比值）。
@@ -4548,6 +4759,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         explore_rec["explore_dose_std_env_pct"] = _dose_prev
             rec.update(explore_rec)          # **M53**：β==0 时全是 None（schema 与改动前一致 + 4 个新键）
             rec.update(lb_rec)               # **变体 B**：λ==0 时 `lb_rec` 是空 dict ⇒ 键集合不变
+            if stats and "train_seat" in stats[0]:
+                rec["single_seat_games"] = [
+                    {k: game[k] for k in ("seed", "game_id", "train_seat", "opponent_policy",
+                                          "training_decisions", "terminal", "hp_final", "winner", "wall_s",
+                                          "external_wait_s", "external_decisions") if k in game}
+                    for game in stats
+                ]
             # ① 先还内存（`prealloc` 的 buffer 就是共享内存/预分配块本身；不 release 会随 iter 累加）
             buf.release() if hasattr(buf, "release") else None
             del buf
@@ -4571,6 +4789,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                   f"({rec['decisions_per_s']:.0f} 决策/秒) / epoch0 {t_epoch0:.1f}s / update "
                   f"{t_update:.1f}s / RSS {rss0:.0f}→{rss1:.0f}→{rec['rss_mb_end']:.0f} MB / "
                   f"cls {gts}", flush=True)
+            if int(args.update_decisions_per_iter):
+                print(f"[train]   update sample={rec['update_sample_n']}/{rec['n_full']} rows; "
+                      f"seats={rec['update_sample_n_seat0']}/{rec['update_sample_n_seat1']}; "
+                      f"seed={rec['update_sample_seed']}; optimizer_steps={rec['update_optimizer_steps']}",
+                      flush=True)
             non = np.nonzero(hist_rows)[0]
             print("[train]   class_hist = " + " ".join(
                 f"{int(i)}:{class_semantics(int(i))}={int(hist_rows[i])}" for i in non), flush=True)
@@ -4671,6 +4894,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                else ("N/A" if all(l["gates"][k] is None for l in logs) else "PASS"))
                            for k in GATE_SPEC},
     }
+    if str(args.cf_adv_mode) != "off":
+        summary["cf_adv_mode"] = str(args.cf_adv_mode)
     if args.explore_beta_end is not None:      # 只在开了衰减时出现（β=0/不衰减 ⇒ 键集合不变）
         summary["explore_beta_end"] = float(args.explore_beta_end)
     if args.explore_beta_eps is not None:      # 只在 ε 分家时出现（默认 None ⇒ 键集合不变）
@@ -4717,6 +4942,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"\n[train] 汇总：{json.dumps({k: v for k, v in summary.items() if k != 'ckpt_roundtrip'}, ensure_ascii=False)}",
           flush=True)
     print(f"[train] 日志 {jsonl}；summary {out_dir / 'summary.json'}", flush=True)
+    C.live_progress.clear(_live_path)      # 跑完就把实时进度删掉（看板立刻不显示那张卡）
     return 0 if n_fail == 0 else 1
 
 

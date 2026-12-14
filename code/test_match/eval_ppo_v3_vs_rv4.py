@@ -46,10 +46,19 @@ from my_ai.az_intent.ppo_v3 import masked_log_softmax                        # n
 from my_ai.az_intent.ppo_v3_collect import (                               # noqa: E402
     collect_game_policy, default_feat, make_facade, policy_stats_dim)
 from my_ai.az_intent.ppo_v3_pos import (                                   # noqa: E402
-    POS_SOURCE_ENV, assert_cpp_engine, available_classes, class_semantics, engine_tag,
-    step_decision)
+    POSNET_CLASSES_ENV, POSNET_CKPT_ENV, POS_SOURCE_ENV, assert_cpp_engine,
+    available_classes, class_semantics, engine_tag, reset_tower_ages,
+    set_pos_source_override, step_decision)
 
 _W: dict[str, Any] = {}
+
+#: **2026-12-04**：位置层按臂覆盖（机制与 `eval_ppo_v3_vs_ppo.py` 的 `pos_cfg` 完全相同）。
+#: `None` = 不覆盖 ⇒ 读 env（= 改动前逐位不变）；`"posnet"` = 独立 PPO 位置网。
+POS_CFG: dict[str, Any] = {"pos": None, "build": None, "light": None, "upgrade": None,
+                           "downgrade": None, "cat_tie": None, "ban": None, "posnet": None}
+
+#: 本批环境自检快照（写进 JSON + 打印，免得以后说不清"这批 A 到底是什么"）。
+ENV_SNAPSHOT: dict[str, str] = {}
 
 
 # ─── 1. 一局：PPO（argmax）vs rule_v4 ─────────────────────────────────────
@@ -96,6 +105,13 @@ def _ppo_ops(policy, state, player: int, feat, macro, *, gen=None,
     cls = int(macro[m_id])
     if hist is not None:
         hist[cls] = hist.get(cls, 0) + 1
+    cfg = _W.get("pos_cfg") or {}
+    if cfg:
+        # 五路位置来源按臂覆盖（整体/闪电/建塔/拆塔/升级）+ 位置网 ckpt。
+        # 全 None ⇒ 完全读 env ⇒ 与本改动之前逐位相同。
+        set_pos_source_override(cfg.get("pos"), cfg.get("light"), cfg.get("build"),
+                                cfg.get("downgrade"), cfg.get("upgrade"),
+                                cfg.get("cat_tie"), cfg.get("ban"), cfg.get("posnet"))
     op, _snap = step_decision(state, player, cls, av=av, macro=macro)   # B3 守卫 + 规则位置
     return [] if op is None else [op]
 
@@ -104,6 +120,8 @@ def play_one(job: tuple[int, int, int, str]) -> dict[str, Any]:
     """`(seed, ppo_seat, max_rounds, mode)` ⇒ 一局结果（worker 里跑）。"""
     seed, ppo_seat, max_rounds, mode = job
     from rv4_pkg.ai import AI as Rv4AI
+    from my_ai.az_intent.ppo_v3_pos import _POSNET as _PN   # 位置网调用计数（只读）
+    _pn0 = int(_PN["stats"]["calls"])
 
     policy, feat, macro = _W["policy"], _W["feat"], _W["macro"]
     Rv4AI.log = staticmethod(lambda *a, **k: None)      # 关掉它写 135 MB 的 ai_decisions.log
@@ -113,8 +131,13 @@ def play_one(job: tuple[int, int, int, str]) -> dict[str, Any]:
     rv4.on_match_start(1 - int(ppo_seat), int(seed))
     gen = torch.Generator().manual_seed(int(seed) * 1000 + int(ppo_seat))
     hist: dict[str, int] = {}
+    # 位置网的 `random`/塔龄类状态按局清零（`ban_down_build=0` 时无副作用）
+    reset_tower_ages()
     t0 = time.perf_counter()
     n_dec = 0
+    n_illegal = 0
+    n_rv4_dec = 0
+    n_rv4_hold = 0
     for _r in range(int(max_rounds)):
         if state.terminal:
             break
@@ -126,7 +149,16 @@ def play_one(job: tuple[int, int, int, str]) -> dict[str, Any]:
                                hist=hist)
             else:
                 ops = list(rv4.choose_operations(state, player))
-            state.apply_operation_list(int(player), ops)
+                n_rv4_dec += 1
+                if not ops:
+                    n_rv4_hold += 1
+            good = []
+            for op in ops:      # 复核：非法 op 不喂引擎，只记账（**必须 0**，否则读数不可用）
+                if state.can_apply_operation(int(player), op):
+                    good.append(op)
+                else:
+                    n_illegal += 1
+            state.apply_operation_list(int(player), good)
             n_dec += 1
         if not state.terminal:
             state.advance_round()
@@ -135,8 +167,11 @@ def play_one(job: tuple[int, int, int, str]) -> dict[str, Any]:
             "hp": hp, "hp_ppo": hp[int(ppo_seat)], "hp_rv4": hp[1 - int(ppo_seat)],
             "winner": (None if state.winner is None else int(state.winner)),
             "terminal": bool(state.terminal), "rounds": int(state.round_index),
-            "decisions": n_dec, "wall_s": time.perf_counter() - t0,
-            "engine": engine_tag(state), "ppo_hist": {str(k): v for k, v in hist.items()}}
+            "decisions": n_dec, "illegal": n_illegal,
+            "rv4_decisions": n_rv4_dec, "rv4_holds": n_rv4_hold,
+            "wall_s": time.perf_counter() - t0,
+            "engine": engine_tag(state), "ppo_hist": {str(k): v for k, v in hist.items()},
+            "posnet_calls": int(_PN["stats"]["calls"]) - _pn0}
 
 
 def _catalog_pos_fn(state, player: int, cls: int):
@@ -235,7 +270,7 @@ def _install_pos_fns() -> dict:
     return act
 
 
-def _worker_init(spec: dict, state_dict: dict) -> None:
+def _worker_init(spec: dict, state_dict: dict, pos_cfg: dict | None = None) -> None:
     torch.set_num_threads(1)
     from my_ai.az_intent.ppo_v3_collect import build_policy
 
@@ -246,7 +281,8 @@ def _worker_init(spec: dict, state_dict: dict) -> None:
     pol.eval()
     pol.device = torch.device("cpu")
     _W.update({"policy": pol, "feat": default_feat(),
-               "macro": tuple(int(c) for c in spec["macro"])})
+               "macro": tuple(int(c) for c in spec["macro"]),
+               "pos_cfg": (dict(pos_cfg) if pos_cfg else {})})
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
@@ -272,26 +308,78 @@ def main(argv: Sequence[str] | None = None) -> int:
                     choices=("sample", "argmax-no-hold", "argmax"),
                     help="部署规则：sample = 按策略分布采（与训练同口径，**推荐**）；"
                          "argmax 会塌成恒 HOLD（实测）")
-    ap.add_argument("--pos-source", default="catalog", choices=("catalog", "s1hp"),
+    ap.add_argument("--pos-source", default="catalog",
+                    choices=("catalog", "s1hp", "posnet"),
                     help="位置来源：catalog = 官方启发式（与训练同口径，默认）；"
-                         "s1hp = 决策时现算 Δhp（单次静默 rollout，慢但位置更好）")
+                         "s1hp = 决策时现算 Δhp（单次静默 rollout，慢但位置更好）；"
+                         "posnet = 独立位置网（需 --posnet）")
     ap.add_argument("--json", default="", help="结果写 JSON")
-    ap.add_argument("--pos-all", default="", choices=("", "catalog", "s1hp", "random"),
+    ap.add_argument("--pos-all", default="",
+                    choices=("", "catalog", "s1hp", "random", "posnet"),
                     help="**覆盖** `--pos-source`：`random` = 所有类都用随机合法位置（真零假设臂）")
-    ap.add_argument("--pos-light", default="", choices=("", "follow", "catalog", "s1hp", "random"),
+    ap.add_argument("--pos-light", default="",
+                    choices=("", "follow", "catalog", "s1hp", "random", "posnet"),
                     help="**只**控制闪电（类 17）的位置层；空 = 跟随 `--pos-all/--pos-source`")
+    # ── 2026-12-04（本次）：位置层的按类覆盖（与 `eval_ppo_v3_vs_ppo.py --pos-*` 同名同义）──
+    ap.add_argument("--pos-build", default="",
+                    choices=("", "follow", "catalog", "s1hp", "random", "posnet"),
+                    help="建塔（类 0）位置来源；空 = 不覆盖（读 env / follow `--pos-a` 语义）")
+    ap.add_argument("--pos-upgrade", default="",
+                    choices=("", "follow", "catalog", "s1hp", "random", "posnet"),
+                    help="升级（类 1-15）候选塔来源；空 = 不覆盖（env 未设 ⇒ catalog）")
+    ap.add_argument("--pos-downgrade", default="",
+                    choices=("", "follow", "catalog", "s1hp", "random", "posnet"),
+                    help="拆塔（类 16）候选塔来源；空 = 不覆盖（env 未设 ⇒ catalog）")
+    ap.add_argument("--posnet", default="", help="位置网 ckpt（`--pos* posnet` 时用）")
+    ap.add_argument("--posnet-classes", default="",
+                    help="位置网覆盖的类号（逗号分隔；默认读 env，再默认 0,17）；"
+                         "本轮 A 臂用 0,1,...,20")
+    ap.add_argument("--pos-tie", default="", choices=("", "first", "mid", "random"),
+                    help="catalog 的平局键（空 = 不覆盖）")
+    ap.add_argument("--ban-down-build", default="",
+                    help="建塔后 R 回合内禁拆（空/0 = off）")
+    ap.add_argument("--rng-mode", default="actor", choices=("actor", "seat"),
+                    help="采样随机流轴：actor = 按座位播种（与历史 position_vs_s1hp 同口径）")
     args = ap.parse_args(argv)
     for s in (sys.stdout, sys.stderr):
         try:
             s.reconfigure(encoding="utf-8", errors="replace")
         except Exception:                            # noqa: BLE001
             pass
+    # ── 2026-12-04：把 `--pos*` 解析成按臂覆盖表（`eval_ppo_v3_vs_ppo.py` 的同一套语义）──
+    _pos_main = str(args.pos_all or args.pos_source).strip().lower()
+
+    def _f(v: str) -> str | None:
+        """空 = 不覆盖（None）；`follow` = 跟随整体 `pos`；其余原样。"""
+        s = str(v).strip().lower()
+        if not s:
+            return None
+        return _pos_main if s == "follow" else s
+
+    POS_CFG.update({
+        "pos": _pos_main, "build": _f(args.pos_build), "light": _f(args.pos_light),
+        "upgrade": _f(args.pos_upgrade), "downgrade": _f(args.pos_downgrade),
+        "cat_tie": (str(args.pos_tie).strip().lower() or None),
+        "ban": (str(args.ban_down_build).strip() or None),
+        "posnet": (str(args.posnet).strip() or None),
+    })
+    if args.posnet_classes:
+        os.environ[POSNET_CLASSES_ENV] = str(args.posnet_classes).strip()
+    if args.posnet:
+        _pn = Path(args.posnet)
+        if not _pn.is_absolute():
+            _pn = _REPO_ROOT / _pn
+        if not _pn.is_file():
+            raise SystemExit(f"[eval] !! --posnet 不存在: {_pn}")
+        os.environ[POSNET_CKPT_ENV] = str(_pn)
     # `--pos-source catalog`（默认，与训练同口径）| `s1hp`（决策时现算 Δhp，单次静默 rollout）
     #   2026-11-18：原来硬编码 "catalog"，做"位置来源"消融时必须能切 ⇒ 改成读参数。
     #   2026-11-20（M25）：`--pos-all` 可再覆盖成 `random`（真零假设臂）；`--pos-light` 单独控制
     #   闪电（类 17）。两者都写进同名 env，由 `_worker_init → _install_pos_fns` 落成按类 POS_FN。
-    os.environ[POS_SOURCE_ENV] = str(args.pos_all or args.pos_source)
-    if args.pos_light:
+    # ⚠️ `posnet` **不能**写进这两个 env：`_install_pos_fns` 只认 s1hp/catalog/random，
+    #    写进去会在 worker 里 `SystemExit`。位置网完全由上面的 POS_CFG 覆盖生效。
+    os.environ[POS_SOURCE_ENV] = ("catalog" if _pos_main == "posnet" else _pos_main)
+    if args.pos_light and str(args.pos_light).strip().lower() not in ("posnet", "follow"):
         os.environ[POS_LIGHT_ENV] = str(args.pos_light)
     if args.pos_all:
         print(f"[eval] 位置层 = {args.pos_all}（覆盖 --pos-source）；闪电 = "
@@ -300,6 +388,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.pos_source != "catalog" or args.pos_all:
         print(f"[eval] ⚠️ POS_SOURCE={args.pos_all or args.pos_source}"
               f"（非训练同口径；位置层会显著变慢）", flush=True)
+    # ── **开关全量打印**（纪律：跑之前先把每个开关的值打出来，免得以后说不清这批 A 是什么）──
+    print("[eval] ===== 配置开关（本批）=====", flush=True)
+    print(f"[eval]  policy-mode={args.policy_mode}  rng-mode={args.rng_mode}  "
+          f"max-rounds={args.max_rounds}", flush=True)
+    print(f"[eval]  ckpt={args.ckpt}", flush=True)
+    print(f"[eval]  pos: main={POS_CFG['pos']} build={POS_CFG['build']} "
+          f"light={POS_CFG['light']} upgrade={POS_CFG['upgrade']} "
+          f"downgrade={POS_CFG['downgrade']} cat_tie={POS_CFG['cat_tie']} "
+          f"ban_down_build={POS_CFG['ban']}", flush=True)
+    print(f"[eval]  posnet ckpt={POS_CFG['posnet']}  "
+          f"classes={os.environ.get(POSNET_CLASSES_ENV) or '<env未设/默认0,17>'}", flush=True)
+    print(f"[eval]  env: {POS_SOURCE_ENV}={os.environ.get(POS_SOURCE_ENV)}  "
+          f"{POSNET_CKPT_ENV}={os.environ.get(POSNET_CKPT_ENV, '')}", flush=True)
+    print("[eval] ===============================", flush=True)
+    for _k in ("AZAI_PPO_V3_POS_SOURCE", "AZAI_PPO_V3_POS_SOURCE_BUILD",
+               "AZAI_PPO_V3_POS_SOURCE_LIGHT", "AZAI_PPO_V3_POS_SOURCE_UPGRADE",
+               "AZAI_PPO_V3_POS_SOURCE_DOWNGRADE", "AZAI_PPO_V3_POSNET_CKPT",
+               "AZAI_PPO_V3_POSNET_CLASSES", "AZAI_FEAT_FIREABLE"):
+        ENV_SNAPSHOT[_k] = str(os.environ.get(_k, ""))
     torch.set_num_threads(1)                         # 本进程只做 IO/汇总；worker 里也单线程
 
     # ① 被测策略
@@ -324,7 +431,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         tag = f"{Path(args.ckpt).name}（scope={meta.get('train_scope')}, λ={meta.get('aux_lambda')}, "
         tag += f"iter={meta.get('iter')}）"
     spec["device"] = "cpu"
-    print(f"[eval] 被测 = {tag}；POS_SOURCE=catalog；paired：{args.games} seed × 2 座位 "
+    print(f"[eval] 被测 = {tag}；POS={POS_CFG['pos']}；paired：{args.games} seed × 2 座位 "
           f"= {2 * args.games} 局；workers={args.workers}", flush=True)
 
     jobs = [(int(args.seed0) + i, seat, int(args.max_rounds), str(args.policy_mode))
@@ -334,10 +441,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if int(args.workers) > 1:
         ctx = mp.get_context("spawn")
         with ctx.Pool(int(args.workers), initializer=_worker_init,
-                      initargs=(spec, state_dict)) as pool:
+                      initargs=(spec, state_dict, POS_CFG)) as pool:
             res = pool.map(play_one, jobs)
     else:
-        _worker_init(spec, state_dict)
+        _worker_init(spec, state_dict, POS_CFG)
         res = [play_one(j) for j in jobs]
     wall = time.perf_counter() - t0
 
@@ -375,6 +482,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"[eval] PPO 侧实际出招 {tot} 次（{args.policy_mode}）："
           + " ".join(f"{k}:{class_semantics(k)}={v}({100 * v / tot:.1f}%)" for k, v in top),
           flush=True)
+    # HOLD 占比（分母 = PPO 侧全部决策；HOLD 类号 23）+ 非法 + 局长分布
+    n_hold = agg.get(23, 0)
+    n_illegal = sum(int(r.get("illegal", 0)) for r in res)
+    n_pn = sum(int(r.get("posnet_calls", 0)) for r in res)
+    rds = sorted(int(r["rounds"]) for r in res)
+    r_mean = float(np.mean(rds))
+    r_med = float(np.median(rds))
+    print(f"[eval] 位置网调用 = {n_pn} 次（A 臂 pos=posnet 时必须 >0，否则是静默回落）", flush=True)
+    _rd = sum(int(r.get("rv4_decisions", 0)) for r in res)
+    _rh = sum(int(r.get("rv4_holds", 0)) for r in res)
+    print(f"[eval] PPO HOLD = {n_hold}/{tot} = {100.0 * n_hold / tot:.1f}%；"
+          f"rule_v4 HOLD = {_rh}/{_rd} = {100.0 * _rh / max(_rd, 1):.1f}%；"
+          f"非法 op 总数 = {n_illegal}（必须 0）；"
+          f"局长 mean={r_mean:.1f} median={r_med:.1f}（{rds[0]}-{rds[-1]}）", flush=True)
+    print(f"[eval] 终局 {sum(1 for r in res if r['terminal'])}/{n}；"
+          f"逐局 rounds={rds}", flush=True)
     if args.json:
         import json
         Path(args.json).parent.mkdir(parents=True, exist_ok=True)
@@ -382,7 +505,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             {"tag": tag, "policy": args.ckpt, "games": n, "wins": wins, "losses": losses,
              "draws": n - wins - losses, "winrate": wins / n, "wilson": [lo, hi],
              "dhp_mean": float(dhp.mean()), "dhp_se": float(dhp.std(ddof=1) / math.sqrt(n)),
-             "wall_s": wall, "results": res}, ensure_ascii=False, indent=1), encoding="utf-8")
+             "policy_mode": args.policy_mode, "rng_mode": args.rng_mode,
+             "max_rounds": int(args.max_rounds), "seed0": int(args.seed0),
+             "workers": int(args.workers), "pos_cfg": dict(POS_CFG),
+             "env": dict(ENV_SNAPSHOT), "hold": n_hold, "hold_frac": n_hold / tot,
+             "posnet_calls": n_pn, "rv4_hold": _rh, "rv4_decisions": _rd,
+             "rv4_hold_frac": _rh / max(_rd, 1),
+             "illegal_total": n_illegal, "rounds_mean": r_mean, "rounds_median": r_med,
+             "rounds_list": rds, "wall_s": wall, "results": res},
+            ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"[eval] → {args.json}", flush=True)
     return 0
 
