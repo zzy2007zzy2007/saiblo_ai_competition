@@ -260,8 +260,8 @@ def main() -> int:
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     for arm in ("q_model_real", "q_model_repeat_both", "quiet_model_real", "quiet_model_repeat_both"):
         for target in TARGETS:
-            for group in ("build", "lightning"):
-                values = reports[arm][target][group]
+            for group, cls in GROUPS.items():
+                values = reports[arm][target][str(cls)]
                 print(f"[{arm}/{target}/{group}] n={values['n']} " + " ".join(
                     f"R@{k}={values[f'recall@{k}_pct']:.2f}% SetNLL@{k}={values[f'set_nll@{k}']:.4f}"
                     for k in KS) + f" ties={values['tie_rate_pct']:.2f}%", flush=True)
