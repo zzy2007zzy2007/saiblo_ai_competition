@@ -325,6 +325,26 @@ def _ints(lst, n: int):
     return out
 
 
+def _ints_any(lst, n_min: int = 1):
+    """把 list **全部**元素转成 int（长度 ≥ `n_min` 才收，否则 `None`）。
+
+    给"桶数会变"的直方图用：金币直方图 2026-12-13 从 5 桶（…/200+）扩到 6 桶（…/200-260/260+），
+    老 run 的 jsonl 里仍是 5 个数 ⇒ 这里不截断，长度原样传给前端，由前端按长度选桶边界。
+    NaN/Inf/非数一律当 0（同 `_ints`，防止 `int(nan)` 抛异常）。
+    """
+    if not isinstance(lst, (list, tuple)) or len(lst) < n_min:
+        return None
+    out = []
+    for x in lst:
+        try:
+            v = float(x)
+        except (TypeError, ValueError):
+            out.append(0)
+            continue
+        out.append(int(v) if math.isfinite(v) else 0)
+    return out
+
+
 def _iter_wall(run: Path, rows: list) -> tuple[list, str | None]:
     """每 iter 墙钟（秒）+ 数据来源。**不写死数值**：拿不到就是 `None`。
 
@@ -370,11 +390,15 @@ def _iter_wall(run: Path, rows: list) -> tuple[list, str | None]:
 
 
 def live_progress(run: Path) -> dict | None:
-    """采样阶段的实时进度 `<run>/live.json`（训练器每完成一局/一块就覆盖一次）。
+    """采样阶段的实时进度 `<run>/live.json`（训练器每完成一局/一块就覆盖一次，另有 10 s 心跳）。
 
     返回 `{phase, iter, done, total, elapsed_s, eta_s, decisions, ts, age_s}`；
-    文件不存在 / 读坏了 / `ts` 太旧（>90 s，说明训练已经不在采样了）⇒ `None`
-    （前端就不显示，而不是显示一个过期数字）。
+    不显示（返回 `None`）的条件：
+      * 文件不存在 / 读坏了；
+      * `phase == "idle"`（训练自己说"我这轮结束了"）；
+      * **超过 180 s 没更新**（训练停了 / 电脑睡了）。⚠️ 这个阈值必须明显大于"一块打局"的耗时：
+        64 局 / 8 workers、每局 40 s ⇒ 一块 4 局 ≈ 160 s，阈值太小会让卡片闪一下不见再冒出来
+        （用户实测到的问题）；训练器现在还有 10 s 心跳，正常情况下 age 不会超过 ~15 s。
     """
     p = run / "live.json"
     try:
@@ -384,10 +408,10 @@ def live_progress(run: Path) -> dict | None:
         return None
     if not isinstance(d, dict):
         return None
-    # "训练还在采样吗"看**文件最后一次被写的时间**（mtime）：写方每次完成一局都会覆盖一次，
-    # 所以超过 90 s 没变 = 早就采完了/训练停了 ⇒ 当作没有（不显示过期数字）。
+    if str(d.get("phase") or "") == "idle":
+        return None
     age = max(0.0, time.time() - st.st_mtime)
-    if age > 90:
+    if age > 180:
         return None
     out = {k: d.get(k) for k in ("phase", "iter", "done", "total", "elapsed_s", "eta_s",
                                  "decisions", "ts")}
@@ -433,8 +457,9 @@ def payload_progress(run: Path) -> dict:
     hist24 = []
     for r in rows:
         hist24.append(None if kind == "position" else (_ints(r.get("class_hist"), 24) or [0] * 24))
-    # 金币直方图（5 桶，见 `ppo_v3_collect` 的 coins_hist）；老 run 没这个字段 ⇒ None
-    coins_hist = [_ints(r.get("coins_hist"), 5) for r in rows]
+    # 金币直方图（**桶数不固定**：新 run 6 桶 ‹<50/50-100/100-150/150-200/200-260/260+›，
+    # 老 run 5 桶、最右是 200+；见 `ppo_v3_collect` 的 coins_hist）。老 run 没这个字段 ⇒ None
+    coins_hist = [_ints_any(r.get("coins_hist"), 5) for r in rows]
     # 该 iter 抽到哪些目标类（CSV 优先；前端还会退化成读 train.jsonl 的 goal_bias_group_cnt）
     goal_games = goal_games_by_iter(run)
     # 每类的**累计**执行次数（= explore 的 `N_i`，退火 `f = 1/(max(0,N-K)+eps)` 用的那个值）

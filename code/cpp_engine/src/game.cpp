@@ -6,6 +6,11 @@
 #include <limits>
 #include <queue>
 #include <tuple>
+#ifdef ANT_PROFILE_PHASES
+// Profiling-only instrumentation (see code/cpp_engine/prof/).  Never defined
+// for the production native_game.pyd build, so this is a no-op there.
+#include "../prof/ant_prof.h"
+#endif
 using json = nlohmann::json;
 
 // type of tower behaviors
@@ -244,6 +249,10 @@ void Game::mark_risk_fields_dirty() {
 void Game::refresh_static_risk_fields() {
     if (!risk_fields_dirty)
         return;
+#ifdef ANT_PROFILE_PHASES
+    unsigned long long _risk_t0 = antprof::now_ns();
+    antprof::sub[antprof::S_RISK_BUILDS] += 1;
+#endif
     for (int player = 0; player < 2; ++player)
         for (int x = 0; x < MAP_SIZE; ++x)
             for (int y = 0; y < MAP_SIZE; ++y) {
@@ -316,6 +325,9 @@ void Game::refresh_static_risk_fields() {
         }
     }
     risk_fields_dirty = false;
+#ifdef ANT_PROFILE_PHASES
+    antprof::sub[antprof::S_RISK_NS] += antprof::now_ns() - _risk_t0;
+#endif
 }
 
 void Game::invalidate_enhanced_move_cache() {
@@ -347,6 +359,9 @@ double Game::cell_damage_hp(int player, int x, int y) const {
 }
 
 void Game::compute_enhanced_traffic_field() {
+#ifdef ANT_PROFILE_PHASES
+    unsigned long long _traffic_t0 = antprof::now_ns();
+#endif
     for (int player = 0; player < 2; ++player)
         for (int x = 0; x < MAP_SIZE; ++x)
             for (int y = 0; y < MAP_SIZE; ++y)
@@ -363,6 +378,9 @@ void Game::compute_enhanced_traffic_field() {
                 enhanced_traffic_field[ant.get_player()][nx][ny] += 0.35;
         }
     }
+#ifdef ANT_PROFILE_PHASES
+    antprof::sub[antprof::S_TRAFFIC_NS] += antprof::now_ns() - _traffic_t0;
+#endif
 }
 
 Game::PathPlan Game::reverse_weighted_plan(
@@ -378,7 +396,11 @@ Game::PathPlan Game::reverse_weighted_plan(
         }
 
     using QueueEntry = std::tuple<double, double, int, int>;
-    std::priority_queue<QueueEntry, std::vector<QueueEntry>, std::greater<QueueEntry>> queue;
+    std::priority_queue<QueueEntry, std::vector<QueueEntry>, std::greater<QueueEntry>>
+        queue;
+#ifdef ANT_PROFILE_PHASES
+    antprof::sub[antprof::S_PLANS] += 1;
+#endif
     for (const auto &[x, y] : sources) {
         if (!ant_can_walk_to(x, y))
             continue;
@@ -387,11 +409,17 @@ Game::PathPlan Game::reverse_weighted_plan(
         plan.total_cost[x][y] = 0.0;
         plan.damage_cost[x][y] = 0.0;
         queue.push({0.0, 0.0, x, y});
+#ifdef ANT_PROFILE_PHASES
+        antprof::sub[antprof::S_PUSHES] += 1;
+#endif
     }
 
     while (!queue.empty()) {
         auto [current_total, current_damage, x, y] = queue.top();
         queue.pop();
+#ifdef ANT_PROFILE_PHASES
+        antprof::sub[antprof::S_POPS] += 1;
+#endif
         double best_total = plan.total_cost[x][y];
         double best_damage = plan.damage_cost[x][y];
         if (current_total > best_total + 1e-6)
@@ -424,6 +452,9 @@ Game::PathPlan Game::reverse_weighted_plan(
                 plan.total_cost[px][py] = next_total;
                 plan.damage_cost[px][py] = next_damage;
                 queue.push({next_total, next_damage, px, py});
+#ifdef ANT_PROFILE_PHASES
+                antprof::sub[antprof::S_PUSHES] += 1;
+#endif
             }
         }
     }
@@ -488,6 +519,9 @@ void Game::prepare_enhanced_move_cache(bool reset_reservations) {
     enhanced_move_cells.clear();
     enhanced_move_tower_targets.clear();
     enhanced_move_cache_dirty = false;
+#ifdef ANT_PROFILE_PHASES
+    antprof::sub[antprof::S_CACHE_BUILDS] += 1;
+#endif
 }
 
 void Game::ensure_enhanced_move_cache() {
@@ -1530,17 +1564,37 @@ void Game::attack_ants()
 void Game::move_ants()
 {
     begin_move_phase();
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_CACHE);
+#endif
     for (auto &ant : ants)
     {
         int move = -1;
 
         if (ant.get_status() == Ant::Status::Alive) {
+#ifdef ANT_PROFILE_PHASES
+            unsigned long long _t0 = antprof::now_ns();
+#endif
             move = choose_ant_move(ant);
+#ifdef ANT_PROFILE_PHASES
+            unsigned long long _t1 = antprof::now_ns();
+            antprof::sub[antprof::S_CHOOSE_NS] += _t1 - _t0;
+            antprof::sub[antprof::S_CHOOSE_CALLS] += 1;
+#endif
             record_enhanced_reservation(ant, move);
         }
+#ifdef ANT_PROFILE_PHASES
+        unsigned long long _t2 = antprof::now_ns();
+#endif
         resolve_ant_step(ant, move);
+#ifdef ANT_PROFILE_PHASES
+        antprof::sub[antprof::S_RESOLVE_NS] += antprof::now_ns() - _t2;
+#endif
     }
     end_move_phase();
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_MOVE_LOOP);
+#endif
 }
 
 void Game::generate_ants()
@@ -1594,7 +1648,7 @@ void Game::generate_ants()
         ants.back().set_behavior(behavior);
         if (kind == Ant::Kind::Combat)
             grant_emergency_evasion(ants.back(), 3, true);
-        output.add_ant(ants.back());
+        if (record_output) output.add_ant(ants.back());
         ant_id++;
     };
 
@@ -1607,7 +1661,7 @@ void Game::generate_ants()
         ants.back().set_behavior(profile.behavior);
         if (profile.kind == Ant::Kind::Combat)
             grant_emergency_evasion(ants.back(), 3, true);
-        output.add_ant(ants.back());
+        if (record_output) output.add_ant(ants.back());
         ant_id++;
     }
     if (base_camp1.create_new_ant(round))
@@ -1619,7 +1673,7 @@ void Game::generate_ants()
         ants.back().set_behavior(profile.behavior);
         if (profile.kind == Ant::Kind::Combat)
             grant_emergency_evasion(ants.back(), 3, true);
-        output.add_ant(ants.back());
+        if (record_output) output.add_ant(ants.back());
         ant_id++;
     }
 
@@ -1695,7 +1749,7 @@ bool Game::manage_ants()
     /* save output, remove fail ant */
     for (auto ant_it = ants.begin(); ant_it != ants.end();)
     {
-        output.add_ant(*ant_it);
+        if (record_output) output.add_ant(*ant_it);
 
         if (ant_it->get_status() == Ant::Status::Success)
         {
@@ -1884,25 +1938,52 @@ bool Game::next_round()
     // std::ofstream fout;
     // out.open("test_2.out");
 
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_ENTER);
+#endif
     attack_ants();
     // fout << "atk "<< std::endl;
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_ATTACK);
+#endif
     move_ants();
     teleport_ants();
     // fout << "mov "<< std::endl;
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_TELEPORT);
+#endif
     update_pheromone();
     // fout << "upp "<< std::endl;
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_PHEROMONE);
+#endif
     bool should_continue = manage_ants();
     // fout << "mng "<< std::endl;
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_MANAGE);
+#endif
     if (!should_continue)
     {
         round++;
         return false;
     }
     generate_ants();
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_GENERATE);
+#endif
     increase_ant_age();
     // fout << "gen "<< std::endl;
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_AGE);
+#endif
     update_coin();
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_COIN);
+#endif
     update_items();
+#ifdef ANT_PROFILE_PHASES
+    antprof::mark(antprof::M_ITEMS);
+#endif
     round++;
     if (round == MAX_ROUND)
     {
@@ -2121,8 +2202,9 @@ bool Game::apply_operation(const std::vector<Operation> &op_list, int player,
             if (defensive_tower->get_type() == TowerType::Basic)
             {
                 map.destroy(defensive_tower->get_x(), defensive_tower->get_y());
-                output.add_tower(*defensive_tower, TOWER_DESTROY_TYPE,
-                                 defensive_tower->get_attack());
+                if (record_output)
+                    output.add_tower(*defensive_tower, TOWER_DESTROY_TYPE,
+                                     defensive_tower->get_attack());
                 defensive_tower->set_destroy();
                 mark_risk_fields_dirty();
             }

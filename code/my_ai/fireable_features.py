@@ -81,6 +81,24 @@ _BINARY_VALUES = ("1", "binary", "on", "true", "yes")
 _MARGIN_VALUES = ("2", "margin", "moneyness")
 _BAD_MODE_WARNED = False
 
+#: `encode_board` 快速实现（`AZAI_FEAT_FAST_BOARD=1`）。惰性导入一次 ⇒ 默认关时代码路径不变。
+_FAST_BOARD_IMPL = None
+
+
+def _fast_board_impl():
+    """返回 `(enabled_fn, encode_fn)`；导入失败 ⇒ `(lambda: False, None)`（等价于关）。"""
+    global _FAST_BOARD_IMPL
+    if _FAST_BOARD_IMPL is None:
+        try:
+            from my_ai.az_intent.fast_board import fast_board_enabled, fast_encode_board
+        except Exception as _exc:  # noqa: BLE001
+            print(f"[fireable] ⚠️ fast_board 不可用（按关处理）: {type(_exc).__name__}: {_exc}",
+                  flush=True)
+            _FAST_BOARD_IMPL = (lambda: False, None)
+        else:
+            _FAST_BOARD_IMPL = (fast_board_enabled, fast_encode_board)
+    return _FAST_BOARD_IMPL
+
 
 def fireable_mode() -> int:
     """Read ``AZAI_FEAT_FIREABLE`` (0=off, 1=binary, 2=margin).
@@ -287,10 +305,20 @@ def encode_observation_with_fireable(
 class FeatureExtractor(_SDKFeatureExtractor):
     """SDK ``FeatureExtractor`` 的 drop-in 替换：``encode_stats`` 追加 fireable。
 
-    只覆盖 ``encode_stats``；SDK 的 ``encode_observation`` 内部调用
-    ``self.encode_stats``，因此自动跟着变宽，不必重复实现。
+    只覆盖 ``encode_stats`` / ``encode_board``；SDK 的 ``encode_observation`` 内部调用
+    ``self.encode_stats`` / ``self.encode_board``，因此自动跟着变，不必重复实现。
+
+    ``encode_board`` 的覆盖是**开关式**的（`AZAI_FEAT_FAST_BOARD`，默认关）：
+    关 ⇒ 原样调用 SDK 官方实现（输出逐位不变）；开 ⇒ 向量化实现
+    （`my_ai/az_intent/fast_board.py`，与官方 `np.array_equal` 逐元素相等）。
     """
 
     def encode_stats(self, state: BackendState, player: int, context=None) -> np.ndarray:
         base = _SDKFeatureExtractor.encode_stats(self, state, player, context=context)
         return append_fireable(base, state, player)
+
+    def encode_board(self, state: BackendState, player: int) -> np.ndarray:
+        enabled, fast_encode = _fast_board_impl()
+        if fast_encode is not None and enabled():
+            return fast_encode(state, player)
+        return _SDKFeatureExtractor.encode_board(self, state, player)

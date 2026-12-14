@@ -125,7 +125,7 @@ HTTP API（全只读）：
 
 | 区块 | 内容 | 数据来源 |
 |---|---|---|
-| **① 金币** | `coins_p10 / p50 / p90`、`coins_ge90_pct`；有 `coins_hist` 时画 5 桶直方图（<50 / 50-100 / 100-150 / 150-200 / 200+），并标两条虚线：**⚡闪电门票 90**、**L2 二级塔门票 200** | `train.jsonl` 的 `coins_*`（直方图是新字段，见下） |
+| **① 金币** | `coins_p10 / p50 / p90`、`coins_ge90_pct`、`coins_ge260_pct`（新 run）；有 `coins_hist` 时画直方图（**新 run 6 桶**：<50 / 50-100 / 100-150 / 150-200 / 200-260 / 260+；**老 run 5 桶**：末尾 200+），并标虚线：**⚡闪电门票 90**、**L2 二级塔门票 200**、**连升两级 260**（260 只在 6 桶数据上画） | `train.jsonl` 的 `coins_*`（直方图是新字段，见下） |
 | **② 目标条件探索（goal-bias）** | `p_eff`、`η_scale`、`c`、`w_sum`、门控（`gate_open` / `t_open` / `K₁=gate_min_hit` / `gate_min_draw`），`η_eff` 按目标类列出；折线 = **p_eff 与 η_scale 从 iter 0 到当前** | `train.jsonl` 的 `goal_bias_*` + `meta_rows`（`goal_bias_eta_eff`） |
 | **③ 低频动作奖励（explore）** | `β_eff`（实际 `explore_beta`）、`f` 模式 / `f_shift` / `scope`、`K₂=explore_beta_gate_min`、门控、`dose_std`（`explore_dose_std_env_pct`）、`dose_ratio`（`explore_dose_ratio_agg_pct`）；**两张折线**：β_eff 一张、剂量一张（剂量那张画 **目标带 [10, 25] 的两条虚线**） | `train.jsonl` 的 `explore_*` |
 | **④ 这一 iter 抽到的目标类** | 按**类名**显示局数（例：`none 17 · UP_QUICK 7 · UP_MORTAR 4 · UP_SNIPER 4`），最下一行注明来源与总局数 | 优先 `<run>/goal_bias_games.csv`（按 `iter` 分组数 `goal_name`）→ 退化成 `train.jsonl` 的 `goal_bias_group_cnt` |
@@ -309,24 +309,32 @@ wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —`�
 
 **写方**（`code/my_ai/az_intent/live_progress.py`，只写旁路、异常一律吞掉、原子替换）：
 
-* 动作类：`ResidentPool.collect()` / `collect_prealloc()` 传了 `live_path` 就**把块切细到 2×workers**
+* 动作类：`ResidentPool.collect()` / `collect_prealloc()` 传了 `live_path` 就**一局一个 job**
   （按 workers 切块时所有块几乎同时结束，进度会"卡 0 然后跳满"）；**不传 `live_path` 时切法一字不改**。
-  粒度 ≈ 每 10 s 动一次。
+  粒度 = 一局（≈40 s），另有 **10 s 心跳**保底。
 * 位置模式（`ppo_position_train`）：本来就是"一局一个 job"，所以**每局**都会更新；
   collect 完写 `phase=assemble`、更新阶段写 `phase=update`。
-* 训练开始时先删一次旧 `live.json`（免得上一次的残留被当成"正在跑"）。
+* 训练开始/结束时各删一次 `live.json`（免得上一次的残留被当成"正在跑"，也免得跑完了卡片还挂着）。
 
-**读方**（`check_progress_web.live_progress()`）：文件 mtime 超过 **90 s** 没变 ⇒ 当作没有
-（训练早就采完了），前端就不显示这张卡；文件坏了/不存在也当作没有 —— **绝不 500**。
+**读方**（`check_progress_web.live_progress()`）：`phase=idle` 或文件 mtime 超过 **180 s** 没变
+⇒ 当作没有；文件坏了/不存在也当作没有 —— **绝不 500**。
 老 run（训练器还没这功能）自然就没有这张卡，其它一切照旧。
+
+> ⚠️ **180 s 这个阈值 + 心跳是 v1.17 修的一个"闪没"问题**：原来阈值 90 s，而"一块打局"可能
+> 160 s（64 局 / 8 workers、每局 40 s，按 workers 切块时一块 4 局）⇒ 卡片显示 0/64 之后
+> 90 s 就被判过期、**消失**，等下一块完成（≈160 s）又冒出来；刷新也没用。修法三件套：
+> ① 阈值 90 → **180 s**；② `Tracker` 加 **10 s 心跳**（只刷新 `elapsed_s`/`ts`，`done` 不变）；
+> ③ 开 live 时把块切到**一局一个 job**（进度每 ~40 s 真前进一次，而不是每 160 s）。
+> 另外 `phase=idle` 与"训练结束删文件"保证跑完不会残留一张旧卡。
 
 **顺带修的一个真 bug**：`ResidentPool._imap()` 在**单进程兜底**（`workers=1`，典型场景：进程预算被别的
 训练占满）时写的是 `iter([fn(j) for j in jobs])` —— 先把所有局跑完再返回 ⇒ 既拿不到实时进度，
 也会把"边算边写"的 stream 路径退化成"全算完再写"。改成惰性生成器 `(fn(j) for j in jobs)`。
 
-**验证**（`code/test_match/_live_progress_check.py`，可重复跑）：4 条断言全过 ——
-正常返回 / mtime 过 90 s ⇒ `null` / 坏 json ⇒ 200 且 `null` / 真跑 1 iter×4 局时
-`done` 出现 `0 → 2 → 4`（≥2 个正的中间值）。
+**验证**（`code/test_match/_live_progress_check.py`，可重复跑，**8 条断言全过**）：
+正常返回 / mtime 600 s ⇒ `null` / **100 s 没更新仍显示**（阈值 180 s）/ `phase=idle` ⇒ `null` /
+坏 json ⇒ 200 且 `null` / **心跳**：Tracker 活着但 1.6 s 不 advance 时文件 mtime 仍在前进（age<1 s）/
+`finish()` 写 `phase=assemble` / 真跑 1 iter×4 局时 `done` 出现 `0 → 1 → 2 → 3 → 4`。
 
 ---
 
@@ -627,31 +635,76 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 541 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 1830 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/check_progress_web.py` | 559 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
+| `code/progress_web/app.js` | 1903 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
 | `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
-| `code/test_match/_nan_guard_check.py` | 98 |
-| `code/test_match/_live_progress_check.py` | 94 |（v1.16）`live.json` 端到端回归（正常/过期/坏文件/真跑递增） |
-| `code/my_ai/az_intent/live_progress.py` | 68 |（v1.16）采样实时进度旁路文件（原子写、异常全吞） | （v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / E30 真 run） |
-| `code/my_ai/az_intent/ppo_v3_collect.py` | 1359 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
-| `code/my_ai/az_intent/ppo_v3_train.py` | 3396 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
+| `code/test_match/_nan_guard_check.py` | 98 |（v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / 真 NaN run） |
+| `code/test_match/_live_progress_check.py` | 125 |（v1.16/1.17）`live.json` 端到端回归：正常 / 过期 / 100 s 仍显示 / idle / 坏文件 / 心跳 / finish / 真跑递增 |
+| `code/my_ai/az_intent/live_progress.py` | 94 |（v1.16/1.17）采样实时进度旁路文件（原子写、10 s 心跳、异常全吞） |
+| `code/my_ai/az_intent/ppo_v3_collect.py` | 1850 | （v1.4/v1.7）`upg_trans_hist` 三桶自检 + 每局 `coins_hist`（金币 5 桶） |
+| `code/my_ai/az_intent/ppo_v3_train.py` | 4134 | （v1.4/v1.7）`--no-upg-hist` + `upg_*` / `coins_hist` 逐 iter 汇总写进 train.jsonl |
 | `docs/dashboard_20261121.md` | 本文件 | 用法 / 怎么加来源 / 口径 / 限制 / 验收 / §11 附录 |
 
 ## 10. 变更记录
 
+* **v1.20（2026-12-13，金币直方图加第三档「260 = 连升两级」）** 用户要求"金币能不能再加一个档，260 以上？
+  相当于连升两级的金币，现在只有 90 和 200"。原来最右一桶是**没有上界**的 `200+`，光画一条 260 的线会从
+  那根柱子中间切过去、而数据里其实分不出来 ⇒ 必须**先把桶拆开**：
+  - `ppo_v3_collect`：`coins_hist` 从 5 桶扩到 **6 桶**（`[0,50) [50,100) [100,150) [150,200) [200,260) [260,∞)`），
+    每局另记 `n_coins_ge260`（与既有 `n_coins_ge90` 并列）；
+  - `ppo_v3_train`：逐 iter 求和时**桶数自适应**（`nb = max(len(g["coins_hist"]))`），并新增
+    `coins_ge260_pct = 100·Σ≥260 / 决策数`（老 run 没有该计数 ⇒ 字段写 `None`，不是 0）；
+  - `check_progress_web`：`coins_hist` 改用新的 `_ints_any()`（**不截断**，长度原样给前端），
+    这样 5 桶老 run 与 6 桶新 run 都能过；`coins_ge260_pct` 自动成为可画指标（自定义指标里能选）；
+  - `app.js`：`coinHistSvg()` 按 `hist.length` 选桶边界（6 桶画 `200-260` / `260+` 两根，5 桶仍是 `200+` 一根）；
+    门槛线加到三条并给 260 打 `need260` 标记 —— **只有在 6 桶数据上才画**，5 桶老 run 的脚注会写
+    "该 run 的 coins_hist 只有 5 桶（末尾 = 200+），260 档要新跑的训练才有"；① 里多一格 `≥260 占比`
+    （老 run 显示 `—` 并标"该 run 无此字段"）。
+  - 验证：新跑 1 iter×4 局（`_tmp_coin6`）的 jsonl `coins_hist = [1500, 498, 12, 0, 0, 0]`（6 个数，
+    和 = 2010 = `decisions`）、`coins_ge260_pct = 0.0`；面板显示 6 根柱 + 三条虚线与 `≥260 占比`；
+    老 run `ppo_quiet_future_frozen96_48g_mb512_main_20261213` 仍是 5 根柱、只有两条虚线、`≥260 占比 —`。
+  - ⚠️ 改完要**重启 dash 后端**才会生效（`payload_progress` 是 Python，进程启动时导入）；
+    `app.js` 不用重启，但浏览器要强刷。
+* **v1.19（2026-12-13，修 y 轴刻度"1000 以上全是 1.0K"）** 用户报「局长度好像显示有点小问题，1000 以上全是 1.0K」。
+  根因：`tickFmt()` **按单个刻度值**决定格式 —— 978/986/994 走"<1000"分支打成整数，1002/1010 走">=1000"
+  分支打成 `1.0k` ⇒ 同一根轴上出现 `978 / 986 / 994 / 1.0k / 1.0k`（两个一模一样的标签）。
+  修法：新增 **`makeTickFmt(lo, hi)`**，**按整条轴的量程一次性决定"单位 + 小数位"**再逐刻度套用：
+  - 单位：`maxAbs ≥ 1e4` 才用 k，`≥1e6` 用 M，`≥1e9` 用 G，否则就用原数（窄量程不再缩写）；
+  - 小数位 = 让"刻度间隔（量程/4）"能区分开：间隔 8 ⇒ 0 位、0.02 ⇒ 2 位、0.0002 ⇒ 4 位、再小 ⇒ 科学计数。
+  - 实测：`978..1010` ⇒ `978 | 986 | 994 | 1002 | 1010`；`0..64000` ⇒ `0 | 16k | 32k | 48k | 64k`；
+    `0.99..1.01` ⇒ `0.990 … 1.010`（旧版这里也会撞成 `1.00 | 1.00`）。
+  - 顺带把 iter 详情窗里迷你折线的上下标签（`fmtShort` → 同一个 `makeTickFmt`）一起修了；
+    主图与迷你图各 14/若干处，`node --check` + 逐面板截图核对通过。`tickFmt()` 保留给零散单点显示，不再用于 y 轴。
+* **v1.18（2026-11-29，按用户要求去掉动作类表格里多余的「每iter」）** 动作类 run 的数字表本来就有
+  `rollout` / `update` 两列，再并一列 `每iter`（≈ 两者之和 + 存盘）是冗余。改成
+  **`tableColsFor()`**：有 `wall_rollout_s` **且** 有 `wall_train_s` ⇒ **不显示** `每iter`
+  （表注里那段"每iter 从哪来"的说明也一起不显示）；只有在**没有拆分**的老/特殊 run 上才把它补在 `iter` 后面。
+  位置模式本来就只有总耗时（那张表没有 rollout/update）⇒ 照旧显示。
+  实测：`ppo_e3_vsep_g99_tierandom_noq_50x64_20261129` / `ppo_v3_e3_long` 表头是
+  `iter rollout update 决策 …`（无 `每iter`）；`ppo_position_e3_150iter_20261128` 仍是 `iter 局 决策 每iter …`。
+* **v1.17（2026-11-29，修"实时进度卡会闪没"）** 用户实测：卡片显示 `0/64 局` 之后**消失**，刷新也没用，
+  过一两分钟又自己出现。根因是"写方心跳太稀 × 读方阈值太紧"：
+  - 动作类按 workers 切块 ⇒ 一块 = 4 局 ≈ **160 s** 才写一次；读方阈值只有 **90 s** ⇒ 中间 **70 s**
+    被判过期、卡片消失；下一块写完又出现。刷新当然没用（服务端同样返回 `null`）。
+  - 修法三件套：① 阈值 90 → **180 s**；② `Tracker` 加 **10 s 心跳线程**（只刷 `elapsed_s`/`ts`，
+    `done` 不变；写临时文件名带 pid+计数，心跳与主循环并发也不打架）；③ 开 live 时切到**一局一个 job**
+    （进度每 ~40 s 真前进一次，+128 MB/iter 的 state_dict pickling，相对分钟级打局可忽略）。
+  - 另加 `phase=idle` 与"训练开始/结束各删一次 live.json" ⇒ 跑完不会残留一张旧卡。
+  - 回归扩到 **8 条**（新增：100 s 没更新仍显示 / `idle` 不显示 / 心跳让 mtime 持续前进 / `finish()` 写 assemble），全过。
 * **v1.16（2026-11-29，采样阶段实时进度）** 用户问"rollout 中间日志会实时打印已完成多少局吗"——
   答案是**不会**（两个模式都是整批/整个 iter 跑完才打一行）。按选定的方案 B 做**旁路文件**而不是改日志：
   训练器每完成一局/一块覆盖写 `<run>/live.json`（`code/my_ai/az_intent/live_progress.py`，
   原子替换 + 异常全吞），面板顶上多一张卡 `本轮 · iter 42 · 采样中 | 13/32 局 · 41% | 已 1m08s · 剩约 41s`；见 §3.6。
-  - 动作类：`collect/collect_prealloc` 传 `live_path` 时把块切细到 `2×workers`（否则块几乎同时结束、
+  - 动作类：`collect/collect_prealloc` 传 `live_path` 时**一局一个 job**（否则块几乎同时结束、
     进度"卡 0 再跳满"）；不传时切法一字不改。位置模式本来就是每局一个 job ⇒ 每局更新。
-  - 读方按 **mtime 90 s** 判过期（训练停了就不显示旧数字），坏文件/老 run 一律当"没有"，不报错。
+  - 读方：`phase=idle` 或 mtime 超过 **180 s** 才当作没有（90 s 会让卡片"闪没"，v1.17 修），
+    坏文件/老 run 一律当"没有"，不报错；`Tracker` 另有 **10 s 心跳**保证采样期间文件一直新鲜。
   - 顺带修：`ResidentPool._imap()` 单进程兜底写成了 `iter([...])`（先全跑完）⇒ 改成惰性生成器；
     这既让 workers=1 时也能实时，也修了 stream 写入路径的"先全算完再写"退化。
   - 新增回归 `code/test_match/_live_progress_check.py`：4 条断言（正常 / 过期 / 坏文件 / 真跑时 done 递增）全过。
 * **v1.15（2026-11-28，位置 PPO 模式加「每 iter 耗时」）** 用户报"位置训练这个新模式的面板里看不到每 iter 耗时"。
-  - 数字表（位置：`iter 局 决策 **每iter** 位置更新 …`；动作类也加了 `每iter`）、iter 明细（`wall_iter_s`）、
-    以及位置模式新图「每 iter 耗时 (s)」三处都有；见 §3.5。
+  - 数字表（位置：`iter 局 决策 **每iter** 位置更新 …`；动作类**只在没有 rollout/update 拆分时**才补这一列，
+    见 v1.18）、iter 明细（`wall_iter_s`）、以及位置模式新图「每 iter 耗时 (s)」三处都有；见 §3.5。
   - 数据：`_iter_wall()` 按 `wall_iter_s`（jsonl 原生）→ **相邻 ckpt 的 mtime 差值**（位置分支目前不记耗时）
     → `None` 的顺序取；**没有默认值**，拿不到就显示 `—`，并在表注里写明这次用的是哪一种。
   - 顺带：**异常慢的 iter 高亮**（> 显示行中位数 1.8× 且差 > 15 s，橙色 + hover 说明），

@@ -67,6 +67,7 @@ import hashlib
 import json
 import multiprocessing as mp
 import os
+import tempfile
 import sys
 import time
 from pathlib import Path
@@ -88,6 +89,7 @@ from my_ai.az_intent.ppo_v3_pos import (     # noqa: E402 —— 位置层/可�
     BUILD_CLS, DOWNGRADE_CLS, HOLD_CLS, NUM_CLASSES, assert_cpp_engine, available_classes,
     class_semantics, engine_tag, macro_classes, step_decision)
 from my_ai.az_intent import live_progress  # noqa: E402,F401 —— 采样实时进度（<run>/live.json）
+from my_ai.az_intent.quiet_future_obs import HORIZON, encode_quiet_future_fp16
 
 # ─── 常量 ───────────────────────────────────────────────────────────────────
 MAX_WORKERS = 8               # 仓库铁律：总进程 ≤ 16 ⇒ workers ≤ 8（训练/评估不叠加）
@@ -201,7 +203,10 @@ def policy_stats_dim(policy: Policy) -> int:
     * `arch="small"`：没有 stats_mlp（stats **原样**拼进头）⇒ 用 `enc.STATS_DIM`。
     """
     enc = getattr(policy, "enc", None)
-    if str(getattr(policy, "arch", "bb")) == "small":
+    arch = str(getattr(policy, "arch", "bb"))
+    if arch == "hybrid":
+        return 42
+    if arch == "small":
         if enc is None or not hasattr(enc, "STATS_DIM"):
             raise TypeError("arch=small 的 Policy 缺 enc.STATS_DIM")
         return int(enc.STATS_DIM)
@@ -254,7 +259,8 @@ def aux_values(aux: Any, stats: torch.Tensor, avail_mask: torch.Tensor,
 COLUMN_NP_DTYPES = {"stats": "float32", "player": "int64", "seat": "int64",
                     "macro_id": "int64", "avail_mask": "bool", "logp_old": "float32",
                     "reward": "float64", "round": "int64", "game_id": "int64",
-                    "q_center": "float64"}
+                    "q_center": "float64", "future_board": "float16",
+                    "future_stats": "float16", "future_valid": "bool"}
 COLUMN_ALIGN = 64          # 每列起点按 64 B 对齐（SIMD/cache 友好；也让偏移好读）
 
 
@@ -280,29 +286,47 @@ def quantize_board(board: Any, board_dtype: str = "fp32") -> tuple[np.ndarray, n
 
 
 def column_shapes(n_rows: int, n_macro: int, *, stats_dim: int,
-                  board_shape: Sequence[int] = BOARD_SHAPE) -> dict[str, tuple[int, ...]]:
+                  board_shape: Sequence[int] = BOARD_SHAPE,
+                  entity_shape: Sequence[int] | None = None,
+                  quiet_future: bool = False) -> dict[str, tuple[int, ...]]:
     """每个列的形状（**第一维恒为行数**）。"""
     n = int(n_rows)
-    return {"board": (n,) + tuple(int(x) for x in board_shape),
+    shapes = {"board": (n,) + tuple(int(x) for x in board_shape),
             "stats": (n, int(stats_dim)),
             "player": (n,), "seat": (n,), "macro_id": (n,),
             "avail_mask": (n, int(n_macro)), "logp_old": (n,),
             "reward": (n,), "round": (n,), "game_id": (n,), "q_center": (n,)}
+    if entity_shape is not None:
+        shapes["entities"] = (n,) + tuple(int(x) for x in entity_shape)
+    if quiet_future:
+        shapes["future_board"] = (n, HORIZON, *BOARD_SHAPE)
+        shapes["future_stats"] = (n, HORIZON, 42)
+        shapes["future_valid"] = (n, HORIZON)
+    return shapes
 
 
 def column_plan(n_rows: int, n_macro: int, *, stats_dim: int, board_dtype: str = "fp32",
-                board_shape: Sequence[int] = BOARD_SHAPE) -> dict[str, Any]:
+                board_shape: Sequence[int] = BOARD_SHAPE,
+                entity_shape: Sequence[int] | None = None,
+                quiet_future: bool = False) -> dict[str, Any]:
     """**列布局**（主进程与 worker 共用同一份 ⇒ 双方切出来的列逐位对齐）。
 
     `{"n", "n_macro", "stats_dim", "board_dtype", "nbytes", "specs": {col: {dtype, shape,
     offset, nbytes}}}`；列按 `RolloutBuffer.COLUMNS + EXTRA_COLUMNS` 的顺序、64 B 对齐地排在一段
     连续内存里（board 最大，排第一）。
     """
-    shapes = column_shapes(n_rows, n_macro, stats_dim=stats_dim, board_shape=board_shape)
+    shapes = column_shapes(n_rows, n_macro, stats_dim=stats_dim, board_shape=board_shape,
+                           entity_shape=entity_shape, quiet_future=quiet_future)
     specs: dict[str, dict[str, Any]] = {}
     off = 0
-    for k in (RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS):
-        dt = board_np_dtype(board_dtype) if k == "board" else np.dtype(COLUMN_NP_DTYPES[k])
+    columns = list(RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS)
+    if entity_shape is not None:
+        columns.append("entities")
+    if quiet_future:
+        columns.extend(RolloutBuffer.FUTURE_COLUMNS)
+    for k in columns:
+        dt = (board_np_dtype(board_dtype) if k == "board" else
+              np.dtype("float32") if k == "entities" else np.dtype(COLUMN_NP_DTYPES[k]))
         shape = shapes[k]
         off = ((off + COLUMN_ALIGN - 1) // COLUMN_ALIGN) * COLUMN_ALIGN
         nbytes = int(np.prod(shape, dtype=np.int64)) * int(dt.itemsize)
@@ -427,10 +451,12 @@ def _minnan(a: float, b: float) -> float:
 
 def allocate_columns(n_rows: int, n_macro: int, *, stats_dim: int, board_dtype: str = "fp32",
                      board_shape: Sequence[int] = BOARD_SHAPE,
+                     entity_shape: Sequence[int] | None = None,
+                     quiet_future: bool = False,
                      ) -> tuple[dict[str, np.ndarray], dict[str, Any], np.ndarray]:
     """**一次 `np.empty`** 分配所有列（普通内存版；共享内存版见 `ResidentPool.collect_prealloc`）。"""
     plan = column_plan(n_rows, n_macro, stats_dim=stats_dim, board_dtype=board_dtype,
-                       board_shape=board_shape)
+                       board_shape=board_shape, entity_shape=entity_shape, quiet_future=quiet_future)
     raw = np.empty(max(int(plan["nbytes"]), 1), dtype=np.uint8)     # 页未 touch ⇒ 不占物理内存
     return columns_from_buffer(raw, plan), plan, raw
 
@@ -444,8 +470,12 @@ def write_rows_into(cols: dict[str, np.ndarray], off: int, rows: Sequence[dict],
     同一个函数 ⇒ T21 的"两种模式逐位相同"才有意义。
     """
     cols_board, cols_stats = cols["board"], cols["stats"]
+    has_entities = ["entities" in r for r in rows]
+    if any(has_entities) != ("entities" in cols) or (any(has_entities) and not all(has_entities)):
+        raise ValueError("rows 与 buffer 的 entities 列不一致")
     m_dim = int(cols["avail_mask"].shape[1])
     s_dim = int(cols_stats.shape[1])
+    future_keys = RolloutBuffer.FUTURE_COLUMNS if "future_board" in cols else ()
     for i, r in enumerate(rows):
         j = int(off) + i
         b = r["board"]
@@ -454,6 +484,17 @@ def write_rows_into(cols: dict[str, np.ndarray], off: int, rows: Sequence[dict],
         if int(np.shape(s)[-1]) != s_dim:
             raise ValueError(f"stats 宽 {np.shape(s)[-1]} ≠ 预分配的 {s_dim}（board_dtype/维度错？）")
         cols_stats[j] = s
+        if bool(future_keys) != any(k in r for k in RolloutBuffer.FUTURE_COLUMNS):
+            raise ValueError("rows 与 buffer 的静默未来列不一致")
+        for key in future_keys:
+            if key not in r or np.shape(r[key]) != cols[key].shape[1:]:
+                raise ValueError(f"静默未来列 {key} 缺失或形状不匹配")
+            cols[key][j] = r[key]
+        if "entities" in cols:
+            e = np.asarray(r["entities"], dtype=np.float32)
+            if tuple(e.shape) != tuple(cols["entities"].shape[1:]):
+                raise ValueError(f"entities 形状 {e.shape} ≠ 预分配的 {cols['entities'].shape[1:]}")
+            cols["entities"][j] = e
         av = r["avail_mask"]
         if int(np.shape(av)[-1]) != m_dim:
             raise ValueError(f"avail_mask 宽 {np.shape(av)[-1]} ≠ 预分配的 {m_dim}（n_macro 错？）")
@@ -483,13 +524,19 @@ def rows_to_buffer_prealloc(rows: Sequence[dict], *, n_macro: int | None = None,
     missing = [k for k in ROW_FIELDS if k not in rows[0]] if check_fields else []
     if missing:
         raise KeyError(f"rows 缺字段 {missing}（不是 `collect_game_policy` 产的？）")
+    has_entities = ["entities" in r for r in rows]
+    if any(has_entities) and not all(has_entities):
+        raise ValueError("hybrid entities 列必须在每行都存在或都不存在")
     n_macro = int(n_macro if n_macro is not None else len(rows[0]["avail_mask"]))
     bd = str(board_dtype or ("fp16" if np.asarray(rows[0]["board"]).dtype == np.float16
                              else "fp32")).lower()
     stats_dim = int(np.shape(rows[0]["stats"])[-1])
+    entity_shape = tuple(np.shape(rows[0]["entities"])) if "entities" in rows[0] else None
     cols, _plan, _raw = allocate_columns(len(rows), n_macro, stats_dim=stats_dim,
                                          board_dtype=bd,
-                                         board_shape=np.shape(rows[0]["board"]))
+                                         board_shape=np.shape(rows[0]["board"]),
+                                         entity_shape=entity_shape,
+                                         quiet_future="future_board" in rows[0])
     write_rows_into(cols, 0, rows, reward_key=reward_key)
     if int(cols["avail_mask"].shape[-1]) != n_macro:
         raise ValueError(f"avail_mask 宽 {cols['avail_mask'].shape[-1]} ≠ n_macro {n_macro}")
@@ -501,13 +548,21 @@ FP_COLUMNS = ("board", "stats", "player", "seat", "macro_id", "logp_old", "rewar
               "round", "game_id", "q_center")
 
 
-def _fp_of(arrays: dict[str, np.ndarray]) -> dict[str, Any]:
+def _fp_of(arrays: dict[str, np.ndarray], columns: Sequence[str] = FP_COLUMNS,
+           *, future_rows: Sequence[dict] | None = None) -> dict[str, Any]:
     h = hashlib.sha256()
-    for k in FP_COLUMNS:
+    for k in columns:
         a = np.ascontiguousarray(arrays[k])
         h.update(k.encode())
         h.update(str(a.dtype).encode())
-        h.update(a.tobytes())
+        h.update(a)
+    # Hash each future frame sequence directly without stacking a game's large boards.
+    if future_rows:
+        for key in RolloutBuffer.FUTURE_COLUMNS:
+            h.update(key.encode())
+            h.update(COLUMN_NP_DTYPES[key].encode())
+            for row in future_rows:
+                h.update(np.ascontiguousarray(row[key], dtype=COLUMN_NP_DTYPES[key]))
     return {"sha256": h.hexdigest(), "n": int(np.shape(arrays["player"])[0])}
 
 
@@ -518,6 +573,9 @@ def rows_fingerprint(rows: Sequence[dict], *, reward_key: str = "reward",
     ⚠️ 字段顺序/dtype 必须与 `FP_COLUMNS` + buffer 的列 dtype 完全一致（fp32 的 `logp_old`、
     float64 的 `reward`/`q_center`、int64 的 id）—— 否则"指纹不等"既不说明写错、也不说明写对。
     """
+    has_entities = ["entities" in r for r in rows]
+    if any(has_entities) and not all(has_entities):
+        raise ValueError("hybrid entities 列必须在每行都存在或都不存在")
     cols: dict[str, list[Any]] = {k: [] for k in FP_COLUMNS}
     for r in rows:
         arr_b = np.asarray(r["board"])
@@ -534,13 +592,20 @@ def rows_fingerprint(rows: Sequence[dict], *, reward_key: str = "reward",
         cols["round"].append(np.int64(r["round"]))
         cols["game_id"].append(np.int64(r["game_id"]))
         cols["q_center"].append(np.float64(r.get("q_center", 0.0)))
-    return _fp_of({k: np.asarray(v) for k, v in cols.items()})
+        if "entities" in r:
+            cols.setdefault("entities", []).append(np.asarray(r["entities"], dtype=np.float32))
+    fp_columns = FP_COLUMNS + (("entities",) if "entities" in cols else ())
+    return _fp_of({k: np.asarray(v) for k, v in cols.items()}, fp_columns,
+                  future_rows=rows if rows and "future_board" in rows[0] else None)
 
 
 def columns_fingerprint(cols: dict[str, np.ndarray], off: int, n: int) -> dict[str, Any]:
     """预分配列里 `[off, off+n)` 那一段的指纹（**目标**侧，零拷贝切片）。"""
     lo, hi = int(off), int(off) + int(n)
-    return _fp_of({k: cols[k][lo:hi] for k in FP_COLUMNS})
+    fp_columns = FP_COLUMNS + (("entities",) if "entities" in cols else ())
+    if "future_board" in cols:
+        fp_columns += RolloutBuffer.FUTURE_COLUMNS
+    return _fp_of({k: cols[k][lo:hi] for k in fp_columns}, fp_columns)
 
 
 # ─── 1b. **logit 偏置**（变体 B：把 f(N) 从 reward 搬到 class_logits；默认关） ────
@@ -646,9 +711,16 @@ def assert_buffers_equal(a: RolloutBuffer, b: RolloutBuffer, *, tag: str = "",
     bad: list[str] = []
     if len(a) != len(b):
         raise AssertionError(f"{tag} buffer 行数不同：{len(a)} vs {len(b)}")
-    for k in (RolloutBuffer.COLUMNS + RolloutBuffer.EXTRA_COLUMNS):
+    if ca.keys() != cb.keys():
+        raise AssertionError(f"{tag} buffer 列不同：{ca.keys() ^ cb.keys()}")
+    for k in ca:
         x, y = np.asarray(ca[k]), np.asarray(cb[k])
-        same = bool(x.dtype == y.dtype and x.shape == y.shape and np.array_equal(x, y))
+        same = x.dtype == y.dtype and x.shape == y.shape
+        if same and k == "future_board":
+            # Bound the comparison scratch space even for a multi-GiB rollout.
+            same = all(np.array_equal(x[i:i + 32], y[i:i + 32]) for i in range(0, len(x), 32))
+        elif same:
+            same = np.array_equal(x, y)
         report["cols"][k] = same
         if not same:
             bad.append(f"{k}（dtype {x.dtype} vs {y.dtype}）")
@@ -668,7 +740,10 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                         gen: torch.Generator | None = None,
                         board_dtype: str = "fp32",
                         logit_bonus: dict | None = None,
-                        position_decider: Any = None) -> list[dict]:
+                        position_decider: Any = None,
+                        record_replay: bool = False,
+                        external_opponent: Any = None,
+                        train_seat: int | None = None) -> list[dict]:
     """自对弈一局（**两个座位用同一个 policy**），返回**逐决策的行**（只有被执行的动作）。
 
     每行的 10 个 buffer 列（`RolloutBuffer.COLUMNS`）+ 诊断列（见 `ROW_FIELDS`）。
@@ -687,6 +762,9 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     `fp16` 时 `row["board"]` 是 `float16`、前向吃 `astype(float32)` 后的同值数组；`fp32` 时零拷贝原样。
     """
     t_game0 = time.perf_counter()
+    record_replay = bool(record_replay)
+    if record_replay and stats_out is None:
+        raise ValueError("record_replay=True 需要 stats_out 接收回放 history")
     torch.set_num_threads(1)                       # 纪律：单线程（本模块不开多线程）
     feat = feat if feat is not None else default_feat()
     macro = tuple(int(c) for c in getattr(policy, "macro_classes", macro_classes()))
@@ -698,6 +776,27 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     # 诊断用 λ：**只影响 row 的 `r_eff` 读数**；buffer 里存的是 λ-free 的 `q_center`，λ 在 update 时乘
     lam_diag = float(aux_lambda()) if aux_obj is not None else 0.0
     gen = torch.Generator().manual_seed(int(seed)) if gen is None else gen
+    # Counterfactual sampling is opt-in and keyed independently from `gen`.
+    # The trainer sets this before spawning collectors; off remains the legacy path.
+    cf_mode = str(os.environ.get("AZAI_PPO_CF_ADV_MODE", "off")).strip().lower()
+    if train_seat not in (None, 0, 1):
+        raise ValueError(f"invalid training seat {train_seat}")
+    if external_opponent is not None and train_seat != 1 - external_opponent.player:
+        raise ValueError("training seat must oppose the external player")
+    if train_seat is not None and (cf_mode != "off" or logit_bonus is not None or position_decider is not None):
+        raise ValueError("single-seat rollout currently supports ordinary on-policy PPO rows only")
+    if cf_mode not in ("off", "gae", "h16"):
+        raise ValueError(f"AZAI_PPO_CF_ADV_MODE must be off|gae|h16, got {cf_mode!r}")
+    if cf_mode == "h16" and position_decider is not None:
+        raise ValueError("AZAI_PPO_CF_ADV_MODE=h16 supports the configured ppo_v3_pos route; "
+                         "custom position_decider callbacks are not isolated")
+    if cf_mode != "off" and stats_out is None:
+        raise ValueError("AZAI_PPO_CF_ADV_MODE requires stats_out to preserve sampled decision records")
+    if cf_mode == "h16" and not callable(getattr(policy, "forward_value", None)):
+        raise ValueError("AZAI_PPO_CF_ADV_MODE=h16 requires a frozen value critic")
+    cf_samples: list[tuple[int, int, float | None]] = []
+    cf_seconds = 0.0
+    cf_branches = 0
     # ── 变体 B/C（logit 偏置）：**默认 None ⇒ 下面三处 if 全不执行**（逐位不变）──────────
     lb = logit_bonus
     lb_mode: str | None = None
@@ -724,6 +823,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                                 game_id0=lb["game_id0"], seat=-1)[0]
         else:
             raise ValueError(f"logit_bonus['mode'] 只能是 ('f','subset','goal')，收到 {lb_mode!r}")
+    if cf_mode == "h16" and lb is not None:
+        raise ValueError("AZAI_PPO_CF_ADV_MODE=h16 requires the unmodified frozen PPO class policy")
     #: 升级类 = 类 1..15（`ppo_v3_pos.TUPGRADE_CLASSES` 的同一口径；判据①的分子）
     _UPG = frozenset(range(1, 16))
 
@@ -745,6 +846,7 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
     assert_cpp_engine(state, what=f"rollout 开始前（seed={seed}）")   # ② rollout 前再确认一次
 
     rows: list[dict] = []
+    replay_history: list[list[list[int] | None]] = []
     pending: dict[int, tuple[int, int] | None] = {0: None, 1: None}   # seat → (row_idx, diff)
     hist = np.zeros(NUM_CLASSES, dtype=np.int64)
     # ── B：升级跳转直方图 `{(父塔型, 子塔型): n}`（只读统计；见 UPG_HIST_ENV 的注释）──
@@ -770,8 +872,8 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
            "n_chose_build_there": 0,
            # ③ 闪电：条件概率才是"学没学会放闪电"的正确读数
            "n_light_avail": 0, "n_light_chosen": 0,
-           # ④ 金币轨迹
-           "n_coins_ge90": 0, "coins": [],
+           # ④ 金币轨迹（`ge260` = 一次连升两级的门票，直方图最右桶靠它拆成两段）
+           "n_coins_ge90": 0, "n_coins_ge260": 0, "coins": [],
            # ② 动作的金币效应（退款比例）：只量 op 本身，不含回合收入
            "build_dcoin": 0.0, "n_build": 0, "down_dcoin": 0.0, "n_down": 0,
            # ⑤ **判据①（升级类采纳率）的两个口径** —— 分母 = `av` 里含 ≥1 个升级类(1..15)：
@@ -817,9 +919,27 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
         if state.terminal:
             break
         assert_cpp_engine(state, what=f"round {state.round_index} 前")   # ③ 每回合前再确认
+        replay_ops: tuple[list[list[int]], list[list[int]]] | None = ([], []) if record_replay else None
+        # The protocol P1 receives the pre-P0 board and the P0 operations as separate frames.
+        external_state = state.clone() if external_opponent is not None and external_opponent.player == 1 else state
         for player in (0, 1):
             if state.terminal:
                 break
+            if external_opponent is not None and player == external_opponent.player:
+                ops = external_opponent.ask(external_state)
+                pending_ops = []
+                pending_raw = []
+                for op in ops:
+                    raw = [int(op.op_type), int(op.arg0), int(op.arg1)]
+                    if (not state.can_apply_operation(player, op, pending_ops)
+                            or not state._g.can_apply_cold(player, raw, pending_raw)):
+                        raise RuntimeError(f"external invalid op seed={seed} round={state.round_index} p{player}: {raw}")
+                    pending_ops.append(op)
+                    pending_raw.append(raw)
+                state.apply_operation_list(player, ops)
+                if replay_ops is not None:
+                    replay_ops[player].extend([int(x) for x in op.to_protocol_tokens()] for op in ops)
+                continue
             d_now = diff_view(state, player)
             settle(player, d_now, False)              # 上一个决策 → 此刻 的奖励
 
@@ -827,11 +947,19 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             av = available_classes(state, player, macro=macro)
             t1 = time.perf_counter()
             obs = feat.encode_observation(state, player, np.zeros(96))
-            t2 = time.perf_counter()
             # **M13**：fp16 时必须在这里量化 —— 前向吃 `board_in`（= 量化值抬回 fp32），
             # buffer 存 `board_q`（fp16）；两者由 `quantize_board` 保证同值 ⇒ update 侧逐位同源。
             board_q, board_in = quantize_board(obs["board"], board_dtype)
             stats = np.asarray(obs["stats"], dtype=np.float32)
+            entities = None
+            if str(getattr(policy, "arch", "bb")) == "hybrid":
+                from my_ai.az_intent.ppo_hybrid_observation import encode_entities
+
+                entities = np.asarray(encode_entities(state, player), dtype=np.float32)
+            future = None
+            if getattr(policy, "quiet_future", False):
+                future = encode_quiet_future_fp16(state, player, feat)
+            t2 = time.perf_counter()
             if stats.shape[0] != want_stats:
                 raise RuntimeError(
                     f"obs stats 维度 {stats.shape[0]} ≠ 策略期望 {want_stats}"
@@ -846,7 +974,13 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             stats_t = torch.from_numpy(stats).to(device)
             mask_t = torch.from_numpy(avail_mask).to(device).view(1, -1)
             with torch.no_grad():
-                logits = policy({"board": board_t, "stats": stats_t})         # (M,)
+                policy_obs = {"board": board_t, "stats": stats_t}
+                if entities is not None:
+                    policy_obs["entities"] = torch.from_numpy(entities).to(device)
+                if future is not None:
+                    for key, array in future.items():
+                        policy_obs[key] = torch.from_numpy(array).to(device)
+                logits = policy(policy_obs)                                    # (M,)
                 if lb is not None:
                     # **变体 B**：`class_logits += λ·[f_j − mean_{j∈scope} f_j]`（mask 之前）
                     # **变体 C**：`class_logits += table[game_id]`（逐局常量）
@@ -888,6 +1022,27 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 n_illegal += 1
                 raise RuntimeError(f"类 {cls}（{class_semantics(cls)}）的 op 不可执行（复核失败）；"
                                    f"dp 快照 = {snap}")
+            if cf_mode != "off":
+                from my_ai.az_intent.ppo_v3_counterfactual import sampled as cf_sampled
+                round_no = int(state.round_index)
+                if cf_sampled(int(seed), int(player), round_no):
+                    cf_raw: float | None = None
+                    if cf_mode == "h16":
+                        from my_ai.az_intent.ppo_v3_counterfactual import estimate as cf_estimate
+                        # Guard the live root around clone-based branches. This catches
+                        # accidental live-state mutation before the real op is applied.
+                        before = (int(state.round_index), tuple(int(b.hp) for b in state.bases),
+                                  tuple(int(x) for x in state.coins))
+                        cf_raw, n_branch, cf_dt = cf_estimate(
+                            policy, state, int(player), op, int(seed), int(game_id), round_no,
+                            feat, board_dtype, macro, position_decider, int(max_rounds))
+                        after = (int(state.round_index), tuple(int(b.hp) for b in state.bases),
+                                 tuple(int(x) for x in state.coins))
+                        if before != after:
+                            raise RuntimeError("counterfactual branch mutated the live rollout state")
+                        cf_branches += int(n_branch)
+                        cf_seconds += float(cf_dt)
+                    cf_samples.append((int(player), round_no, cf_raw))
             coins_before = int(state.coins[int(player)])
             # B：**必须在 apply 之前**记父塔型（apply 之后 tower_type 已经被改掉了）
             upg_pair = None
@@ -896,6 +1051,17 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                 if _tw is not None:
                     upg_pair = (int(_tw.tower_type), int(op.arg1))
             state.apply_operation_list(int(player), [] if op is None else [op])
+            if external_opponent is not None:
+                external_opponent.set_opponent_ops(int(state.round_index), [] if op is None else [op])
+            if replay_ops is not None and op is not None:
+                try:
+                    replay_ops[player].append([int(x) for x in op.to_protocol_tokens()])
+                except Exception as exc:
+                    raise ValueError(
+                        f"cannot encode submitted replay op: seed={seed} game_id={game_id} "
+                        f"round={state.round_index} player={player} op={op!r}") from exc
+            if train_seat is not None and player != train_seat:
+                continue
             if upg_pair is not None:
                 upg_hist[upg_pair] = upg_hist.get(upg_pair, 0) + 1
             coins_after = int(state.coins[int(player)])
@@ -925,6 +1091,10 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             dia["coins"].append(coins_before)
             if coins_before >= 90:
                 dia["n_coins_ge90"] += 1
+            # ⭐ 260 = "一次连升两级"的门票（2026-12-13 应看板需求加）：单独计数，
+            # 这样直方图最右桶能拆成 200-260 / 260+ 两段，看板就能画第三根门槛线。
+            if coins_before >= 260:
+                dia["n_coins_ge260"] += 1
             if cls == BUILD_CLS:
                 dia["build_dcoin"] += coins_after - coins_before
                 dia["n_build"] += 1
@@ -954,6 +1124,10 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
                               if _COIN_BETA > 0.0 else 0),
                 **pos_extra,
             })
+            if entities is not None:
+                rows[-1]["entities"] = entities
+            if future is not None:
+                rows[-1].update(future)
             pending[player] = (len(rows) - 1, d_now)
             hist[cls] += 1
             if cls == HOLD_CLS:
@@ -964,11 +1138,18 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             t_sum["aux"] += t4 - t3
             t_sum["pos"] += t5 - t4
             t_sum["engine"] += t6 - t5
-        if not state.terminal:
+        if state.terminal:
+            if replay_ops is not None:
+                raise RuntimeError(
+                    f"cannot encode partial terminal round: seed={seed} game_id={game_id} "
+                    f"round={state.round_index}")
+        else:
             t0 = time.perf_counter()
             state.advance_round()
             t_sum["advance"] += time.perf_counter() - t0
             n_rounds += 1
+            if replay_ops is not None:
+                replay_history.append(replay_ops[0] + [None] + replay_ops[1])
         # ── 塔存活时间（**只读统计**，2026-11-24 加；**不影响任何决策/数值**）────────────
         #   逐回合快照 tower_id 集合：新出现的记出生回合，消失的那一刻结算存活回合数。
         #   为什么要它：判据③「塔存活时间是否变长」。注意**局面长度不是代理**——
@@ -1069,15 +1250,18 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "n_upg_argmax": int(dia["n_upg_argmax"]),
             "n_upg_chosen": int(dia["n_upg_chosen"]),
             "n_coins_ge90": int(dia["n_coins_ge90"]),
+            "n_coins_ge260": int(dia["n_coins_ge260"]),
             "coins_p10": float(np.percentile(dia["coins"], 10)) if dia["coins"] else float("nan"),
             "coins_p50": float(np.percentile(dia["coins"], 50)) if dia["coins"] else float("nan"),
             "coins_p90": float(np.percentile(dia["coins"], 90)) if dia["coins"] else float("nan"),
-            # 逐决策金币直方图（**只统计**）：桶 = [0,50) [50,100) [100,150) [150,200) [200,∞)
-            # 给看板的"iter 详情窗"画金币分布用（门槛：闪电 90 / 二级塔 200）。
+            # 逐决策金币直方图（**只统计**）：桶 = [0,50) [50,100) [100,150) [150,200) [200,260) [260,∞)
+            # 给看板的"iter 详情窗"画金币分布用；三条门槛：闪电 90 / 二级塔 200 / 连升两级 260。
+            # ⚠️ 2026-12-13 从 5 桶扩到 6 桶（把原来的 200+ 拆成 200-260 / 260+）：
+            #    老 run 的 jsonl 里还是 5 个数，看板按长度自适应（见 `app.js` 的 `coinBins()`）。
             "coins_hist": ([int(x) for x in np.histogram(
                 np.clip(np.asarray(dia["coins"], dtype=np.float64), 0, None),
-                bins=[0.0, 50.0, 100.0, 150.0, 200.0, np.inf])[0]]
-                if dia["coins"] else [0, 0, 0, 0, 0]),
+                bins=[0.0, 50.0, 100.0, 150.0, 200.0, 260.0, np.inf])[0]]
+                if dia["coins"] else [0, 0, 0, 0, 0, 0]),
             "build_dcoin_sum": float(dia["build_dcoin"]), "n_build": int(dia["n_build"]),
             "down_dcoin_sum": float(dia["down_dcoin"]), "n_down": int(dia["n_down"]),
             # ⭐ coin shaping 的剂量读数（`β_c=0` ⇒ 恒 0 ⇒ 与改动前同值）
@@ -1087,6 +1271,18 @@ def collect_game_policy(policy: Policy, seed: int, *, max_rounds: int = DEFAULT_
             "coin_shape_sum": float(dia["sum_r_shape"]),
             "n_coin_shape_hit": int(dia["n_coin_shape_hit"]),
         })
+        if cf_mode != "off":
+            stats_out["cf_advantage_samples"] = cf_samples
+            stats_out["cf_advantage_seconds"] = float(cf_seconds)
+            stats_out["cf_advantage_branches"] = int(cf_branches)
+        if external_opponent is not None:
+            stats_out["external_wait_s"] = float(external_opponent.stats["total_ms"]) / 1000.0
+            stats_out["external_decisions"] = int(external_opponent.stats["asks"])
+        if record_replay:
+            stats_out["replay"] = {"seed": int(seed), "game_id": int(game_id),
+                                   "history": replay_history,
+                                   "n_rounds": len(replay_history),
+                                   "terminal": terminal, "truncated": not terminal}
     policy.train(_was_training)        # 还原调用方设定的模式（异常路径不还原：那时已经该停了）
     return rows
 
@@ -1107,6 +1303,9 @@ def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
     rows = list(rows)
     if not rows:
         raise ValueError("空 rows")
+    if any(k in row for row in rows for k in RolloutBuffer.FUTURE_COLUMNS):
+        return rows_to_buffer_prealloc(rows, n_macro=n_macro, board_dtype=board_dtype,
+                                       reward_key=reward_key, check_fields=check_fields)
     missing = [k for k in ROW_FIELDS if k not in rows[0]] if check_fields else []
     if missing:
         raise KeyError(f"rows 缺字段 {missing}（不是 `collect_game_policy` 产的？）")
@@ -1126,6 +1325,12 @@ def rows_to_buffer(rows: Sequence[dict], *, n_macro: int | None = None,
         "game_id": torch.as_tensor([r["game_id"] for r in rows], dtype=torch.int64),
         "q_center": torch.as_tensor([r.get("q_center", 0.0) for r in rows], dtype=torch.float64),
     }
+    has_entities = ["entities" in r for r in rows]
+    if any(has_entities) and not all(has_entities):
+        raise ValueError("hybrid entities 列必须在每行都存在或都不存在")
+    if all(has_entities):
+        cols["entities"] = torch.as_tensor(
+            np.stack([r["entities"] for r in rows], axis=0), dtype=torch.float32)
     if int(cols["avail_mask"].shape[-1]) != n_macro:
         raise ValueError(f"avail_mask 宽 {cols['avail_mask'].shape[-1]} ≠ n_macro {n_macro}")
     return RolloutBuffer.from_tensors(cols, board_dtype=board_dtype)
@@ -1140,6 +1345,11 @@ def buffer_fingerprint(rows: Sequence[dict]) -> dict[str, Any]:
     for r in rows:
         h.update(np.asarray(r["board"], dtype=np.float32).tobytes())
         h.update(np.asarray(r["stats"], dtype=np.float32).tobytes())
+        if "entities" in r:
+            h.update(np.asarray(r["entities"], dtype=np.float32).tobytes())
+        if "future_board" in r:
+            for key in RolloutBuffer.FUTURE_COLUMNS:
+                h.update(np.ascontiguousarray(r[key]))
         h.update(int(r["macro_id"]).to_bytes(4, "little", signed=True))
         h.update(int(r["round"]).to_bytes(4, "little", signed=True))
     return {"n": len(rows), "board_stats_hash": h.hexdigest(),
@@ -1164,6 +1374,57 @@ def load_buffer(path: str | os.PathLike) -> RolloutBuffer:
     blob = torch.load(str(path), map_location="cpu", weights_only=False)
     # **M13**：老 buffer 没有 `board_dtype` ⇒ 从列 dtype 推断（fp16 的列不升回 fp32）
     return RolloutBuffer.from_tensors(blob["cols"], board_dtype=blob.get("board_dtype"))
+
+
+def write_replay_shard(game_stats: Sequence[dict], out_dir: str | os.PathLike, *,
+                       iter_index: int, run_name: str = "", config_id: str = "",
+                       notes: str = "") -> str | None:
+    """Write one iteration's optional replay histories atomically via replay_min ShardWriter.
+
+    Per-game encoding errors include seed/game_id context. The target is replaced only after
+    the writer has closed a complete shard; a failed attempt removes its unique temporary file.
+    """
+    from test_match.replay_min import CODE_ZLIB, ShardWriter, encode_game
+
+    games = []
+    for st in sorted(game_stats, key=lambda x: int(x.get("game_id", -1))):
+        rec = st.get("replay")
+        if rec is None:
+            raise ValueError(f"--save-replays requested but game_id={st.get('game_id')} has no history")
+        gid, seed = int(rec["game_id"]), int(rec["seed"])
+        history = rec.get("history") or []
+        if not history:
+            raise ValueError(f"empty replay history: seed={seed} game_id={gid}")
+        try:
+            blob = encode_game(seed, history)
+        except Exception as exc:
+            raise ValueError(f"replay_min encode failed: seed={seed} game_id={gid}") from exc
+        games.append((gid, seed, blob, bool(rec.get("truncated", False))))
+    if not games:
+        return None
+
+    replay_dir = Path(out_dir) / "replays"
+    replay_dir.mkdir(parents=True, exist_ok=True)
+    target = replay_dir / f"iter{int(iter_index):04d}.rpls"
+    tmp = replay_dir / f".{target.stem}.{os.getpid()}.{time.time_ns()}.tmp.rpls"
+    trunc_n = sum(1 for _, _, _, truncated in games if truncated)
+    prov_notes = "; ".join(x for x in (notes, f"truncated={trunc_n}/{len(games)}") if x)
+    try:
+        with ShardWriter(tmp, frame_games=256, codec=CODE_ZLIB,
+                         provenance={"run_name": run_name or Path(out_dir).name,
+                                     "config_id": config_id, "iter": int(iter_index),
+                                     "created_at": int(time.time()), "seed0": games[0][1],
+                                     "notes": prov_notes}) as writer:
+            for gid, _seed, blob, _truncated in games:
+                writer.add_game(gid, blob)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return str(target)
 
 
 # ─── 3. 并行骨架（每个 worker 自己 assert_cpp_engine） ──────────────────────
@@ -1224,6 +1485,12 @@ def policy_spec(policy: Policy, *, ckpt_path: str | os.PathLike | None = None,
                     "gn_groups": int(getattr(enc, "gn_groups", 8)),
                     "stats_dim": int(getattr(enc, "STATS_DIM", 42))}
     spec = {"arch": arch,
+            "quiet_future": bool(getattr(policy, "quiet_future", False)),
+            **({"quiet_future_variant": policy.quiet_future_branch.variant}
+               if getattr(policy, "quiet_future", False) else {}),
+            **({"hybrid_m": int(getattr(policy, "hybrid_m", 0)),
+                "hybrid_rope": bool(getattr(policy, "hybrid_rope", False))}
+               if arch == "hybrid" else {}),
             "n_params": int(sum(p.numel() for p in policy.parameters())),
             "small": (dict(getattr(policy, "small_kw", None) or {}) if arch == "small" else None),
             "backend": str(getattr(policy, "backend", "full")),
@@ -1270,7 +1537,10 @@ def build_policy(spec: dict[str, Any], state: dict[str, torch.Tensor] | None = N
                  stats_dim=int(spec.get("stats_dim", 42)), device=device, seed=seed,
                  arch=arch, small_ch=small.get("ch"), small_conv=small.get("n_conv"),
                  small_dropout=small.get("dropout"), head_mlp=head_mlp, critic=critic,
-                 value_ch=vcnn.get("ch"), value_conv=vcnn.get("n_conv"))
+                 value_ch=vcnn.get("ch"), value_conv=vcnn.get("n_conv"),
+                 hybrid_m=spec.get("hybrid_m", 0), hybrid_rope=spec.get("hybrid_rope", False),
+                 quiet_future=bool(spec.get("quiet_future", False)),
+                 quiet_future_variant=spec.get("quiet_future_variant", "plain"))
     backbone = spec.get("backbone")
     if backbone is not None and arch == "bb" and pol.backend == "full" and spec.get("ckpt_path") is None:
         from my_ai.network import AntWarNetwork
@@ -1350,33 +1620,69 @@ def _worker_init(spec: dict, state: dict, aux_lam: float | None, device: str,
               f"（torch import + 策略 + facade 自检）", file=sys.stderr, flush=True)
 
 
-def _unpack_job(job: tuple) -> tuple[Any, list[int], list[int], int, str, dict | None]:
-    """`(state, seeds, gids, max_rounds[, board_dtype[, logit_bonus]])`。
+def _unpack_job(job: tuple) -> tuple[Any, list[int], list[int], int, str, dict | None, bool]:
+    """`(state, seeds, gids, max_rounds[, board_dtype[, logit_bonus[, record_replay]]])`。
 
     第 5 项是 M12 的老格式（⇒ fp32）；第 6 项是**变体 B 的冻结偏置**（`None`/缺省 ⇒ 一行都不多跑）。
     尾部可选 ⇒ **老 job 元组的语义一字不变**（不是"传了一个 None 占位"）。
     """
     bonus = job[5] if len(job) >= 6 else None
+    record_replay = bool(job[6]) if len(job) >= 7 else False
     if len(job) >= 5:
-        return job[0], job[1], job[2], int(job[3]), str(job[4]), bonus
-    return job[0], job[1], job[2], int(job[3]), "fp32", bonus
+        return job[0], job[1], job[2], int(job[3]), str(job[4]), bonus, record_replay
+    return job[0], job[1], job[2], int(job[3]), "fp32", bonus, record_replay
 
 
 def _play_games(pol: Policy, seeds: Sequence[int], game_ids: Sequence[int], max_rounds: int,
                 feat: Any, aux: Any, board_dtype: str = "fp32",
-                logit_bonus: dict | None = None) -> tuple[list[dict], list[dict]]:
+                logit_bonus: dict | None = None,
+                record_replays: bool = False) -> tuple[list[dict], list[dict]]:
     """连打几局：返回 `(rows, 每局 stats)`；`stats[i]["n_rows"]` = 该局的决策数（**M13** 的清单）。"""
     rows: list[dict] = []
     stats: list[dict] = []
+    one_seat = os.environ.get("AZAI_PPO_V3_ONE_TRAIN_SEAT", "0") == "1"
+    external_every = int(os.environ.get("AZAI_PPO_V3_RUNNERUP_EVERY", "0"))
+    if external_every < 0 or (external_every and not one_seat):
+        raise ValueError("runner-up mixture requires one training seat and a nonnegative interval")
     _rec_dir = os.environ.get("AZAI_S1HP_TIE_REC_DIR", "").strip()
+    _distill_dir = os.environ.get("AZAI_PPO_V3_ADAPTIVE_DISTILL_DIR", "").strip()
+    if _distill_dir:
+        from my_ai.az_intent.ppo_v3_adaptive_distill import position_decider, save_game
+        if os.environ.get("AZAI_PPO_V3_POS_SOURCE", "").strip() != "adaptive_flat":
+            raise ValueError("adaptive distill sidecars require adaptive_flat position source")
+    else:
+        position_decider = None
+        save_game = None
     if _rec_dir:
         Path(_rec_dir).mkdir(parents=True, exist_ok=True)
     for seed, gid in zip(seeds, game_ids):
         st: dict[str, Any] = {}
         n0 = len(rows)
-        rows.extend(collect_game_policy(pol, int(seed), max_rounds=int(max_rounds),
-                                       game_id=int(gid), feat=feat, aux=aux, stats_out=st,
-                                       board_dtype=board_dtype, logit_bonus=logit_bonus))
+        options = dict(max_rounds=int(max_rounds), game_id=int(gid), feat=feat, aux=aux, stats_out=st,
+                       board_dtype=board_dtype, logit_bonus=logit_bonus,
+                       position_decider=position_decider, record_replay=record_replays)
+        ordinal = int(gid) % 10000
+        train_seat = ordinal % 2
+        options["train_seat"] = train_seat if one_seat else None
+        use_runnerup = external_every > 0 and (ordinal // 2) % external_every == 0
+        if use_runnerup:
+            from test_match.runnerup_oracle import RunnerUpOracle
+
+            with RunnerUpOracle(int(seed), player=1 - train_seat, timeout=60, keep_history=False) as opponent:
+                game_rows = collect_game_policy(pol, int(seed), external_opponent=opponent, **options)
+        else:
+            game_rows = collect_game_policy(pol, int(seed), **options)
+        if one_seat:
+            st.update(train_seat=train_seat, training_decisions=len(game_rows),
+                      opponent_policy="runnerup" if use_runnerup else "selfplay")
+        if save_game is not None:
+            n_trace, n_bytes = save_game(game_rows, seed=int(seed), game_id=int(gid),
+                                         out_dir=_distill_dir)
+            st["adaptive_distill_samples"] = int(n_trace)
+            st["adaptive_distill_bytes"] = int(n_bytes)
+            print(f"[distill] iter={int(gid)//10000} game_id={gid} seed={seed} "
+                  f"samples={n_trace} bytes={n_bytes}", flush=True)
+        rows.extend(game_rows)
         st["n_rows"] = len(rows) - n0                     # **M13**：预分配要靠这个数
         _dump_tie_rec(st, int(seed), int(gid), _rec_dir)   # **E26**：平局明细（默认关 ⇒ 空转）
         stats.append(st)
@@ -1430,7 +1736,7 @@ def _collect_chunk(job: tuple) -> dict[str, Any]:
     ⚠️ 这是 `--buffer-mode copy` 的路径：`rows` 要**整份 pickle 回主进程**（本身就占一份内存）。
     预分配路径走 `_collect_play` / `_collect_dump`（两阶段 + 共享内存），见 `collect_prealloc`。
     """
-    state, seeds, game_ids, max_rounds, board_dtype, logit_bonus = _unpack_job(job)
+    state, seeds, game_ids, max_rounds, board_dtype, logit_bonus, record_replay = _unpack_job(job)
     pol = _W["policy"]
     if state is not None:
         pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
@@ -1438,7 +1744,7 @@ def _collect_chunk(job: tuple) -> dict[str, Any]:
     aux = resolve_aux(_AUTO, lam=_W["aux_lam"])
     feat = default_feat()
     rows, stats = _play_games(pol, seeds, game_ids, max_rounds, feat, aux, board_dtype,
-                              logit_bonus=logit_bonus)
+                              logit_bonus=logit_bonus, record_replays=record_replay)
     out: dict[str, Any] = {"seeds": list(seeds), "stats": stats}
     out_dir = _W.get("out_dir")
     if out_dir:                                   # 大 batch：落到磁盘，只回传路径（省 IPC 内存）
@@ -1456,7 +1762,7 @@ def _collect_play(job: tuple) -> dict[str, Any]:
     回传的是 `{每局 n_rows, stats}`（几十 KB）⇒ 主进程拿到总数就能**一次性分配**，
     没有任何一份整表要跨进程搬。rows 在阶段 3 被 `_collect_dump` 写进共享内存后才 `pop` 掉。
     """
-    state, seeds, game_ids, max_rounds, board_dtype, logit_bonus = _unpack_job(job)
+    state, seeds, game_ids, max_rounds, board_dtype, logit_bonus, record_replay = _unpack_job(job)
     pol = _W["policy"]
     if state is not None:
         pol.load_state_dict({k: torch.as_tensor(v) for k, v in state.items()}, strict=True)
@@ -1464,7 +1770,7 @@ def _collect_play(job: tuple) -> dict[str, Any]:
     aux = resolve_aux(_AUTO, lam=_W["aux_lam"])
     feat = default_feat()
     rows, stats = _play_games(pol, seeds, game_ids, max_rounds, feat, aux, board_dtype,
-                              logit_bonus=logit_bonus)
+                              logit_bonus=logit_bonus, record_replays=record_replay)
     games = _W.setdefault("games", {})
     off = 0
     for st in stats:                              # rows 是连续的 ⇒ 切片（**只切引用，不拷数据**）
@@ -1474,6 +1780,30 @@ def _collect_play(job: tuple) -> dict[str, Any]:
     return {"stats": stats,
             "n_rows": {int(s["game_id"]): int(s["n_rows"]) for s in stats},
             "board_dtype": str(board_dtype)}
+
+
+def _play_to_file(job: tuple) -> dict[str, Any]:
+    """One game per job, so worker RAM does not scale with games per iteration."""
+    play_job, directory, layout, verify, reward_key = job
+    result = _collect_play(play_job)
+    (gid,) = result["n_rows"]
+    rows = _W["games"].pop(gid)
+    plan = column_plan(len(rows), **layout)
+    raw = np.memmap(Path(directory) / f"{gid}.bin", mode="w+", dtype=np.uint8,
+                    shape=(max(plan["nbytes"], 1),))
+    cols = columns_from_buffer(raw, plan)
+    if write_rows_into(cols, 0, rows, reward_key=reward_key) != len(rows):
+        raise RuntimeError(f"incomplete spool for game {gid}")
+    if verify:
+        result["fp"] = rows_fingerprint(rows, reward_key=reward_key,
+                                        board_dtype=plan["board_dtype"])
+    return result
+
+
+def _copy_game(path, plan, dest, offset):
+    raw = np.memmap(path, mode="r", dtype=np.uint8)
+    for key, src in columns_from_buffer(raw, plan).items():
+        dest[key][offset:offset + len(src)] = src
 
 
 def _collect_dump(job: tuple) -> dict[str, Any]:
@@ -1624,6 +1954,7 @@ class ResidentPool:
     def collect(self, state: dict, seeds: Iterable[int], *, max_rounds: int = DEFAULT_MAX_ROUNDS,
                 game_id0: int = 0, rows_out: list | None = None, board_dtype: str = "fp32",
                 sort_by_game: bool = False, logit_bonus: dict | None = None,
+                record_replays: bool = False,
                 live_path: Any = None, iter_no: int | None = None,
                 ) -> tuple[list[dict], list[dict], dict[str, float]]:
         """`policy.state_dict()` + seeds ⇒ `(rows, 每局汇总, 耗时分解)`（**copy 路径**，M12 行为不变）。
@@ -1637,15 +1968,17 @@ class ResidentPool:
             raise ValueError("seeds 为空")
         if self.out_dir:
             Path(self.out_dir).mkdir(parents=True, exist_ok=True)
-        # 开了实时进度（`live_path`）⇒ 把块切细到 **2×workers** 个：按 workers 切块时所有块几乎
-        # 同时结束，进度会是"0 卡 90% 的时间、然后一下跳到 100%"，没有意义。切细后每块 1~2 局，
-        # 进度大约每 10 s 动一次；代价只是多 pickle 几份 state_dict（每份 ~2 MB）。
+        # 开了实时进度（`live_path`）⇒ **一局一个 job**：按 workers 切块时所有块几乎同时结束，
+        # 进度会"0 卡 90% 的时间、然后一下跳到 100%"（用户实测：64 局/8 workers、每局 40 s ⇒
+        # 一块 4 局 = 160 s 才动一次）。一局一个 job 后大约每 40 s 动一次；
+        # 代价是多 pickle 几份 state_dict（每份 ~2 MB，64 局 ≈ 128 MB/iter，相对分钟级的打局可忽略）。
         # **不传 live_path 时切法一字不改**（老行为逐位不变）。
-        n_chunk = (min(len(seeds), 2 * self.workers) if live_path
+        n_chunk = (len(seeds) if live_path
                    else max(1, min(self.workers, len(seeds))))
         pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
         chunks = [pairs[i::n_chunk] for i in range(n_chunk)]      # 交错切分（局长差异小，够均衡）
-        jobs = [self._job(state, ch, int(max_rounds), str(board_dtype), logit_bonus)
+        jobs = [self._job(state, ch, int(max_rounds), str(board_dtype), logit_bonus,
+                          record_replays=record_replays)
                 for ch in chunks]
         t0 = time.perf_counter()
         results = self._map_tracked(_collect_chunk, jobs, live_path, iter_no=iter_no,
@@ -1681,18 +2014,30 @@ class ResidentPool:
 
     @staticmethod
     def _job(state: dict | None, ch: list[tuple[int, int]], max_rounds: int,
-             board_dtype: str, logit_bonus: dict | None) -> tuple:
+             board_dtype: str, logit_bonus: dict | None,
+             *, record_replays: bool = False) -> tuple:
         """组一个 worker job。`logit_bonus is None` ⇒ **仍是 5 元组**（老格式，逐位/语义都不变）。"""
         base = (state, [p[0] for p in ch], [p[1] for p in ch], int(max_rounds), str(board_dtype))
-        return base if logit_bonus is None else base + (logit_bonus,)
+        if not record_replays:
+            return base if logit_bonus is None else base + (logit_bonus,)
+        return base + (logit_bonus, True)
 
-    def collect_prealloc(self, state: dict | None, seeds: Iterable[int], *, n_macro: int,
+    def collect_prealloc(self, state, seeds, *, ipc="shm", spool_dir=None, **kwargs):
+        """File IPC stages individual games separately from the final mapped buffer."""
+        if ipc == "file":
+            with tempfile.TemporaryDirectory(dir=spool_dir, prefix="ppo-games-") as tmp:
+                return self._collect_prealloc(state, seeds, ipc=ipc, staging=Path(tmp), **kwargs)
+        return self._collect_prealloc(state, seeds, ipc=ipc, **kwargs)
+
+    def _collect_prealloc(self, state: dict | None, seeds: Iterable[int], *, n_macro: int,
+                         staging: Path | None = None,
                          max_rounds: int = DEFAULT_MAX_ROUNDS, game_id0: int = 0,
                          board_dtype: str = "fp32", ipc: str = "shm",
                          stats_dim: int | None = None, verify: bool = True,
                          reward_key: str = "reward",
                          board_shape: Sequence[int] = BOARD_SHAPE,
                          logit_bonus: dict | None = None,
+                         record_replays: bool = False,
                          live_path: Any = None, iter_no: int | None = None,
                          ) -> tuple[RolloutBuffer, list[dict], dict[str, Any]]:
         """**M13 预分配路径**：两阶段 + (共享内存 | 分块流式) ⇒ `(buffer, 每局汇总, 耗时/内存)`。
@@ -1713,11 +2058,11 @@ class ResidentPool:
         seeds = [int(s) for s in seeds]
         if not seeds:
             raise ValueError("seeds 为空")
-        if str(ipc) not in ("shm", "stream"):
-            raise ValueError(f"ipc 只能是 ('shm','stream')，收到 {ipc!r}")
+        if ipc not in ("shm", "stream", "file"):
+            raise ValueError(f"unknown prealloc ipc {ipc!r}")
         bd = str(board_dtype).lower()
-        # 同 `collect()`：开实时进度就把块切细到 2×workers（太粗的话进度会"卡在 0 然后跳满"）
-        n_chunk = (min(len(seeds), 2 * self.workers) if live_path
+        # 同 `collect()`：开实时进度就一局一个 job（太粗的话进度会"卡在 0 然后跳满"）
+        n_chunk = (len(seeds) if live_path or ipc == "file"
                    else max(1, min(self.workers, len(seeds))))
         pairs = [(int(s), int(game_id0) + i) for i, s in enumerate(seeds)]
         chunks = [pairs[i::n_chunk] for i in range(n_chunk)]
@@ -1725,11 +2070,24 @@ class ResidentPool:
         t_all0 = time.perf_counter()
 
         # ── 阶段 1：打局（rows 留在 worker，只回传清单）────────────────────────────
-        jobs = [self._job(state, ch, int(max_rounds), bd, logit_bonus) for ch in chunks]
+        jobs = [self._job(state, ch, int(max_rounds), bd, logit_bonus,
+                          record_replays=record_replays) for ch in chunks]
         t0 = time.perf_counter()
         # 粒度 = **每个 worker 块**（`n_chunk = min(workers, 局数)`，8 workers ⇒ 32 局 8 次更新）
-        results = self._map_tracked(_collect_play, jobs, live_path, iter_no=iter_no,
+        entity_shape = None
+        if self.spec.get("arch", "bb") == "hybrid":
+            from my_ai.az_intent.ppo_hybrid_observation import ENTITY_SHAPE
+            entity_shape = ENTITY_SHAPE
+        layout = dict(n_macro=n_macro, board_shape=board_shape, board_dtype=bd,
+                      stats_dim=int(stats_dim if stats_dim is not None else self.spec.get("stats_dim", 42)),
+                      entity_shape=entity_shape, quiet_future=bool(self.spec.get("quiet_future", False)))
+        play = _collect_play
+        if ipc == "file":
+            play = _play_to_file
+            jobs = [(job, staging, layout, verify, reward_key) for job in jobs]
+        results = self._map_tracked(play, jobs, live_path, iter_no=iter_no,
                                     total=len(seeds))
+        file_fps = {next(iter(r["n_rows"])): r["fp"] for r in results if "fp" in r}
         t_play = time.perf_counter() - t0
         n_of: dict[int, int] = {}
         stats: list[dict] = []
@@ -1749,8 +2107,7 @@ class ResidentPool:
             offsets[g] = off
             off += int(n_of[g])
         n_total = off
-        sd = int(stats_dim if stats_dim is not None else self.spec.get("stats_dim", 42))
-        plan = column_plan(n_total, n_macro, stats_dim=sd, board_dtype=bd, board_shape=board_shape)
+        plan = column_plan(n_total, **layout)
         t0 = time.perf_counter()
         shm = None
         if str(ipc) == "shm":
@@ -1760,6 +2117,12 @@ class ResidentPool:
             cols = columns_from_buffer(shm.buf, plan)
             resources: list[Any] = [shm]
             shm_name: str | None = shm.name
+        elif ipc == "file":
+            # The mapping stays alive through ndarray views held by external tensors.
+            with tempfile.TemporaryFile(dir=staging.parent) as backing:
+                backing.truncate(max(plan["nbytes"], 1))
+                raw = np.memmap(backing, mode="r+", dtype=np.uint8)
+            cols, resources, shm_name = columns_from_buffer(raw, plan), [], None
         else:
             raw = np.empty(max(int(plan["nbytes"]), 1), dtype=np.uint8)
             cols, resources, shm_name = columns_from_buffer(raw, plan), [raw], None
@@ -1779,6 +2142,14 @@ class ResidentPool:
                 for res in self._map(_collect_dump, dump_jobs):
                     written += int(res["written"])
                     fps.extend(res["fps"])
+            elif ipc == "file":
+                for gid in gids:
+                    path = staging / f"{gid}.bin"
+                    _copy_game(path, column_plan(n_of[gid], **layout), cols, offsets[gid])
+                    path.unlink()
+                    written += n_of[gid]
+                    if verify:
+                        fps.append(dict(game_id=gid, offset=offsets[gid], fp=file_fps[gid]))
             else:
                 stream_jobs = [(offsets, bool(verify), reward_key, bd)
                                for _ in range(max(1, int(self.workers)))]

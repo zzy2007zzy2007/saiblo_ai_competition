@@ -51,6 +51,20 @@ import numpy as np
 # 默认 H / top-K（harness 与搜索共用同一口径；env 只是默认值来源）
 H_DEFAULT = int(os.environ.get("AZAI_S1HP_H", "32"))
 TOPK_DEFAULT = int(os.environ.get("AZAI_S1HP_TOPK", "24"))
+_S1HP_CRITIC = {}
+
+
+def _critic_leaf():
+    raw = os.environ.get("AZAI_S1HP_CRITIC_CKPT",
+                         "checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt")
+    if raw not in _S1HP_CRITIC:
+        from my_ai.az_intent.critic_leaf import load_critic_leaf
+        from my_ai.az_intent.ppo_v3_collect import default_feat
+
+        _S1HP_CRITIC[raw] = load_critic_leaf(ckpt=raw,
+                                             feature_extractor=default_feat(),
+                                             batch_size=64)
+    return _S1HP_CRITIC[raw]
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -401,6 +415,47 @@ def score_cells_s1hp_with_meta(state, player: int, cells, horizon: int = H_DEFAU
         meta["n_prescreen"] = int(idx.size)
         meta["prescreen"] = [(int(xs[i]), int(ys[i])) for i in idx]
     meta["t_pre_ms"] = (_time.perf_counter() - t_pre0) * 1000.0
+
+    leaf_source = os.environ.get("AZAI_S1HP_LEAF_SOURCE", "hp").strip().lower()
+    if leaf_source not in ("hp", "critic"):
+        raise ValueError(f"AZAI_S1HP_LEAF_SOURCE must be hp or critic: {leaf_source}")
+    if leaf_source == "critic":
+        from my_ai.az_intent.critic_leaf import hp_diff
+
+        t_roll0 = _time.perf_counter()
+
+        def advance(leaf):
+            for _ in range(horizon):
+                if leaf.terminal:
+                    break
+                leaf.advance_round()
+            return leaf
+
+        hold_leaf = advance(state.clone())
+        meta["hold_hp"] = int(hold_leaf.bases[player].hp)
+        leaves = [hold_leaf]
+        coords = []
+        for i in idx:
+            x, y = int(xs[i]), int(ys[i])
+            base = state.clone()
+            op = _make_op(x, y)
+            if not base.can_apply_operation(player, op, []):
+                meta["apply_fail"] += 1
+                continue
+            base.apply_operation_list(player, [op])
+            leaves.append(advance(base.clone()))
+            coords.append((x, y))
+        if coords:
+            values = _critic_leaf().values(leaves, player,
+                                            root_round=int(state.round_index),
+                                            hp_now=hp_diff(state, player))
+            scores = {xy: float(v - values[0]) for xy, v in zip(coords, values[1:])}
+            meta["deltas"] = list(scores.values())
+            meta["n_scored"] = len(scores)
+        else:
+            scores = {}
+        meta["t_roll_ms"] = (_time.perf_counter() - t_roll0) * 1000.0
+        return scores, meta
 
     # ── HOLD 基线（CRN 起点；从**同一个** state clone ⇒ 与每个候选同一条 RNG 流）
     t_roll0 = _time.perf_counter()

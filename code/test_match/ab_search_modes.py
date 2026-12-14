@@ -208,6 +208,12 @@ def main() -> int:
     ap.add_argument("--seeds", type=int, nargs="+", default=[7])
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--out-dir", default="training_history/ab_flat")
+    ap.add_argument("--ai-script", default=str(BRIDGE),
+                    help="协议 AI 脚本；默认 az_bridge_ai.py，PPO 镜像可指定 ppo_v3_ai.py")
+    ap.add_argument("--flat-ai-script", default=None,
+                    help="A 挑战臂协议脚本；默认沿用 --ai-script")
+    ap.add_argument("--mcts-ai-script", default=None,
+                    help="B 对照臂协议脚本；默认沿用 --ai-script")
     ap.add_argument("--flat-env", default=DEFAULT_FLAT_ENV)
     ap.add_argument("--mcts-env", default=DEFAULT_MCTS_ENV)
     ap.add_argument("--timeout", type=float, default=4 * 3600.0)
@@ -408,10 +414,18 @@ def main() -> int:
         flat_is_p0 = (seed % 2 == 0) if flat_side_in is None else (flat_side_in == 0)
         env0 = args.flat_env if flat_is_p0 else args.mcts_env
         env1 = args.mcts_env if flat_is_p0 else args.flat_env
+        flat_script = Path(args.flat_ai_script or args.ai_script)
+        mcts_script = Path(args.mcts_ai_script or args.ai_script)
+        if not flat_script.is_absolute():
+            flat_script = REPO / flat_script
+        if not mcts_script.is_absolute():
+            mcts_script = REPO / mcts_script
+        ai0_script = flat_script if flat_is_p0 else mcts_script
+        ai1_script = mcts_script if flat_is_p0 else flat_script
         cmd = [sys.executable, "-u", str(REPO / "code/test_match/match_via_sdk.py"),
                "--trace-ops",
-               f"--ai0={BRIDGE.as_posix()}",
-               f"--ai1={BRIDGE.as_posix()}",
+               f"--ai0={ai0_script.as_posix()}",
+               f"--ai1={ai1_script.as_posix()}",
                f"--ai0-env={env0}",
                f"--ai1-env={env1}"]
         if args.rounds is not None:

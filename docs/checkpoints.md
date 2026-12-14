@@ -15,6 +15,8 @@
 
 | 文件 | 来源路径 | 大小 | 是什么 / 为什么留 |
 |---|---|---|---|
+| `c033_build_learned_proposal.pt` | `training_history/expert_proposal_training_fix_20261210/best_validation_provisional.pt` | 162 KiB | C033-A 冻结的建塔补位位置网。供冠军、亚军开发外战及后续独立评测复现，SHA-256 `aca1a43116b5aa61d5eb526efbc01a56cb0ed086f42c219c730ce04b3f1d547e`。[外战配置与方案](plan_c033_external_confirmation_20261210.md) |
+| `position_q_distill_expanded_20261201.pt` | `training_history/adaptive_position_q_vs_n_expanded_20261201/position_q.pt` | 222 KiB | small CNN 位置 Q 蒸馏网，iter 1–8 搜索样本训练，按验证损失选 epoch 6。用于复现 adaptive flat 位置先验及 M52 闪电 S1HP 的位置网预筛。SHA256 `5ab6f25206828fc7c34b6d0297296e56fa4007a010df036625b3297695fcf118`。见 [扩充位置数据与位置先验 A/B](adaptive_position_prior_ab_20261201.md)。 |
 | `ppo_position_e3_iter0150.pt` | `training_history/ppo_position_e3_150iter_20261128/iter0150.pt` | 671 KiB | 独立位置 PPO 首次 150 iter 长训的最终产物；固定 E3 类网，位置网从零训练。保存为后续位置策略评测基准，**强度尚未验证**。SHA256 `e1bbb6dedd9a8a83f7687899bf16e0f076a5c1265d002fbbdcf1755607e8ac9f`；详见 `docs/plan_ppo_independent_position_net_20261128.md` 和 `docs/experiment_log.md`。 |
 | ppo_e34c_c1_eta2x_m1500_iter0080.pt | 	raining_history/ppo_v3_e34c_c1_eta2x_m1500_100it/iter0080.pt | 387 KB | **E34c 臂（count 制退火 + η×2 + M=1500）的 iter0080**：ppo_v3_ckpt/1，rch=small/head-mlp 64/**pos-source s1hp**/gamma 0.995。用途：docs/match_sniper_vs_quickplus_20261127.md 的 SNIPER vs QUICK_PLUS 类偏置 A/B（部署镜像里 L2 不可达，见该文 §7） |
 | `posnet_A_k5_m32.pt` | `training_history/vprior/posnet_A_k5_m32.pt` | 6.5 MB | **钉死 ckpt**：当前协议的 `AZAI_CKPT`，**第一里程碑（M6c-ROOT）用的就是它**。血统见 `docs/next_step_survey_20261005.md` §1 |
@@ -594,3 +596,26 @@ e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
 - **训练配置**：`--pos-source s1hp --head-mlp 64`，40 iter
 - **实测**：E2 vs E1 = 62.5%（镜像，Δhp +0.62 不显著）；其 churn 是 E1 的 2.2×（P(DOWN) 27.9% vs 12.4%）
 - 校验：`94bc9a302a864657afd2b0787e79d86b8b7e064061da3c78ead2c2bc1fd2d78e`
+
+### `ppo_m52_selfplay_pilot8_seed740.pt`（C048 训练对照）
+
+- 源文件 `training_history/ppo_runnerup_mixture_20261211/pilot_control/iter0008.pt`。从 C002 所用 E3 actor 与 G99 `vsep` critic 的合并权重开始，纯自博弈 8 轮，累计抽取 16,384 条我方决策更新。64 局均到原生终局，适用训练检查全部通过。
+- 对战通过 `AZAI_M52_ACTOR_CKPT` 加载此 actor，叶评估仍取冻结的 C002 G99 critic。实战强度待测。[训练和评测方案](plan_ppo_runnerup_mixture_20261211.md)
+- SHA256 `01758e6bb065ce3bd21b7b8efe83582f1f9816eb89e7cda478b4672a0b572f0c`
+
+### `ppo_m52_runnerupmix25_pilot8_seed740.pt`（C049 混合续训）
+
+- 源文件 `training_history/ppo_runnerup_mixture_20261211/pilot_mixed/iter0008.pt`。与 C048 同一起点续训 8 轮，每轮采 6 局自博弈和 2 局亚军，累计更新 16,384 条我方决策，其中 3,795 条来自对亚军。全部 64 局达到原生终局，适用训练检查全部通过。
+- 对战加载此 actor 和冻结的 C002 G99 叶 critic。棋力待三组固定配对验证。[训练和评测方案](plan_ppo_runnerup_mixture_20261211.md)
+- SHA256 `7b3849a5fbffdd732dbec8a8e2804600eb402d761a40b128b740ab6a9f395f28`
+
+## 2026-12-13 C066 冻结 E3 的静默未来候选
+
+- [c066_e3_quiet_balanced_frozen48.pt](../checkpoints/c066_e3_quiet_balanced_frozen48.pt) 来自 training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213/iter0048.pt，445,461 字节。
+- E3 iter150 原始 actor 全部冻结。16 帧真实 RNG 静默观测，balanced 残差，独立 vsep，12 + 36 轮，32 局/轮，minibatch 512，γ=0.99、λ=1。续训时 Adam 重置。直接 top-1 + S1HP 对 C015 首测 40/64，未验证搜索部署增益。[方案](plan_ppo_quiet_future_20261213.md)
+- SHA256 2f4000d5aa027e6844d5c035a7d38a92d288162e577642ee2a4d3d260af4f001
+
+## 2026-12-13 C074 静默未来独立选类候选
+
+- [c074_e3_quiet_balanced_frozen96.pt](../checkpoints/c074_e3_quiet_balanced_frozen96.pt) 来自 training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0096.pt，SHA256 1885691d9c516486550177d554e25aa978dd11437e2083246f9dced3dc8fa85b。
+- 从 C066 载入 actor 和 vsep，重置 Adam，续 48 轮，每轮 48 局，仍冻结 E3。直接用 top-1 + S1HP 对 C066 得 86/128，收益主要在后手。[训练与对战](plan_ppo_quiet_future_20261213.md)

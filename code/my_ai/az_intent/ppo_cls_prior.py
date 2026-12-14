@@ -57,6 +57,27 @@ def _load() -> dict:
     return _CACHE
 
 
+def actor_observation(policy, state, player: int, feat, board, stats, *,
+                      device="cpu", batched=True) -> dict:
+    """Build one actor input for search ranking or direct play."""
+    import torch
+
+    inputs = {}
+    if getattr(policy, "quiet_future", False):
+        from my_ai.az_intent.ppo_v3_collect import quantize_board
+        from my_ai.az_intent.quiet_future_obs import encode_quiet_future_fp16
+
+        _, board = quantize_board(board, getattr(policy, "board_dtype", "fp32"))
+        inputs.update(encode_quiet_future_fp16(state, player, feat))
+    elif getattr(policy, "arch", "bb") == "hybrid":
+        from my_ai.az_intent.ppo_hybrid_observation import encode_entities
+
+        inputs["entities"] = np.asarray(encode_entities(state, player), dtype=np.float32)
+    inputs.update(board=board, stats=stats)
+    return {name: torch.from_numpy(array[None] if batched else array).to(device)
+            for name, array in inputs.items()}
+
+
 def class_probs(state: Any, player: int) -> dict[int, float]:
     """`{cls: prob}`（只在可用类上归一化）。"""
     from my_ai.az_intent.ppo_v3 import masked_log_softmax
@@ -73,11 +94,11 @@ def class_probs(state: Any, player: int) -> dict[int, float]:
     obs = feat.encode_observation(state, int(player), np.zeros(96))
     b = np.asarray(obs["board"], dtype=np.float32)
     s = np.asarray(obs["stats"], dtype=np.float32)
+    policy_obs = actor_observation(pol, state, int(player), feat, b, s)
     if s.shape[0] != c["stats_dim"]:
         raise RuntimeError(f"obs stats {s.shape[0]} ≠ 策略期望 {c['stats_dim']}")
     with torch.no_grad():
-        lg = pol({"board": torch.from_numpy(b).unsqueeze(0),
-                  "stats": torch.from_numpy(s).unsqueeze(0)})
+        lg = pol(policy_obs)
         lp = masked_log_softmax(lg.view(1, -1), torch.from_numpy(mask).view(1, -1))[0]
     pr = lp.exp().cpu().numpy()
     return {int(cl): float(pr[i]) for i, cl in enumerate(macro) if mask[i]}

@@ -1061,7 +1061,7 @@ network.py 对比验证 max|diff| = 0）：`gapmask / gapmax / region / grid / a
   bash _tmp_v50pool_npz.sh
   ```
 - **output**: `training_history/runs/20260913_140345_v50pool_npz/output.log`
-- **result**: _待填_
+- **result**: 32/32 局有效引擎终局，0 非法。
 
 ## 2026-09-13 17:26:41 — v50label_2x2
 
@@ -1072,7 +1072,7 @@ network.py 对比验证 max|diff| = 0）：`gapmask / gapmax / region / grid / a
   bash _tmp_v50label_2x2.sh
   ```
 - **output**: `training_history/runs/20260913_172641_v50label_2x2/output.log`
-- **result**: _待填_
+- **result**: 7/7 预注册通过根完成完整原生终局，全部严格复现前缀、按序应用冻结两步操作组且零非法。分支相对历史存档 stock 的 ΔHP 为 +3,+26,+4,−4,+7,−10,+2（均值 +4.0），C002 胜 5/7，对照存档为 3/7。该样本经过双 salt 分数门槛筛选，且对照为历史终局，只作已选根的描述性分支结果，不是总体强度估计。[结果说明](c035_refund_quick_runnerup_terminal_20261210.md)
 
 ## 2026-09-13 20:28:22 — polpool_kgeo_arm
 
@@ -1083,7 +1083,7 @@ network.py 对比验证 max|diff| = 0）：`gapmask / gapmax / region / grid / a
   bash _tmp_polpool_kgeo.sh
   ```
 - **output**: `training_history/runs/20260913_202822_polpool_kgeo_arm/output.log`
-- **result**: _待填_
+- **result**: 更正 stderr suffix/tag 后完成 32/32 有效局；30 局到512回合，两局分别在446和462回合终局。A=UCB 挑战臂 13W–19L–0D（40.6%），P0 5/16、P1 8/16；平均 ΔHP(A−B)=−0.25，seed-paired bootstrap 95% [−3.53125,+2.8125]。A/B 动作计数 LIGHTNING 435/442、BUILD 1261/1321、HOLD 13524/13412、DOWNGRADE 1022/1075；两臂各16268次动作。游戏级延迟百分位中位数 p50/p95/p99(ms)：A 437/3242.5/3609，B 484.5/2867.5/3187.5。A 的32路日志均有 UCB marker，B 无；累计 UCB 15947 decisions、2162368 pulls（预算相等）、29965066 prefix advances。三组相同叶数的单CPU诊断，BUILD 576叶/18→110 critic forwards、DOWNGRADE 128叶/4→32、LIGHTNING 576叶/18→353；细节见 [C024 方案与结果](../../docs/plan_m52_flat_ucb1_rollouts_20261209.md)。
 
 ## 2026-09-13 22:13:07 — v50pool336_kgeo
 
@@ -18211,3 +18211,3233 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261129_040044_adaptive_flat_b16_beta025_vs_uniform64_64/output.log`
 - **result**: 独立 seed 7600000–7600031 双座位 64 局，A=`adaptive_flat(16m,β=.25,cap1024)`，B=全合法高预算 `uniform_flat`；同一 E3 iter50 动作类网 softmax。A **31W–33L（48.44%）**，Δhp(A−B) **−0.83 ± 1.42 HP**（逐局 SE），P0 12/32、P1 19/32；非法 0、64/64 裁判结果。整批 13894 秒，逐局墙钟 1231–2036 秒。与先前独立 16 局合计 A **38W–42L（47.5%）**、Δhp **−0.625 HP**；点估计落在允许损失 10 个百分点的范围内，但区间仍跨 40%，不能证明严格非劣。结果 `match_results/adaptive_flat_b16_beta025_vs_uniform64_64.json`。
+
+## 2026-11-29 09:58:54 — ppo_e3_adaptive_b16_smoke
+
+- **commit**: `590e803`（启动时 dirty tracked 7 files）
+- **cmd**: `bash code/run_ppo_e3_adaptive_flat.sh smoke`（原由 `code/run_logged.sh ppo_e3_adaptive_b16_smoke` 启动）
+- **output**: `training_history/runs/20261129_095854_ppo_e3_adaptive_b16_smoke/output.log`
+- **result**: Python 训练进程完成并写出 `summary.json`、`train.jsonl` 和 `iter0001.pt`；会话中断使 `run_logged.sh` 包装器未自动追加此条，因此按原始输出补录。E3 iter50 续训起点、`adaptive_flat(16m,β=.25,cap1024)`、M48 旧叶值网；1 iter / 64 局 / 64,540 决策，**wall_iter 8932.8s = 2小时28分53秒**，其中采集 8908.9s、更新 19.3s。相比前一段 s1hp 中位 448.3s/iter 慢 **19.9×**；50 iter 线性外推约 **124 小时（5.2 天）**。PPO 6 项闸门全 PASS，非法 0，ratio@epoch0 最大偏差 1.19e-6，clip_frac 0.0211，KL 0.001959，entropy 0.3849，critic explained variance 0.2645；最低可用内存 3153 MB。探索 β=0、goal bias=0，因此旧 ckpt 缺 `explore_state` 的通用警告对本配方无奖励/偏置作用。**50 iter 未启动**：当前配方显著超出此前讨论的十小时级训练规模，且同预算均分对照未显示 PUCT 棋力优势。冒烟 checkpoint 只作诊断，不列关键 checkpoint。
+
+## 2026-11-29 18:29:29 — flat_prob_schedule_matched
+
+- **commit**: `80aeac8` (dirty: 7 files)
+- **exit**: 0，用时 90s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_flat_probability_schedule.py
+  ```
+- **output**: `training_history/runs/20261129_182929_flat_prob_schedule_matched/output.log`
+- **result**: M48 前缀树 `K=48,N=64,H=16`、旧叶值网，同 3 个固定状态对照 `p(r)=exp(-r/3)` 与等期望动作数的恒定 `p=0.219418424`。实际动作/path 3.023→2.996；前四回合动作/path 2.170→0.660；树节点均值 45,171→33,404（−26.1%），不同叶子 2,999→2,893/3,072；搜索耗时均值 16.19→13.09 秒（−19.1%，1.24×）。3 个状态中 1 个改选。支持“后移分叉提升前缀缓存命中与速度”，但未测棋力，且当前 `adaptive_flat_pos.py` 无前缀缓存，不能把收益直接套过去。逐状态数据 `training_history/flat_prob_schedule_matched_20261129.json`，计划/限制见 `docs/plan_flat_rollout_probability_schedule_probe_20261129.md`。
+
+## 2026-11-29 12:43:26 — e3_vsep_g99_tierandom_noq_50x64
+
+- **commit**: `9e972f5` (dirty: 7 files)
+- **exit**: 0，用时 21693s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --gae-lam 1.0 --resume checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --resume-allow-missing-explore-state 1 --iters 50 --iters-mode relative --games-per-iter 64 --workers 8 --max-rounds 512 --gamma 0.99 --aux-lambda 0 --minibatch 4096 --ckpt-every 10 --seed 31 --device cuda --out-dir training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129
+  ```
+- **output**: `training_history/runs/20261129_124326_e3_vsep_g99_tierandom_noq_50x64/output.log`
+- **result**: 50/50 iter、3,200 局、3,178,428 决策、总 wall 21,693 秒；6 项 PPO 闸门全 iter PASS，非法/升级直方图不符 0。Q 网奖励系数 0、实际 `aux_abs_sum=0`。critic explained variance 前 10 iter 均值 0.144、末 10 为 0.220；有 Q 对照为 0.139→0.237。末 10 iter HOLD 47.59%、局长 494.99；有 Q 对照 55.51%、500.21。实际 BASIC→Producer 3,922 次、L2 0。最终 ckpt `training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt`；棋力对局待测，行为/EV 差异不能直接等同强度。
+
+## 2026-11-29 18:46:26 — e3_noq_adv_collect_iter31
+
+- **commit**: `55ffd1f` (dirty: 8 files)
+- **exit**: 3，用时 4s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --gae-lam 1.0 --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0030.pt --iters 31 --iters-mode total --collect-only --games-per-iter 64 --workers 8 --max-rounds 512 --gamma 0.99 --aux-lambda 0 --minibatch 4096 --seed 31 --device cuda --save-buffer training_history/ppo_e3_noq_adv_iter31/buffer.pt --out-dir training_history/ppo_e3_noq_adv_iter31
+  ```
+- **output**: `training_history/runs/20261129_184626_e3_noq_adv_collect_iter31/output.log`
+- **result**: 启动前由缺少 `explore_state` 的续训保护拒绝（exit 3、未采集）；本配方探索 β=0、goal bias=0，改用显式 `--collect-iter-index 30` 后重跑见下一条。
+
+## 2026-11-29 18:47:43 — e3_noq_adv_collect_iter31
+
+- **commit**: `18e76e8` (dirty: 8 files)
+- **exit**: 0，用时 328s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --gae-lam 1.0 --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0030.pt --resume-allow-missing-explore-state 1 --collect-iter-index 30 --iters 31 --iters-mode total --collect-only --games-per-iter 64 --workers 8 --max-rounds 512 --gamma 0.99 --aux-lambda 0 --minibatch 4096 --seed 31 --device cuda --save-buffer training_history/ppo_e3_noq_adv_iter31/buffer.pt --out-dir training_history/ppo_e3_noq_adv_iter31
+  ```
+- **output**: `training_history/runs/20261129_184743_e3_noq_adv_collect_iter31/output.log`
+- **result**: 64 局、64,712 决策、320 秒，逐类直方图和环境奖励与原 train.jsonl 的 iter30 完全一致；buffer `training_history/ppo_e3_noq_adv_iter31/buffer.pt`，离线优势见下一条。
+
+## 2026-11-29 18:53:12 — e3_noq_adv_report_iter31
+
+- **commit**: `18e76e8` (dirty: 8 files)
+- **exit**: 0，用时 5s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/report_ppo_class_advantage.py --buffer training_history/ppo_e3_noq_adv_iter31/buffer.pt --ckpt training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0030.pt --train-jsonl training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/train.jsonl --iter 30 --out training_history/ppo_e3_noq_adv_iter31/class_advantage.json --gamma 0.99 --device cuda
+  ```
+- **output**: `training_history/runs/20261129_185312_e3_noq_adv_report_iter31/output.log`
+- **result**: 原批次复现四项核对（决策数、类直方图、局数、seat0 环境奖励）全真；GAE(λ=1) 与 `G−V` 望远镜恒等误差 <1e-8。归一化前优势按类见 `training_history/ppo_e3_noq_adv_iter31/class_advantage.json`；类 1/5/9 均值 +1.247/+0.605/+0.498（n=10/44/31），类13 −0.433（n=51），闪电 +0.762（n=1708）。
+
+## 2026-11-29 18:53:17 — e3_noq_adv_collect_iter41
+
+- **commit**: `18e76e8` (dirty: 8 files)
+- **exit**: 0，用时 329s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source s1hp --head-mlp 64 --critic vsep --gae-lam 1.0 --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0040.pt --resume-allow-missing-explore-state 1 --collect-iter-index 40 --iters 41 --iters-mode total --collect-only --games-per-iter 64 --workers 8 --max-rounds 512 --gamma 0.99 --aux-lambda 0 --minibatch 4096 --seed 31 --device cuda --save-buffer training_history/ppo_e3_noq_adv_iter41/buffer.pt --out-dir training_history/ppo_e3_noq_adv_iter41
+  ```
+- **output**: `training_history/runs/20261129_185317_e3_noq_adv_collect_iter41/output.log`
+- **result**: 64 局、63,920 决策、322 秒，逐类直方图和环境奖励与原 train.jsonl 的 iter40 完全一致；buffer `training_history/ppo_e3_noq_adv_iter41/buffer.pt`，离线优势见下一条。
+
+## 2026-11-29 18:58:47 — e3_noq_adv_report_iter41
+
+- **commit**: `18e76e8` (dirty: 8 files)
+- **exit**: 0，用时 4s
+- **cmd**:
+  ```bash
+  env PYTHONIOENCODING=utf-8 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/report_ppo_class_advantage.py --buffer training_history/ppo_e3_noq_adv_iter41/buffer.pt --ckpt training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0040.pt --train-jsonl training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/train.jsonl --iter 40 --out training_history/ppo_e3_noq_adv_iter41/class_advantage.json --gamma 0.99 --device cuda
+  ```
+- **output**: `training_history/runs/20261129_185847_e3_noq_adv_report_iter41/output.log`
+- **result**: 原批次复现四项核对全真；GAE(λ=1) 与 `G−V` 误差 <1e-8。类 1/5/9 均值 +0.323/−0.193/−0.467（n=43/158/31），类13 +0.314（n=48），闪电 +0.599（n=1662）。两批合并：类1 n53、均值+0.497、正优势58.5%；类5 n202、−0.020、正53.0%；类9 n62、+0.016、正54.8%；类13 n99、−0.071、正51.5%；闪电 n3370、+0.682、正61.1%；建塔 n31509、−0.166、正47.6%；拆塔 n30439、−0.180、正47.6%；HOLD n62877、+0.075、正51.2%。其他类 n≤7，比例不稳。完整 JSON `training_history/ppo_e3_noq_adv_iter41/class_advantage.json`。
+
+## 2026-11-29 18:59:58 — flat_prob_const02194_vs_decay_16
+
+- **commit**: `18e76e8` (dirty: 8 files)
+- **exit**: 127，用时 3943s
+- **cmd**:
+  ```bash
+  bash code/test_match/run_flat_prob_matched_ab.sh
+  ```
+- **output**: `training_history/runs/20261129_185958_flat_prob_const02194_vs_decay_16/output.log`
+- **result**: 用户确认测试应使用 PPO 网络选类，此批实际用 M48 `mc_quiet` 动作组，故主动中止，不作为 PPO 菜单的强度结论。中止前完成 3/16 局（A 恒定概率 2 胜 1 负），其余局未完成；原始日志保存在 `match_results/flat_prob_const02194_vs_decay_16/`。后续用 E3 PPO top-1 类菜单重开独立对局，不合并这 3 局。
+
+## 2026-11-29 20:19:00 — e3_noq_iter50_vs_start_32
+
+- **commit**: `e7340a6` (dirty: 7 files)
+- **exit**: 127，用时 69s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --games 16 --seed0 8310000 --workers 2 --max-rounds 512 --pos-source s1hp --pos-downgrade-a s1hp --pos-downgrade-b s1hp --pos-upgrade-a s1hp --pos-upgrade-b s1hp --rng-mode actor --policy-mode-a sample --policy-mode-b sample --json match_results/e3_noq_iter50_vs_start_32.json --tag e3_noq_iter50_vs_start_32
+  ```
+- **output**: `training_history/runs/20261129_201900_e3_noq_iter50_vs_start_32/output.log`
+- **result**: 用户在启动后要求动作类改为 top-1；原 softmax 进程主动停止，未生成完整 32 局结果，不纳入棋力比较。后续用同一 seed 和位置配方另起 `argmax` 双臂测试。
+
+## 2026-11-29 20:20:41 — e3_noq_top1_iter50_vs_start_32
+
+- **commit**: `722e5bb` (dirty: 7 files)
+- **exit**: 0，用时 782s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_ppo.py --ckpt-a training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --ckpt-b checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --games 16 --seed0 8310000 --workers 2 --max-rounds 512 --pos-source s1hp --pos-downgrade-a s1hp --pos-downgrade-b s1hp --pos-upgrade-a s1hp --pos-upgrade-b s1hp --rng-mode actor --policy-mode-a argmax --policy-mode-b argmax --json match_results/e3_noq_top1_iter50_vs_start_32.json --tag e3_noq_top1_iter50_vs_start_32
+  ```
+- **output**: `training_history/runs/20261129_202041_e3_noq_top1_iter50_vs_start_32/output.log`
+- **result**: 32/32 局完成，C++ 引擎，非法 0；A=无 Q 续训 iter50、B=共同起点 iter150，双方合法类 top-1、s1hp 全位置类随机破平、16 seed 双座位、2 workers。A 17 胜 15 负，胜率 53.1%（Wilson 95% CI 36.4%–69.1%），Δhp(A−B)=+0.72±1.70(SE)；配对 6 个 A 双胜、5 个各胜一局、5 个 B 双胜。A 坐 0 位 7/16、坐 1 位 10/16；HOLD A 59.2%、B 61.1%，未塌成全 HOLD。总 wall 779.8 秒，单局 32.2–60.8 秒；无充分证据表明续训后 top-1 棋力提升。结果 `match_results/e3_noq_top1_iter50_vs_start_32.json`。
+
+## 2026-11-29 20:06:59 — flat_prob_ppo_const02194_vs_decay_16
+
+- **commit**: `35e7127` (dirty: 7 files)
+- **exit**: 0，用时 2334s
+- **cmd**:
+  ```bash
+  D:/Program Files/Git/bin/bash.exe code/test_match/run_flat_prob_ppo_ab.sh
+  ```
+- **output**: `training_history/runs/20261129_200659_flat_prob_ppo_const02194_vs_decay_16/output.log`
+- **result**: 16/16 局有效、非法 0；A=恒定概率 `p=0.219418424`，B=原衰减概率 `exp(-r/3)`，双方同用 E3 PPO `iter0150` top-1 类菜单、旧叶值网、64×16 flat rollout 和前缀缓存，8 seed 双座位、8 局并发。A 9 胜 7 负（56.25%），Δhp(A−B)=+2.13；A 坐 P0 为 3/8、坐 P1 为 6/8。总 wall 38.9 分钟，平均单局 wall 27.83 分钟（8 路并发下，此数不是单臂搜索耗时）。未见明显强度损失，但样本很小，无法确认损失不超过预设 10 个百分点；提速证据仍限于先前 3 状态微基准（约 19% wall 节省），尚缺真实对局中逐决策的同状态测速。原始日志 `match_results/flat_prob_ppo_const02194_vs_decay_16/`；M48 truebase 中止批次的 3 局未混入。
+
+## 2026-11-29 20:54:48 — adaptive_flat_prefix_const_decay_b16
+
+- **commit**: `80e40d0` (dirty: 7 files)
+- **exit**: 0，用时 161s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --json training_history/adaptive_flat_prefix_const_decay_b16_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_205448_adaptive_flat_prefix_const_decay_b16/output.log`
+- **result**: E3 自对局 6 帧（建塔 2、拆塔 2、闪电 2；各重复 2 次），`B=16m, β=.25, cap=1024`，前缀节点上限 4096。每一帧相同概率下开/关缓存的 Q 最大误差 0、访问分配和所选动作完全相同。主口径恒定概率 `p=.219418424`：总耗时 31.710→30.579 秒（**1.037×，节省 3.6%**），实际推进 120416→92154 回合（−23.5%）。按类分别：建塔候选 32/33，10.211→10.041 秒（1.017×）；拆塔候选 2，0.648→0.617 秒（1.050×）；闪电候选 271，20.851→19.921 秒（1.047×）。旧衰减概率：31.887→32.680 秒（**0.976×，变慢 2.5%**），推进只减 4.5%；建塔/拆塔/闪电各 0.954×/0.924×/0.988×。闪电与建塔的 4096 节点上限经常触顶，下一步测更高上限；数据 `training_history/adaptive_flat_prefix_const_decay_b16_20261129.json`。
+
+## 2026-11-29 20:58:45 — adaptive_flat_prefix_cap8192_b16
+
+- **commit**: `c044e64` (dirty: 7 files)
+- **exit**: 0，用时 165s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=8192 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --json training_history/adaptive_flat_prefix_cap8192_b16_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_205845_adaptive_flat_prefix_cap8192_b16/output.log`
+- **result**: 与 4096 节点基准同一 6 帧、每帧每概率重复 2 次，只把每决策前缀节点上限提高到 8192；缓存开关两侧 Q/选位/访问分配仍逐值一致。恒定概率总 wall 31.632→31.746 秒（0.996×，无提速），实际推进 120416→91378（−24.1%）；建塔候选 32/33：10.277→10.532 秒，拆塔候选 2：0.642→0.670 秒，闪电候选 271：20.712→20.544 秒。衰减概率总 wall 34.336→35.304 秒（0.973×）；增加节点上限未改善实际墙钟，下一步 profile 重复 clone、动作采样和叶值开销，不能只凭推进数判断瓶颈。数据 `training_history/adaptive_flat_prefix_cap8192_b16_20261129.json`。
+
+## 2026-11-29 21:03:52 — adaptive_flat_prefix_profile_const
+
+- **commit**: `f559e8e` (dirty: 7 files)
+- **exit**: 0，用时 46s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=4096 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --profile-frames 0,1,2 --json training_history/adaptive_flat_prefix_profile_const_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_210352_adaptive_flat_prefix_profile_const/output.log`
+- **result**: 同一 E3 自对局的闪电（271 候选）、建塔（33）、拆塔（2）帧，恒定概率、`B=16m, β=.25`，`cProfile` 比较前缀开关。闪电原路径 `wall=5.506s`，其中叶值累计 `3.272s`、`advance_round` `1.838s`、clone `0.059s/1566次`；4096 上限完整树 `wall=5.289s`，叶值 `3.302s`、推进 `1.472s`、clone `0.209s/5332次`（推进 20720→15574）。建塔原路径叶值 `1.714s`、推进 `0.872s`、clone `0.020s/594次`；树版叶值 `1.736s`、推进 `0.679s`、clone `0.177s/4315次`。拆塔原路径叶值 `0.110s`、推进 `0.061s`；树版叶值 `0.108s`、推进 `0.045s`、clone `0.001→0.016s`。证明“省推进被多次 clone 和不变的叶值成本抵消”，不支持先前仓促的“推进不是瓶颈”判断；数据 `training_history/adaptive_flat_prefix_profile_const_20261129.json`。
+
+## 2026-11-29 21:08:37 — adaptive_flat_prefix_full_unbounded_b16
+
+- **commit**: `d07c41c` (dirty: 7 files)
+- **exit**: 0，用时 98s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 1 --json training_history/adaptive_flat_prefix_full_unbounded_b16_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_210837_adaptive_flat_prefix_full_unbounded_b16/output.log`
+- **result**: E3 自对局同 6 帧、`B=16m, β=.25`、每概率每帧 1 次；`PREFIX_MODE=full`，节点上限 100000，实际最多 20147，故与 M48 一样不触顶、每个访问过的路径节点都缓存。Q 最大误差 0、选位和访问分配一致。恒定概率推进 60208→45373（−24.6%），墙钟 **15.961→17.214 秒（0.927×，慢 7.9%）**；建塔/拆塔/闪电各 0.957×/0.892×/0.914×。衰减概率推进 −6.7%，墙钟 16.066→18.319 秒（0.877×，慢 14.0%）。完整树的新增 clone 和节点持有成本抵消推进节省；数据 `training_history/adaptive_flat_prefix_full_unbounded_b16_20261129.json`。
+
+## 2026-11-29 21:10:44 — adaptive_flat_prefix_quiet_b16
+
+- **commit**: `d07c41c` (dirty: 8 files)
+- **exit**: 0，用时 154s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=quiet AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --json training_history/adaptive_flat_prefix_quiet_b16_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_211044_adaptive_flat_prefix_quiet_b16/output.log`
+- **result**: 与 4096 初测相同 6 帧、每概率每帧重复 2 次，`PREFIX_MODE=quiet`、上限 100000（实际最多每候选 16 个静默节点，未触顶）。只缓存连续空动作前缀；首次随机动作后原地推进。Q 最大误差 0、选位和访问分配一致。恒定概率推进 120416→92508（−23.2%），墙钟 **31.566→29.732 秒（1.062×，节省 5.8%）**；建塔 32/33 候选 10.213→9.428 秒（1.083×），拆塔 2 候选 0.668→0.598 秒（1.118×），闪电 271 候选 20.685→19.706 秒（1.050×）。衰减概率推进仅 −2.7%，墙钟 31.870→32.890 秒（0.969×，慢 3.2%）。单 seed 6 帧微基准，不直接外推整个训练；数据 `training_history/adaptive_flat_prefix_quiet_b16_20261129.json`。
+
+## 2026-11-29 21:47:14 — adaptive_flat_prefix_full_p015
+
+- **commit**: `d1e6ea8` (dirty: 7 files)
+- **exit**: 0，用时 92s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.15 --json training_history/adaptive_flat_prefix_full_p015_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_214714_adaptive_flat_prefix_full_p015/output.log`
+- **result**: 恒定 `p=.15`、同 6 帧×2 重复、完整前缀树不触顶；每帧 Q/访问分配/选位完全一致，且 `x+y=z`。推进 120416→77696（−35.5%），墙钟 31.214→31.006 秒（1.007×，节省 0.7%）。建塔 1.029×、拆塔 1.130×、闪电 0.993×。相比 `p=.219418424` 命中更高，但完整树总体速度收益仍很小；数据 `training_history/adaptive_flat_prefix_full_p015_20261129.json`。
+
+## 2026-11-29 21:49:18 — adaptive_flat_prefix_full_p010
+
+- **commit**: `d1e6ea8` (dirty: 8 files)
+- **exit**: 0，用时 89s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.10 --json training_history/adaptive_flat_prefix_full_p010_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_214918_adaptive_flat_prefix_full_p010/output.log`
+- **result**: 恒定 `p=.10`、同 6 帧×2 重复、完整树不触顶；Q/访问分配/选位一致，`x+y=z`。推进 120416→65434（−45.7%），墙钟 31.101→28.837 秒（1.079×，节省 7.3%）；建塔 1.139×、拆塔 1.230×、闪电 1.046×。降低出招概率确实提高前缀复用并跨过部分 clone 成本，但也改变对手 rollout 模型，尚无棋力结论；数据 `training_history/adaptive_flat_prefix_full_p010_20261129.json`。
+
+## 2026-11-29 21:51:50 — adaptive_flat_prefix_full_p005
+
+- **commit**: `7056c24` (dirty: 7 files)
+- **exit**: 0，用时 84s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.05 --json training_history/adaptive_flat_prefix_full_p005_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_215150_adaptive_flat_prefix_full_p005/output.log`
+- **result**: 恒定 `p=.05`、E3 自对局同 6 帧×2 重复、完整树不触顶，Q/访问分配/选位在同一 p 的缓存开关两侧一致，`x+y=z`。推进 120416→46036（−61.8%），墙钟 **30.632→25.391 秒（1.206×，节省 17.1%）**；建塔 1.264×、拆塔 1.393×、闪电 1.175×。16 回合预期随机动作尝试仅 0.8 次（原 `.2194` 为 3.51 次），降低 p 改变了 rollout 对手模型，不能从此推断棋力；对原 p 的 6 帧中有 1 帧改选。数据 `training_history/adaptive_flat_prefix_full_p005_20261129.json`。
+
+## 2026-11-29 21:53:51 — adaptive_flat_prefix_depth8_p02194
+
+- **commit**: `7056c24` (dirty: 8 files)
+- **exit**: 0，用时 91s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_DEPTH=8 AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.219418424 --json training_history/adaptive_flat_prefix_depth8_p02194_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_215351_adaptive_flat_prefix_depth8_p02194/output.log`
+- **result**: 恒定 `p=.219418424`、同 6 帧×2 重复，只缓存深度前 8/16 层（上限 100000 未触顶）；同 p 的缓存开关两侧 Q/选位/访问分配一致。推进 120416→96346（−20.0%），墙钟 **31.756→31.460 秒（1.009×，节省 0.9%）**；建塔 1.032×、拆塔 1.073×、闪电 0.997×。在这批帧上不如只缓存连续静默前缀的 1.062×；数据 `training_history/adaptive_flat_prefix_depth8_p02194_20261129.json`。
+
+## 2026-11-29 21:55:56 — adaptive_flat_prefix_depth8_p010
+
+- **commit**: `7056c24` (dirty: 8 files)
+- **exit**: 0，用时 90s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_DEPTH=8 AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.10 --json training_history/adaptive_flat_prefix_depth8_p010_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_215556_adaptive_flat_prefix_depth8_p010/output.log`
+- **result**: 恒定 `p=.10`、同 6 帧×2 重复，只缓存深度前 8/16 层；Q/选位/访问分配一致。推进 120416→84640（−29.7%），墙钟 **31.239→29.053 秒（1.075×，节省 7.0%）**；建塔 1.103×、拆塔 1.148×、闪电 1.060×。与同 p 完整树 1.079× 接近，但每闪电帧缓存节点约 4267–4996，对比完整树约 11212–12744；能大幅降低节点内存需求。相对原 p 的 6 帧有 1 帧改选，强度未测；数据 `training_history/adaptive_flat_prefix_depth8_p010_20261129.json`。
+
+## 2026-11-29 22:12:29 — adaptive_sparse_opp_p1
+
+- **commit**: `ff40d52` (dirty: 7 files)
+- **exit**: 0，用时 92s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 1.0 --json training_history/adaptive_sparse_opp_p1_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_221229_adaptive_sparse_opp_p1/output.log`
+- **result**: 稀疏回合 `1,4,8`，只有对手以 `p=1` 随机出招；同 6 个真实帧×2 重复，缓存开/关的 Q、选位、访问分配一致。推进 120416→102762（−14.7%），墙钟 **31.889→30.872 秒（1.033×，省 3.2%）**；建塔 1.076×、拆塔 1.024×、闪电 1.013×。该配方约 3 次出招机会/16 回合，与原恒定 `p=.2194` 的约 3.51 次期望接近，但分布不同，棋力未测。数据 `training_history/adaptive_sparse_opp_p1_20261129.json`。
+
+## 2026-11-29 22:14:14 — adaptive_sparse_both_p06
+
+- **commit**: `ff40d52` (dirty: 8 files)
+- **exit**: 0，用时 95s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.6 --json training_history/adaptive_sparse_both_p06_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_221414_adaptive_sparse_both_p06/output.log`
+- **result**: 稀疏回合 `1,4,8`，双方各以 `p=.6` 随机出招；同 6 帧×2 重复，缓存开/关的 Q、选位、访问分配一致。推进 120416→108900（−9.6%），墙钟 **32.202→32.588 秒（0.988×，慢 1.2%）**；建塔 0.995×、拆塔 1.007×、闪电 0.984×。相对对手单边稀疏配方，6 帧中 4 帧改选，属于模拟策略变化，不能把选位变化归因于缓存。数据 `training_history/adaptive_sparse_both_p06_20261129.json`。
+
+## 2026-11-29 22:16:40 — adaptive_sparse_opp_p02194
+
+- **commit**: `ff40d52` (dirty: 8 files)
+- **exit**: 0，用时 84s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --prob-modes const --const-prob 0.219418424 --json training_history/adaptive_sparse_opp_p02194_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_221640_adaptive_sparse_opp_p02194/output.log`
+- **result**: 对手单边、稀疏回合 `1,4,8`、每窗口 `p=.2194`；同 6 帧×2 重复，缓存开/关 Q、选位、访问分配一致。推进 120416→52456（−56.4%），墙钟 **30.686→24.036 秒（1.277×，省 21.7%）**；建塔 1.334×、拆塔 1.372×、闪电 1.247×。但每条路径期望对手尝试次数仅 0.66，远低于原逐回合 `p=.2194` 的 3.51；它是不同且更静默的模拟模型，强度未测。数据 `training_history/adaptive_sparse_opp_p02194_20261129.json`。
+
+## 2026-11-29 22:39:59 — cpp_clone_ctor_trial
+
+- **commit**: `f5768a7` (dirty: 8 files)
+- **exit**: 0，用时 46s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/cpp_engine/bench_clone_copy_ctor.py
+  ```
+- **output**: `training_history/runs/20261129_223959_cpp_clone_ctor_trial/output.log`
+- **result**: 独立编译旧源码与新成员初始化版 `.pyd`，均不覆盖现役；第 40/100/190 回合，现役和旧源码的 clone 立即释放约 25 µs，新版 3.9–4.4 µs（约 5.7–6.2×）。保留 400 份时旧版 38–40 µs、新版 17–18 µs（约 2.1–2.3×）；`clone+advance` 旧版 66–85 µs、新版 45–62 µs。脚本验证每个克隆的即时状态和独立演化。完整输出见日志。
+
+## 2026-11-29 22:41:31 — cpp_clone_ctor_verify
+
+- **commit**: `f5768a7` (dirty: 9 files)
+- **exit**: 0，用时 2s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/cpp_engine/bench_clone_copy_ctor.py --reuse-build
+  ```
+- **output**: `training_history/runs/20261129_224131_cpp_clone_ctor_verify/output.log`
+- **result**: 在现役/旧源码/新版三种独立进程中，对第 40/100/190 回合的原状态与克隆应用相同操作并各推进 20 回合；逐回合比较血量、金币、塔、蚁、信息素、武器、RNG 等。三版的轨迹 SHA16 依次同为 `d8ff3066125f5a46 / 4bb4143e776b9d73 / 4bc6f840e3fd7ae4`，且修改克隆不改变原状态。复测 clone 提速方向一致。
+
+## 2026-11-29 22:41:55 — cpp_clone_ctor_search_active
+
+- **commit**: `f5768a7` (dirty: 10 files)
+- **exit**: 0，用时 43s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 1 --repeats 1 --prob-modes const --const-prob 1.0 --json training_history/cpp_clone_ctor_search_active_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_224155_cpp_clone_ctor_search_active/output.log`
+- **result**: 现役 `.pyd`，自适应选位 3 个真实局面（闪电 271 候选、建塔 33、拆塔 2），稀疏 `1,4,8`、对手 `p=1`：无缓存 7.497s、有缓存 7.132s；逐帧 Q、选位、访问分配作为新版对照。数据 `training_history/cpp_clone_ctor_search_active_20261129.json`。
+
+## 2026-11-29 22:42:50 — cpp_clone_ctor_search_new
+
+- **commit**: `f5768a7` (dirty: 10 files)
+- **exit**: 0，用时 43s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 1 --repeats 1 --prob-modes const --const-prob 1.0 --json training_history/cpp_clone_ctor_search_new_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_224250_cpp_clone_ctor_search_new/output.log`
+- **result**: 独立优化版 `.pyd`、同一局面/配置：无缓存 7.428s、有缓存 6.976s，分别比现役快约 0.9% 和 2.2%。跨版本三帧选位、逐候选 Q、访问分配完全一致（Q 最大误差 0）。微基准大幅提速未等比例传到整次决策，说明这批配置的总耗时主要在其他环节。数据 `training_history/cpp_clone_ctor_search_new_20261129.json`。
+
+## 2026-11-29 23:01:21 — cpp_clone_search_profile
+
+- **commit**: `a3c216c` (dirty: 7 files)
+- **exit**: 0，用时 44s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 1 --repeats 1 --prob-modes const --const-prob 1.0 --profile-frames 0,1 --json training_history/cpp_clone_search_profile_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_230121_cpp_clone_search_profile/output.log`
+- **result**: 现役引擎、同闪电/建塔局面 profile。闪电 271 候选：无缓存叶值 3.245s、推进 1.902s、clone 0.060s；有缓存叶值 3.296s、推进 1.727s、clone 0.133s，推进调用 20991→18117，clone 调用 1566→3360。建塔 33 候选：无缓存叶值 1.685s、推进 0.872s、clone 0.020s；缓存叶值 1.721s、推进 0.649s、clone 0.044s。缓存省推进但增加 clone，叶值开销基本不变。数据 `training_history/cpp_clone_search_profile_20261129.json`。
+
+## 2026-11-29 23:02:38 — cpp_clone_leaf_profile
+
+- **commit**: `a3c216c` (dirty: 9 files)
+- **exit**: 0，用时 39s
+- **cmd**:
+  ```bash
+  env AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 1 --repeats 1 --prob-modes const --const-prob 1.0 --profile-frames 0 --json training_history/cpp_clone_leaf_profile_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_230238_cpp_clone_leaf_profile/output.log`
+- **result**: 闪电局面细分叶值：缓存前/后 `_leaf_values_with` 3.247/3.251s；其中值网 `forward` 2.368/2.361s、`encode_observation` 0.829/0.836s；单独 `native_game.pheromone_flat` 约 0.008s。1295 叶子状态分 484 次叶值调用，网络有 496 次顶层 forward；动态分配保底阶段批量，后续每个 UCB 决策只评一个叶子，`value_batch=64` 的容量没有用满。数据 `training_history/cpp_clone_leaf_profile_20261129.json`。
+
+## 2026-11-29 23:03:37 — cpp_clone_leaf_profile_new
+
+- **commit**: `a3c216c` (dirty: 9 files)
+- **exit**: 0，用时 38s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 1 --repeats 1 --prob-modes const --const-prob 1.0 --profile-frames 0 --json training_history/cpp_clone_leaf_profile_new_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_230337_cpp_clone_leaf_profile_new/output.log`
+- **result**: 同闪电局面用优化版引擎：叶值 3.24s、推进 1.69–1.88s，基本不变；clone 无缓存 1566 次、0.023s（现役 0.058s），有缓存 3360 次、0.062s（现役 0.126s）。缓存总墙钟 5.310→5.208s，节省只有约 0.10s，与 clone 减少约 0.064s 一致；不能将单函数 5–6× 外推到整次决策。数据 `training_history/cpp_clone_leaf_profile_new_20261129.json`。
+
+## 2026-11-29 23:07:08 — cpp_clone_match_old_8
+
+- **commit**: `2e2f785` (dirty: 7 files)
+- **exit**: 0，用时 176s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=code/cpp_engine AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=5000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_native_variant.py --ckpt-a checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --ckpt-b checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --games 4 --seed0 7000800 --workers 8 --max-rounds 128 --pos-source adaptive_flat --json training_history/cpp_clone_match_old_8_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_230708_cpp_clone_match_old_8/output.log`
+- **result**: Git 备份的现役 `.pyd`（`54cf643`），E3 iter50 双方同策略、动态选位、稀疏回合 `1,4,8`、前缀树、每候选预算 16、8 并发，4 seed×换座位=8 局，每局截断于 128 回合。墙钟 **173.643s**，2048 次决策、非法 0；逐 seed 血量见 `training_history/cpp_clone_match_old_8_20261129.json`。截断局仅用于引擎速度/一致性对拍，不作棋力胜率判据。
+
+## 2026-11-29 23:10:40 — cpp_clone_match_new_8
+
+- **commit**: `2e2f785` (dirty: 10 files)
+- **exit**: 0，用时 173s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=5000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_native_variant.py --ckpt-a checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --ckpt-b checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --games 4 --seed0 7000800 --workers 8 --max-rounds 128 --pos-source adaptive_flat --json training_history/cpp_clone_match_new_8_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_231040_cpp_clone_match_new_8/output.log`
+- **result**: 同种子/配置/并发，独立优化版 `.pyd`，8 局墙钟 **168.476s**，比现役快 **3.0%**；2048 次决策、非法 0，逐 seed 血量和旧版完全一致，p95 决策耗时 3445→3401ms。启动器逐 worker 打印二进制路径，确认整批加载优化版。这是一次 8 局的端到端测速，受 8 进程争抢与噪声影响，约 3% 不宜视为精确长期吞吐收益。数据 `training_history/cpp_clone_match_new_8_20261129.json`。
+
+## 2026-11-29 23:13:57 — adaptive_leaf_batch_sweep
+
+- **commit**: `2e2f785` (dirty: 10 files)
+- **exit**: 0，用时 142s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,4,8,16 --json training_history/adaptive_leaf_batch_sweep_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_231357_adaptive_leaf_batch_sweep/output.log`
+- **result**: 固定优化版引擎、6 个真实建塔/拆塔/闪电局面×2 重复、相同候选/预算/种子/叶值网。`K=1/4/8/16` 的总决策墙钟分别 **30.098/27.082/26.281/26.025s**，相对 K1 节省 0/10.0/12.7/13.5%；叶值调用 3884/992/512/270 次。12 次中 K4/K8/K16 都未改最终选位（仅 6 个独立局面），最大逐候选 Q 差分别 0.00197/0.00305/0.00723。K8 到 K16 收益已较小，K8 进入后续镜像对局。数据 `training_history/adaptive_leaf_batch_sweep_20261129.json`。
+
+## 2026-11-29 23:19:09 — adaptive_leaf_batch_k8_vs_k1_16
+
+- **commit**: `a1faec4` (dirty: 7 files)
+- **exit**: 0，用时 1687s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=5000 M10_ADAPTIVE_EVAL_BATCH_A=8 M10_ADAPTIVE_EVAL_BATCH_B=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_native_variant.py --ckpt-a checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --ckpt-b checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --games 8 --seed0 7000900 --workers 8 --max-rounds 512 --pos-source adaptive_flat --json training_history/adaptive_leaf_batch_k8_vs_k1_16_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_231909_adaptive_leaf_batch_k8_vs_k1_16/output.log`
+- **result**: 优化版 C++ 引擎，E3 iter50 双方同动作类 checkpoint；A=动态叶值批量 K8，B=原逐条 K1；其余候选、预算、叶值、稀疏回合、前缀缓存和随机流相同。8 seed×交换座位=**16/16 自然/上限终局**，非法 0。A **11W/5L**，配对 3 组 A 双赢、5 组各赢 1 局、0 组 B 双赢；Δhp(A−B) **+0.31 ± 3.80 HP**（逐局 SE），样本小且血量差接近 0，尚不足证明棋力提升。A/B 都 8108 次决策，累计决策耗时 **5611.9/6827.9s**，K8 少 17.8%（692/842ms 每决策）；总墙钟 1683s。数据 `training_history/adaptive_leaf_batch_k8_vs_k1_16_20261129.json`。
+
+## 2026-11-29 23:57:31 — adaptive_k32_clone_old_20261129
+
+- **commit**: `6485e5e` (dirty: 8 files)
+- **exit**: 1，用时 0s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/original_deployed AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,32 --json training_history/adaptive_k32_clone_old_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_235731_adaptive_k32_clone_old_20261129/output.log`
+- **result**: 启动失败：旧二进制复制到独立目录时漏了 `libgcc_s_seh-1.dll`、`libstdc++-6.dll`、`libwinpthread-1.dll`，pybind 报 DLL load failed。补齐依赖后重跑，未产生测速数据。
+
+## 2026-11-29 23:57:56 — adaptive_k32_clone_old_20261129
+
+- **commit**: `6485e5e` (dirty: 9 files)
+- **exit**: 0，用时 103s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/original_deployed AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,32 --json training_history/adaptive_k32_clone_old_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_235756_adaptive_k32_clone_old_20261129/output.log`
+- **result**: Git 备份的原现役引擎，6 个真实局面×2 次：K1 36.185s、K32 31.316s，同进程内 K32 快 13.5%。K32 叶值调用 150 次（K1 为 3884 次）；12 次选位无变化，最大逐候选 Q 差 0.01281。数据 `training_history/adaptive_k32_clone_old_20261129.json`。
+
+## 2026-11-29 23:59:47 — adaptive_k32_clone_new_20261129
+
+- **commit**: `6485e5e` (dirty: 9 files)
+- **exit**: 0，用时 121s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/new/out AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,32 --json training_history/adaptive_k32_clone_new_20261129.json
+  ```
+- **output**: `training_history/runs/20261129_235947_adaptive_k32_clone_new_20261129/output.log`
+- **result**: 优化版 clone 引擎、相同 6 个局面×2 次：K1 42.777s、K32 36.733s，同进程内 K32 快 14.1%。与旧引擎的逐局面、逐候选 Q 和选位完全相同。该批所有绝对墙钟都比紧邻的旧引擎批次慢约 18%，需参照后续旧引擎复测判断系统负载漂移；不能据此说优化 clone 变慢。数据 `training_history/adaptive_k32_clone_new_20261129.json`。
+
+## 2026-11-30 00:02:31 — adaptive_k32_clone_old_recheck_20261130
+
+- **commit**: `6485e5e` (dirty: 9 files)
+- **exit**: 0，用时 127s
+- **cmd**:
+  ```bash
+  env AZAI_NATIVE_GAME_DIR=C:/Temp/clone_ctor_trial_20261129/original_deployed AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,32 --json training_history/adaptive_k32_clone_old_recheck_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_000231_adaptive_k32_clone_old_recheck_20261130/output.log`
+- **result**: 反向顺序复测同一原现役引擎：K1 44.365s、K32 38.401s，同进程内 K32 快 13.4%。原现役 K1 自身从第一次的 36.185s 漂移到 44.365s（+22.6%），超过 clone 优化预期增量；跨进程绝对墙钟无法精确测联合收益。结合此前 8 局对照 clone 约快 3.0%，和本次 K32 约快 13–14%，联合预计总选位时间缩短约 16%，只是估计，尚未在稳定负载下直接验证。数据 `training_history/adaptive_k32_clone_old_recheck_20261130.json`。
+
+## 2026-11-30 00:12:50 — adaptive_critic_batch_1_8_32_20261130
+
+- **commit**: `62ed6e9` (dirty: 9 files)
+- **exit**: 0，用时 107s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --json training_history/adaptive_critic_batch_1_8_32_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_001250_adaptive_critic_batch_1_8_32_20261130/output.log`
+- **result**: 新 E3 γ=.99 critic 叶，复用 `CriticLeaf.values` 的 `hp_diff(leaf)+γ^Δ·V(leaf)` 公式；6 个固定局面×2 次、β=.25。K1/K8/K32 的选位累计墙钟 22.546/20.784/20.577s，K8/K32 同进程内相对 K1 省 7.8%/8.7%，叶值调用 3884/512/150。K8/K32 都在 1 个独立闪电局面（重复两次）改选，最大 Q 差 0.18650/0.17626 HP。日志未记录供电状态；随后用户报告宿舍断电，绝对时间仅供参考。数据 `training_history/adaptive_critic_batch_1_8_32_20261130.json`。
+
+## 2026-11-30 00:15:03 — adaptive_legacy_batch_1_8_32_20261130
+
+- **commit**: `62ed6e9` (dirty: 10 files)
+- **exit**: 0，用时 159s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=legacy AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --json training_history/adaptive_legacy_batch_1_8_32_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_001503_adaptive_legacy_batch_1_8_32_20261130/output.log`
+- **result**: 紧邻旧值网对照，同 6 局面×2 次、β=.25：K1/K8/K32 42.608/37.277/35.939s，同进程内节省 12.5%/15.7%，0/12 改选。与 critic 叶的搜索访问分配不同：K1 实际 `advance_round` 共 102,762 次，critic 为 90,994 次；绝对耗时差不能全归因于网络大小。日志未记录供电状态，后续用户报告断电，待接电复测。数据 `training_history/adaptive_legacy_batch_1_8_32_20261130.json`。
+
+## 2026-11-30 00:18:17 — adaptive_critic_batch_recheck_20261130
+
+- **commit**: `62ed6e9` (dirty: 10 files)
+- **exit**: 0，用时 107s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --json training_history/adaptive_critic_batch_recheck_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_001817_adaptive_critic_batch_recheck_20261130/output.log`
+- **result**: 同配置 critic 反向复测，K1/K8/K32 为 22.855/21.331/21.067s，同进程内省 6.7%/7.8%。与首轮接近，K8/K32 改选仍是同 1 个闪电局面。测试未记录供电状态；用户随后报告电脑改用电池，后续应接电复测。数据 `training_history/adaptive_critic_batch_recheck_20261130.json`。
+
+## 2026-11-30 00:20:42 — adaptive_critic_beta5_batch_20261130
+
+- **commit**: `62ed6e9` (dirty: 11 files)
+- **exit**: 0，用时 131s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --beta 5 --json training_history/adaptive_critic_beta5_batch_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_002042_adaptive_critic_beta5_batch_20261130/output.log`
+- **result**: β=5 的 HP 尺度探针在用户报告宿舍断电、电池供电时已经完成；系统随后显示 `BatteryStatus=1`、电量 63%。K1/K8/K32 墙钟 30.019/28.348/28.567s，但供电切换时点不明，**不用于速度比较或参数选择**。用户要求暂停后未再运行测速。原始数据 `training_history/adaptive_critic_beta5_batch_20261130.json` 留存供检查非时间指标。
+
+## 2026-11-30 07:44:45 — adaptive_ac_legacy_a_20261130
+
+- **commit**: `b0ef265` (dirty: 7 files)
+- **exit**: 0，用时 117s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=legacy AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --beta 0.25 --json training_history/adaptive_ac_legacy_a_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_074445_adaptive_ac_legacy_a_20261130/output.log`
+- **result**: 外接供电 `BatteryStatus=2`，6 个相同真实局面×2 重复，旧值网 β=.25；K1/K8/K32 累计选位 30.274/26.295/25.747s，实际推进 102,762/102,816/103,080 回合，K8/K32 均 0/12 改选。原始数据 `training_history/adaptive_ac_legacy_a_20261130.json`。
+
+## 2026-11-30 07:46:57 — adaptive_ac_critic025_20261130
+
+- **commit**: `b0ef265` (dirty: 8 files)
+- **exit**: 0，用时 77s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --beta 0.25 --json training_history/adaptive_ac_critic025_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_074657_adaptive_ac_critic025_20261130/output.log`
+- **result**: 外接供电，E3 iter50 critic 叶（`hp_diff(leaf)+γ^Δ·V(leaf)`），β=.25；K1/K8/K32 为 15.558/14.458/14.263s，同一网络内 K8/K32 相对 K1 省 7.1%/8.3%。实际推进 90,994/91,372/92,954 回合，K8/K32 在同一个闪电局面改选（2 次重复），最大 Q 差 0.1865/0.1763 HP。β=.25 是旧值网尺度，不是 critic 棋力最优参数。数据 `training_history/adaptive_ac_critic025_20261130.json`。
+
+## 2026-11-30 07:48:34 — adaptive_ac_legacy_b_20261130
+
+- **commit**: `b0ef265` (dirty: 8 files)
+- **exit**: 0，用时 115s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=legacy AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --beta 0.25 --json training_history/adaptive_ac_legacy_b_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_074834_adaptive_ac_legacy_b_20261130/output.log`
+- **result**: 外接供电，紧邻反向复测旧值网 β=.25：K1/K8/K32 为 30.266/26.552/26.003s，K1 与第一轮差 0.03%，跨进程漂移很小。两轮旧值网的同批 K1 平均 30.270s，供与夹在中间的 critic 结果比较。数据 `training_history/adaptive_ac_legacy_b_20261130.json`。
+
+## 2026-11-30 07:50:43 — adaptive_ac_critic5_20261130
+
+- **commit**: `b0ef265` (dirty: 8 files)
+- **exit**: 0，用时 76s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 AZAI_PPO_V3_POS_MAX_MS=5000 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_leaf_batch.py --seed 7000003 --max-rounds 384 --per-class 2 --repeats 2 --batches 1,8,32 --beta 5 --json training_history/adaptive_ac_critic5_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_075043_adaptive_ac_critic5_20261130/output.log`
+- **result**: 外接供电，critic β=5 的尺度探针：K1/K8/K32 为 16.877/15.501/15.322s，同一网络内节省 8.2%/9.2%，K8→K32 额外仅省约 1.2%。K1 实际推进 99,484 回合，接近旧值网的 102,762；即使访问分配更接近，K1 仍比两轮旧值网平均的 30.270s 快约 44.2%。此 β 仅为旧值网 β=.25 按约 20 HP/单位粗换算，未经过棋力调优；6 个独立局面×2 次 K8/K32 均未改选，不能推出棋力等价。数据 `training_history/adaptive_ac_critic5_20261130.json`。
+
+## 2026-11-30 08:04:08 — ppo_e3_adaptive_critic_k8_1iter_20261130
+
+- **commit**: `edeb730` (dirty: 7 files)
+- **exit**: 0，用时 3563s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=5 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source adaptive_flat --head-mlp 64 --critic vsep --gae-lam 1.0 --gamma 0.99 --aux-lambda 0.1 --resume checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --resume-allow-missing-explore-state 1 --iters 1 --iters-mode relative --games-per-iter 64 --workers 8 --max-rounds 512 --minibatch 4096 --ckpt-every 1 --seed 31 --device cuda --out-dir training_history/ppo_e3_adaptive_critic_k8_smoke_20261130
+  ```
+- **output**: `training_history/runs/20261130_080408_ppo_e3_adaptive_critic_k8_1iter_20261130/output.log`
+- **result**: 外接供电、64 局/8 worker/512 回合、E3 iter50 续训 1 iter 完成，进程 exit 0。全部合法位置动态搜索采用优化版 clone 引擎、稀疏 `1,4,8`、双方随机动作概率 1、full 前缀缓存、E3 γ=.99 critic 叶（`hp_diff(leaf)+γ^Δ·V(leaf)`）、β=5、叶值批量 K8。**63,088 决策，训练器总墙钟 3546.7s = 59分06.7秒**（`run_logged` 含启动/退出为 3563s）；采集 3522.6s、PPO 更新 18.7s，约 17.8 决策/秒。上次旧配置同起点 64 局为 8932.8s、64,540 决策；本次墙钟少 60.3%、决策吞吐 2.46×，但叶网、批量、稀疏回合、对手概率、前缀缓存及 clone 引擎同时变化，不能归因单项。PPO 六项闸门全部 PASS（ratio@epoch0 最大偏差 9.54e-7、clip_frac .02571、KL .002249、ratio_p99 1.2494、entropy .4052、非法 0）；HOLD 57.1%，critic explained variance 及其余指标见 `train.jsonl`。`iter0001.pt` 已写出（394,161 B），初始/新 checkpoint 对比策略与 critic 张量 L1 差分别 57.97/71.34，确认均更新。系统开跑及结束时 `BatteryStatus=2`，中途抽查也始终充电。此单 iter 只验证吞吐与训练管线，不证明 β=5 或 critic+K8 棋力。
+
+## 2026-11-30 09:16:51 — adaptive_critic_beta_visits_20261130
+
+- **commit**: `e6a67ab` (dirty: 7 files)
+- **exit**: 0，用时 358s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/scan_adaptive_beta_visits.py --seeds 7000003,7000013,7000023 --max-rounds 384 --per-class 2 --betas 0.25,1,2,5,10,20,40 --json training_history/adaptive_critic_beta_visits_20261130.json
+  ```
+- **output**: `training_history/runs/20261130_091651_adaptive_critic_beta_visits_20261130/output.log`
+- **result**: 3 个独立游戏 seed，各采前/后期建塔、拆塔、闪电局面，合计 18 帧。E3 iter150 actor、E3 iter50 critic、K8、预算 `min(16m,1024)`、稀疏回合 `1,4,8`、全合法位置、const p=1；β=.25/1/2/5/10/20/40 各评一遍，并用同模拟器对每候选均分 64 次（闪电 271 格因总量上限各 11 次）作离线参考。完整逐格访问分布在 `training_history/adaptive_critic_beta_visits_20261130.json`，汇总在 `docs/plan_adaptive_critic_k8_vs_e3_criticleaf_20261130.md`。β=5 在闪电平均 93% 格仅保底 2 次，β=10 为 76%，β=20 为 47%；建塔 β=20 接近均匀且参考首位只重合 2/6，β=10 为 5/6。选 β=10、20 各与 β=5 做换边镜像对局。参考有 Monte Carlo 噪声，不能据此断言棋力。扫描用时 358s、exit 0。
+
+## 2026-11-30 09:25:40 — adaptive_critic_beta10_vs5_16_20261130
+
+- **commit**: `9ab891d` (dirty: 7 files)
+- **exit**: 0，用时 996s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=ADAPTIVE_CRITIC_BETA10_VS5_16_20261130 --jobs=8 --ai0=code/test_match/ppo_v3_adaptive_critic_k8_beta10_ai.py --ai1=code/test_match/ppo_v3_adaptive_critic_k8_ai.py 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261130_092540_adaptive_critic_beta10_vs5_16_20261130/output.log`
+- **result**: A=β10、B=β5，同 E3 iter150 top-1 actor 与 E3 iter50 critic、全合法位置、K8、预算和其他搜索参数相同；seed 7–14 换边 16 局、8 并发。**A 8/16，B 8/16**，A−B 最终血量差均值 +2.125 HP、逐局 SE 3.038 HP，平均 505.4 回合。全部 `verdict=engine`、非法 0、双方实际出招；32 个 SDK stderr 汇总均未见 `error_hold>0` 或 traceback。配对 seed 的 A 胜数依次为 0,2,2,0,1,0,1,2。β10 离线选位较接近参考，但本批无可辨棋力优势。
+
+## 2026-11-30 09:42:31 — adaptive_critic_beta20_vs5_16_20261130
+
+- **commit**: `9ab891d` (dirty: 8 files)
+- **exit**: 0，用时 977s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=ADAPTIVE_CRITIC_BETA20_VS5_16_20261130 --jobs=8 --ai0=code/test_match/ppo_v3_adaptive_critic_k8_beta20_ai.py --ai1=code/test_match/ppo_v3_adaptive_critic_k8_ai.py 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261130_094230_adaptive_critic_beta20_vs5_16_20261130/output.log`
+- **result**: A=β20、B=β5，其余配置同上；seed 7–14 换边 16 局、8 并发。**A 6/16，B 10/16**，A−B 最终血差均值 −4.8125 HP、逐局 SE 4.117 HP，平均 489.9 回合。全部 `verdict=engine`、非法 0、双方实际出招；32 个 SDK stderr 汇总均未见 `error_hold>0` 或 traceback。配对 seed 的 A 胜数为 1,1,1,0,0,0,2,1。β20 未显示收益，连同 β10 8:8 结果，本轮保留 β5 作历史配置对照。
+
+## 2026-11-30 10:00:21 — adaptive_beta5_vs_m52_criticleaf_16_20261130
+
+- **commit**: `7ce9388` (dirty: 7 files)
+- **exit**: 0，用时 1347s
+- **cmd**:
+  ```bash
+  env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=ADAPTIVE_BETA5_VS_M52_CRITICLEAF_16_20261130 --jobs=8 --ai0=code/test_match/ppo_v3_adaptive_critic_k8_ai.py --ai1=code/test_match/az_bridge_ai_m52_criticleaf.py 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r
+  ```
+- **output**: `training_history/runs/20261130_100021_adaptive_beta5_vs_m52_criticleaf_16_20261130/output.log`
+- **result**: A=全合法位置动态 flat、E3 iter50 critic 叶、K8、β5；B=历史 `az_bridge_ai_m52_criticleaf.py`（E3 iter150 top-1 类、s1hp 预选最多 8 格、每格固定 64 次 flat rollout、E3 iter50 critic 叶）。seed 7–14 换边 16 局、8 并发。**A 5/16，B 11/16**；A−B 最终血差均值 −3.6875 HP、逐局 SE 3.674 HP，平均 496.9 回合。A 先手 2/8、后手 3/8；各 seed 的 A 胜数依次为 1,0,1,1,1,0,0,1。全部 `verdict=engine`、非法 0、双方有大量实际动作，32 份归档 stderr 未见 traceback、FATAL 或 `error_hold>0`。B 日志证明 `AZAI_LEAF_CRITIC_CKPT` 为 E3 iter50，`hp_diff(leaf)+γ^Δ·V(leaf)` 且 `leaf_critic` 生效；A 日志证明 `adaptive_flat`、β5、K8 生效。耗时 1347s。本轮提示旧 M52 完整位置方案更强，但候选集、预算、随机 rollout 调度和实现框架均不同，不能把差距单独归因 β 或 K8；16 局不够精确估计真实胜率。
+
+## 2026-11-30 10:35:54 — ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130
+
+- **commit**: `e1e4fd1` (dirty: 7 files)
+- **exit**: 1，用时 4638s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=5 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=20000 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source adaptive_flat --head-mlp 64 --critic vsep --gae-lam 1.0 --gamma 0.99 --aux-lambda 0 --resume checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --resume-allow-missing-explore-state 1 --iters 12 --iters-mode relative --games-per-iter 64 --workers 8 --max-rounds 512 --minibatch 4096 --ckpt-every 1 --seed 31 --device cuda --out-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130
+  ```
+- **output**: `training_history/runs/20261130_103554_ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/output.log`
+- **result**: 第 1 iter 完整完成：64 局、63,088 决策，rollout 3410.0s、PPO 更新 18.6s、总 3432.3s，六项 PPO 闸门全 PASS、非法 0，critic explained variance 0.2102、局长均值 492.9 决策/局。日志确认 `aux_lambda=0`、`aux_abs_sum=0`、`explore_beta=0`，`iter0001.pt` 已保存。第 2 iter 采集到 16/64 局时，因用户要求保存搜索 Q/访问分布，**主动精确终止**该进程（PID 56808 及其 8 个 worker），因此 run_logged exit=1；未完成的第 2 iter 没有 checkpoint 或训练更新，会从 `iter0001.pt` 用相同 seed 编号重采。旁路记录器与 `--iters-mode total` 无探索状态续训后备已在 commit `2dfb9cc` 实现、测试，后续单独 run_logged 记录。
+
+## 2026-11-30 11:53:41 — ppo_e3_adaptive_critic_k8_beta5_noq_distill_resume_20261130
+
+- **commit**: `2dfb9cc` (dirty: 8 files)
+- **exit**: 1，用时 19112s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=5 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=20000 AZAI_PPO_V3_ADAPTIVE_DISTILL_DIR=training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source adaptive_flat --head-mlp 64 --critic vsep --gae-lam 1.0 --gamma 0.99 --aux-lambda 0 --resume training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/iter0001.pt --resume-allow-missing-explore-state 1 --iters 12 --iters-mode total --games-per-iter 64 --workers 8 --max-rounds 512 --minibatch 4096 --ckpt-every 1 --seed 31 --device cuda --out-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130
+  ```
+- **output**: `training_history/runs/20261130_115341_ppo_e3_adaptive_critic_k8_beta5_noq_distill_resume_20261130/output.log`
+- **result**: 从 `iter0001.pt` 接续完成至 `iter0005.pt`（累计 5/12 iter），逐 iter checkpoint 均已落盘；iter 1–4 的位置搜索侧车共 256 局、69,850 条多候选样本。第 6 轮采样到 29/64 局时，PPO worker 报 `ArrayMemoryError`，进程 exit=1，未发生第 6 次参数更新。同期首次蒸馏读取冒烟脚本因逐样本访问 NPZ `board` 键、重复解压整局数组也报内存错误，很可能挤压了 worker 的内存；该读取代码已修正。29 个未完成轮的侧车移入 `distill_interrupted_iter5_20261130/` 保留排查，随后从完整 `iter0005.pt` 同 seed 重跑第 6 轮，见下一条 PPO 续跑记录。
+
+## 2026-11-30 17:13:57 — adaptive_position_q_vs_n_iter1to4_20261130
+
+- **commit**: `5143764` (dirty: 8 files)
+- **exit**: 0，用时 42s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --out-dir training_history/adaptive_position_q_vs_n_20261130 --train-iters 1 2 3 --val-iter 4 --epochs 4 --batch-size 128 --device cuda
+  ```
+- **output**: `training_history/runs/20261130_171357_adaptive_position_q_vs_n_iter1to4_20261130/output.log`
+- **result**: exit=0。iter 1–3 的 192 局训练、iter 4 的 64 局留出；可无歧义映射至 `(x,y)` 的建塔/超武训练 43,688 条、验证 15,316 条。两臂 4 epoch 最佳 CE 都在 epoch 4，故追加 12 epoch 收敛检查。4 epoch 留出：建塔 Q/N 的 Q top-1 5.28%/5.45%，但 Q 遗憾 1.214/1.205 HP，均差于随机合法格 1.097；闪电 Q/N 遗憾约 1.84/1.81，优于随机约 4.21。完整报告 `training_history/adaptive_position_q_vs_n_20261130/report.json`，解释见 `docs/adaptive_position_q_vs_n_20261130.md`。
+
+## 2026-11-30 17:16:51 — adaptive_position_q_vs_n_12epoch_20261130
+
+- **commit**: `5143764` (dirty: 9 files)
+- **exit**: 0，用时 171s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --out-dir training_history/adaptive_position_q_vs_n_12epoch_20261130 --train-iters 1 2 3 --val-iter 4 --epochs 12 --batch-size 128 --device cuda
+  ```
+- **output**: `training_history/runs/20261130_171651_adaptive_position_q_vs_n_12epoch_20261130/output.log`
+- **result**: exit=0，用相同迭代、数据拆分、初始权重与超参延长到 12 epoch，Q 臂按验证 CE 留 epoch 7，N 臂留 epoch 10。iter 4 留出建塔 13,636 条：Q/N 的 Q top-1 = 5.40%/6.29%，Q 遗憾 = 1.203/1.142 HP，仍差于随机合法格 1.097；闪电 1,673 条：Q/N top-1 = 2.75%/2.57%，Q 遗憾两者均 1.884 HP，优于随机 4.206。说明闪电存在可学粗信号，建塔尚不能替代搜索；没有真实对局棋力结论。报告及权重 `training_history/adaptive_position_q_vs_n_12epoch_20261130/`，详见 `docs/adaptive_position_q_vs_n_20261130.md`。
+
+## 2026-11-30 17:23:31 — adaptive_position_q_vs_n_topk_20261130
+
+- **commit**: `94fd5ad` (dirty: 7 files)
+- **exit**: 0，用时 9s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_adaptive_position_recall.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --ckpt-q training_history/adaptive_position_q_vs_n_12epoch_20261130/position_q.pt --ckpt-n training_history/adaptive_position_q_vs_n_12epoch_20261130/position_n.pt --val-iter 4 --out training_history/adaptive_position_q_vs_n_12epoch_20261130/topk_report.json --device cuda
+  ```
+- **output**: `training_history/runs/20261130_172331_adaptive_position_q_vs_n_topk_20261130/output.log`
+- **result**: exit=0，首轮 @8/@24 只读评估完成。后发现 Q 同分判定使用 `np.isclose` 默认相对容差，可能把非严格同分算作命中；立即改为 float32 Q 的精确等值并重跑。此轮 JSON 已被下一轮覆盖，不作为正式读数；日志保留供复现。
+
+## 2026-11-30 17:24:04 — adaptive_position_q_vs_n_topk_exact_20261130
+
+- **commit**: `94fd5ad` (dirty: 9 files)
+- **exit**: 0，用时 8s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_adaptive_position_recall.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --ckpt-q training_history/adaptive_position_q_vs_n_12epoch_20261130/position_q.pt --ckpt-n training_history/adaptive_position_q_vs_n_12epoch_20261130/position_n.pt --val-iter 4 --out training_history/adaptive_position_q_vs_n_12epoch_20261130/topk_report.json --device cuda
+  ```
+- **output**: `training_history/runs/20261130_172404_adaptive_position_q_vs_n_topk_exact_20261130/output.log`
+- **result**: exit=0。iter 4 留出集，网络只在该类合法格排序，最高 Q 同分精确等值均算命中，随机 K 格基线用组合概率精确求期望。建塔 Q/N 网 @8 = 36.4%/40.2%（随机 25.7%），@24 = 82.5%/83.8%（随机 73.8%）；闪电 @8 = 23.0%/23.6%（随机 3.6%），@24 = 50.9%/49.5%（随机 9.7%）。Q 遗憾同样显示预筛收益：N 网 K8 建塔 0.267 vs 随机 0.339 HP、闪电 0.637 vs 随机 1.735 HP。直接 top-1 选建塔仍弱，但前 K 格可考虑交给后续搜索。完整逐臂/逐类报告 `training_history/adaptive_position_q_vs_n_12epoch_20261130/topk_report.json`；结论见 `docs/adaptive_position_q_vs_n_20261130.md`。
+
+## 2026-11-30 21:10:55 — ppo_position_vs_search_teacher_iter4_20261130
+
+- **commit**: `132bd0b` (dirty: 7 files)
+- **exit**: 0，用时 11s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_adaptive_position_recall.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --ckpt-q training_history/adaptive_position_q_vs_n_12epoch_20261130/position_q.pt --ckpt-n training_history/adaptive_position_q_vs_n_12epoch_20261130/position_n.pt --ckpt-ppo checkpoints/ppo_position_e3_iter0150.pt --val-iter 4 --out training_history/adaptive_position_q_vs_n_12epoch_20261130/topk_three_nets_report.json --device cuda
+  ```
+- **output**: `training_history/runs/20261130_211055_ppo_position_vs_search_teacher_iter4_20261130/output.log`
+- **result**: exit=0。历史独立 PPO 位置网 `checkpoints/ppo_position_e3_iter0150.pt` 与 Q/N 蒸馏网在同一 iter 4 留出侧车、同一合法候选和搜索 Q 上评估。闪电 1,673 条：PPO 网最高 Q 格 @8/@24 为 17.2%/42.0%（Q 网 23.0%/50.9%，N 网 23.6%/49.5%）；Q 前 3 任一格 @8/@24 为 36.9%/70.2%（Q 网 44.9%/77.1%，N 网 45.2%/76.7%），达到 95% 所需 K=82（Q/N 网 61/63，随机 171）；前 8 格 Q 遗憾 0.805 HP（Q/N 0.655/0.637，随机 1.735）。建塔 PPO 网直接 top-1 Q 遗憾 0.984 HP，优于 Q/N 1.203/1.142，尽管 @8/@24 召回更低。结论是 PPO 网作为闪电搜索预筛好于随机、弱于两种蒸馏网；Q 对齐度不是对局棋力。完整 JSON `training_history/adaptive_position_q_vs_n_12epoch_20261130/topk_three_nets_report.json`，解读见 `docs/adaptive_position_q_vs_n_20261130.md`。
+
+## 2026-12-01 10:54:16 — adaptive_critic_k8_beta5_profile_20261201
+
+- **commit**: `88b16ef` (dirty: 7 files)
+- **exit**: 0，用时 58s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_PPO_V3_POS_MAX_MS=20000 AZAI_S1HP_TIEBREAK=random AZAI_S1HP_TIEBREAK_SEED=53 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_adaptive_flat_prefix.py --seed 7000003 --max-rounds 384 --per-class 2 --const-prob 1 --beta 5 --profile-frames 0,1,2,3,4,5 --json training_history/adaptive_critic_k8_beta5_profile_20261201.json
+  ```
+- **output**: `training_history/runs/20261201_105416_adaptive_critic_k8_beta5_profile_20261201/output.log`
+- **result**: exit=0。E3 iter50 轨迹抽取建塔/拆塔/闪电各 2 个真实局面，当前 critic+K8/β5、稀疏 1/4/8、full 前缀 on 配方的 6 次搜索墙钟合计 10.622s。cProfile 外层 `advance_round` 6.319s（59.5%）；`CriticLeaf.values` 全部 3.380s（31.8%），其中 `encode_observation` 2.818s（26.5%）、网络 `forward_value` 0.467s（4.4%）；`clone` 0.265s（2.5%）。嵌套项不可相加。闪电单独推进/critic 为 61.0%/30.0%。绝对时间可能受同时运行的 PPO 8 workers 干扰，本结果是 6 局面采样，不是整轮 PPO 的精确分解。原始 `training_history/adaptive_critic_k8_beta5_profile_20261201.json`；分析见 `docs/adaptive_critic_k8_time_breakdown_20261201.md`。
+
+## 2026-11-30 17:15:21 — ppo_e3_adaptive_critic_k8_beta5_noq_distill_resume5_20261130
+
+- **commit**: `5143764` (dirty: 8 files)
+- **exit**: 0，用时 67061s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=5 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=20000 AZAI_PPO_V3_ADAPTIVE_DISTILL_DIR=training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --pos-source adaptive_flat --head-mlp 64 --critic vsep --gae-lam 1.0 --gamma 0.99 --aux-lambda 0 --resume training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/iter0005.pt --resume-allow-missing-explore-state 1 --iters 12 --iters-mode total --games-per-iter 64 --workers 8 --max-rounds 512 --minibatch 4096 --ckpt-every 1 --seed 31 --device cuda --out-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130
+  ```
+- **output**: `training_history/runs/20261130_171521_ppo_e3_adaptive_critic_k8_beta5_noq_distill_resume5_20261130/output.log`
+- **result**: exit=0 且 iter 12 完成；共得到 iter 1–12 的 12 个 PPO checkpoint。iter 1–11 各 64 局侧车，共 704 局搜索位置数据；iter 0 早于侧车采集接入，没有数据。iter 11 重启后完成，详细训练历史与侧车位于 `training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/`。
+
+## 2026-12-01 13:31:35 — adaptive_position_q_vs_n_expanded_20261201
+
+- **commit**: `af443b8` (dirty: 13 files)
+- **exit**: 0，用时 259s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --out-dir training_history/adaptive_position_q_vs_n_expanded_20261201 --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --epochs 12 --batch-size 128 --device cuda
+  ```
+- **output**: `training_history/runs/20261201_133135_adaptive_position_q_vs_n_expanded_20261201/output.log`
+- **result**: exit=0，用 512 局（iter 1–8）训练 Q/N 位置网，并以 192 局（iter 9–11）留出。建塔/闪电训练样本分别 107,493/12,798，验证样本 45,764/4,634。12 epoch 后 Q/N 最佳 checkpoint 和报告保存在 `training_history/adaptive_position_q_vs_n_expanded_20261201/`；完整结论见 `docs/adaptive_position_prior_ab_20261201.md`。
+
+## 2026-12-01 13:36:01 — adaptive_position_expanded_eval_20261201
+
+- **commit**: `af443b8` (dirty: 13 files)
+- **exit**: 0，用时 28s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_adaptive_position_recall.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --ckpt-q training_history/adaptive_position_q_vs_n_expanded_20261201/position_q.pt --ckpt-n training_history/adaptive_position_q_vs_n_expanded_20261201/position_n.pt --ckpt-ppo checkpoints/ppo_position_e3_iter0150.pt --val-iters 9 10 11 --out training_history/adaptive_position_q_vs_n_expanded_20261201/eval.json --device cuda
+  ```
+- **output**: `training_history/runs/20261201_133601_adaptive_position_expanded_eval_20261201/output.log`
+- **result**: exit=0，在 iter 9–11 的 50,517 个位置决策上评估新 Q/N 与历史 PPO 位置网。新 Q 闪电最佳格 @8/@24=25.3%/53.0%，前三任一格 @8/@24=46.9%/78.8%，95% 前三召回 K=57；新 N 对应 24.6%/51.8%、46.3%/78.0%、K=58。完整数据在 `training_history/adaptive_position_q_vs_n_expanded_20261201/eval.json`。
+
+## 2026-12-01 13:37:11 — adaptive_position_expanded_prev_eval_20261201
+
+- **commit**: `af443b8` (dirty: 13 files)
+- **exit**: 0，用时 39s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_adaptive_position_recall.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --ckpt-q training_history/adaptive_position_q_vs_n_expanded_20261201/position_q.pt --ckpt-n training_history/adaptive_position_q_vs_n_expanded_20261201/position_n.pt --ckpt-prev-q training_history/adaptive_position_q_vs_n_12epoch_20261130/position_q.pt --ckpt-prev-n training_history/adaptive_position_q_vs_n_12epoch_20261130/position_n.pt --ckpt-ppo checkpoints/ppo_position_e3_iter0150.pt --val-iters 9 10 11 --out training_history/adaptive_position_q_vs_n_expanded_20261201/eval_all.json --device cuda
+  ```
+- **output**: `training_history/runs/20261201_133711_adaptive_position_expanded_prev_eval_20261201/output.log`
+- **result**: exit=0，在相同留出集比较新 Q/N、旧 Q/N 和历史 PPO 网。相对旧 Q，新的闪电前三任一格命中 @8/@24 从 44.7%/76.7% 到 46.9%/78.8%，95% 前三召回 K 从 58 降至 57；建塔 K=8 Q 遗憾从 0.299 降至 0.269 HP。提升幅度小，且是搜索教师对齐指标，不等于真实对局强度。结果见 `training_history/adaptive_position_q_vs_n_expanded_20261201/eval_all.json`。
+
+## 2026-12-01 13:42:29 — adaptive_position_prior_ab_20261201
+
+- **commit**: `af443b8` (dirty: 14 files)
+- **exit**: 0，用时 1794s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/adaptive_position_prior_ab_20261201 --resume --retry-invalid 1 --game-timeout-s 5400 --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_PRIOR_CKPT=training_history/adaptive_position_q_vs_n_expanded_20261201/position_q.pt --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_FLAT_ACT_PROB=1
+  ```
+- **output**: `training_history/runs/20261201_134229_adaptive_position_prior_ab_20261201/output.log`
+- **result**: exit=0，16 个 seed 换边共 32 局，8 jobs；全部 `verdict=engine`，无效局/非法操作/mismatch 均为 0。先验臂 A 为 16W/16L，平均 ΔHP(A−B)=−0.125，平均 497.6 回合；每 seed 双胜 A/B 各 3 个，另 10 个 seed 各赢一局。当前 32 局没有显示明显棋力差异，误差仍宽。逐局日志 `training_history/adaptive_position_prior_ab_20261201/`；结论见 `docs/adaptive_position_prior_ab_20261201.md`。
+
+## 2026-12-01 14:21:33 — s1hp_hp_vs_critic_timing_20261201
+
+- **commit**: `419b9b7` (dirty: 7 files)
+- **exit**: 0，用时 35s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_s1hp_critic_leaf.py --seed 7000003 --max-rounds 384 --per-class 3 --repeats 3 --horizon 32 --out training_history/s1hp_hp_vs_critic_timing_20261201.json
+  ```
+- **output**: `training_history/runs/20261201_142133_s1hp_hp_vs_critic_timing_20261201/output.log`
+- **result**: exit=0。E3 seed 7000003 中建塔/闪电各 3 个真实决策点，每点交错测 3 次，相同 H32 静默模拟，E3 critic iter50 批量评估（batch64）。完整决策中位耗时：建塔 HP 103.3→critic 120.2 ms（1.164×），闪电 71.7→83.6 ms（1.167×）。critic 叶值推理中位分别增加 16.2/12.1 ms。原始 JSON `training_history/s1hp_hp_vs_critic_timing_20261201.json`，解释见 `docs/s1hp_critic_timing_20261201.md`。
+
+## 2026-12-01 14:54:05 — s1hp_critic_vs_hp_64_20261201
+
+- **commit**: `e7cbbcf` (dirty: 7 files)
+- **exit**: 0，用时 440s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8200000 8200001 8200002 8200003 8200004 8200005 8200006 8200007 8200008 8200009 8200010 8200011 8200012 8200013 8200014 8200015 8200016 8200017 8200018 8200019 8200020 8200021 8200022 8200023 8200024 8200025 8200026 8200027 8200028 8200029 8200030 8200031 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/s1hp_critic_vs_hp_64_20261201 --retry-invalid 1 --game-timeout-s 5400 --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_S1HP_TIEBREAK=random;AZAI_S1HP_TIEBREAK_SEED=53;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_LEAF_SOURCE=critic;AZAI_S1HP_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_S1HP_TIEBREAK=random;AZAI_S1HP_TIEBREAK_SEED=53;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_LEAF_SOURCE=hp
+  ```
+- **output**: `training_history/runs/20261201_145405_s1hp_critic_vs_hp_64_20261201/output.log`
+- **result**: 64/64 有效，A=E3 critic 叶值 42 胜、B=HP 叶值 22 胜（65.6%）；A 在 p0/p1 分别 18/32、24/32。32 个配对 seed 中 A 双胜 14、各胜一局 14、A 双负 4；平均终局血量差 A−B=+4.89，非法动作 0。详见 `docs/s1hp_critic_vs_hp_64_20261201.md`。
+
+## 2026-12-01 15:42:31 — adaptive_allround_p01875_vs_sparse148_64_20261201
+
+- **commit**: `aaf8eef` (dirty: 7 files)
+- **exit**: 0，用时 4294s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8201000 8201001 8201002 8201003 8201004 8201005 8201006 8201007 8201008 8201009 8201010 8201011 8201012 8201013 8201014 8201015 8201016 8201017 8201018 8201019 8201020 8201021 8201022 8201023 8201024 8201025 8201026 8201027 8201028 8201029 8201030 8201031 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/adaptive_allround_p01875_vs_sparse148_64_20261201 --retry-invalid 1 --game-timeout-s 5400 --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16;AZAI_FLAT_ACT_PROB=0.1875 --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_FLAT_ACT_PROB=1
+  ```
+- **output**: `training_history/runs/20261201_154231_adaptive_allround_p01875_vs_sparse148_64_20261201/output.log`
+- **result**: 64/64 有效；A=全 16 模拟回合对手以 p=3/16 随机，30 胜；B=仅 1/4/8 回合 p=1，34 胜。A−B 终局血量差均值 −0.53125；A 在 P0/P1 分别 11/32、19/32；32 组配对 seed 中 A 双胜 7、各胜一局 16、A 双负 9。非法 0、mismatch 0，整批 4294 秒。见 `docs/adaptive_all_rounds_prob_ab_20261201.md`。
+
+## 2026-12-01 16:57:51 — adaptive_both_matched_vs_opp148_64_20261201
+
+- **commit**: `dd56e57` (dirty: 7 files)
+- **exit**: 0，用时 4485s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8202000 8202001 8202002 8202003 8202004 8202005 8202006 8202007 8202008 8202009 8202010 8202011 8202012 8202013 8202014 8202015 8202016 8202017 8202018 8202019 8202020 8202021 8202022 8202023 8202024 8202025 8202026 8202027 8202028 8202029 8202030 8202031 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/adaptive_both_matched_vs_opp148_64_20261201 --retry-invalid 1 --game-timeout-s 5400 --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROOT_OPP_PROB=1;AZAI_FLAT_ACT_PROB=0.5 --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0;AZAI_FLAT_ACT_PROB=1
+  ```
+- **output**: `training_history/runs/20261201_165751_adaptive_both_matched_vs_opp148_64_20261201/output.log`
+- **result**: 64/64 有效。A=双方随机、P0 根首回合对手概率校正以保持每条随机轨迹 3 次触发门期望，37 胜；B=现役仅对手 1/4/8 回合 p=1，27 胜。A−B 终局血量差均值 +3.28125；A 在 P0/P1 分别 14/32、23/32；32 组 seed 中 A 双胜 11、各胜一局 15、A 双负 6。非法 0、mismatch 0、stderr 无错误回退；整批 4485 秒。见 `docs/adaptive_both_sides_matched_ab_20261201.md`。
+
+## 2026-12-01 18:42:17 — adaptive_ppo_stats_both_vs_random_both_64_20261201
+
+- **commit**: `0b161f0` (dirty: 7 files)
+- **exit**: 0，用时 6006s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8204000 8204001 8204002 8204003 8204004 8204005 8204006 8204007 8204008 8204009 8204010 8204011 8204012 8204013 8204014 8204015 8204016 8204017 8204018 8204019 8204020 8204021 8204022 8204023 8204024 8204025 8204026 8204027 8204028 8204029 8204030 8204031 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/adaptive_ppo_stats_both_vs_random_both_64_20261201 --retry-invalid 1 --game-timeout-s 5400 --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1
+  ```
+- **output**: `training_history/runs/20261201_184217_adaptive_ppo_stats_both_vs_random_both_64_20261201/output.log`
+- **result**: 64/64 有效，A=双方模拟 1/4/8 回合用蒸馏 PPO stats-MLP 按合法类概率抽样、位置均匀随机，B=双方在同回合用旧手工随机建塔/拆塔；A **47 胜**、B 17 胜，A 坐 P0/P1 为 20/32、27/32，平均 Δhp(A−B)=+7.97。32 组配对 seed 为 A 双胜 16、各胜一局 15、A 双负 1；非法 0、mismatch 0、无重试。整批 6006 秒。详见 `docs/adaptive_ppo_stats_both_vs_random_both_20261201.md`。
+
+## 2026-12-01 20:32:33 — adaptive_ppo_stats_vs_m52_32_20261201
+
+- **commit**: `a5740b4`（由后台进程启动；父日志包装进程退出后未自动补 experiment_log）
+- **exit**: 未捕获；主调度器正常跑完并输出最终汇总
+- **cmd**: `cmd.txt` 见 `training_history/runs/20261201_203233_adaptive_ppo_stats_vs_m52_32_20261201/cmd.txt`
+- **output**: `training_history/runs/20261201_203233_adaptive_ppo_stats_vs_m52_32_20261201/output.log`
+- **result**: 16 seed 换边共 32 局，8 jobs，用时 58.9 分钟。31 个有效局中 A/C007 为 **15 胜 16 负（48.4%）**，平均 Δhp(A−B)=−0.29；A 执 P0 为 6/16，执 P1 有效局为 9/15。`seed8206015_p1` 重试 1 次仍为 `no_result`，不计胜负。本批同时采集 adaptive rollout 排名 trace；结论见 `docs/adaptive_ppo_stats_vs_m52_32_20261201.md` 与 `docs/adaptive_q_rank_stability_20261201.md`。
+
+## 2026-12-01 22:45:38 — c002_m52_runnerup_recheck_16_20261201
+
+- **commit**: `f67f17f` (dirty: 7 files)
+- **exit**: 0，用时 2870s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3.py --ai code/test_match/az_bridge_ai_m52_criticleaf.py --ai-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt --opponent runnerup --games 16 --jobs 8 --seed-base 7 --tag c002_m52_runnerup_recheck_16_20261201 --jsonl match_results/ppo_eval/c002_m52_runnerup_recheck_16_20261201.jsonl --timeout-s 1200
+  ```
+- **output**: `training_history/runs/20261201_224538_c002_m52_runnerup_recheck_16_20261201/output.log`
+- **result**: 16/16 有效，M52 对亚军 **11 胜 5 负**，平均 Δhp=+1.75，非法动作 0；复现了 2026-11-28 的 11:5 结果。
+
+## 2026-12-02 10:26:10 — adaptive_rollout_trace_c007_selfplay_8_20261202
+
+- **commit**: `6c92f20` (dirty: 8 files)
+- **exit**: 0，用时 15s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 27 28 29 30 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample;AZAI_PPO_V3_ADAPTIVE_ROLLOUT_LOG_DIR=training_history/adaptive_rollout_trace_c007_selfplay_8_20261202 --out-dir training_history/adaptive_rollout_trace_c007_selfplay_8_20261202 --retry-invalid 1 --game-timeout-s 5400
+  ```
+- **output**: `training_history/runs/20261202_102610_adaptive_rollout_trace_c007_selfplay_8_20261202/output.log`
+- **result**: 无效批次：8/8 局都在第 0 回合以 EOF/aborted 结束，因为只给 A 侧传了 C007 环境，B 侧继承了脚本默认 MCTS 环境；没有产生 trace 样本。已在下一批给两侧显式传入相同 C007 环境并成功重跑。
+
+## 2026-12-02 10:27:05 — adaptive_rollout_trace_c007_selfplay8b_20261202
+
+- **commit**: `6c92f20` (dirty: 8 files)
+- **exit**: 0，用时 1156s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 31 32 33 34 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample;AZAI_PPO_V3_ADAPTIVE_ROLLOUT_LOG_DIR=training_history/adaptive_rollout_trace_c007_selfplay8b_20261202 --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample;AZAI_PPO_V3_ADAPTIVE_ROLLOUT_LOG_DIR=training_history/adaptive_rollout_trace_c007_selfplay8b_20261202 --out-dir training_history/adaptive_rollout_trace_c007_selfplay8b_20261202 --retry-invalid 1 --game-timeout-s 5400
+  ```
+- **output**: `training_history/runs/20261202_102705_adaptive_rollout_trace_c007_selfplay8b_20261202/output.log`
+- **result**: 8/8 局有效，seed 31–34 换边、全部 512 回合；这是相同 C007 配置自对弈，不用于棋力结论。共记录 2,153 个位置决策和 1,120,336 次随机 rollout，trace 约 90.2 MB；每条决策的候选数、初始分数向量和 rollout 数均通过汇总器一致性检查。最终 Q top1 在静默排名中的中位数：建塔第 5（p75=14，p90=23）、拆塔第 1（p75/p90=2）、闪电第 3（p75=10，p90=30）。完整分析见 `docs/adaptive_rollout_quiet_rank_20261202.md`，机器汇总见 `training_history/adaptive_rollout_trace_c007_selfplay8b_20261202/summary.json`。
+
+## 2026-12-02 12:05:24 — c009_vs_c007_64_20261202
+
+- **commit**: `0fb7b76` (dirty: 7 files)
+- **exit**: 0，用时 8460s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 --jobs 8 --paired-sides --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample;AZAI_PPO_V3_ADAPTIVE_QUIET_TOPK=16;AZAI_PPO_V3_ADAPTIVE_QUIET_TOPK_BUDGET=full --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=adaptive_flat;AZAI_PPO_DEVICE=cpu;AZAI_PPO_V3_POS_MAX_MS=20000;AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic;AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8;AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16;AZAI_PPO_V3_ADAPTIVE_BETA=5;AZAI_PPO_V3_ADAPTIVE_B_CAP=1024;AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8;AZAI_PPO_V3_ADAPTIVE_PREFIX=1;AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full;AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000;AZAI_FLAT_PROB_MODE=const;AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=1;AZAI_FLAT_ACT_PROB=1;AZAI_PPO_V3_ADAPTIVE_SPARSE_ACTION_SOURCE=ppo_stats;AZAI_PPO_V3_ADAPTIVE_SPARSE_MLP_SELECT=sample --out-dir training_history/c009_vs_c007_64_20261202 --retry-invalid 1 --game-timeout-s 5400
+  ```
+- **output**: `training_history/runs/20261202_120524_c009_vs_c007_64_20261202/output.log`
+- **result**: _待填_
+
+## 2026-12-02 14:39:22 — ppo_hybrid_cuda_rope_smoke_20261202
+
+- **commit**: `b3deb91` (dirty: 8 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -m my_ai.az_intent.ppo_v3_train --arch hybrid --hybrid-m 16 --hybrid-rope --train-scope full --critic vsep --gamma 0.99 --gae-lam 0.95 --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --max-rounds 24 --threads 2 --device cuda --board-dtype fp16 --minibatch 24 --epochs 1 --ckpt-every 1 --ckpt-roundtrip --pos-source s1hp --out-dir training_history/ppo_hybrid_cuda_rope_smoke_20261202
+  ```
+- **output**: `training_history/runs/20261202_143922_ppo_hybrid_cuda_rope_smoke_20261202/output.log`
+- **result**: 通过：CUDA RTX 5060 Laptop GPU（2 线程），2 个 worker 采集 2 局 × 最多 24 回合，共 96 决策；共享内存预分配指纹核对 2/2 通过，fp16 board。epoch0 `ratio_dev_max` CPU=1.19e-7、CUDA=9.54e-7（闸门 <1e-5）；clip_frac=0、approx_kl=1.19e-4、ratio_p99=1.035、entropy=0.790、非法动作 0，其余适用闸门通过。checkpoint 往返 logits 逐位相同；另在 CPU 上重新加载 `iter0001.pt`，核对 arch=hybrid、M=16、RoPE、critic=vsep、fp16 board spec。`test_ppo_v3.py T17` 的旧 small 架构回归通过。此为短 smoke（每局最多 24 回合），不作为强度评测；旧版固定 probe 因缺 hybrid 实体字段被跳过。
+
+## 2026-12-02 14:51:45 — ppo_hybrid_b3_catalog_32g50i_20261202
+
+- **commit**: `105e491` (dirty: 7 files)
+- **exit**: 1，用时 1s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u -m my_ai.az_intent.ppo_v3_train --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 0.95 --aux-lambda 0 --iters 50 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 128 --epochs 4 --ckpt-every 5 --pos-source catalog --seed 20261202 --out-dir training_history/ppo_hybrid_b3_catalog_32g50i_20261202
+  ```
+- **output**: `training_history/runs/20261202_145145_ppo_hybrid_b3_catalog_32g50i_20261202/output.log`
+- **result**: 未开始训练，1 秒后退出（exit 1）：`python -m my_ai.az_intent.ppo_v3_train` 从仓库根目录找不到 `my_ai`（包在 `code/` 下）。改用脚本路径重启；该次没有占用 GPU 或采集对局。
+
+## 2026-12-02 14:52:49 — ppo_hybrid_b3_catalog_32g50i_20261202_retry1
+
+- **commit**: `105e491` (dirty: 8 files)
+- **exit**: 0，用时 2643s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 0.95 --aux-lambda 0 --iters 50 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 128 --epochs 4 --ckpt-every 5 --pos-source catalog --seed 20261202 --out-dir training_history/ppo_hybrid_b3_catalog_32g50i_20261202
+  ```
+- **output**: `training_history/runs/20261202_145249_ppo_hybrid_b3_catalog_32g50i_20261202_retry1/output.log`
+- **result**: 完成 50/50 iter，1,213,028 决策，exit 0，用时 2,643s；6 workers，CUDA RTX 5060，`gamma=0.99 / gae_lam=0.95`，32 局/iter。所有适用 PPO 闸门通过、非法动作 0；最终训练摘要记录 hold_pct=86.1%（其比较闸门为 N/A），`ratio_dev_max_epoch0`=1.43e-6；末 iter CUDA 专项 logp 漂移 `ratio_dev_max_epoch0_device`=5.14e-5，CPU 复算闸门仍通过。完整 JSONL 与 5 iter 间隔 checkpoint 在 `training_history/ppo_hybrid_b3_catalog_32g50i_20261202/`。旧版固定 probe 因缺 hybrid entities 跳过。
+
+## 2026-12-02 15:40:03 — ppo_hybrid_b3_catalog_lam1_32g50i_20261202
+
+- **commit**: `105e491` (dirty: 8 files)
+- **exit**: 0，用时 2581s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters 50 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 128 --epochs 4 --ckpt-every 5 --pos-source catalog --seed 20261202 --out-dir training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202
+  ```
+- **output**: `training_history/runs/20261202_154003_ppo_hybrid_b3_catalog_lam1_32g50i_20261202/output.log`
+- **result**: 完成 50/50 iter，1,150,406 决策，exit 0，用时 2,581s；6 workers，CUDA RTX 5060，`gamma=0.99 / gae_lam=1.0`，32 局/iter。所有适用 PPO 闸门通过、非法动作 0；最终训练摘要 hold_pct=79.84%（比较闸门 N/A），CPU epoch0 ratio 偏差 `9.54e-7`，CUDA 专项偏差 `5.91e-5`，approx_kl=0.00235、clip_frac=0.0184、ratio_p99=1.192、entropy=0.455。完整 JSONL 与 5 iter 间隔 checkpoint 在 `training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202/`；旧版固定 probe 因缺 hybrid entities 跳过。
+
+## 2026-12-02 16:36:26 — ppo_hybrid_minibatch_benchmark_20261202
+
+- **commit**: `e23e942` (dirty: 8 files)
+- **exit**: 0，用时 161s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_ppo_hybrid_minibatches.py --ckpt training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202/iter0050.pt --out-dir training_history/ppo_hybrid_minibatch_benchmark_20261202 --games 32 --workers 6 --max-rounds 512 --seed 20261202 --iter-index 50 --trainer-seed 940501 --batch-sizes 128,512,1024,2048,4096
+  ```
+- **output**: `training_history/runs/20261202_163626_ppo_hybrid_minibatch_benchmark_20261202/output.log`
+- **result**: 32 局真实 C++ rollout（27,624 决策、实体数 max/p95=18/14，终局 32/32、非法 0）由 lambda=1 `iter0050.pt` 一次采集并由五组共享；每组从相同 checkpoint 重载，Adam 重置，单 epoch。minibatch 128/512/1024/2048/4096 的同步 update 用时依次 7.83/6.66/6.66/6.57/72.00s，吞吐 3,529/4,150/4,150/4,207/384 决策/s；峰值 allocated/reserved 为 1.53/1.65、2.12/2.52、3.14/3.80、5.17/6.39、9.23/11.55GB。均无 OOM；4096 的峰值超过 8.15GB 显卡容量且吞吐掉约 9.2×（推测 WDDM 内存超额/分页）。各组 approx_kl ≤0.00110、clip_frac ≤0.00971；细表、优化步数和 exact masked KL 见 `docs/plan_ppo_hybrid_minibatch_benchmark_20261202.md` 及 `training_history/ppo_hybrid_minibatch_benchmark_20261202/benchmark.json`。共享 fp16 buffer（1.032GB）与原始输出也保留在该目录/对应 run 目录。
+
+## 2026-12-02 16:46:48 — ppo_hybrid_b3_catalog_mb2048_32g50i_20261202
+
+- **commit**: `05aa107` (dirty: 7 files)
+- **exit**: 0，用时 5023s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters 50 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 2048 --epochs 4 --ckpt-every 5 --pos-source catalog --seed 20261202 --out-dir training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202
+  ```
+- **output**: `training_history/runs/20261202_164648_ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/output.log`
+- **result**: 完成 50/50 iter，1,114,328 决策；CUDA RTX 5060、6 workers。`summary.json` 记 wall 5000.7s（run_logged 总时长 5023s），所有迭代 gate 通过。最终 iter49：26,254 决策，approx_kl=0.00102、clip_frac=0.00669、ratio_p99=1.191；epoch0 最大 CPU/CUDA ratio 偏差分别为 `4.77e-7` / `2.00e-5`。最终 checkpoint `training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0050.pt`。
+
+## 2026-12-02 18:25:20 — ppo_hybrid_C011_lam1_m128_vs_C010_lam095_m128_64g_20261202
+
+- **commit**: `e37819d` (dirty: 8 files)
+- **exit**: 0，用时 464s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20261203 20261204 20261205 20261206 20261207 20261208 20261209 20261210 20261211 20261212 20261213 20261214 20261215 20261216 20261217 20261218 20261219 20261220 20261221 20261222 20261223 20261224 20261225 20261226 20261227 20261228 20261229 20261230 20261231 20261232 20261233 20261234 --jobs 2 --paired-sides --retry-invalid 1 --out-dir training_history/ppo_hybrid_recipe_mirror_20261202/C011_vs_C010 --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1 --mcts-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1
+  ```
+- **output**: `training_history/runs/20261202_182520_ppo_hybrid_C011_lam1_m128_vs_C010_lam095_m128_64g_20261202/output.log`
+- **result**: 64/64 局有效（32 seeds × 换边），C011(A) W/D/L=32/0/32、平均 hp(A−B)=0.00，exit 0 用时 464s。三个 arm 均为 PPO 类 argmax、catalog 位置、CPU 单线程；没有 adapter error_hold/decode_fail/illegal。每个 seed 的两次换边对局 `原文=` 操作轨迹完全相同（32/32 seeds、27,880/27,880 行相同；776 条非 HOLD 操作），因此本批测得三者的确定性 top-1 行为等价。详细结果见 [recipe mirror plan](plan_ppo_hybrid_recipe_mirror_20261202.md) 和对应目录。
+
+## 2026-12-02 18:35:04 — ppo_hybrid_C012_lam1_m2048_vs_C010_lam095_m128_64g_20261202
+
+- **commit**: `e37819d` (dirty: 8 files)
+- **exit**: 0，用时 455s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20261203 20261204 20261205 20261206 20261207 20261208 20261209 20261210 20261211 20261212 20261213 20261214 20261215 20261216 20261217 20261218 20261219 20261220 20261221 20261222 20261223 20261224 20261225 20261226 20261227 20261228 20261229 20261230 20261231 20261232 20261233 20261234 --jobs 2 --paired-sides --retry-invalid 1 --out-dir training_history/ppo_hybrid_recipe_mirror_20261202/C012_vs_C010 --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1 --mcts-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1
+  ```
+- **output**: `training_history/runs/20261202_183504_ppo_hybrid_C012_lam1_m2048_vs_C010_lam095_m128_64g_20261202/output.log`
+- **result**: 64/64 局有效（32 seeds × 换边），C012(A) W/D/L=32/0/32、平均 hp(A−B)=0.00，exit 0 用时 455s。没有 adapter error_hold/decode_fail/illegal。两次换边的实际 `原文=` 操作轨迹逐行相同（32/32 seeds、27,880/27,880 行；776 条非 HOLD 操作），见 [recipe mirror plan](plan_ppo_hybrid_recipe_mirror_20261202.md)。
+
+## 2026-12-02 18:43:52 — ppo_hybrid_C012_lam1_m2048_vs_C011_lam1_m128_64g_20261202
+
+- **commit**: `e37819d` (dirty: 8 files)
+- **exit**: 0，用时 457s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20261203 20261204 20261205 20261206 20261207 20261208 20261209 20261210 20261211 20261212 20261213 20261214 20261215 20261216 20261217 20261218 20261219 20261220 20261221 20261222 20261223 20261224 20261225 20261226 20261227 20261228 20261229 20261230 20261231 20261232 20261233 20261234 --jobs 2 --paired-sides --retry-invalid 1 --out-dir training_history/ppo_hybrid_recipe_mirror_20261202/C012_vs_C011 --ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1 --mcts-env AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=catalog;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1
+  ```
+- **output**: `training_history/runs/20261202_184351_ppo_hybrid_C012_lam1_m2048_vs_C011_lam1_m128_64g_20261202/output.log`
+- **result**: 64/64 局有效（32 seeds × 换边），C012(A) W/D/L=32/0/32、平均 hp(A−B)=0.00，exit 0 用时 457s。没有 adapter error_hold/decode_fail/illegal。两次换边的实际 `原文=` 操作轨迹逐行相同（32/32 seeds、27,880/27,880 行；776 条非 HOLD 操作），见 [recipe mirror plan](plan_ppo_hybrid_recipe_mirror_20261202.md)。
+
+## 2026-12-02 19:02:52 — ppo_hybrid_b3_s1hp_resume_C012_iter50to100_mb2048_32g_20261202
+
+- **commit**: `8c126cf` (dirty: 7 files)
+- **exit**: 1，用时 6186s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 100 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 2048 --epochs 4 --ckpt-every 5 --pos-source s1hp --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0050.pt --out-dir training_history/ppo_hybrid_b3_s1hp_resume_mb2048_32g_total100_20261202
+  ```
+- **output**: `training_history/runs/20261202_190252_ppo_hybrid_b3_s1hp_resume_C012_iter50to100_mb2048_32g_20261202/output.log`
+- **result**: 按后续实验的 checkpoint handoff 要求，在保存并严格加载 `iter0060.pt` 后停止（`taskkill /PID 32076 /T /F` 仅作用于该训练进程及 6 个 rollout workers；run_logged exit 1 是有意中断）。从 C012 `iter0050.pt` 续训后，零基 iter50–59 的 10 个更新已保存到 iter0055/iter0060 checkpoint，共 309,134 决策，全部 gate 通过。零基 iter60 另完成 31,810 决策且 6 个 gate 通过，但尚无 iter0065 checkpoint；该未保存更新不会进入后续续训。停止时 iter61 rollout 已收集 32 局/31,404 决策，处于 assemble，尚未更新。`iter0060.pt` 重新加载校验：hybrid/full/vsep，γ=.99，GAE λ=1，fp16；无 opt_state 或 explore_state（因此新续训段 Adam 重置，aux β=0、没有活动探索状态）。
+
+## 2026-12-02 20:48:09 — ppo_hybrid_b3_s1hp_resume_C012_iter60to100_mb1024_32g_20261202
+
+- **commit**: `8c126cf` (dirty: 8 files)
+- **exit**: 0，用时 9500s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 100 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 1024 --epochs 4 --ckpt-every 5 --pos-source s1hp --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_s1hp_resume_mb2048_32g_total100_20261202/iter0060.pt --out-dir training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202
+  ```
+- **output**: `training_history/runs/20261202_204809_ppo_hybrid_b3_s1hp_resume_C012_iter60to100_mb1024_32g_20261202/output.log`
+- **result**: 40/40 续训更新（全局零基 iter60–99）完成，累计 1,251,090 个决策，PPO gate 0 次失败；最终 `iter0100.pt` 严格加载为 hybrid M0/no-RoPE/full/vsep、γ=.99、GAE λ=1、fp16 board、`pos_source=s1hp`。续训从缺少 optimizer/explore state 的 iter0060 接手，因此 Adam 在该段重置。详见 [C013 vs C014 protocol](plan_ppo_hybrid_s1hp_resume_m1024_vs_m2048_20261202.md)。
+
+## 2026-12-02 23:39:54 — ppo_hybrid_C013_s1hp_iter100_vs_C014_s1hp_iter50_64g_20261202
+
+- **commit**: `23f9583` (dirty: 9 files)
+- **exit**: 0，用时 470s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20261303 20261304 20261305 20261306 20261307 20261308 20261309 20261310 20261311 20261312 20261313 20261314 20261315 20261316 20261317 20261318 20261319 20261320 20261321 20261322 20261323 20261324 20261325 20261326 20261327 20261328 20261329 20261330 20261331 20261332 20261333 20261334 --jobs 4 --paired-sides --retry-invalid 1 --game-timeout-s 5400 --out-dir training_history/ppo_hybrid_C013_s1hp_iter100_vs_C014_s1hp_iter50_64g_20261202 --ai-script code/test_match/ppo_v3_ai.py --flat-env=AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0;AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING=0;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000 --mcts-env=AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0050.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0;AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING=0;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000
+  ```
+- **output**: `training_history/runs/20261202_233954_ppo_hybrid_C013_s1hp_iter100_vs_C014_s1hp_iter50_64g_20261202/output.log`
+- **result**: 64/64 局有效（32 seeds × 换边），C013(A) W/D/L=36/0/28，平均 hp(A−B)=+1.8125（paired SE .9775）；4 个 seed A 双胜、28 个 seed 各赢一局、0 个 seed B 双胜。A 在 P0 11/32、P1 25/32；两边各 32 局，非法操作 0；exit 0，用时 470s。配置差异、seat split 与解释见 [C013 vs C014 protocol](plan_ppo_hybrid_s1hp_resume_m1024_vs_m2048_20261202.md)。
+
+## 2026-12-02 23:57:11 — ppo_hybrid_C013_s1hp_iter100_vs_C015_E3_s1hp_iter150_64g_20261202
+
+- **commit**: `a25e7e3` (dirty: 8 files)
+- **exit**: 0，用时 31131s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20261303 20261304 20261305 20261306 20261307 20261308 20261309 20261310 20261311 20261312 20261313 20261314 20261315 20261316 20261317 20261318 20261319 20261320 20261321 20261322 20261323 20261324 20261325 20261326 20261327 20261328 20261329 20261330 20261331 20261332 20261333 20261334 --jobs 2 --paired-sides --retry-invalid 1 --game-timeout-s 5400 --out-dir training_history/ppo_hybrid_C013_s1hp_iter100_vs_C015_E3_s1hp_iter150_64g_20261202 --ai-script code/test_match/ppo_v3_ai.py --flat-env=AZAI_PPO_CKPT=training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0;AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING=0;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000 --mcts-env=AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_S1HP_REFUND_LAMBDA=0;AZAI_PPO_V3_BAN_DOWNGRADE_BUILDING=0;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000
+  ```
+- **output**: `training_history/runs/20261202_235711_ppo_hybrid_C013_s1hp_iter100_vs_C015_E3_s1hp_iter150_64g_20261202/output.log`
+- **result**: 64/64 局有效（32 seeds × 换边），C013(A) W/D/L=21/0/43，平均 hp(A−B)=−6.90625（paired SE 1.439）；3 个 seed A 双胜、15 个 seed 各赢一局、14 个 seed B 双胜。A 在 P0 4/32、P1 17/32；两边各 32 局，非法操作 0；exit 0。该结果比较 C013 hybrid iter100 与 E3 action-class iter150，位置两臂统一为 BUILD/LIGHTNING s1hp H32、upgrade/downgrade catalog。
+
+## 2026-12-03 08:58:34 — c002_m52_runnerup_seed15_22_16g_jobs8_20261203
+
+- **commit**: `4743cf3` (dirty: 7 files)
+- **exit**: 0，用时 3261s
+- **cmd**:
+  ```bash
+  env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_C002_M52_RU_15_22_J8_20261203 MVS_TIMEOUT_SECONDS=1200 LADDER_TIMEOUT=7200 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=C002_M52_RU_15_22_J8_20261203 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --retry-invalid 1 --final-sweep --watchdog-stall-min 90 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261203_085834_c002_m52_runnerup_seed15_22_16g_jobs8_20261203/output.log`
+- **result**: C002 对亚军 6W–10L（37.5%），Δhp(C002−亚军) −0.69，P0 2/8、P1 4/8。16/16 局均由引擎判定，非法 0。与 seed 7–14 的 11/16 合计为 17/32。
+
+## 2026-12-03 09:52:56 — c002_m52_champion_seed15_30_32g_jobs8_20261203
+
+- **commit**: `4743cf3` (dirty: 8 files)
+- **exit**: 0，用时 5923s
+- **cmd**:
+  ```bash
+  env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_C002_M52_CHAMP_15_30_J8_20261203 MVS_TIMEOUT_SECONDS=1800 MVS_MAGICA_DLL_DIR=C:/mingw64/bin LADDER_TIMEOUT=10800 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=C002_M52_CHAMP_15_30_J8_20261203 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --retry-invalid 1 --final-sweep --watchdog-stall-min 90 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r 23 23r 24 24r 25 25r 26 26r 27 27r 28 28r 29 29r 30 30r
+  ```
+- **output**: `training_history/runs/20261203_095256_c002_m52_champion_seed15_30_32g_jobs8_20261203/output.log`
+- **result**: C002 对冠军 8W–24L（25.0%），Δhp(C002−冠军) −9.81，P0 1/16、P1 7/16。32/32 局均由引擎判定，非法 0。C001 同对手历史批次（M49，seed 7–14）为 4/16、Δhp −7.63。
+
+## 2026-12-03 12:18:07 — hybrid_l2_replay_catalog_lam095_i25
+
+- **commit**: `b064ab5` (dirty: 7 files)
+- **exit**: 0，用时 39s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 0.95 --aux-lambda 0 --iters-mode total --iters 26 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 128 --epochs 4 --ckpt-every 0 --pos-source catalog --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_catalog_32g50i_20261202/iter0025.pt --collect-iter-index 25 --collect-only --save-replays --out-dir training_history/hybrid_l2_replay_catalog_lam095_i25
+  ```
+- **output**: `training_history/runs/20261203_121807_hybrid_l2_replay_catalog_lam095_i25/output.log`
+- **result**: 32 局、27,874 决策；金币≥200 为 648，任一 L1 为 1,054，交集 0；合法 L2 决策/候选操作/实际 L2 均为 0。采集汇总与原 train.jsonl 完全一致，32 局 C++ 回放及重建直方图通过。详见 [计划与汇总](plan_hybrid_l2_opportunity_replay_20261203.md)。
+
+## 2026-12-03 12:20:25 — hybrid_l2_replay_catalog_lam1_mb128_i45
+
+- **commit**: `b064ab5` (dirty: 8 files)
+- **exit**: 0，用时 38s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 46 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 128 --epochs 4 --ckpt-every 0 --pos-source catalog --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_catalog_lam1_32g50i_20261202/iter0045.pt --collect-iter-index 45 --collect-only --save-replays --out-dir training_history/hybrid_l2_replay_catalog_lam1_mb128_i45
+  ```
+- **output**: `training_history/runs/20261203_122025_hybrid_l2_replay_catalog_lam1_mb128_i45/output.log`
+- **result**: 32 局、26,750 决策；金币≥200 为 38，任一 L1 为 1,510，交集 0；合法 L2 决策/候选操作/实际 L2 均为 0。采集汇总与原 train.jsonl 完全一致，32 局 C++ 回放及重建直方图通过。详见 [计划与汇总](plan_hybrid_l2_opportunity_replay_20261203.md)。
+
+## 2026-12-03 12:21:51 — hybrid_l2_replay_catalog_lam1_mb2048_i45
+
+- **commit**: `b064ab5` (dirty: 8 files)
+- **exit**: 0，用时 38s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 46 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 2048 --epochs 4 --ckpt-every 0 --pos-source catalog --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_catalog_mb2048_32g50i_20261202/iter0045.pt --collect-iter-index 45 --collect-only --save-replays --out-dir training_history/hybrid_l2_replay_catalog_lam1_mb2048_i45
+  ```
+- **output**: `training_history/runs/20261203_122151_hybrid_l2_replay_catalog_lam1_mb2048_i45/output.log`
+- **result**: 32 局、27,284 决策；金币≥200 为 108，任一 L1 为 561，交集 0；合法 L2 决策/候选操作/实际 L2 均为 0。采集汇总与原 train.jsonl 完全一致，32 局 C++ 回放及重建直方图通过。详见 [计划与汇总](plan_hybrid_l2_opportunity_replay_20261203.md)。
+
+## 2026-12-03 12:22:55 — hybrid_l2_replay_s1hp_lam1_mb2048_i55
+
+- **commit**: `b064ab5` (dirty: 8 files)
+- **exit**: 0，用时 169s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 56 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 2048 --epochs 4 --ckpt-every 0 --pos-source s1hp --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_s1hp_resume_mb2048_32g_total100_20261202/iter0055.pt --collect-iter-index 55 --collect-only --save-replays --out-dir training_history/hybrid_l2_replay_s1hp_lam1_mb2048_i55
+  ```
+- **output**: `training_history/runs/20261203_122255_hybrid_l2_replay_s1hp_lam1_mb2048_i55/output.log`
+- **result**: 32 局、31,002 决策；金币≥200 为 105，任一 L1 为 1,403，交集 0；合法 L2 决策/候选操作/实际 L2 均为 0。采集汇总与原 train.jsonl 完全一致，32 局 C++ 回放及重建直方图通过。详见 [计划与汇总](plan_hybrid_l2_opportunity_replay_20261203.md)。
+
+## 2026-12-03 12:26:18 — hybrid_l2_replay_s1hp_lam1_mb1024_i95
+
+- **commit**: `b064ab5` (dirty: 8 files)
+- **exit**: 0，用时 155s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 96 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 1024 --epochs 4 --ckpt-every 0 --pos-source s1hp --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0095.pt --collect-iter-index 95 --collect-only --save-replays --out-dir training_history/hybrid_l2_replay_s1hp_lam1_mb1024_i95
+  ```
+- **output**: `training_history/runs/20261203_122618_hybrid_l2_replay_s1hp_lam1_mb1024_i95/output.log`
+- **result**: 32 局、30,960 决策；金币≥200 为 49，任一 L1 为 1,013，交集 0；合法 L2 决策/候选操作/实际 L2 均为 0。采集汇总与原 train.jsonl 完全一致，32 局 C++ 回放及重建直方图通过。详见 [计划与汇总](plan_hybrid_l2_opportunity_replay_20261203.md)。
+
+## 2026-12-03 15:12:30 — ppo_cf_adv_collect_C013_iter100_32g_20261203
+
+- **commit**: `a360708` (dirty: 7 files)
+- **exit**: 0，用时 217s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 101 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 1024 --epochs 4 --ckpt-every 0 --pos-source s1hp --seed 20261202 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt --collect-iter-index 100 --collect-only --save-buffer training_history/ppo_cf_adv_C013_iter100_32g_20261203/buffer.pt --save-replays --out-dir training_history/ppo_cf_adv_C013_iter100_32g_20261203
+  ```
+- **output**: `training_history/runs/20261203_151230_ppo_cf_adv_collect_C013_iter100_32g_20261203/output.log`
+- **result**: 32 局新采集 31,604 决策（game_id 1000000–1000031），rollout 194.2s，保存 fp16 buffer 1,181 MB 与 RPLS。`collect-only` 无 epoch0/update（均 0s），无训练更新；输出意外包含 iter0101 checkpoint，采样仍来自 C013 iter0100 冻结策略。详见计划文档。
+
+## 2026-12-03 15:27:04 — ppo_cf_adv_profile_C013_iter100_n4_20261203
+
+- **commit**: `a360708` (dirty: 9 files)
+- **exit**: 0，用时 46s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ppo_counterfactual_advantage.py --ckpt training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt --buffer training_history/ppo_cf_adv_C013_iter100_32g_20261203/buffer.pt --rpls training_history/ppo_cf_adv_C013_iter100_32g_20261203/replays/iter0100.rpls --out training_history/ppo_cf_adv_C013_iter100_32g_20261203/profile_n4 --n 4 --workers 4 --independent-n 2 --terminal-n 1
+  ```
+- **output**: `training_history/runs/20261203_152704_ppo_cf_adv_profile_C013_iter100_n4_20261203/output.log`
+- **result**: 早期 profile 脚本缺少完整两座位续局策略；只保留作历史试跑记录，不引用其 advantage 或计时结果。后续经修正的 profile3 与正式 v2 结果见计划文档。
+
+## 2026-12-03 15:35:18 — ppo_cf_adv_profile2_C013_iter100_n4_20261203
+
+- **commit**: `a360708` (dirty: 9 files)
+- **exit**: 0，用时 39s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ppo_counterfactual_advantage.py --ckpt training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt --buffer training_history/ppo_cf_adv_C013_iter100_32g_20261203/buffer.pt --rpls training_history/ppo_cf_adv_C013_iter100_32g_20261203/replays/iter0100.rpls --out training_history/ppo_cf_adv_C013_iter100_32g_20261203/profile_n4_v2 --n 4 --workers 4 --independent-n 2 --terminal-n 1
+  ```
+- **output**: `training_history/runs/20261203_153518_ppo_cf_adv_profile2_C013_iter100_n4_20261203/output.log`
+- **result**: 该版本同样漏掉续局中的根座位 actor 决策；其分数/计时不作为有效结果。已由修正后的 profile3 和正式 v2 取代。
+
+## 2026-12-03 15:39:29 — ppo_cf_adv_first64_C013_iter100_T1_s1hp_20261203
+
+- **commit**: `a360708` (dirty: 9 files)
+- **exit**: 0，用时 141s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ppo_counterfactual_advantage.py --ckpt training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt --buffer training_history/ppo_cf_adv_C013_iter100_32g_20261203/buffer.pt --rpls training_history/ppo_cf_adv_C013_iter100_32g_20261203/replays/iter0100.rpls --out training_history/ppo_cf_adv_C013_iter100_32g_20261203/first_batch_n64 --n 64 --workers 6 --independent-n 16 --terminal-n 4
+  ```
+- **output**: `training_history/runs/20261203_153929_ppo_cf_adv_first64_C013_iter100_T1_s1hp_20261203/output.log`
+- **result**: 无效并被 v2 取代：审计发现分支循环未在后续决策点调用根座位 PPO actor，续局不符合双方冻结策略协议。原始输出保留于 `training_history/ppo_cf_adv_C013_iter100_32g_20261203/first_batch_n64`，不解读其优势。
+
+## 2026-12-03 15:44:11 — ppo_cf_adv_profile3_C013_iter100_n4_20261203
+
+- **commit**: `a360708` (dirty: 9 files)
+- **exit**: 0，用时 59s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ppo_counterfactual_advantage.py --ckpt training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt --buffer training_history/ppo_cf_adv_C013_iter100_32g_20261203/buffer.pt --rpls training_history/ppo_cf_adv_C013_iter100_32g_20261203/replays/iter0100.rpls --out training_history/ppo_cf_adv_C013_iter100_32g_20261203/profile_n4_v3 --n 4 --workers 4 --independent-n 2 --terminal-n 1
+  ```
+- **output**: `training_history/runs/20261203_154411_ppo_cf_adv_profile3_C013_iter100_n4_20261203/output.log`
+- **result**: 修正后的 4 点 smoke：buffer/RPLS 根输入、mask、logp 与实战动作 4/4 匹配，最大 logp 误差 0；P0/P1 分支座位次序通过断言。8 个唯一分支的累计 H16/H32/H128 rollout 时间中位数分别 0.758/1.759/7.819s；仅作可执行性 profile，n=4 不作优势结论。
+
+## 2026-12-03 15:46:14 — ppo_cf_adv_first64_v2_C013_iter100_T1_s1hp_20261203
+
+- **commit**: `a360708` (dirty: 9 files)
+- **exit**: 0，用时 259s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ppo_counterfactual_advantage.py --ckpt training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt --buffer training_history/ppo_cf_adv_C013_iter100_32g_20261203/buffer.pt --rpls training_history/ppo_cf_adv_C013_iter100_32g_20261203/replays/iter0100.rpls --out training_history/ppo_cf_adv_C013_iter100_32g_20261203/first_batch_n64_v2 --n 64 --workers 6 --independent-n 16 --terminal-n 4
+  ```
+- **output**: `training_history/runs/20261203_154614_ppo_cf_adv_first64_v2_C013_iter100_T1_s1hp_20261203/output.log`
+- **result**: 有效修正版：64 点（P0/P1 各32），31,604 行 buffer；实际解码匹配64/64、root 输入/旧 logp 最大误差0。按真实类分层抽样（BUILD12/DOWNGRADE13/LIGHTNING12/UPGRADE12/HOLD及其他15），不代表类频率。每点共享随机流 H16/H32/H128 相对独立 T=1 K=2 类基线的均值为 +0.151/+0.077/−0.088 HP；与 raw GAE 符号一致率28.1%/32.8%/23.4%。对共享 H128 |Δ|≥0.5 的28点，H16/H32 符号率64.3%/82.1%；根独立重算的去重动作对口径为41/61 (67.2%)、49/61 (80.3%)。第二独立配对 H128：16 点符号一致12/16，稳定大优势门槛仅3/6点、跨3/6局；样本小。独立参考的 MAE（GAE/H16 Q−V/H16 CF/H32 Q−V/H32 CF）为2.849/2.009/1.249/1.956/1.224 HP（n=16，相关误差不可视为完全独立验证）。H16/H32/H128 每条唯一分支中位耗时1.045/2.198/8.741s，p95 1.586/2.942/12.286s；整体6 worker wall257.5s。详见计划文档及 `first_batch_n64_v2/{rows,summary}.json`。
+
+## 2026-12-03 15:59:17 — ppo_cf_adv_collect_C013_iter100_seed20261204_32g_20261203
+
+- **commit**: `d5ee259` (dirty: 7 files)
+- **exit**: 0，用时 291s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch hybrid --hybrid-m 0 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1.0 --aux-lambda 0 --iters-mode total --iters 101 --games-per-iter 32 --workers 6 --max-rounds 512 --threads 2 --device cuda --board-dtype fp16 --minibatch 1024 --epochs 4 --ckpt-every 0 --pos-source s1hp --seed 20261204 --resume-allow-missing-explore-state 1 --resume training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt --collect-iter-index 100 --collect-only --save-buffer training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/buffer.pt --save-replays --out-dir training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203
+  ```
+- **output**: `training_history/runs/20261203_155917_ppo_cf_adv_collect_C013_iter100_seed20261204_32g_20261203/output.log`
+- **result**: C013 iter0100 冻结策略、新 seed=20261204 采集 32 局/31,928 决策，rollout 268.0s；fp16 buffer 1,193 MB，RPLS 32 局指纹核对通过。实际 HOLD 16,249（50.9%），升级只到 L1（target tower types 1/2/3/4）。epoch0/update 均 0s，未执行 PPO 更新。
+
+## 2026-12-03 16:04:54 — ppo_cf_adv_probe_C013_iter100_seed20261204_n64_ind64_20261203
+
+- **commit**: `d5ee259` (dirty: 8 files)
+- **exit**: 0，用时 443s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ppo_counterfactual_advantage.py --ckpt training_history/ppo_hybrid_b3_s1hp_resume_mb1024_32g_total100_20261202/iter0100.pt --buffer training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/buffer.pt --rpls training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/replays/iter0100.rpls --out training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/probe_n64_ind64 --n 64 --workers 6 --seed 20261204 --independent-n 64 --terminal-n 4
+  ```
+- **output**: `training_history/runs/20261203_160454_ppo_cf_adv_probe_C013_iter100_seed20261204_n64_ind64_20261203/output.log`
+- **result**: 64 点 probe + 64 个第二组独立但分支配对 H128 + 4 个终局样本完成（6 workers，443s）；64/64 根动作 decoder 匹配、root 输入误差 0。详见计划文档的复测段及 `training_history/ppo_cf_adv_C013_iter100_seed20261204_32g_20261203/probe_n64_ind64/{rows,summary}.json`。
+
+## 2026-12-03 16:55:58 — ppo_cf_small_gae_smoke_20261203
+
+- **commit**: `8b1a89b` (dirty: 10 files)
+- **exit**: 0，用时 43s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261205 --iters 1 --games-per-iter 8 --max-rounds 256 --cf-adv-mode gae --out-dir training_history/ppo_cf_small_gae_smoke_20261203
+  ```
+- **output**: `training_history/runs/20261203_165558_ppo_cf_small_gae_smoke_20261203/output.log`
+- **result**: GAE 接线路径 8 局、4,096 决策，6 项训练闸门通过，初次版本的 CF 指标未被写入 JSONL，见第二轮验证。
+
+## 2026-12-03 16:56:41 — ppo_cf_small_h16_smoke_20261203
+
+- **commit**: `8b1a89b` (dirty: 11 files)
+- **exit**: 0，用时 50s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261205 --iters 1 --games-per-iter 8 --max-rounds 256 --cf-adv-mode h16 --out-dir training_history/ppo_cf_small_h16_smoke_20261203
+  ```
+- **output**: `training_history/runs/20261203_165641_ppo_cf_small_h16_smoke_20261203/output.log`
+- **result**: H16 接线路径 8 局、4,096 决策，6 项训练闸门通过。逐局回放种子及双方操作与 GAE 完全一致，初次版本的 CF 指标未被写入 JSONL，见第二轮验证。
+
+## 2026-12-03 16:58:22 — ppo_cf_small_gae_smoke2_20261203
+
+- **commit**: `8b1a89b` (dirty: 11 files)
+- **exit**: 0，用时 42s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261205 --iters 1 --games-per-iter 8 --max-rounds 256 --cf-adv-mode gae --out-dir training_history/ppo_cf_small_gae_smoke2_20261203
+  ```
+- **output**: `training_history/runs/20261203_165822_ppo_cf_small_gae_smoke2_20261203/output.log`
+- **result**: 8 局、4,096 决策，6 项训练闸门通过，训练样本抽中 15 行（P0/P1 为 4/11）。JSONL 记录了 CF 模式和覆盖率。
+
+## 2026-12-03 16:59:05 — ppo_cf_small_h16_smoke2_20261203
+
+- **commit**: `8b1a89b` (dirty: 11 files)
+- **exit**: 0，用时 51s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261205 --iters 1 --games-per-iter 8 --max-rounds 256 --cf-adv-mode h16 --out-dir training_history/ppo_cf_small_h16_smoke2_20261203
+  ```
+- **output**: `training_history/runs/20261203_165905_ppo_cf_small_h16_smoke2_20261203/output.log`
+- **result**: 8 局、4,096 决策，6 项训练闸门通过。15 行抽样及其座位、类分布与 GAE 一致，全部实战回放种子和操作一致。21 个去重 H16 分支，额外估值耗时 worker 累计 27.58s，原始 CF 优势标准差 0.210 HP。CPU epoch0 logp 比率最大偏差 9.54e-7。
+
+## 2026-12-03 17:01:44 — ppo_cf_small_gae_20iter_20261203
+
+- **commit**: `f42acbd` (dirty: 7 files)
+- **exit**: 0，用时 4304s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261206 --iters 20 --games-per-iter 32 --max-rounds 512 --cf-adv-mode gae --out-dir training_history/ppo_cf_small_gae_20iter_20261203
+  ```
+- **output**: `training_history/runs/20261203_170144_ppo_cf_small_gae_20iter_20261203/output.log`
+- **result**: GAE 对照臂完成 20 iter、640 局、618,852 次决策，20 轮的六项适用闸门全过。共抽中 3,090 行，每轮 138–181 行。训练器累计墙钟 4,288.7s，最终 checkpoint 为 `training_history/ppo_cf_small_gae_20iter_20261203/iter0020.pt`。
+
+## 2026-12-03 18:13:29 — ppo_cf_small_h16_20iter_20261203
+
+- **commit**: `f42acbd` (dirty: 8 files)
+- **exit**: 0，用时 5041s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --arch small --train-scope full --head-mlp 64 --critic vsep --gamma .99 --gae-lam 1 --aux-lambda 0 --iters-mode relative --resume training_history/ppo_e3_vsep_g99_tierandom_noq_50x64_20261129/iter0050.pt --resume-allow-missing-explore-state 1 --pos-source s1hp --device cuda --board-dtype fp32 --minibatch 1024 --epochs 4 --threads 2 --workers 8 --ckpt-every 5 --save-replays --seed 20261206 --iters 20 --games-per-iter 32 --max-rounds 512 --cf-adv-mode h16 --out-dir training_history/ppo_cf_small_h16_20iter_20261203
+  ```
+- **output**: `training_history/runs/20261203_181329_ppo_cf_small_h16_20iter_20261203/output.log`
+- **result**: H16 臂完成 20 iter、640 局、627,616 决策，20 轮六项适用闸门全过。共抽中 3,129 行，计算 4,360 个去重分支。首轮 32 局实战 replay 逐动作与 GAE 一致。训练器墙钟 5,024.1s，最终 checkpoint 为 `training_history/ppo_cf_small_h16_20iter_20261203/iter0020.pt`。
+
+## 2026-12-03 19:37:30 — ppo_cf_small_C016_vs_C017_64g_20261203
+
+- **commit**: `f42acbd` (dirty: 8 files)
+- **exit**: 0，用时 433s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 20361201 20361202 20361203 20361204 20361205 20361206 20361207 20361208 20361209 20361210 20361211 20361212 20361213 20361214 20361215 20361216 20361217 20361218 20361219 20361220 20361221 20361222 20361223 20361224 20361225 20361226 20361227 20361228 20361229 20361230 20361231 20361232 --jobs 8 --paired-sides --retry-invalid 1 --game-timeout-s 1200 --out-dir training_history/ppo_cf_small_C016_vs_C017_64g_20261203 --ai-script code/test_match/ppo_v3_ai.py --flat-env=AZAI_PPO_CKPT=training_history/ppo_cf_small_h16_20iter_20261203/iter0020.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_POS_MAX_MS=5000;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000 --mcts-env=AZAI_PPO_CKPT=training_history/ppo_cf_small_gae_20iter_20261203/iter0020.pt;AZAI_PPO_TEMP=0;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE_BUILD=s1hp;AZAI_PPO_V3_POS_SOURCE_LIGHT=s1hp;AZAI_PPO_V3_POS_SOURCE_UPGRADE=catalog;AZAI_PPO_V3_POS_SOURCE_DOWNGRADE=catalog;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_V3_CATALOG_TIEBREAK=first;AZAI_PPO_V3_S1HP_H=32;AZAI_PPO_V3_POS_MAX_MS=5000;AZAI_PPO_TRACE=0;AZAI_PPO_LOG_EVERY=1000
+  ```
+- **output**: `training_history/runs/20261203_193730_ppo_cf_small_C016_vs_C017_64g_20261203/output.log`
+- **result**: 64/64 局有效，H16（C016/A）28W–36L（43.8%），ΔHP(A−B) −0.797（按 seed 配对 SE 1.167）。先手 9/32，后手 19/32。6 个 seed H16 双胜，16 个各胜一局，10 个 GAE 双胜。双方 top-1 决定类、S1HP H32 决定建塔和闪电位置，升降级 catalog。
+
+## 2026-12-04 16:56:27 — posnet_vs_ru4_softmax_64
+
+- **commit**: `fd3d1d6` (dirty: 8 files)
+- **exit**: 0，用时 181s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-source posnet --pos-build posnet --pos-light posnet --pos-upgrade posnet --pos-downgrade posnet --posnet checkpoints/ppo_position_e3_iter0150.pt --posnet-classes 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 --policy-mode sample --games 32 --seed0 8300000 --workers 8 --max-rounds 512 --rng-mode actor --json match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_softmax_64_20261204.json
+  ```
+- **output**: `training_history/runs/20261204_165627_posnet_vs_ru4_softmax_64/output.log`
+- **result**: A（纯 PPO 无搜索 + 独立位置网，masked softmax 采样）对 rule_v4 64 局：**25/64 = 39.1%**（Wilson 95% CI 28.1%–51.3%），Δhp(A−rule_v4) = **−3.83 ± 1.48**(se)；P0 10/32、P1 15/32；HOLD A 33.0%；非法 0、终局 64/64；局长均值 385.0 / 中位 394.5（254–455）。逐局 JSON `match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_softmax_64_20261204.json`；rule_v4 侧 HOLD（86.8%）由同配置复跑 `posnet_vs_ru4_softmax_64_bh` 提供，两批逐局读数逐位相同。解读见 `docs/posnet_pure_ppo_vs_ru4_20261204.md`。
+
+## 2026-12-04 16:59:34 — posnet_vs_ru4_top1_64
+
+- **commit**: `fd3d1d6` (dirty: 9 files)
+- **exit**: 0，用时 142s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-source posnet --pos-build posnet --pos-light posnet --pos-upgrade posnet --pos-downgrade posnet --posnet checkpoints/ppo_position_e3_iter0150.pt --posnet-classes 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 --policy-mode argmax --games 32 --seed0 8300000 --workers 8 --max-rounds 512 --rng-mode actor --json match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_top1_64_20261204.json
+  ```
+- **output**: `training_history/runs/20261204_165934_posnet_vs_ru4_top1_64/output.log`
+- **result**: A（同上，top-1/argmax）对 rule_v4 64 局：**31/64 = 48.4%**（Wilson 95% CI 36.6%–60.4%），Δhp(A−rule_v4) = **−2.47 ± 1.25**(se)；P0 19/32、P1 12/32；HOLD A 35.6%；非法 0、终局 64/64；局长均值 393.9 / 中位 393.0（275–478）。逐局 JSON `match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_top1_64_20261204.json`；rule_v4 侧 HOLD（87.0%）由复跑 `posnet_vs_ru4_top1_64_bh` 提供，逐局读数逐位相同。
+
+## 2026-12-04 17:15:33 — posnet_vs_ru4_softmax_64_bh
+
+- **commit**: `fd3d1d6` (dirty: 10 files)
+- **exit**: 0，用时 929s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-source posnet --pos-build posnet --pos-light posnet --pos-upgrade posnet --pos-downgrade posnet --posnet checkpoints/ppo_position_e3_iter0150.pt --posnet-classes 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 --policy-mode sample --games 32 --seed0 8300000 --workers 1 --max-rounds 512 --rng-mode actor --json match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_softmax_64_bh_20261204.json
+  ```
+- **output**: `training_history/runs/20261204_171533_posnet_vs_ru4_softmax_64_bh/output.log`
+- **result**: softmax 批的**加插桩复跑**（唯一差别：多计 rule_v4 侧 HOLD；决策流未改）：25/64 = 39.1%、Δhp −3.83 ± 1.48，与 `posnet_vs_ru4_softmax_64` **逐局读数完全相同**（同 seed 同座位同 hp/rounds）。A HOLD = 8123/24641 = 33.0%，**rule_v4 HOLD = 21380/24641 = 86.8%**；非法 0、终局 64/64。
+
+## 2026-12-04 17:31:02 — posnet_vs_ru4_top1_64_bh
+
+- **commit**: `fd3d1d6` (dirty: 10 files)
+- **exit**: 0，用时 866s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POSNET_CLASSES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-source posnet --pos-build posnet --pos-light posnet --pos-upgrade posnet --pos-downgrade posnet --posnet checkpoints/ppo_position_e3_iter0150.pt --posnet-classes 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20 --policy-mode argmax --games 32 --seed0 8300000 --workers 1 --max-rounds 512 --rng-mode actor --json match_results/posnet_vs_ru4_20261204/posnet_vs_ru4_top1_64_bh_20261204.json
+  ```
+- **output**: `training_history/runs/20261204_173102_posnet_vs_ru4_top1_64_bh/output.log`
+- **result**: top-1 批的**加插桩复跑**（同上）：31/64 = 48.4%、Δhp −2.47 ± 1.25，与 `posnet_vs_ru4_top1_64` 逐局相同。A HOLD = 8984/25210 = 35.6%，**rule_v4 HOLD = 21922/25210 = 87.0%**；非法 0、终局 64/64。
+
+## 2026-12-04 17:48:07 — e3_s1hp_vs_ru4_top1_64
+
+- **commit**: `fd3d1d6` (dirty: 10 files)
+- **exit**: -1，用时 939s
+- **cmd**:
+  ```bash
+  env AZAI_PPO_V3_POS_MAX_MS=1500 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_ppo_v3_vs_rv4.py --ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --pos-source s1hp --policy-mode argmax --games 32 --seed0 8300000 --workers 2 --max-rounds 512 --rng-mode actor --json match_results/posnet_vs_ru4_20261204/e3_s1hp_vs_ru4_top1_64_20261204.json
+  ```
+- **output**: `training_history/runs/20261204_174807_e3_s1hp_vs_ru4_top1_64/output.log`
+- **result**: ⚠️ **失败/被停，无读数**：为把「位置网 vs s1hp」升级成同 seed 配对对照而起的批（`--pos-source s1hp --policy-mode argmax --workers 2`），在与 M48 批争 CPU 的情况下跑 939s 后 exit=-1（无 RESULT、无 traceback），随后被父会话按用户决定整树停掉 ⇒ **未产出任何逐局读数，不进任何结论**。s1hp 的对照改用历史批次 55/64 = 85.9%（不同 seed）。
+
+## 2026-12-04 17:02:54 — m48_e3top1_vs_ru4_64
+
+- **commit**: `fd3d1d6` (dirty: 9 files)
+- **exit**: -1，用时 3670s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=M48_E3TOP1_VS_RU4_64 --jobs=4 --ai0=code/test_match/az_bridge_ai_ppo_e3.py --ai1=D:/2026智能体大赛_新2_distill/其他版本ai/rule_v4/main.py --retry-invalid=1 8300000 8300000r 8300001 8300001r 8300002 8300002r 8300003 8300003r 8300004 8300004r 8300005 8300005r 8300006 8300006r 8300007 8300007r 8300008 8300008r 8300009 8300009r 8300010 8300010r 8300011 8300011r 8300012 8300012r 8300013 8300013r 8300014 8300014r 8300015 8300015r 8300016 8300016r 8300017 8300017r 8300018 8300018r 8300019 8300019r 8300020 8300020r 8300021 8300021r 8300022 8300022r 8300023 8300023r 8300024 8300024r 8300025 8300025r 8300026 8300026r 8300027 8300027r 8300028 8300028r 8300029 8300029r 8300030 8300030r 8300031 8300031r
+  ```
+- **output**: `training_history/runs/20261204_170254_m48_e3top1_vs_ru4_64/output.log`
+- **result**: ⚠️ **未跑满**：按用户决定在完成 29 局（seed 8300000–8300014 的两座位）时整树停掉。已完成 29 局**全胜 = 100%**（Wilson 88.3%–100%），Δhp(我方−rule_v4) = **+25.93 ± 1.13**(se)；14 个 seed 全为两局全胜；29 局的 rule_v4 基地 hp 全为 0（我方 14–38）⇒ 不是险胜。座位 15/15（P0）、14/14（P1）；局长均值 389.3 / 中位 392.0（307–452）；终局 29/29、非法 0。逐 token 日志 `match_results/ladder_logs/M48_E3TOP1_VS_RU4_64/`。M48 = E3 top-1 类网 + s1hp 位置 + 固定 64 次 flat rollout（H16），配置见 `docs/m48_lineage_20261127.md`。
+
+## 2026-12-06 11:01:46 — top1distill_q_control
+
+- **commit**: `none` (dirty: 0 files)
+- **exit**: 127，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/top1_position_distill_20261206/control --epochs 12 --batch-size 128 --seed 20261201 --arms q --device cuda
+  ```
+- **output**: `training_history/runs/20261206_110146_top1distill_q_control/output.log`
+- **result**: 失败退出 127，WindowsApps 提供的 WSL Bash 无法解析 Windows D: Python 路径；未启动训练，无结果，不纳入比较。
+
+## 2026-12-06 11:03:41 — top1distill_q_top1_aux025
+
+- **commit**: `1db8bde` (dirty: 9 files)
+- **exit**: 0，用时 173s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/top1_position_distill_20261206/aux025 --epochs 12 --batch-size 128 --seed 20261130 --arms q --top1-aux-weight 0.25 --device cuda
+  ```
+- **output**: `training_history/runs/20261206_110341_top1distill_q_top1_aux025/output.log`
+- **result**: 成功。辅助臂训练 12 epoch，按 balanced validation CE 选 epoch 5（4.04066）；含完整逐 epoch 指标与 checkpoint，正式 Recall@24 复核见 `top1distill_q_top1_aux025_official_eval` 与 `docs/top1_position_distill_20261206.md`。
+
+## 2026-12-06 11:06:58 — top1distill_q_control_repro
+
+- **commit**: `e64fe13` (dirty: 8 files)
+- **exit**: 0，用时 159s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/top1_position_distill_20261206/control_repro --epochs 12 --batch-size 128 --seed 20261130 --arms q --device cuda
+  ```
+- **output**: `training_history/runs/20261206_110658_top1distill_q_control_repro/output.log`
+- **result**: 成功。同 seed 控制 Q 臂训练 12 epoch，按 balanced validation CE 选 epoch 6（4.03710）；正式闪电 Q Recall@24=52.81%，Q3 Recall@24=78.94%。与辅助臂逐决策配对差为 −0.13pp，95% 按局 bootstrap 区间 [−1.11,+0.85]pp。汇总见 `docs/top1_position_distill_20261206.md`。
+
+## 2026-12-06 11:09:58 — top1distill_q_top1_aux025_official_eval
+
+- **commit**: `e64fe13` (dirty: 9 files)
+- **exit**: 0，用时 26s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_adaptive_position_recall.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --ckpt-q training_history/top1_position_distill_20261206/control_repro/position_q.pt --ckpt-n training_history/top1_position_distill_20261206/aux025/position_q.pt --val-iters 9 10 11 --out training_history/top1_position_distill_20261206/eval.json --device cuda
+  ```
+- **output**: `training_history/runs/20261206_110958_top1distill_q_top1_aux025_official_eval/output.log`
+- **result**: 成功。用历史官方评估器评估 192 局、50,517 条留出位置决策（闪电 4,634）。`--ckpt-q` 为同 seed 控制，`--ckpt-n` 参数槽传入辅助 Q checkpoint（两者 checkpoint target 都为 Q）；控制/辅助闪电 @24 分别 52.81%/52.68%，前三召回 @24 分别 78.94%/78.18%。未用于 epoch 选择，详细结果见 `docs/top1_position_distill_20261206.md`。
+
+## 2026-12-08 16:04:16 — m52_lightning_qdistill_top24_ab_20261208
+
+- **commit**: `47658d2` (dirty: 7 files)
+- **exit**: 0，用时 2648s
+- **cmd**:
+  ```bash
+  env AB_SEARCH_SUFFIX_TAG=M52_QDISTILL_TOP24_20261208 MVS_STDERR_SUFFIX=1 D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 1 --game-timeout-s 5400 --timeout 36000 --out-dir training_history/m52_lightning_qdistill_top24_ab_20261208 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env=AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT=checkpoints/position_q_distill_expanded_20261201.pt --mcts-env=AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_LIGHT_QDISTILL_CKPT=
+  ```
+- **output**: `training_history/runs/20261208_160416_m52_lightning_qdistill_top24_ab_20261208/output.log`
+- **result**: 成功，32/32 有效（均 `verdict=engine`），0 次重试、0 次非法操作。A/C020 12W–20L，37.5%；A 在 P0 为 3/16、P1 为 9/16；平均 ΔHP(A−B) −1.09、平均 509.5 回合。按 seed 配对：4 组两局皆负、12 组平分、0 组两局皆胜；配对 HP bootstrap 95% 区间约 [−4.47,+2.47]。详见 `docs/plan_m52_lightning_qdistill_ab_20261208.md`。
+
+## 2026-12-08 18:27:06 — m52_flat_top1_stability_20261208
+
+- **commit**: `7927587` (dirty: 8 files)
+- **exit**: 0，用时 416s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/probe_m52_flat_top1_stability.py --phase collect --limit 120
+  ```
+- **output**: `training_history/runs/20261208_182706_m52_flat_top1_stability_20261208/output.log`
+- **result**: 成功。按实际日志动作家族分层抽取 120 个 C002 决策点，覆盖 29 个 seed-seat 游戏实例；111 个多候选点各有 256 个有序叶值，9 个单候选点。采集开启/关闭时 smoke 的候选顺序、score、chosen index 完全一致；N=256 的 prefix-64 Top-1 与原 C002 日志动作 120/120 一致。多候选点 N=256 稳定轮数中位数 12、P90 217；prefix 32/64/128 相对 N=256 Top-1 一致率 75.7%/75.7%/84.7%，平均 HP regret 0.0203/0.0121/0.0042。独立 129–256 样本作 reference 时一致率为 69.4%/70.3%/76.6%。样本按动作家族过采样，不能按自然实战比例解释；详见 `docs/plan_m52_flat_top1_stability_20261208.md` 与 `training_history/m52_flat_top1_stability_20261208/summary.json`。
+
+## 2026-12-08 20:06:03 — m52_offline_ucb_allocation_20261208
+
+- **commit**: `9b35448` (dirty: 7 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/simulate_m52_flat_ucb_allocation.py
+  ```
+- **output**: `training_history/runs/20261208_200603_m52_offline_ucb_allocation_20261208/output.log`
+- **result**: 成功，对 111 个多候选点做两折 heldout 评估，逐臂在线 cap=128。Sequential UCB c=.2/warm4 的 K16/32/64 在 first128 agreement/regret 为 73.9%/.0295、75.7%/.0208、75.7%/.0233 HP；相同预算均匀前缀为 66.7%/.0380、69.4%/.0299、70.3%/.0246。脚本输出全 c/warm 网格和 paired game_log bootstrap，详见 `docs/plan_m52_offline_ucb_allocation_20261208.md`。
+
+## 2026-12-08 20:07:26 — m52_offline_ucb_allocation_batch8_20261208
+
+- **commit**: `9b35448` (dirty: 8 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/simulate_m52_flat_ucb_allocation.py
+  ```
+- **output**: `training_history/runs/20261208_200726_m52_offline_ucb_allocation_batch8_20261208/output.log`
+- **result**: 成功，追加所有 K={8,16,32,64} 的 batch8 pending-virtual-count 变体。两折平均 K32 batch8 agreement/regret 为 73.9%/.0274 HP，K64 均匀前缀为 69.8%/.0296 HP；是否优于等预算 K32 均匀见详细报告，样本按 29 个 game_log cluster 配对。
+
+## 2026-12-08 20:09:08 — m52_offline_ucb_batch32_clusterboot_20261208
+
+- **commit**: `9b35448` (dirty: 8 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/simulate_m52_flat_ucb_allocation.py
+  ```
+- **output**: `training_history/runs/20261208_200908_m52_offline_ucb_batch32_clusterboot_20261208/output.log`
+- **result**: 成功，增加 batch8 K32 对 uniform K64 的 paired cluster bootstrap。差值（batch−uniform64）为 agreement +4.05 pp，95% 区间 [−1.82,+10.00] pp；regret −0.00227 HP，95% 区间 [−0.01114,+0.00737]。区间包含零；结果和方法限制见 `docs/plan_m52_offline_ucb_allocation_20261208.md`。
+
+## 2026-12-08 20:14:07 — m52_flat_top1_stability_n512_20261208
+
+- **commit**: `none` (dirty: 0 files)
+- **exit**: 127，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/probe_m52_flat_top1_stability.py --phase collect --rollouts 512 --limit 120 --out-dir training_history/m52_flat_top1_stability_n512_20261208
+  ```
+- **output**: `training_history/runs/20261208_201407_m52_flat_top1_stability_n512_20261208/output.log`
+- **result**: WSL Bash 无法解析命令里的 Windows Python 路径，采集未启动。随后用 Git Bash 重新启动。
+
+## 2026-12-08 20:14:31 — m52_flat_top1_stability_n512_20261208
+
+- **commit**: `47e20ba` (dirty: 9 files)
+- **exit**: 0，用时 841s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/probe_m52_flat_top1_stability.py --phase collect --rollouts 512 --limit 120 --out-dir training_history/m52_flat_top1_stability_n512_20261208
+  ```
+- **output**: `training_history/runs/20261208_201431_m52_flat_top1_stability_n512_20261208/output.log`
+- **result**: 从 29 局重放 120 个原决策点，其中 111 个有多个候选。每个候选采 512 条，共 610 个候选实例。逐点候选菜单、前 256 条的 156,160 个叶分及前 64 条的选招全部与上一批一致。数据写入 `training_history/m52_flat_top1_stability_n512_20261208/raw.jsonl`。
+
+## 2026-12-08 20:28:53 — m52_offline_ucb_n512_20261208
+
+- **commit**: `2e39241` (dirty: 8 files)
+- **exit**: 0，用时 8s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/simulate_m52_flat_ucb_allocation.py --input training_history/m52_flat_top1_stability_n512_20261208/raw.jsonl --online-cap 256 --detail-out training_history/m52_flat_top1_stability_n512_20261208/ucb_simulation_detail.jsonl --summary-out training_history/m52_flat_top1_stability_n512_20261208/ucb_simulation_summary.json
+  ```
+- **output**: `training_history/runs/20261208_202853_m52_offline_ucb_n512_20261208/output.log`
+- **result**: 111 个多候选局面，互换 256 条采样和 256 条独立评估。批量 8 的 UCB1（c=0.2、预热 4 次、平均预算 32）为 70.7% 首选命中、0.0187 HP 平均损失，同预算均分为 67.6% / 0.0234 HP，固定 64 次为 74.3% / 0.0148 HP。UCB1 相对固定 64 次的损失差为 +0.00384 HP，按局配对 95% 区间 [−0.00017,+0.00794]。详见 `docs/plan_m52_offline_ucb_allocation_20261208.md`。
+
+## 2026-12-08 22:27:37 — m52_critic_depthwise_20261208
+
+- **commit**: `1aff355` (dirty: 7 files)
+- **exit**: 0，用时 584s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/collect_m52_critic_depthwise.py --phase collect --per-class 8 --samples 512 --horizon 32 --workers 6 --cpu --out-dir training_history/m52_critic_depthwise_20261208
+  ```
+- **output**: `training_history/runs/20261208_222737_m52_critic_depthwise_20261208/output.log`
+- **result**: 完成 24 个 replay 点（BUILD/LIGHTNING/DOWNGRADE 各 8），共 265 个候选、135,680 条轨迹和 3,458,376 个唯一前缀节点。17,408 条轨迹在 H32 前终局。所有 NPZ 均为 `(候选数,512,33)` 且通过 mask、round offset、终局填充及数值核验。DOWNGRADE 共 9 个真实合法候选。H16 smoke 与历史叶值最大误差不超过 `1.04e-6` HP。详见 `docs/plan_m52_critic_depthwise_20261208.md`。
+
+## 2026-12-08 22:57:14 — m52_critic_depthwise_72_20261208
+
+- **commit**: `none` (dirty: 0 files)
+- **exit**: 127，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/extend_m52_critic_depthwise.py --workers 8 --seed 20261208 --out-dir training_history/m52_critic_depthwise_72_20261208
+  ```
+- **output**: `training_history/runs/20261208_225714_m52_critic_depthwise_72_20261208/output.log`
+- **result**: 启动尝试未进入采集：WindowsApps 提供的 WSL bash 无法定位 Windows Python，exit 127；随后通过 Git for Windows bash 成功重跑，见下一个同名正式运行记录。
+
+## 2026-12-08 22:57:41 — m52_critic_depthwise_72_20261208
+
+- **commit**: `c72f21f` (dirty: 8 files)
+- **exit**: 0，用时 854s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/extend_m52_critic_depthwise.py --workers 8 --seed 20261208 --out-dir training_history/m52_critic_depthwise_72_20261208
+  ```
+- **output**: `training_history/runs/20261208_225741_m52_critic_depthwise_72_20261208/output.log`
+- **result**: 新增 48 点并复用首批 24 点，72 个唯一点（BUILD/LIGHTNING/DOWNGRADE 各 24），覆盖 24 个 source game、P0/P1 为 35/37。共 799 个候选数组（384/384/31）、409,088 条轨迹、10,269,860 个唯一节点；8 CPU workers 用时 854s。72 个 NPZ 全部通过相对路径、shape `(候选数,512,33)`、有限分数、valid-depth mask、终局填充和 P1 depth0 offset 核验。统一 manifest 位于 `training_history/m52_critic_depthwise_72_20261208/metadata.json`；详见 `docs/plan_m52_critic_depthwise_72_20261208.md`。
+
+## 2026-12-09 08:45:54 — m52_c021_flat32_h32_vs_c002_flat64_h16x64_32g_20261209
+
+- **commit**: `91210f3` (dirty: 7 files)
+- **exit**: 0，用时 2528s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env='AZAI_M52_ROLLOUTS=32;AZAI_M52_HORIZON=32;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0' --mcts-env='AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0' --out-dir training_history/m52_c021_flat32_h32_vs_c002_flat64_h16_32g_20261209
+  ```
+- **output**: `training_history/runs/20261209_084554_m52_c021_flat32_h32_vs_c002_flat64_h16x64_32g_20261209/output.log`
+- **result**: 32/32 局有效终局（无重跑、无非法），C021 A 为 14W–18L–0D，胜率 43.8%；P0 6/16、P1 8/16，平均 ΔHP(A−B)=+0.6875，按 seed 配对 bootstrap 95% 区间 [−3.50,+4.81] HP。64 个 AI stderr 均核实为 A=32/H32、B=64/H16 且同用 E3 γ=.99 iter50 critic、KPOS=8 含 HOLD。按局中位决策延迟 A p50/p95/p99=344/1937/2531ms，B=375/2148/2804.5ms；整体墙钟 42.1 分钟，单局 elapsed 包含队列等待。详见 `docs/plan_m52_h32x32_vs_c002_h16x64_20261209.md`。
+
+## 2026-12-09 10:02:39 — m52_c002_hold_counterfactual_20261209
+
+- **commit**: `4952886` (dirty: 8 files)
+- **exit**: 127，用时 33s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_m52_c002_hold_counterfactual.py --phase collect --workers 6 --out-dir training_history/m52_c002_hold_counterfactual_20261209
+  ```
+- **output**: `training_history/runs/20261209_100239_m52_c002_hold_counterfactual_20261209/output.log`
+- **result**: 首次启动后在审阅候选逻辑时手动中止了仍运行的父/子进程，未使用其任何采集数据；不是程序 worker 崩溃。本轮有效数据来自下一条隔离输出目录的 v2 重跑。
+
+## 2026-12-09 10:08:01 — m52_c002_hold_counterfactual_20261209_v2
+
+- **commit**: `4952886` (dirty: 9 files)
+- **exit**: 0，用时 181s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_m52_c002_hold_counterfactual.py --phase collect --workers 4 --out-dir training_history/m52_c002_hold_counterfactual_20261209_v2
+  ```
+- **output**: `training_history/runs/20261209_100801_m52_c002_hold_counterfactual_20261209_v2/output.log`
+- **result**: 64 个 top-1 HOLD 点，覆盖 16 seeds / 32 game-seat 日志（P0/P1=34/30；early/mid/late=25/17/22），每个 HOLD 与 exact PPO 第二类的 stage-1 位置各采 128 条 H16 rollout，前64选位置、后64独立评估。384 个分层审计的实际 HOLD 决策中，195 个 PPO masked top-1=HOLD，189 个为 veto/其他类；其中 194 个有合法第二类位置（BUILD30、DOWNGRADE33、DEFLECTOR1）。被选 runner-up 位置 held-out Δ 对 HOLD：37正/2平/25负，均值 +0.131 HP，Δ≥0.25/0.5/1 为 29/18/11 点。按 selection Δ 门槛切换时，门槛 0/0.25/0.5/1 的切换率为 65.6/45.3/28.1/20.3%，全点净均值增益 +0.441/+0.416/+0.371/+0.312 HP；其中 .371 HP 是第一折选择、第二折评估。双向两折敏感性门槛 .5 均值 +0.364 HP，按 seed 聚类 bootstrap 95% CI [+0.231,+0.515]。BUILD 子集 held-out 27/1/2 正平负 (n30)，DOWNGRADE 10/1/22 (n33)，DEFLECTOR n1 全负。HOLD-only stock search 确认仍运行 flat rollout，N64 基线 smoke 对数值误差 ≤3.84e-8 HP。43,904 traces；64 个 NPZ 通过 shape、有限值、深度 mask、终局 padding 和 round offset QA。4 CUDA workers，用时181s。384 点为按 32 局×阶段的分层抽样，不可外推为全体决策频率；64 个 decision points 有关联性，N128 分为64/64 folds，不等同128独立点。详见 `docs/plan_m52_c002_hold_counterfactual_20261209.md` 和 `training_history/m52_c002_hold_counterfactual_20261209_v2/summary.json`。
+
+## 2026-12-09 10:31:16 — m52_c002_downgrade_veto_gap_20261209
+
+- **commit**: `2f7bf18` (dirty: 7 files)
+- **exit**: 0，用时 51s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_m52_c002_downgrade_veto_gap.py --phase collect --workers 8 --sample-per-log 8 --out-dir training_history/m52_c002_downgrade_veto_gap_20261209
+  ```
+- **output**: `training_history/runs/20261209_103116_m52_c002_downgrade_veto_gap_20261209/output.log`
+- **result**: 对 C002 中 5,837 个“实际 HOLD 且 masked PPO top-1=DOWNGRADE”的 replay 点，按32个 game-seat 日志各无放回抽8点（共256），按各日志 veto-frame 大小加权。256/256 用原始 C002 `searcher.search` N64/H16、G99 critic、seed53、`decision_idx=round+1` 重跑均复现 HOLD；实际候选顺序为降级位置再 HOLD，合法位置均过引擎校验。Gap=`Q(HOLD)-max Q(DOWNGRADE)` 加权均值 .765 HP，中位 .481，P10/P25/P75/P90/P95=.099/.254/1.076/1.692/2.059，样本最大4.538；gap≤.05/.1/.25/.5/1 的加权占比5.1/10.1/24.7/51.1/71.7%。降级候选数加权分布：1个93.3%、2个5.75%、3个.95%。early/mid/late 中位差为.557/.468/.472 HP（n=69/82/105）。8 CPU workers 用时51s。原始候选分数在 `training_history/m52_c002_downgrade_veto_gap_20261209/raw.jsonl`；加权与平衡抽样注意事项见 `docs/plan_m52_c002_downgrade_veto_gap_20261209.md`。
+
+## 2026-12-09 10:58:27 — m52_c022_hold_runnerup_build_vs_c002_32g_20261209
+
+- **commit**: `9c915b0` (dirty: 7 files)
+- **exit**: 0，用时 2816s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/m52_c022_hold_runnerup_build_vs_c002_32g_20261209 --flat-env=AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=1 --mcts-env=AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0
+  ```
+- **output**: `training_history/runs/20261209_105827_m52_c022_hold_runnerup_build_vs_c002_32g_20261209/output.log`
+- **result**: 32/32 局有效引擎终局，无重跑、无非法。C022 A 为 18W–14L–0D（56.2%），P0 6/16、P1 12/16；平均 ΔHP(A−B)=−0.3125，按 seed 配对 bootstrap 95% 区间 [−7.6875,+6.50] HP。两臂均核实为 flat N64/H16、KPOS=8、E3 iter0050 critic γ=.99、HP scale=1.0，唯一差异为 A 启用 HOLD→runner-up BUILD 菜单扩展。每臂 15,700 次决策：LIGHTNING A 380 (2.420%)、B 419 (2.669%)，差 −0.248pp，配对 seed bootstrap 95% [−0.493,−0.037]pp；BUILD 1,593/1,139，HOLD 12,527/13,168。中位按局延迟百分位 A p50/p95/p99=438/2437.5/3024ms，B=367/2226.5/2836ms。日志未包含 PpoMenu teardown coverage counter，故没有可验证的 eligible/switch 总数；动作频率不单独归因于触发门控。完整说明见 `docs/plan_m52_hold_runnerup_build_20261209.md`。
+
+## 2026-12-09 12:04:28 — m52_c023_logp025_vs_c022_32g_20261209
+
+- **commit**: `04e2179` (dirty: 7 files)
+- **exit**: 0，用时 3816s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/m52_c023_logp025_vs_c022_32g_20261209 --flat-env=AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=1;AZAI_POSPIN_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt;AZAI_POSPIN_PPO_TOPK=1;AZAI_POSPIN_PPO_KPOS=8;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0.25 --mcts-env=AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=1;AZAI_POSPIN_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt;AZAI_POSPIN_PPO_TOPK=1;AZAI_POSPIN_PPO_KPOS=8;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0
+  ```
+- **output**: `training_history/runs/20261209_120428_m52_c023_logp025_vs_c022_32g_20261209/output.log`
+- **result**: 32/32 局有效引擎终局，0 非法。C023 A(λ=.25) 为 17W–15L–0D (53.1%)，P0 8/16、P1 9/16，平均 ΔHP(A−B)=+1.375，按 seed 配对 bootstrap 95% [−4.71875,+7.53125] HP。两臂均核实 N64/H16、E3 iter0050 critic γ=.99、HP scale=1、KPOS=8、HOLD+exact runner-up BUILD；仅 A 系数 .25，B 系数 0。每臂 15,942 决策，动作 LIGHTNING 399/397、BUILD 3,047/1,473、HOLD 9,706/12,884、DOWNGRADE 2,738/1,150；LIGHTNING 比例 2.5028%/2.4903%，seed 配对差区间 [−.199,+.221]pp。中位按局延迟百分位 A p50/p95/p99=500.5/2945.5/3242.5ms，B=476.5/2703/3156ms。所有 32 个 A 日志核实 bonus armed/applied，B 无启用标记；仅 16 个 teardown 汇总可用，计 7,983 决策及 1,651 次选择改变，覆盖不完整。独立的冻结 veto 根 offline 方向性分析见 [C023 方案与结果](plan_m52_class_logp_hp_20261209.md)。
+
+## 2026-12-09 14:01:48 — m52_c024_ucb1_c15_equal64_vs_c002_32g_20261209
+
+- **commit**: `346368d` (dirty: 7 files)
+- **exit**: 1，用时 97s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/m52_c024_ucb1_c15_equal64_vs_c002_32g_20261209 --flat-env=AZAI_M52_UCB1_C=1.5;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0 --mcts-env=AZAI_M52_UCB1_C=0;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0
+  ```
+- **output**: `training_history/runs/20261209_140148_m52_c024_ucb1_c15_equal64_vs_c002_32g_20261209/output.log`
+- **result**: 本次初始启动因 paired stderr 文件名缺少 side suffix/tag，存在同时写同一文件的风险；97s 后中止（exit 1），0 局纳入正式结果。更正后的 v2 结果见下一条。
+
+## 2026-12-09 14:03:49 — m52_c024_ucb1_c15_equal64_vs_c002_32g_v2_20261209
+
+- **commit**: `346368d` (dirty: 8 files)
+- **exit**: 0，用时 3307s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/m52_c024_ucb1_c15_equal64_vs_c002_32g_v2_20261209 --flat-env=AZAI_M52_UCB1_C=1.5;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0 --mcts-env=AZAI_M52_UCB1_C=0;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0
+  ```
+- **output**: `training_history/runs/20261209_140349_m52_c024_ucb1_c15_equal64_vs_c002_32g_v2_20261209/output.log`
+- **result**: 更正 stderr suffix/tag 后完成 32/32 有效局，512 回合（有一局第446回合终局），A=UCB 挑战臂 13W–19L–0D（40.6%），P0 5/16、P1 8/16；平均 ΔHP(A−B)=−0.25，seed-paired bootstrap 95% [−3.53125,+2.8125]。A/B 动作计数 LIGHTNING 435/442、BUILD 1261/1321、HOLD 13524/13412、DOWNGRADE 1022/1075；两臂各16268次动作。游戏级延迟百分位中位数 p50/p95/p99(ms)：A 437/3242.5/3609，B 484.5/2867.5/3187.5。A 的32路日志均有 UCB marker，B 无；累计 UCB 15947 decisions、2162368 pulls（预算相等）、29965066 prefix advances。详情见 [C024 方案与结果](../../docs/plan_m52_flat_ucb1_rollouts_20261209.md)。
+
+## 2026-12-09 15:00:23 — m52_c025_kpos16_ucb1_c15_vs_kpos8_32g_20261209
+
+- **commit**: `1a557c0` (dirty: 8 files)
+- **exit**: 0，用时 3449s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/m52_c025_kpos16_ucb1_c15_vs_kpos8_32g_20261209 --flat-env=AZAI_M52_KPOS=16;AZAI_M52_UCB1_C=1.5;AZAI_M52_UCB1_BUDGET_ARMS=9;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0 --mcts-env=AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=1.5;AZAI_M52_UCB1_BUDGET_ARMS=9;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0
+  ```
+- **output**: `training_history/runs/20261209_150023_m52_c025_kpos16_ucb1_c15_vs_kpos8_32g_20261209/output.log`
+- **result**: 正式 paired mirror 完成，32/32 有效，A=KPOS16 为 18W–14L–0D (56.2%)，A P0/P1 各9/16，ΔHP(A−B)=+0.875，seed-paired bootstrap 95% [−3.875,+5.46875]。两臂共各16,355决策；LIGHTNING 441/438、BUILD 1285/1241、HOLD 13572/13715、DOWNGRADE 1032/939。中位按局延迟 p50/p95/p99(ms)：A 422/3281/3625，B 515.5/3140/3563。32局均有正确臂配置与进度 marker；每个观测预算均匹配 `min(m,9)×64`。A 16 个 teardown summary 记录8163决策/4358 multi/307次新位置选择，B 15 个 summary 记录7680/4228/0；其他 child teardown 未保留。周期汇总 A/B 分别16034/15941决策、2085632/2122624 pulls、29251032/29329740 prefix advances。A 菜单宽度>9 的300条周期快照中74次选中新位置，非代表性分母，不能当全局选择率。详见 [C025 方案与结果](../../docs/plan_m52_kpos16_ucb1_widening_20261209.md)。
+
+## 2026-12-09 16:33:54 — m52_c026_kpos16_ucb_h10_n96_vs_c002_32g_20261209
+
+- **commit**: `94bec97` (dirty: 7 files)
+- **exit**: 0，用时 3235s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --seeds 8100000 8100001 8100002 8100003 8100004 8100005 8100006 8100007 8100008 8100009 8100010 8100011 8100012 8100013 8100014 8100015 --jobs 8 --paired-sides --retry-invalid 2 --game-timeout-s 5400 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/m52_c026_kpos16_ucb_h10_n96_vs_c002_32g_20261209 --flat-env=AZAI_M52_KPOS=16;AZAI_M52_UCB1_C=1.5;AZAI_M52_UCB1_BUDGET_ARMS=9;AZAI_M52_ROLLOUTS=96;AZAI_M52_HORIZON=10;AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0 --mcts-env=AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0
+  ```
+- **output**: `training_history/runs/20261209_163354_m52_c026_kpos16_ucb_h10_n96_vs_c002_32g_20261209/output.log`
+- **result**: 正式 paired mirror 完成，32/32 有效、0 非法；A C026 为16W–16L，P0 6/16、P1 10/16，平均 ΔHP(A−B)=+0.09375，seed-paired bootstrap 95% [−5.7508,+6.125]。每臂各16,190次决策；A/B 的 LIGHTNING 433/434、BUILD 1177/1247、HOLD 13657/13457、DOWNGRADE 909/1024，其他操作14/28。按局中位延迟 p50/p95/p99：A 468.5/3382.5/3969ms，B 422/2664/3125ms。所有32份A日志均核实KPOS16、UCB c=1.5、N96/H10，B为C002 N64/H16。可用的A侧周期快照覆盖15,855 decision counters、3,032,160 pulls和24,504,617 prefix advances；16个A teardown summary覆盖8,192 decisions、4,749 multi pulls及321次新位置选择，均为部分遥测。运行53.9分钟；详情见 [C026 方案与结果](../../docs/plan_m52_c026_kpos16_ucb_h10_n96_20261209.md)。
+
+## 2026-12-09 18:07:19 — c027_c002_same_state_branch_20261209
+
+- **commit**: `7da067f` (dirty: 8 files)
+- **exit**: 0，用时 10498s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/branch_c002_vs_runnerup.py --phase run --workers 8
+  ```
+- **output**: `training_history/runs/20261209_180719_c027_c002_same_state_branch_20261209/output.log`
+- **result**: 36个预选根、72/72分支有效（BUILD/LIGHTNING/DOWNGRADE veto各12根），全部精确复现介入前历史动作前缀，分支动作均被应用，非法数0。H48相对历史C002−RU的ΔHP（普通菜单替代/菜单外替代）：BUILD −0.17/+0.58，LIGHTNING +0.42/−0.08，DOWNGRADE veto +0.25/−0.75；全体 +0.17/−0.08。预选12根各跑完两个终局分支，终局ΔHP均值为−3.42/−4.25，C002胜场为6/12→7/12/5/12；样本过小，仅作描述。24个计划终局分支之外另有4条在H48前提前结束，未计入预选终局汇总。H48与终局在24个预选分支行中有17行两端均非零，其中7行符号相反。RU遥测29,948次决策，最大4,521ms，1次≥4.5s软阈值、0次≥6s硬阈值。运行10,498秒；方法、分层结果和局限见 [C027 same-state 分支结果](c027_c002_same_state_branch_results_20261209.md)。
+
+## 2026-12-09 21:42:23 — c028_c002_quick_sniper_20261209
+
+- **commit**: `c9e8ff6` (dirty: 7 files)
+- **exit**: 0，用时 7434s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/c002_quick_sniper_branches.py --phase run --workers 8
+  ```
+- **output**: `training_history/runs/20261209_214222_c028_c002_quick_sniper_20261209/output.log`
+- **result**: 45/45分支全部有效且到达终局，0非法。15个stock live control均精确复现历史完整动作轨迹；15个route分支在SNIPER介入前均与QUICK-only轨迹一致。所有15次SNIPER都在QUICK根操作后的下一次己方回合对同一塔成功应用，且QUICK-only在这些局中都没有自然升级该塔。终局C002胜场：stock 13/15、QUICK 13/15、route 12/15；平均C002 HP差：10.87、11.67、12.00。配对均值：QUICK−stock +0.80 HP（种子聚类bootstrap 95% [−4.13,+3.71]），route−QUICK +0.33（[−3.42,+4.88]），route−stock +1.13（[−4.79,+6.04]）。根样本有12个种子、P0/P1=4/11且源策略已赢13/15，存在明显胜局上限；15个机会样本不足以确认收益。运行7,434秒；详见 [C028 同局分支结果](c028_c002_quick_sniper_branches_results_20261209.md)。
+
+## 2026-12-10 08:22:22 — c029_c002_snipe_leaf_bonus_20261210
+
+- **commit**: `7e8e1cc` (dirty: 7 files)
+- **exit**: 0，用时 2559s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c002_sniper_leaf_bonus_c029.py --phase run --workers 8
+  ```
+- **output**: `training_history/runs/20261210_082222_c029_c002_snipe_leaf_bonus_20261210/output.log`
+- **result**: 15/15个 route 分支有效并终局，前缀与强制 QUICK→SNIPER 操作均验证通过，0非法。C029 15局胜场10，C028 route 12；配对 HP 差（C029−route）均值−3.73，种子簇 bootstrap 95% [−8.13,+0.93]。C029相对QUICK-only/stock的均值分别−3.40/−2.60 HP。首个升级后决策12/15将C028 DOWNGRADE改为HOLD；整局奖励覆盖128,142个合格叶状态。目标塔在15/15局都先离开SNIPER类型、终局原塔id均不存在；合计1,393个SNIPER resolution、100次可确认cooldown重置（射击下界代理）。样本来自12个既有种子且基线在根集上胜场13/15，仅作同局分支诊断。详见 [C029结果](c029_c002_snipe_leaf_bonus_results_20261210.md)。
+
+## 2026-12-10 09:39:40 — c030_same_state_demolish_build_offline_20261210
+
+- **commit**: `53d47b6` (dirty: 8 files)
+- **exit**: 0，用时 130s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c030_demolish_build_offline.py --phase run --workers 8
+  ```
+- **output**: `training_history/runs/20261210_093940_c030_same_state_demolish_build_offline_20261210/output.log`
+- **result**: 96/96根有效，8个单线程worker用时130秒；库存11,569根（已可单独建塔10,030、需退款解锁1,539），样本48/48分层、16个seed、P0/P1各48，源动作HOLD/BUILD/DOWNGRADE=83/2/11。完整复现C002 stock；982个候选含509个严格合法两操作组，96个NPZ全有限。salt53选组与最佳单操作，独立复核salts54–56：组相对最佳单操作均值+0.0008 HP（45正/3平/48负；seed簇95% CI [−0.083,+0.094]），没有根达到+2 HP；unlock子组均值+0.101 HP（27/1/20；CI [−0.014,+0.228]）。相对只拆除+0.445 HP，但未超过包含完整C002普通菜单的强单动作基线；总体及unlock均未通过预设live go门槛，不启动live continuation。详见 [C030结果](c030_same_state_demolish_build_results_20261210.md)。
+
+## 2026-12-10 10:29:31 — c031_rollout_policy_terminal_calibration_20261210
+
+- **commit**: `abd986e` (dirty: 8 files)
+- **exit**: 0，用时 74s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c031_rollout_policy_terminal_calibration.py --phase run --workers 8
+  ```
+- **output**: `training_history/runs/20261210_102931_c031_rollout_policy_terminal_calibration_20261210/output.log`
+- **result**: 36/36根有效，8个单线程worker用时74秒；12根预选终局（4 BUILD/4 LIGHTNING/4 DOWNGRADE-veto，6个seed，P0/P1各6），其余36根H48仅作次级读数。72个C027分支的seed/seat、前缀、根动作、C++ fingerprint/RNG及终局/截断状态复核通过，零illegal；36个NPZ均有限。H16/N64/G99三候选终局排序在24个|ΔHP|≥3配对上：C002 A 14/24、matched random-both B 16/24、scheduled PPO-both C 15/24；根级regret分别6.83/6.67/4.58 HP，C−A −2.25 HP。C相对A仅多1个正确配对（未达预注册+3），配对seed簇95%区间为命中率差[−19.05,+24.00]pp、regret差[−7.33,+3.08] HP，LOSO正确率敏感性失败；不启动live/mirror复验。详见 [C031结果](c031_rollout_policy_terminal_calibration_results_20261210.md)。
+
+## 2026-12-10 11:39:46 — expert_proposal_catalog_extract_20261210
+
+- **commit**: `0d1a714` (dirty: 8 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_single_actions.py --out-dir training_history/expert_single_actions_20261210_catalog --catalog-baselines
+  ```
+- **output**: `training_history/runs/20261210_113946_expert_proposal_catalog_extract_20261210/output.log`
+- **result**: 64/64游戏完成原生C++逐终局一致重放，4,204行 eligible BUILD/DOWNGRADE 单操作样本；BUILD 2,106、DOWNGRADE 2,098。为每样本记录官方 ActionCatalog 简单候选与 exact native legal mask 的交集，未运行 C002/S1HP 全菜单重评分。
+
+## 2026-12-10 11:18:24 — c032_ru_lightning_timing_partial_20261210
+
+- **commit**: `a895af9` (dirty: 8 files)
+- **exit**: 1，用时 1376s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 4 --subset runnerup --out-dir training_history/c032_lightning_timing_20261210/ru_partial --roots-file training_history/c032_lightning_timing_20261210/roots.json
+  ```
+- **output**: `training_history/runs/20261210_111824_c032_ru_lightning_timing_partial_20261210/output.log`
+- **result**: 4 个 RU Lightning 根均收集到终局记录，源前缀、根动作和 defer 的 r+1 Lightning 注入全部匹配，非法操作 0。launcher 在对局后收集器处理相对路径时异常退出（exit 1），SDK 子进程退出码未保留；有效 raw 结果和限制见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+
+## 2026-12-10 11:42:20 — expert_proposal_train_20261210
+
+- **commit**: `bda47c2` (dirty: 9 files)
+- **exit**: 0，用时 29s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_expert_proposals.py --data-dir training_history/expert_single_actions_20261210_catalog --out-dir training_history/expert_proposal_training_20261210 --device cuda
+  ```
+- **output**: `training_history/runs/20261210_114220_expert_proposal_train_20261210/output.log`
+- **result**: 首轮训练由于验证评估误把 train 数据数组与 validation 行索引混用而作废；其 validation/checkpoint/locked-test 数值全部排除。脚本已修复，见后续独立修正运行与计划审计记录。
+
+## 2026-12-10 11:47:04 — expert_proposal_train_fix_20261210
+
+- **commit**: `none` (dirty: 0 files)
+- **exit**: 127，用时 0s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_expert_proposals.py --data-dir training_history/expert_single_actions_20261210_catalog --out-dir training_history/expert_proposal_training_fix_20261210 --device cuda
+  ```
+- **output**: `training_history/runs/20261210_114704_expert_proposal_train_fix_20261210/output.log`
+- **result**: 启动失败，调用的是 WSL bash 而不是 Windows Git Bash，未执行 Python；commit 未检测到。有效重跑见下一条。
+
+## 2026-12-10 11:47:14 — expert_proposal_train_fix_20261210
+
+- **commit**: `e8335e1` (dirty: 12 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_expert_proposals.py --data-dir training_history/expert_single_actions_20261210_catalog --out-dir training_history/expert_proposal_training_fix_20261210 --device cuda
+  ```
+- **output**: `training_history/runs/20261210_114714_expert_proposal_train_fix_20261210/output.log`
+- **result**: 修复后独立验证数组与 train/validation split+seed disjoint 断言通过；3 个 seed 在 17 秒内顺序完成，按 validation 四格 macro R@1 选择 seed17/epoch6（0.4579），未读取 locked-test 选择模型。锁定 5 个基础 seed 组、1,016 个单操作标签：macro R@1/2/4 = 0.4476/0.6563/0.7766；对应 uniform = 0.2833/0.4834/0.5630、train-only frequency = 0.3691/0.6078/0.6976、ActionCatalog = 0.1204/0.1593/0.2460。总体 weighted micro top-1 命中率 429/1,016 = 0.4222，uniform期望 0.2623、frequency 0.3396、Catalog 0.1299。RU locked test 有3个seed cluster，champion有4个；详见结果文档。模型只表明专家单操作 BUILD/DOWNGRADE 标签覆盖，不是动作价值、胜率、C002菜单增益或完整策略准确率；普通菜单重叠未知。checkpoint SHA256 `aca1a43116b5aa61d5eb526efbc01a56cb0ed086f42c219c730ce04b3f1d547e`，仅 provisional。
+## 2026-12-10 11:58:37 — expert_proposal_menu_coverage_phase_20261210
+
+- **commit**: `051c5fb` (dirty: 9 files)
+- **exit**: 1，用时 8s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --phase-test --out-dir training_history/expert_proposal_menu_coverage_phase_20261210
+  ```
+- **output**: `training_history/runs/20261210_115837_expert_proposal_menu_coverage_phase_20261210/output.log`
+- **result**: 启动即停止：发现 sample key 未包含可区分复用文件名的 source group，未进行 replay/menu scoring；修正规则后重试。
+
+## 2026-12-10 11:59:15 — expert_proposal_menu_coverage_phase_retry_20261210
+
+- **commit**: `42a80eb` (dirty: 10 files)
+- **exit**: 1，用时 9s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --phase-test --out-dir training_history/expert_proposal_menu_coverage_phase_retry_20261210
+  ```
+- **output**: `training_history/runs/20261210_115915_expert_proposal_menu_coverage_phase_retry_20261210/output.log`
+- **result**: 首个 selected replay 前检测到 game_id 是跨 source group 复用的 basename，因 action trace 不匹配而停止；无 coverage 结果，索引修复后重试。
+
+## 2026-12-10 11:59:57 — expert_proposal_menu_coverage_phase_retry2_20261210
+
+- **commit**: `267e161` (dirty: 10 files)
+- **exit**: 0，用时 9s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --phase-test --out-dir training_history/expert_proposal_menu_coverage_phase_retry2_20261210
+  ```
+- **output**: `training_history/runs/20261210_115957_expert_proposal_menu_coverage_phase_retry2_20261210/output.log`
+- **result**: 旧 comparator 下4/4 phase rows exact replay/feature/mask/terminal/menu verification 通过（0.9s）。该版 DOWNGRADE incumbent 只请求真实 rank-9，未定义无压力过滤的 legal-score 候选；不作 equal-slot 结论，改正计划后复测。
+
+## 2026-12-10 12:00:27 — expert_proposal_menu_coverage_20261210
+
+- **commit**: `267e161` (dirty: 10 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --timeout-sec 180 --out-dir training_history/expert_proposal_menu_coverage_20261210
+  ```
+- **output**: `training_history/runs/20261210_120027_expert_proposal_menu_coverage_20261210/output.log`
+- **result**: 140/140固定行完成 exact source/terminal/feature/mask replay 和生产 M52 ordinary-menu 复原（10.8s）；该次 downgrade 对照仅取实际候选 rank-9，KPOS8过滤后无第9项，故只保留 ordinary-menu 覆盖读数，equal-slot aggregate 作探索性并由后续固定样本修正运行取代。
+
+## 2026-12-10 12:03:52 — expert_proposal_menu_coverage_phase_final_20261210
+
+- **commit**: `6b5e796` (dirty: 11 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --phase-test --out-dir training_history/expert_proposal_menu_coverage_phase_final_20261210
+  ```
+- **output**: `training_history/runs/20261210_120352_expert_proposal_menu_coverage_phase_final_20261210/output.log`
+- **result**: 修正比较器后的四个 phase 行全部通过：真实 C002 class/menu 可重复，BUILD top8 与 top9 的前缀一致，合法 masks、原始特征与精确终局重放通过；0.9s。
+
+## 2026-12-10 12:04:25 — expert_proposal_menu_coverage_corrected_20261210
+
+- **commit**: `c1c98ae` (dirty: 10 files)
+- **exit**: 0，用时 20s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_proposal_menu_coverage.py --timeout-sec 180 --out-dir training_history/expert_proposal_menu_coverage_corrected_20261210
+  ```
+- **output**: `training_history/runs/20261210_120425_expert_proposal_menu_coverage_corrected_20261210/output.log`
+- **result**: 按固定 plan 对同一140条locked状态重跑，14个源游戏终局HP/winner全匹配；raw board/stats、exact native legal masks、M52 top1/KPOS8 ordinary menu校验通过，10.8s。C002菜单原始覆盖22/140 (15.7%)。共享class gate 44/140；gated combined label coverage：BUILD 为10/13，DOWNGRADE为31/31；全四格 learned/no-filter canonical 等权macro 88.8%，实际 filtered C002 next-9 40.8%。逐格与DOWNGRADE对照相同/差异见 [结果](expert_proposal_menu_coverage_results_20261210.md)。只支持下一步独立比较 BUILD learned extra 与 S1HP第9位的动作价值试验；downgrade可用同覆盖的简单 legal canonical score。不是胜率/动作价值证据。
+
+## 2026-12-10 11:30:23 — c032_champion_recovered_batch1_20261210
+
+- **commit**: `f8f6dff`
+- **dirty**: 8 tracked modified / 533 untracked
+- **cmd**:
+  ```
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 4 --subset champion --root-ids champion_21r_p1_r63_hold,champion_25_p0_r98_lightning --fresh-recovered --out-dir training_history/c032_lightning_timing_20261210/champion_batch1 --roots-file training_history/c032_lightning_timing_20261210/roots.json
+  ```
+- **output**: `training_history/runs/20261210_113023_c032_champion_recovered_batch1_20261210/output.log`
+- **result**: 5 个冠军分支均为引擎终局，非法操作 0。Windows 相对路径导致 launcher 在对局收集结束后 exit 1，原始终局重新收集，SDK 子进程退出码未保留。 见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+
+---
+
+## 2026-12-10 11:44:28 — c032_champion_recovered_batch2a_20261210
+
+- **commit**: `e8335e1`
+- **dirty**: 9 tracked modified / 533 untracked
+- **cmd**:
+  ```
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 4 --subset champion --root-ids champion_28_p0_r109_hold,champion_17r_p1_r139_lightning --fresh-recovered --out-dir training_history/c032_lightning_timing_20261210/champion_batch2a --roots-file training_history/c032_lightning_timing_20261210/roots.json
+  ```
+- **output**: `training_history/runs/20261210_114428_c032_champion_recovered_batch2a_20261210/output.log`
+- **result**: 5 个冠军分支均通过归档前缀、根操作和引擎终局验证，非法操作 0，launcher exit 0。 见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+
+---
+
+## 2026-12-10 11:51:02 — c032_champion_recovered_batch3a_20261210
+
+- **commit**: `8f5e718` (dirty: 8 files)
+- **exit**: 0，用时 2046s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 2 --subset champion --root-ids champion_22r_p1_r74_hold,champion_16_p0_r460_lightning --fresh-recovered --out-dir training_history/c032_lightning_timing_20261210/champion_batch3a --roots-file training_history/c032_lightning_timing_20261210/roots.json
+  ```
+- **output**: `training_history/runs/20261210_115102_c032_champion_recovered_batch3a_20261210/output.log`
+- **result**: 2 个根的 5 个 champion 分支均为有效引擎终局，归档 Magica 前缀恢复、C002 根指纹与操作核验通过，非法操作 0；见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+
+## 2026-12-10 12:25:38 — c033_build_extra_smoke_20261210
+
+- **commit**: `9b3040a` (dirty: 13 files)
+- **exit**: 1，用时 7s
+- **cmd**:
+  ```bash
+  python code/test_match/smoke_c033_build_extra.py
+  ```
+- **output**: `training_history/runs/20261210_122538_c033_build_extra_smoke_20261210/output.log`
+- **result**: 失败；base Python 无法加载 native_game DLL。保留日志，使用 pytorch-gpu Conda 环境重试。
+
+## 2026-12-10 12:26:05 — c033_build_extra_smoke_gpuenv_20261210
+
+- **commit**: `9b3040a` (dirty: 13 files)
+- **exit**: 1，用时 9s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/smoke_c033_build_extra.py
+  ```
+- **output**: `training_history/runs/20261210_122605_c033_build_extra_smoke_gpuenv_20261210/output.log`
+- **result**: 失败；native replay 已启动，但 smoke 错误地在推进到终局后检查决策态 fingerprint。保留日志并修正检查时序。
+
+## 2026-12-10 12:03:22 — c032_champion_recovered_batch3b_20261210
+
+- **commit**: `6b5e796` (dirty: 10 files)
+- **exit**: 0，用时 1399s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c032_lightning_timing.py --phase run --workers 3 --subset champion --root-ids champion_29r_p1_r314_hold,champion_27r_p1_r282_lightning --fresh-recovered --out-dir training_history/c032_lightning_timing_20261210/champion_batch3b --roots-file training_history/c032_lightning_timing_20261210/roots.json
+  ```
+- **output**: `training_history/runs/20261210_120322_c032_champion_recovered_batch3b_20261210/output.log`
+- **result**: 2 个根的 5 个 champion 分支均为有效引擎终局，归档 Magica 前缀恢复、C002 根指纹与操作核验通过，非法操作 0；见 [C032 结果](c032_lightning_timing_results_20261210.md)。
+
+## 2026-12-10 12:27:38 — c033_build_extra_smoke_retry_20261210
+
+- **commit**: `9b3040a` (dirty: 13 files)
+- **exit**: 0，用时 9s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/smoke_c033_build_extra.py
+  ```
+- **output**: `training_history/runs/20261210_122738_c033_build_extra_smoke_retry_20261210/output.log`
+- **result**: 通过；locked seed 8/r404/p0 的 raw features、legal mask、完整终局 replay 与审计数据一致。off 模式逐项匹配原八个 BUILD+HOLD 且无 proposal 模型 import；A/B 分别在 HOLD 后追加合法 [4,9]/[8,16]，重复未缓存构建稳定，学习模型每次恰好一次 forward。此轮用历史 M14/G98 critic 的 M52 基线，之后另以 G99 包装器重验。
+
+## 2026-12-10 12:37:14 — c033_build_extra_smoke_g99_20261210
+
+- **commit**: `3f2c68a` (dirty: 14 files)
+- **exit**: 1，用时 10s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/smoke_c033_build_extra.py
+  ```
+- **output**: `training_history/runs/20261210_123714_c033_build_extra_smoke_g99_20261210/output.log`
+- **result**: 失败；smoke 仍先导入默认 M52 wrapper，故未使用 C033 wrapper pin 的 G99 critic。修正为先导入 C033 wrapper 再做 baseline 检查。
+
+## 2026-12-10 12:37:47 — c033_build_extra_smoke_g99_retry_20261210
+
+- **commit**: `3f2c68a` (dirty: 14 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/smoke_c033_build_extra.py
+  ```
+- **output**: `training_history/runs/20261210_123747_c033_build_extra_smoke_g99_retry_20261210/output.log`
+- **result**: 通过；`[arm]` 确认 C002/M52 使用 PPO top1/KPOS8、flat N64/H16 与 G99 critic `checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt`。同一锁定状态的完整 native replay、off-parity、A/B 菜单顺序/合法性/重复性及单次 model forward 全部通过；额外路径 learned 4.30ms 均值、S1HP-next 0.01ms（仅单状态烟测，不作性能结论）。
+
+## 2026-12-10 12:29:43 — c033_build_extra_phase1_20261210 (aborted configuration)
+
+- **commit**: `a13aa10` (dirty: 10 files)
+- **exit**: interrupted before any terminal games
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/ab_search_modes.py --seeds 8500000 8500001 8500002 8500003 --jobs 4 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_c033_buildlearn.py --mcts-ai-script code/test_match/az_bridge_ai_m52_c033_builds1hpnext.py --out-dir training_history/c033_build_extra_phase1_20261210
+  ```
+- **output**: `training_history/runs/20261210_122943_c033_build_extra_phase1_20261210/output.log`
+- **result**: 仅 seed 8500000/1 的四个席位产生部分日志，没有终局或胜负读数。桥接 stderr 显示 PPO top1/KPOS8、flat N64/H16 生效，但 wrapper 遗漏显式 G99 critic 路径，实际加载历史 M14/G98 critic；精确停止并归档到 `training_history/c033_build_extra_phase1_aborted_g098_20261210/`。此尝试不计入 C033，正式镜像以同一预注册 seed block、固定 G99 critic 重新开始。
+
+## 2026-12-10 12:50:38 — expert_state_class_coverage_summary_20261210
+
+- **commit**: `5ea090e` (dirty: 8 files)
+- **exit**: 1，用时 6s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_expert_state_class_coverage.py --from-raw training_history/expert_state_class_coverage_20261210/raw.jsonl --out-dir training_history/expert_state_class_coverage_20261210
+  ```
+- **output**: `training_history/runs/20261210_125038_expert_state_class_coverage_summary_20261210/output.log`
+- **result**: 初版汇总遇到 raw schema 中缺失 `top3` 字段，退出 1。原始重放数据可用，从已排序合法类补齐，不重跑对局。
+
+## 2026-12-10 12:51:31 — expert_state_class_coverage_summary2_20261210
+
+- **commit**: `5ea090e` (dirty: 9 files)
+- **exit**: 0，用时 8s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_expert_state_class_coverage.py --from-raw training_history/expert_state_class_coverage_20261210/raw.jsonl --out-dir training_history/expert_state_class_coverage_20261210
+  ```
+- **output**: `training_history/runs/20261210_125131_expert_state_class_coverage_summary2_20261210/output.log`
+- **result**: 从同一原始重放重建 Top-3 并汇总成功。最终频次基线修订见最后一轮汇总。
+
+## 2026-12-10 12:53:33 — expert_state_class_coverage_summary3_20261210
+
+- **commit**: `5ea090e` (dirty: 9 files)
+- **exit**: 0，用时 9s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_expert_state_class_coverage.py --from-raw training_history/expert_state_class_coverage_20261210/raw.jsonl --out-dir training_history/expert_state_class_coverage_20261210
+  ```
+- **output**: `training_history/runs/20261210_125333_expert_state_class_coverage_summary3_20261210/output.log`
+- **result**: 复核原始重放汇总并导出行为切片，未新增对局。以最后一轮汇总的基线和结果文档为准。
+
+## 2026-12-10 12:55:13 — opponent_distribution_critic_20261210
+
+- **commit**: `6658b46` (dirty: 9 files)
+- **exit**: 0，用时 64s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -X utf8 -u code/test_match/calibrate_opponent_distribution_critic.py --phase all --out-dir training_history/opponent_distribution_critic_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_125513_opponent_distribution_critic_20261210/output.log`
+- **result**: 完成32个 train/validation 游戏的 C++ facade 全局精确重放（10,799 个操作获 engine 接受，终局 round/HP/winner 匹配）；每4轮采样共 6,096/2,048 train/validation 行。仅训练 E3 Vsep value_head、固定 γ=.99 的折扣 HP 增量目标；最佳 epoch 7。validation 等权 opponent MSE prototype/E3/train-only mean=11.130/12.013/12.113 HP²；RU 15.394/18.091/16.578，champion 6.866/5.936/7.648。macro 条件通过，但 champion 比 E3 差15.7%，超过预注册10%限制，门槛失败；保留 seed15–22，未评估 C027 rank、无部署或外战。4个验证 seed cluster 的 prototype−E3 macro MSE bootstrap 95% [−2.016,+0.248] HP²。fast dry checker 与 cold-path 有25项分歧，均由 cold-path/引擎接受且源局 illegal=0，详见 [结果](opponent_distribution_critic_20261210.md)。
+
+## 2026-12-10 12:57:07 — c034_refund_quick_smoke_20261210
+
+- **commit**: `58cc971` (dirty: 9 files)
+- **exit**: 1，用时 13s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c034_refund_quick.py --smoke --out-dir training_history/c034_refund_quick_20261210/smoke
+  ```
+- **output**: `training_history/runs/20261210_125707_c034_refund_quick_smoke_20261210/output.log`
+- **result**: 原生退款动作组通过盘面库存筛查，试跑在拆塔占位参数 0 与 scorer 输出的规范值 −1 比对处退出。修正规范参数后重试。
+
+## 2026-12-10 12:57:16 — expert_state_class_coverage_summary4_20261210
+
+- **commit**: `58cc971` (dirty: 10 files)
+- **exit**: 0，用时 7s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_expert_state_class_coverage.py --from-raw training_history/expert_state_class_coverage_20261210/raw.jsonl --out-dir training_history/expert_state_class_coverage_20261210
+  ```
+- **output**: `training_history/runs/20261210_125716_expert_state_class_coverage_summary4_20261210/output.log`
+- **result**: 最终审计使用 64 局、65,202 条决策。冠军留出 402 次单独建塔中，M52 排第一 48 次、排前二 123 次、排前三 353 次。完整映射和基线见 [审计结果](expert_state_class_coverage_results_20261210.md)。
+
+## 2026-12-10 12:57:39 — c034_refund_quick_smoke_retry_20261210
+
+- **commit**: `61734bc` (dirty: 10 files)
+- **exit**: 0，用时 25s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c034_refund_quick.py --smoke --out-dir training_history/c034_refund_quick_20261210/smoke_retry
+  ```
+- **output**: `training_history/runs/20261210_125739_c034_refund_quick_smoke_retry_20261210/output.log`
+- **result**: 两个根均通过原生引擎合法、C002 原动作复现、固定 H16/N64/G99 候选评分与退款升级的塔状态校验。进入固定 48 根对照。
+
+## 2026-12-10 12:58:14 — c034_refund_quick_48roots_20261210
+
+- **commit**: `61734bc` (dirty: 10 files)
+- **exit**: 0，用时 331s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c034_refund_quick.py --out-dir training_history/c034_refund_quick_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_125814_c034_refund_quick_48roots_20261210/output.log`
+- **result**: 48/48 根通过原生合法性与 C002 原动作复现。复核两套固定 salt，退款升级 QUICK 相对最佳单操作 Q：冠军 −0.334 HP，亚军 +0.241 HP；相对原动作 −0.100/+0.471 HP。为离线叶值，未测终局胜率。详见 [结果](c034_refund_quick_opportunity_20261210.md)。
+
+## 2026-12-10 13:06:43 — c002_downgrade_veto_build_smoke_20261210
+
+- **commit**: `1ea6fd5` (dirty: 8 files)
+- **exit**: 1，用时 6s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c002_downgrade_veto_build.py --phase smoke
+  ```
+- **output**: `training_history/runs/20261210_130643_c002_downgrade_veto_build_smoke_20261210/output.log`
+- **result**: 短试在检查 S1HP tie-break 时引用了错误模块，尚未评分。修正 helper 引用后重新短试。
+
+## 2026-12-10 13:07:06 — c002_downgrade_veto_build_smoke2_20261210
+
+- **commit**: `1ea6fd5` (dirty: 9 files)
+- **exit**: 0，用时 6s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c002_downgrade_veto_build.py --phase smoke
+  ```
+- **output**: `training_history/runs/20261210_130706_c002_downgrade_veto_build_smoke2_20261210/output.log`
+- **result**: 一个冠军根复现原 HOLD、追加的 BUILD 精确合法，固定 salt 评分完成，原候选分数保持一致。
+
+## 2026-12-10 12:40:44 — c033_build_extra_phase1_g99_20261210
+
+- **commit**: `0bb2f44` (dirty: 8 files)
+- **exit**: 0，用时 1669s
+- **cmd**:
+  ```bash
+  env MVS_STDERR_SUFFIX=1 conda run -n pytorch-gpu python code/test_match/ab_search_modes.py --seeds 8500000 8500001 8500002 8500003 --jobs 4 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_c033_buildlearn.py --mcts-ai-script code/test_match/az_bridge_ai_m52_c033_builds1hpnext.py --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_SEARCH=flat;AZAI_FLAT_ROLLOUTS=64;AZAI_FLAT_HORIZON=16 --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_SEARCH=flat;AZAI_FLAT_ROLLOUTS=64;AZAI_FLAT_HORIZON=16 --out-dir training_history/c033_build_extra_phase1_g99_20261210
+  ```
+- **output**: `training_history/runs/20261210_124044_c033_build_extra_phase1_g99_20261210/output.log`
+- **result**: 8/8有效引擎终局、0无效；A= learned extra 5W–3L–0D (62.5%)，A坐P0 3/4、P1 2/4；按seed计8500000 0–2、8500001 2–0、8500002 1–1、8500003 2–0。两臂均使用M52 G99 critic，未见非法/引擎状态不匹配。小样本仅阶段性方向读数；按计划继续剩余12个seed pairs，不因当前胜率停止或调参。详见 [C033阶段结果](c033_build_extra_smoke_20261210.md)。
+
+## 2026-12-10 13:08:33 — expert_macro_proposal_smoke_20261210
+
+- **commit**: `e274f1a` (dirty: 9 files)
+- **exit**: 0，用时 10s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_expert_macro_proposal.py --smoke --output training_history/expert_macro_proposal_20261210/smoke
+  ```
+- **output**: `training_history/runs/20261210_130833_expert_macro_proposal_smoke_20261210/output.log`
+- **result**: 6 个分片覆盖两对手与三个切分，逐行源动作和合法类校验通过。GPU 一轮训练并重读生产格式 checkpoint 成功。此短试不评门槛。
+
+## 2026-12-10 13:09:33 — expert_macro_proposal_64g_20261210
+
+- **commit**: `e274f1a` (dirty: 9 files)
+- **exit**: 0，用时 64s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_expert_macro_proposal.py --output training_history/expert_macro_proposal_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_130933_expert_macro_proposal_64g_20261210/output.log`
+- **result**: 64 局、28,425 条 HOLD 或单操作，验证选 epoch 19。相对冻结 E3 的锁定集单操作 Top-2，冠军 +13.68、亚军 +3.34 个百分点，等权 +8.51，通过提案门槛。Top-1 两组均下降，保留 E3 主策略。详见 [提案网结果](expert_macro_proposal_results_20261210.md)。
+
+## 2026-12-10 13:07:32 — c002_downgrade_veto_build_20261210
+
+- **commit**: `1ea6fd5` (dirty: 9 files)
+- **exit**: 0，用时 236s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c002_downgrade_veto_build.py --phase collect
+  ```
+- **output**: `training_history/runs/20261210_130732_c002_downgrade_veto_build_20261210/output.log`
+- **result**: 64/64 根复现 C002 HOLD，追加 BUILD 后原候选分数逐值相同。相对 HOLD 的 59/61 双盐均值，冠军 −0.087 HP、亚军 −0.030 HP，区间跨零。详见 [离线结果](c002_downgrade_veto_build_20261210.md)。
+
+## 2026-12-10 13:13:13 — c035_refund_quick_fresh_screen_20261210
+
+- **commit**: `ed3c235` (dirty: 9 files)
+- **exit**: 0，用时 79s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/collect_c035_refund_quick_terminal.py --phase screen
+  ```
+- **output**: `training_history/runs/20261210_131313_c035_refund_quick_fresh_screen_20261210/output.log`
+- **result**: 12 个新亚军根全部复现原动作且通过原生 dry/cold 完整动作组校验。7 个根的固定组在两个复测 salt 均超越 HOLD、原动作与最佳单操作，进入原定终局验证门槛。
+
+## 2026-12-10 13:14:53 — c035_refund_quick_short_smoke_20261210
+
+- **commit**: `3ff80f0` (dirty: 9 files)
+- **exit**: 1，用时 293s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/collect_c035_refund_quick_terminal.py --phase smoke --root-id c035_s7_p0_r148_05 --smoke-rounds 4 --workers 1
+  ```
+- **output**: `training_history/runs/20261210_131453_c035_refund_quick_short_smoke_20261210/output.log`
+- **result**: 原始 SDK 短试完整，296 个前缀动作一致，根指纹匹配，两操作按顺序执行，152 回合结束且非法操作 0。外层收集器在读取缺失的源终局 HP 字段时退出 1，原始短试证据已独立复核，收集器改用解析后的源局 HP。
+
+## 2026-12-10 13:21:31 — c037_standalone_quick_smoke_20261210
+
+- **commit**: `d492f2d` (dirty: 10 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c037_standalone_quick.py --smoke --out-dir training_history/c037_standalone_quick_20261210/smoke
+  ```
+- **output**: `training_history/runs/20261210_132131_c037_standalone_quick_smoke_20261210/output.log`
+- **result**: 冠军源局两种座位的固定根均通过原 HOLD、升级合法、H16/H32 固定 salt 评分和应用后塔型校验。
+
+## 2026-12-10 13:21:55 — c037_standalone_quick_24roots_20261210
+
+- **commit**: `d492f2d` (dirty: 10 files)
+- **exit**: 0，用时 122s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c037_standalone_quick.py --out-dir training_history/c037_standalone_quick_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_132155_c037_standalone_quick_24roots_20261210/output.log`
+- **result**: 24/24 冠军固定根通过。相对 HOLD，单步 QUICK 平均 H16 −0.292 HP、H32 −0.550 HP。2 个根达到双 salt H32 门槛，低于预登记的 6 根/5 seed。详见 [单步 QUICK 结果](plan_c037_standalone_quick_20261210.md)。
+
+## 2026-12-10 13:25:08 — c036_macro_proposal_smoke_20261210
+
+- **commit**: `9204541` (dirty: 11 files)
+- **exit**: 1，用时 84s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/smoke_c036_macro_proposal.py
+  ```
+- **output**: `training_history/runs/20261210_132508_c036_macro_proposal_smoke_20261210/output.log`
+- **result**: DOWNGRADE 根通过，初版 smoke 的根排序未及时覆盖 HOLD，停止并改为两类交错挑选后重试。
+
+## 2026-12-10 13:30:38 — c036_macro_proposal_smoke_retry_20261210
+
+- **commit**: `de57498` (dirty: 10 files)
+- **exit**: 1，用时 6s
+- **cmd**:
+  ```bash
+  python code/test_match/smoke_c036_macro_proposal.py
+  ```
+- **output**: `training_history/runs/20261210_133038_c036_macro_proposal_smoke_retry_20261210/output.log`
+- **result**: 基础环境不能加载 native_game 的 DLL，改用 pytorch-gpu 环境重试。
+
+## 2026-12-10 13:30:56 — c036_macro_proposal_smoke_retry2_20261210
+
+- **commit**: `de57498` (dirty: 10 files)
+- **exit**: 1，用时 48s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe code/test_match/smoke_c036_macro_proposal.py
+  ```
+- **output**: `training_history/runs/20261210_133056_c036_macro_proposal_smoke_retry2_20261210/output.log`
+- **result**: 找到两臂提出不同类别的合法根。临时 smoke 校验变量未定义，修正后使用最终短试。
+
+## 2026-12-10 13:32:15 — c038_flat_activity_calibration_smoke_20261210
+
+- **commit**: `b9220f1` (dirty: 10 files)
+- **exit**: 0，用时 21s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c038_flat_activity_calibration.py --smoke --out-dir training_history/c038_flat_activity_calibration_20261210/smoke
+  ```
+- **output**: `training_history/runs/20261210_133215_c038_flat_activity_calibration_smoke_20261210/output.log`
+- **result**: 冠军与亚军各一根，指纹、前缀、合法动作和三臂固定 salt 评分均通过。
+
+## 2026-12-10 13:32:02 — c036_macro_proposal_smoke_final_20261210
+
+- **commit**: `9053c63` (dirty: 10 files)
+- **exit**: 0，用时 58s
+- **cmd**:
+  ```bash
+  /d/anaconda3/envs/pytorch-gpu/python.exe code/test_match/smoke_c036_macro_proposal.py
+  ```
+- **output**: `training_history/runs/20261210_133202_c036_macro_proposal_smoke_final_20261210/output.log`
+- **result**: HOLD 与 DOWNGRADE 触发都通过。seed15/P0/r87 两臂各加一个合法候选且类别不同，C002 原菜单和原候选分数匹配，实际使用 N64/H16/G99 及固定提案权重。
+
+## 2026-12-10 13:32:42 — c038_flat_activity_calibration_16roots_20261210
+
+- **commit**: `b9220f1` (dirty: 10 files)
+- **exit**: 0，用时 131s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c038_flat_activity_calibration.py --out-dir training_history/c038_flat_activity_calibration_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_133242_c038_flat_activity_calibration_16roots_20261210/output.log`
+- **result**: 16/16 根核验通过。28 个 informative pairs 上对旧终局方向命中数，现役衰减 18、同量恒定 14、0.38 恒定 17。两变体未达到预登记门槛，详见 [C038 校准结果](plan_c038_flat_activity_calibration_20261210.md)。
+
+## 2026-12-10 13:08:57 — c033_build_extra_phase2_g99_20261210
+
+- **commit**: `e274f1a` (dirty: 9 files)
+- **exit**: 0，用时 2530s
+- **cmd**:
+  ```bash
+  env MVS_STDERR_SUFFIX=1 conda run -n pytorch-gpu python code/test_match/ab_search_modes.py --seeds 8500004 8500005 8500006 8500007 8500008 8500009 8500010 8500011 8500012 8500013 8500014 8500015 --jobs 8 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_c033_buildlearn.py --mcts-ai-script code/test_match/az_bridge_ai_m52_c033_builds1hpnext.py --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_SEARCH=flat;AZAI_FLAT_ROLLOUTS=64;AZAI_FLAT_HORIZON=16 --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_SEARCH=flat;AZAI_FLAT_ROLLOUTS=64;AZAI_FLAT_HORIZON=16 --out-dir training_history/c033_build_extra_phase2_g99_20261210
+  ```
+- **output**: `training_history/runs/20261210_130857_c033_build_extra_phase2_g99_20261210/output.log`
+- **result**: 24/24 seat-swapped games passed strict native terminal audit (`verdict=engine`, exact seeds/seats/arm labels, `illegal=0`), no invalid retries; A scored 14W–10L with mean terminal ΔHP(A−B) +4.333. Pooled with phase 1: 32/32 valid, A 19W–13L, mean ΔHP +5.031; see [C033 result](c033_build_extra_smoke_20261210.md).
+
+## 2026-12-10 14:03:19 — c039_refund_quick_prefilter_smoke_20261210
+
+- **commit**: `f2f5d50` (dirty: 8 files)
+- **exit**: 0，用时 7s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c039_refund_quick_prefilter.py --smoke --out-dir training_history/c039_refund_quick_prefilter_20261210/smoke
+  ```
+- **output**: `training_history/runs/20261210_140319_c039_refund_quick_prefilter_smoke_20261210/output.log`
+- **result**: C034 冠军根与 C035 新亚军根均复现原动作，两个预选、公共 N64 复核及固定组合法性校验通过。
+
+## 2026-12-10 14:03:43 — c039_refund_quick_prefilter_60roots_20261210
+
+- **commit**: `f2f5d50` (dirty: 9 files)
+- **exit**: 0，用时 87s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_c039_refund_quick_prefilter.py --out-dir training_history/c039_refund_quick_prefilter_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_140343_c039_refund_quick_prefilter_60roots_20261210/output.log`
+- **result**: 60/60 根通过。C035 的 7 个原阳性根，Quiet/N8 分别保留 7/6 个，新增均为 0。相对去重 N64 参考，估算 rollout 预算减少 26.9%/23.9%。无生产切换。详见 [结果](plan_c039_refund_quick_prefilter_20261210.md)。
+
+## 2026-12-10 14:09:05 — c039_refund_wall_smoke_20261210
+
+- **commit**: `cec0bb8` (dirty: 8 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_c039_refund_filter_wall.py --smoke --out-dir training_history/c039_refund_quick_prefilter_20261210/wall_smoke
+  ```
+- **output**: `training_history/runs/20261210_140905_c039_refund_wall_smoke_20261210/output.log`
+- **result**: C035 同一根复现完整 N64 和 Quiet 门槛/动作组。计时分别保存原 C002 搜索与随后额外筛选；完整正式测试继续。
+
+## 2026-12-10 14:09:38 — c039_refund_wall_12roots_20261210
+
+- **commit**: `cec0bb8` (dirty: 9 files)
+- **exit**: 0，用时 108s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_c039_refund_filter_wall.py --out-dir training_history/c039_refund_quick_prefilter_20261210/wall_formal
+  ```
+- **output**: `training_history/runs/20261210_140938_c039_refund_wall_12roots_20261210/output.log`
+- **result**: 12/12 根复现既有动作组/门槛。Quiet 筛选额外耗时减 25.4%，总决策中位 3.18 s、最大 10.63 s。事后切片原菜单 ≤4 时保留 6/7 阳性，最大 4.40 s。无部署切换。详见 [实测](plan_c039_refund_quick_prefilter_20261210.md)。
+
+## 2026-12-10 13:34:44 — c036_macro_proposal_phase1_g99_20261210
+
+- **commit**: `39340ea` (dirty: 9 files)
+- **exit**: 0，用时 2681s
+- **cmd**:
+  ```bash
+  env MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c036_phase1_20261210 conda run -n pytorch-gpu python code/test_match/ab_search_modes.py --seeds 8730000 8730001 8730002 8730003 --jobs 2 --paired-sides --retry-invalid 1 --flat-ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --mcts-ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_POSPIN_PPO_MACRO_EXTRA_MODE=learned;AZAI_POSPIN_PPO_MACRO_EXTRA_CKPT=training_history/expert_macro_proposal_20261210/formal/expert_macro_proposal.pt;AZAI_POSPIN_PPO_MACRO_EXTRA_SHA256=09b3957aa35e9ef0ca572855466fac6a0fe245cba72651d13f5a8d612efa2bd1;AZAI_EXPECT_MECH=cand_fn,leaf_critic --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_POSPIN_PPO_MACRO_EXTRA_MODE=build_first;AZAI_POSPIN_PPO_MACRO_EXTRA_CKPT=training_history/expert_macro_proposal_20261210/formal/expert_macro_proposal.pt;AZAI_POSPIN_PPO_MACRO_EXTRA_SHA256=09b3957aa35e9ef0ca572855466fac6a0fe245cba72651d13f5a8d612efa2bd1;AZAI_EXPECT_MECH=cand_fn,leaf_critic --out-dir training_history/c036_macro_proposal_phase1_g99_20261210
+  ```
+- **output**: `training_history/runs/20261210_133444_c036_macro_proposal_phase1_g99_20261210/output.log`
+- **result**: 8/8 有效引擎终局，零非法，学习臂与 BUILD 优先对照 4–4。详见 [C036 对局结果](c036_macro_proposal_equal_slot_results_20261210.md)。
+
+## 2026-12-10 14:27:07 — c042_expert_tower_groups_64g_20261210
+
+- **commit**: `683b997` (dirty: 9 files)
+- **exit**: 0，用时 45s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/collect_expert_tower_groups.py --out-dir training_history/c042_expert_tower_groups_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_142707_c042_expert_tower_groups_64g_20261210/output.log`
+- **result**: 64/64 局复现原终局血量和胜者，32,601 条专家决策，含 3,699 条有序塔操作组。所有已编码标签通过带前缀的原生位置掩码。详见 [C042](plan_c042_expert_ordered_tower_groups_20261210.md)。
+
+## 2026-12-10 14:28:36 — c041_champion_refund_group_ranker_20261210
+
+- **commit**: `32c6673` (dirty: 8 files)
+- **exit**: 0，用时 22s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/analyze_c041_champion_refund_group_ranker.py
+  ```
+- **output**: `training_history/runs/20261210_142836_c041_champion_refund_group_ranker_20261210/output.log`
+- **result**: 94 根精确重建，89 根有多个候选。线性加 Quiet 完整组 Top-1 52/89，Quiet 47/89，提升 5.6 个百分点，未达到预定的 10 个百分点。详见 [C041 结果](c041_champion_refund_group_ranker_results_20261210.md)。
+
+## 2026-12-10 14:30:53 — c042_tower_group_training_20261210
+
+- **commit**: `e4b02a2` (dirty: 9 files)
+- **exit**: 0，用时 33s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/train_expert_tower_groups.py --dataset training_history/c042_expert_tower_groups_20261210/formal --out-dir training_history/c042_tower_group_training_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_143053_c042_tower_group_training_20261210/output.log`
+- **result**: 16 epoch 完成，冻结第 8 epoch。锁定集以顺序 argmax 触发的精确率为冠军 12.1%、亚军 21.7%，召回率为 13.5%、1.8%。当前结果不足以给现役启用该触发条件。详见 [C042 结果](plan_c042_expert_ordered_tower_groups_20261210.md)。
+
+## 2026-12-10 14:34:01 — c043_expert_group_trigger_20261210
+
+- **commit**: `d77fec8` (dirty: 8 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/analyze_c043_group_trigger.py --out training_history/c043_expert_group_trigger_20261210/metrics.json
+  ```
+- **output**: `training_history/runs/20261210_143401_c043_expert_group_trigger_20261210/output.log`
+- **result**: 冠军几何臂锁定 AP 25.58%，基线频率 11.99%，验证阈值下精确率 27.08%、召回率 47.40%，通过离线条件。亚军几何臂 AP 20.42%。详见 [C043](plan_c043_tower_group_trigger_20261210.md)。
+
+## 2026-12-10 14:36:20 — c043_m52_trigger_transfer_20261210
+
+- **commit**: `1a44daf` (dirty: 8 files)
+- **exit**: 0，用时 21s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_c043_trigger_transfer.py --out-dir training_history/c043_expert_group_trigger_20261210/m52_transfer
+  ```
+- **output**: `training_history/runs/20261210_143620_c043_m52_trigger_transfer_20261210/output.log`
+- **result**: 14/14 局精确重放。原 M52 冠军/亚军局面触发 851/4013、437/3072；在有合法异格拆建的 HOLD/单拆根触发 681/2563、324/2025；退款 QUICK 机会触发仅 25/225、3/122。详见 [C043 迁移结果](plan_c043_tower_group_trigger_20261210.md)。
+
+## 2026-12-10 14:39:05 — c044_matched_relocation_20261210
+
+- **commit**: `067a42c` (dirty: 8 files)
+- **exit**: 1，用时 14s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_c044_matched_relocation.py --out-dir training_history/c044_matched_relocation_20261210/formal
+  ```
+- **output**: `training_history/runs/20261210_143905_c044_matched_relocation_20261210/output.log`
+- **result**: 14 对固定样本已保存，首个根评分后在汇总阶段遇到 `finalist_indices` 字段缺失。改从完整逐根记录读取并保留同一抽样复跑，首跑不计结果。
+
+## 2026-12-10 14:39:17 — c042_tower_group_beam_locked_20261210
+
+- **commit**: `067a42c` (dirty: 8 files)
+- **exit**: 0，用时 141s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/evaluate_c042_tower_group_beam.py --dataset training_history/c042_expert_tower_groups_20261210/formal --checkpoint training_history/c042_tower_group_training_20261210/formal/proposal.pt --out training_history/c042_tower_group_training_20261210/formal/beam_locked_eval.json --device cpu
+  ```
+- **output**: `training_history/runs/20261210_143917_c042_tower_group_beam_locked_20261210/output.log`
+- **result**: 764 个冻结组根完成；冠军模型整组 Top-1 39/481、Top-4 108/481，亚军 6/283、37/283。9,357 个候选均获原生接受。详见 [C042](plan_c042_expert_ordered_tower_groups_20261210.md)。
+
+## 2026-12-10 14:39:32 — c044_matched_relocation_checked_20261210
+
+- **commit**: `4d0ad09` (dirty: 9 files)
+- **exit**: 0，用时 187s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_c044_matched_relocation.py --out-dir training_history/c044_matched_relocation_20261210/checked
+  ```
+- **output**: `training_history/runs/20261210_143932_c044_matched_relocation_checked_20261210/output.log`
+- **result**: 14/14 对、28/28 根有效。冠军触发相对最强单动作 −0.048 HP，较未触发 +0.144 HP；未过外战门槛。详见 [C044](plan_c044_matched_relocation_20261210.md)。
+
+## 2026-12-10 13:53:13 — c002_vs_champ_8740000_20261210
+
+- **commit**: `9c91dc5` (dirty: 9 files)
+- **exit**: 0，用时 3073s
+- **cmd**:
+  ```bash
+  env MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_C002_champ AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c002_vs_champ_8740000_20261210 --jobs=4 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep 8740000 8740000r 8740001 8740001r 8740002 8740002r 8740003 8740003r
+  ```
+- **output**: `training_history/runs/20261210_135312_c002_vs_champ_8740000_20261210/output.log`
+- **result**: C002 4 胜 4 负，8/8 个有效原生终局、零非法。P0 1/4、P1 3/4，平均我方血差 +4.50 HP。[配对结果](plan_c033_external_confirmation_20261210.md)。
+
+## 2026-12-10 14:43:13 — c042_tower_group_beam_locked_v2_20261210
+
+- **commit**: `a0e1fab` (dirty: 9 files)
+- **exit**: 0，用时 136s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe code/test_match/evaluate_c042_tower_group_beam.py --dataset training_history/c042_expert_tower_groups_20261210/formal --checkpoint training_history/c042_tower_group_training_20261210/formal/proposal.pt --out training_history/c042_tower_group_training_20261210/formal/beam_locked_eval_v2.json --device cpu
+  ```
+- **output**: `training_history/runs/20261210_144313_c042_tower_group_beam_locked_v2_20261210/output.log`
+- **result**: 764 根合法回放，整体模型整组 Top-1 45/764、Top-4 145/764。输入真实顺序时，学习位置 Top-1 106/764，S1HP 贪心 86/764。[C042 原生评估](c042_tower_group_beam_results_20261210.md)。
+
+## 2026-12-10 14:45:35 — c045_external_single_slot_20261210
+
+- **commit**: `bbb7022` (dirty: 9 files)
+- **exit**: 0，用时 89s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_c045_single_slot.py --out-dir training_history/c045_external_single_slot_20261210
+  ```
+- **output**: `training_history/runs/20261210_144535_c045_external_single_slot_20261210/output.log`
+- **result**: 28/28 复现原 C002，27 根两臂有候选，其中 26 根完全一致；两臂各被搜索实际采用 14 次。详见 [C045](plan_c045_external_single_slot_audit_20261210.md)。
+
+## 2026-12-10 13:53:13 — c033a_vs_champ_8740000_20261210
+
+- **commit**: `9c91dc5` (dirty: 9 files)
+- **exit**: 0，用时 3256s
+- **cmd**:
+  ```bash
+  env MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_C033A_champ AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt D:/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c033a_vs_champ_8740000_20261210 --jobs=4 --ai0=code/test_match/az_bridge_ai_m52_c033_buildlearn.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep 8740000 8740000r 8740001 8740001r 8740002 8740002r 8740003 8740003r
+  ```
+- **output**: `training_history/runs/20261210_135312_c033a_vs_champ_8740000_20261210/output.log`
+- **result**: C033-A 6 胜 2 负，8/8 个有效原生终局、零非法。P0 2/4、P1 4/4，平均我方血差 +1.75 HP。[配对结果](plan_c033_external_confirmation_20261210.md)。
+
+## 2026-12-10 13:23:58 — c035_refund_quick_terminal_7_20261210
+
+- **commit**: `9204541` (dirty: 10 files)
+- **exit**: 0，用时 5313s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/collect_c035_refund_quick_terminal.py --phase branches --workers 2 --parent-slots-confirmed
+  ```
+- **output**: `training_history/runs/20261210_132358_c035_refund_quick_terminal_7_20261210/output.log`
+- **result**: 7/7 严格有效终局，精确前缀、顺序组和零非法；分支胜 5/7，存档对照 3/7，平均 ΔHP +4.0。为候选先筛选后的描述性结果。[C035](c035_refund_quick_runnerup_terminal_20261210.md)。
+
+## 2026-12-10 14:54:17 — c046_opponent_lightning_model_20261210
+
+- **commit**: `053e79b` (dirty: 9 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/analyze_c046_opponent_lightning.py --out-dir training_history/c046_opponent_lightning_model_20261210
+  ```
+- **output**: `training_history/runs/20261210_145417_c046_opponent_lightning_model_20261210/output.log`
+- **result**: 机会/施放清单全量复现。初版落点域仅使用棋盘有效地形，漏了引擎允许的外圈闪电中心，几何特征与坐标指标以完整 19×19 域复跑为准。
+
+## 2026-12-10 14:54:25 — c040_frozen_replay_audit_20261210
+
+- **commit**: `053e79b` (dirty: 9 files)
+- **exit**: 0，用时 61s
+- **cmd**:
+  ```bash
+  conda run -n pytorch-gpu python code/test_match/smoke_c040_refund_quick.py
+  ```
+- **output**: `training_history/runs/20261210_145425_c040_frozen_replay_audit_20261210/output.log`
+- **result**: _待填_
+
+## 2026-12-10 14:55:17 — c046_opponent_lightning_full_domain_20261210
+
+- **commit**: `c50fbb7` (dirty: 9 files)
+- **exit**: 0，用时 15s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/analyze_c046_opponent_lightning.py --out-dir training_history/c046_opponent_lightning_full_domain_20261210
+  ```
+- **output**: `training_history/runs/20261210_145517_c046_opponent_lightning_full_domain_20261210/output.log`
+- **result**: 原生全域覆盖所有实战闪电坐标。冠军锁定集学习 AP 11.61%，分层频率 6.03%，Brier 0.04766 对 0.04706；亚军学习 AP 17.71%，频率 1.58%。详见 [C046](plan_c046_opponent_lightning_rollout_20261210.md)。
+
+## 2026-12-10 14:58:24 — c046_ordered_lightning_rollout_smoke_20261210
+
+- **commit**: `204a794` (dirty: 8 files)
+- **exit**: 0，用时 16s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/smoke_c046_opponent_lightning_rollout.py --out training_history/c046_opponent_lightning_full_domain_20261210/ordered_rollout_smoke.json
+  ```
+- **output**: `training_history/runs/20261210_145824_c046_ordered_lightning_rollout_smoke_20261210/output.log`
+- **result**: 3 个直接/单退款/双退款原生测试通过，默认分数一致。初版根都在一个视角，补两座位验证。
+
+## 2026-12-10 14:59:05 — c046_ordered_lightning_both_seats_20261210
+
+- **commit**: `b1ab47e` (dirty: 9 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/smoke_c046_opponent_lightning_rollout.py --out training_history/c046_opponent_lightning_full_domain_20261210/ordered_rollout_both_seats.json
+  ```
+- **output**: `training_history/runs/20261210_145905_c046_ordered_lightning_both_seats_20261210/output.log`
+- **result**: 6 个原生双座位案例通过。P1 搜索根在对手已经施放后，未覆盖该方向模拟施放，随后将搜索根提前一回合。
+
+## 2026-12-10 14:59:53 — c046_ordered_lightning_actionable_seats_20261210
+
+- **commit**: `c23028c` (dirty: 9 files)
+- **exit**: 0，用时 20s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/smoke_c046_opponent_lightning_rollout.py --out training_history/c046_opponent_lightning_full_domain_20261210/ordered_rollout_actionable_seats.json
+  ```
+- **output**: `training_history/runs/20261210_145953_c046_ordered_lightning_actionable_seats_20261210/output.log`
+- **result**: 6 根 10 候选的关闭开关分数逐值一致；双座位观察到 346 次组内施放，零原生组拒绝。详见 [C046](plan_c046_opponent_lightning_rollout_20261210.md)。
+
+## 2026-12-10 15:02:50 — c046_lightning_terminal_order_20261210
+
+- **commit**: `0c480d4` (dirty: 8 files)
+- **exit**: 0，用时 119s
+- **cmd**:
+  ```bash
+  D:/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_c046_lightning_terminal_order.py --out-dir training_history/c046_lightning_terminal_order_20261210
+  ```
+- **output**: `training_history/runs/20261210_150250_c046_lightning_terminal_order_20261210/output.log`
+- **result**: 16/16 根复现；冠军 3/4→2/4、regret 5.25→10.25 HP，亚军 14/24 和 6.83 HP 均不变。保留现役模拟。详见 [C046](plan_c046_opponent_lightning_rollout_20261210.md)。
+
+## 2026-12-12 21:20:29 — c054_build_only_champion_8750700_20261212
+
+- **commit**: `4be6e64` (dirty: 9 files)
+- **exit**: 0，用时 6572s
+- **cmd**:
+  ```bash
+  env AZAI_ORACLE_PROPOSAL_FAMILY=build AZAI_ORACLE_INJECT=D:/2026智能体大赛_新2_distill/其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe AZAI_ORACLE_SKIP_HOLD=1 AZAI_ORACLE_TIMEOUT=30 AZAI_ORACLE_REBUILD_MAX=0 AZAI_ORACLE_RESTART_EVERY=0 AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 AZAI_TORCH_THREADS=1 AZAI_PPO_V3_S1HP_H=32 AZAI_S1HP_H=32 AZAI_S1HP_TIEBREAK=x AZAI_POSPIN_PPO_HOLD=1 AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_C054_8750700 LADDER_TIMEOUT=14400 MVS_MAGICA_DLL_DIR=C:/mingw64/bin MVS_TIMEOUT_SECONDS=1800 AZAI_M52_QUIET_UPGRADE=0 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c054_build_only_champion_8750700_20261212 --jobs=6 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep 8750700 8750700r 8750701 8750701r 8750702 8750702r 8750703 8750703r 8750704 8750704r 8750705 8750705r 8750706 8750706r 8750707 8750707r
+  ```
+- **output**: `training_history/runs/20261212_212029_c054_build_only_champion_8750700_20261212/output.log`
+- **result**: 冠军双座位 C054 9/16，C002 6/16，配对 +6.00 HP。全部原生终局及提案审计通过。C050 同批 10/16。[审计](../match_results/ladder_logs/c054_build_only_champion_8750700_20261212/audit_vs_c002_with_proposals.json)
+
+## 2026-12-13 01:03:51 — ppo_quiet_future_full16_pilot_20261213
+
+- **commit**: `8635375` (dirty: 9 files)
+- **exit**: 0，用时 733s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 8 --workers 8 --minibatch 128 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 4 --epoch0-rows 128 --seed 761 --device cuda --out-dir training_history/ppo_quiet_future_full16_pilot_20261213
+  ```
+- **output**: `training_history/runs/20261213_010351_ppo_quiet_future_full16_pilot_20261213/output.log`
+- **result**: C058 完成 12×8 局，79,828 决策，各轮检查通过。
+
+## 2026-12-13 01:16:05 — ppo_quiet_future_control_pilot_20261213
+
+- **commit**: `875e149` (dirty: 11 files)
+- **exit**: 1，用时 20s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 8 --workers 8 --minibatch 128 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 4 --epoch0-rows 128 --seed 761 --device cuda --out-dir training_history/ppo_quiet_future_control_pilot_20261213
+  ```
+- **output**: `training_history/runs/20261213_011605_ppo_quiet_future_control_pilot_20261213/output.log`
+- **result**: 首轮前因 spool_dir 尚未接入失败，已修复并于 04:12 重启。
+
+## 2026-12-13 04:13:07 — ppo_quiet_future_file_smoke_20261213
+
+- **commit**: `875e149` (dirty: 12 files)
+- **exit**: 1，用时 16s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --max-rounds 32 --minibatch 32 --epochs 2 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_file_smoke_20261213
+  ```
+- **output**: `training_history/runs/20261213_041307_ppo_quiet_future_file_smoke_20261213/output.log`
+- **result**: 2 局 128 决策，指纹、比率与 checkpoint 往返通过，截短开局熵 0.2149 未通过。
+
+## 2026-12-13 04:12:01 — ppo_quiet_future_control_pilot_20261213
+
+- **commit**: `875e149` (dirty: 11 files)
+- **exit**: 0，用时 295s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 8 --workers 8 --minibatch 128 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 4 --epoch0-rows 128 --seed 761 --device cuda --out-dir training_history/ppo_quiet_future_control_pilot_20261213
+  ```
+- **output**: `training_history/runs/20261213_041201_ppo_quiet_future_control_pilot_20261213/output.log`
+- **result**: C059 完成 12×8 局，86,148 决策，各轮检查通过。
+
+## 2026-12-13 04:17:07 — c058_vs_c059_direct_s1hp_8751100_20261213
+
+- **commit**: `63dbce6` (dirty: 9 files)
+- **exit**: 0，用时 160s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 AB_SEARCH_SUFFIX_TAG=c058_vs_c059_direct_s1hp_8751100_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751100 8751101 8751102 8751103 8751104 8751105 8751106 8751107 8751108 8751109 8751110 8751111 8751112 8751113 8751114 8751115 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c058_vs_c059_direct_s1hp_8751100_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_full16_pilot_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_control_pilot_20261213/iter0012.pt
+  ```
+- **output**: `training_history/runs/20261213_041707_c058_vs_c059_direct_s1hp_8751100_20261213/output.log`
+- **result**: C058 对 C059 换座 16 胜 16 负，平均 −2.72 HP，全部有效。
+
+## 2026-12-13 04:22:10 — quiet_future_rng_c058_k4_20261213
+
+- **commit**: `19c534c` (dirty: 11 files)
+- **exit**: 0，用时 30s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/frozen_iter12.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_c058_k4.json
+  ```
+- **output**: `training_history/runs/20261213_042210_quiet_future_rng_c058_k4_20261213/output.log`
+- **result**: C058 换流 4/3072 次改变首选，涉及 2/768 个根，平均 TV 0.002064。[诊断](quiet_future_frozen_decisions_20261213.md)
+
+## 2026-12-13 04:27:31 — quiet_future_rng_32g_iter3_k4_20261213
+
+- **commit**: `7e0a774` (dirty: 9 files)
+- **exit**: 0，用时 31s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/ablate_32g_iter3_start.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_32g_iter3_k4.json
+  ```
+- **output**: `training_history/runs/20261213_042731_quiet_future_rng_32g_iter3_k4_20261213/output.log`
+- **result**: full16 32 局组 iter3 换流后 76/3072 次首选改变，涉及 33/768 根，平均 TV 0.01632。
+
+## 2026-12-13 04:31:31 — ppo_quiet_future_balanced_smoke_20261213
+
+- **commit**: `f4768d6` (dirty: 13 files)
+- **exit**: 0，用时 24s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --max-rounds 128 --minibatch 32 --epochs 2 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_balanced_smoke_20261213
+  ```
+- **output**: `training_history/runs/20261213_043130_ppo_quiet_future_balanced_smoke_20261213/output.log`
+- **result**: balanced 实采 512 决策，更新前 ratio 最大偏差 1.43e−6、近似 KL 0.007917，所有适用检查通过，checkpoint 重载 logits 逐位相同。
+
+## 2026-12-13 04:19:48 — ppo_quiet_future_full16_32g_20261213
+
+- **commit**: `63dbce6` (dirty: 9 files)
+- **exit**: 1，用时 1201s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 128 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 3 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_full16_32g_20261213
+  ```
+- **output**: `training_history/runs/20261213_041948_ppo_quiet_future_full16_32g_20261213/output.log`
+- **result**: C060 完成 12×32 局、242,870 决策，前两轮近似 KL 超阈值导致汇总 exit=1，后十轮通过，全部概率对齐、指纹和解码检查通过。完整 iter0012.pt 已评测固定面板。
+
+## 2026-12-13 04:39:51 — ppo_quiet_future_control_32g_20261213
+
+- **commit**: `2cadc15` (dirty: 9 files)
+- **exit**: 1，用时 1023s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 128 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 3 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_control_32g_20261213
+  ```
+- **output**: `training_history/runs/20261213_043951_ppo_quiet_future_control_32g_20261213/output.log`
+- **result**: C061 完成 12×32 局、308,042 决策，首轮 KL 超阈值导致汇总 exit=1，后十一轮通过。
+
+## 2026-12-13 04:57:20 — quiet_future_rng_c060_k4_20261213
+
+- **commit**: `550b531` (dirty: 9 files)
+- **exit**: 0，用时 31s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/ablate_32g_iter12.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_c060_k4.json
+  ```
+- **output**: `training_history/runs/20261213_045720_quiet_future_rng_c060_k4_20261213/output.log`
+- **result**: C060 换流 96/3072 次改变首选，涉及 45/768 个根。
+
+## 2026-12-13 04:56:58 — c060_vs_c061_direct_s1hp_8751200_20261213
+
+- **commit**: `550b531` (dirty: 9 files)
+- **exit**: 0，用时 259s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 AB_SEARCH_SUFFIX_TAG=c060_vs_c061_direct_s1hp_8751200_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751200 8751201 8751202 8751203 8751204 8751205 8751206 8751207 8751208 8751209 8751210 8751211 8751212 8751213 8751214 8751215 8751216 8751217 8751218 8751219 8751220 8751221 8751222 8751223 8751224 8751225 8751226 8751227 8751228 8751229 8751230 8751231 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c060_vs_c061_direct_s1hp_8751200_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_full16_32g_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_control_32g_20261213/iter0012.pt
+  ```
+- **output**: `training_history/runs/20261213_045658_c060_vs_c061_direct_s1hp_8751200_20261213/output.log`
+- **result**: C060 对 C061 13 胜 51 负，ΔHP −12.08，先手 0/32，后手 13/32。全部原生终局有效。[动作统计](quiet_future_frozen_decisions_20261213.md)
+
+## 2026-12-13 05:01:18 — ppo_quiet_future_full16_32g_mb512_probe_20261213
+
+- **commit**: `550b531` (dirty: 9 files)
+- **exit**: 0，用时 503s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 3 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 512 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 1 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_full16_32g_mb512_probe_20261213
+  ```
+- **output**: `training_history/runs/20261213_050118_ppo_quiet_future_full16_32g_mb512_probe_20261213/output.log`
+- **result**: 原分支 3×32 局，92,126 决策，所有检查通过，首轮 KL 0.00482。
+
+## 2026-12-13 05:09:43 — ppo_quiet_future_full16_32g_mb512_balanced_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 507s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 3 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 512 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 1 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_full16_32g_mb512_balanced_20261213
+  ```
+- **output**: `training_history/runs/20261213_050943_ppo_quiet_future_full16_32g_mb512_balanced_20261213/output.log`
+- **result**: balanced 3×32 局，92,032 决策，所有检查通过，首轮 KL 0.00451。
+
+## 2026-12-13 05:18:12 — quiet_groups_512_probe_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_full16_32g_mb512_probe_20261213/iter0003.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_512_probe.json
+  ```
+- **output**: `training_history/runs/20261213_051812_quiet_groups_512_probe_20261213/output.log`
+- **result**: 原分支只重复棋盘与只重复 stats 各 0/768 次首选变化。
+
+## 2026-12-13 05:18:36 — quiet_rng_512_probe_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 31s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_512_probe.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_512_probe.json
+  ```
+- **output**: `training_history/runs/20261213_051836_quiet_rng_512_probe_20261213/output.log`
+- **result**: 原分支换流 0/3072 次首选变化。
+
+## 2026-12-13 05:19:09 — quiet_groups_512_balanced_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 20s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_full16_32g_mb512_balanced_20261213/iter0003.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_512_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_051909_quiet_groups_512_balanced_20261213/output.log`
+- **result**: balanced 只重复棋盘 0/768，重复 stats 1/768 次首选变化。
+
+## 2026-12-13 05:19:31 — quiet_rng_512_balanced_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 32s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_512_balanced.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_512_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_051931_quiet_rng_512_balanced_20261213/output.log`
+- **result**: balanced 换流 2/3072 次首选变化，涉及 1 个根。
+
+## 2026-12-13 05:18:12 — quiet_groups_512_probe_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_full16_32g_mb512_probe_20261213/iter0003.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_512_probe.json
+  ```
+- **output**: `training_history/runs/20261213_051812_quiet_groups_512_probe_20261213/output.log`
+- **result**: 原分支只重复棋盘与只重复 stats 各 0/768 次首选变化。
+
+## 2026-12-13 05:18:36 — quiet_rng_512_probe_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 31s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_512_probe.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_512_probe.json
+  ```
+- **output**: `training_history/runs/20261213_051836_quiet_rng_512_probe_20261213/output.log`
+- **result**: 原分支换流 0/3072 次首选变化。
+
+## 2026-12-13 05:19:09 — quiet_groups_512_balanced_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 20s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_full16_32g_mb512_balanced_20261213/iter0003.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_512_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_051909_quiet_groups_512_balanced_20261213/output.log`
+- **result**: balanced 只重复棋盘 0/768，重复 stats 1/768 次首选变化。
+
+## 2026-12-13 05:19:31 — quiet_rng_512_balanced_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 32s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_512_balanced.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_512_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_051931_quiet_rng_512_balanced_20261213/output.log`
+- **result**: balanced 换流 2/3072 次首选变化，涉及 1 个根。
+
+## 2026-12-13 05:18:12 — ppo_quiet_future_control_32g_mb512_main_20261213
+
+- **commit**: `2b6405e` (dirty: 9 files)
+- **exit**: 0，用时 1212s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 512 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 3 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_control_32g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_051812_ppo_quiet_future_control_32g_mb512_main_20261213/output.log`
+- **result**: C062 完成 12×32 局，共 369,986 决策，全部检查通过。
+
+## 2026-12-13 05:38:26 — ppo_quiet_future_full16_32g_mb512_main_20261213
+
+- **commit**: `21daad6` (dirty: 9 files)
+- **exit**: 0，用时 1895s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 512 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 3 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_full16_32g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_053826_ppo_quiet_future_full16_32g_mb512_main_20261213/output.log`
+- **result**: C063 完成 12×32 局，共 361,558 决策，全部检查通过。
+
+## 2026-12-13 06:10:03 — c063_vs_c062_direct_s1hp_8751300_20261213
+
+- **commit**: `21daad6` (dirty: 9 files)
+- **exit**: 0，用时 314s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c063_vs_c062_direct_s1hp_8751300_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751300 8751301 8751302 8751303 8751304 8751305 8751306 8751307 8751308 8751309 8751310 8751311 8751312 8751313 8751314 8751315 8751316 8751317 8751318 8751319 8751320 8751321 8751322 8751323 8751324 8751325 8751326 8751327 8751328 8751329 8751330 8751331 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c063_vs_c062_direct_s1hp_8751300_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_full16_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_control_32g_mb512_main_20261213/iter0012.pt
+  ```
+- **output**: `training_history/runs/20261213_061003_c063_vs_c062_direct_s1hp_8751300_20261213/output.log`
+- **result**: C063 对 C062 29 胜 35 负，平均血差 −0.80 HP。
+
+## 2026-12-13 06:15:24 — ppo_quiet_future_balanced_32g_mb512_main_20261213
+
+- **commit**: `21daad6` (dirty: 9 files)
+- **exit**: 0，用时 1912s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope full --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --prealloc-ipc file --workers 8 --minibatch 512 --epochs 4 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-every 3 --epoch0-rows 128 --seed 762 --device cuda --out-dir training_history/ppo_quiet_future_balanced_32g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_061523_ppo_quiet_future_balanced_32g_mb512_main_20261213/output.log`
+- **result**: C064 完成 12×32 局，共 365,128 决策，全部检查通过。
+
+## 2026-12-13 06:47:17 — c064_vs_c062_direct_s1hp_8751300_20261213
+
+- **commit**: `21daad6` (dirty: 9 files)
+- **exit**: 0，用时 334s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c064_vs_c062_direct_s1hp_8751300_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751300 8751301 8751302 8751303 8751304 8751305 8751306 8751307 8751308 8751309 8751310 8751311 8751312 8751313 8751314 8751315 8751316 8751317 8751318 8751319 8751320 8751321 8751322 8751323 8751324 8751325 8751326 8751327 8751328 8751329 8751330 8751331 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c064_vs_c062_direct_s1hp_8751300_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_balanced_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_control_32g_mb512_main_20261213/iter0012.pt
+  ```
+- **output**: `training_history/runs/20261213_064717_c064_vs_c062_direct_s1hp_8751300_20261213/output.log`
+- **result**: C064 对 C062 32 胜 32 负，平均血差 −0.42 HP。
+
+## 2026-12-13 06:53:28 — c062_vs_c015_direct_s1hp_8751400_20261213
+
+- **commit**: `e164aa5` (dirty: 9 files)
+- **exit**: 0，用时 297s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c062_vs_c015_direct_s1hp_8751400_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751400 8751401 8751402 8751403 8751404 8751405 8751406 8751407 8751408 8751409 8751410 8751411 8751412 8751413 8751414 8751415 8751416 8751417 8751418 8751419 8751420 8751421 8751422 8751423 8751424 8751425 8751426 8751427 8751428 8751429 8751430 8751431 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c062_vs_c015_direct_s1hp_8751400_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_control_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_065328_c062_vs_c015_direct_s1hp_8751400_20261213/output.log`
+- **result**: C062 对 C015 26 胜 38 负，平均血差 −2.08，64 局全部有效。
+
+## 2026-12-13 06:58:30 — c063_vs_c015_direct_s1hp_8751400_20261213
+
+- **commit**: `306319b` (dirty: 9 files)
+- **exit**: 0，用时 312s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c063_vs_c015_direct_s1hp_8751400_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751400 8751401 8751402 8751403 8751404 8751405 8751406 8751407 8751408 8751409 8751410 8751411 8751412 8751413 8751414 8751415 8751416 8751417 8751418 8751419 8751420 8751421 8751422 8751423 8751424 8751425 8751426 8751427 8751428 8751429 8751430 8751431 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c063_vs_c015_direct_s1hp_8751400_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_full16_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_065830_c063_vs_c015_direct_s1hp_8751400_20261213/output.log`
+- **result**: C063 对 C015 22 胜 42 负，平均血差 −2.28，64 局全部有效。
+
+## 2026-12-13 07:03:47 — c064_vs_c015_direct_s1hp_8751400_20261213
+
+- **commit**: `306319b` (dirty: 9 files)
+- **exit**: 0，用时 336s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c064_vs_c015_direct_s1hp_8751400_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751400 8751401 8751402 8751403 8751404 8751405 8751406 8751407 8751408 8751409 8751410 8751411 8751412 8751413 8751414 8751415 8751416 8751417 8751418 8751419 8751420 8751421 8751422 8751423 8751424 8751425 8751426 8751427 8751428 8751429 8751430 8751431 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c064_vs_c015_direct_s1hp_8751400_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_balanced_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_070347_c064_vs_c015_direct_s1hp_8751400_20261213/output.log`
+- **result**: C064 对 C015 23 胜 41 负，平均血差 −2.06，64 局全部有效。
+
+## 2026-12-13 07:10:47 — ppo_quiet_future_frozen_smoke_20261213
+
+- **commit**: `12c8bbe` (dirty: 10 files)
+- **exit**: 0，用时 15s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --max-rounds 128 --minibatch 32 --epochs 2 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_frozen_smoke_20261213
+  ```
+- **output**: `training_history/runs/20261213_071047_ppo_quiet_future_frozen_smoke_20261213/output.log`
+- **result**: 冻结 E3 的 18 个原始张量，GPU 更新和 checkpoint 往返通过。
+
+## 2026-12-13 07:11:40 — ppo_quiet_future_frozen_32g_mb512_main_20261213
+
+- **commit**: `e43de02` (dirty: 9 files)
+- **exit**: 0，用时 1923s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 32 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_frozen_32g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_071140_ppo_quiet_future_frozen_32g_mb512_main_20261213/output.log`
+- **result**: C065 12×32 局完成，377,428 个决策，全部检查通过。E3 原始 18 张量未变。
+
+## 2026-12-13 07:43:50 — c065_vs_c015_direct_s1hp_8751400_20261213
+
+- **commit**: `e43de02` (dirty: 9 files)
+- **exit**: 0，用时 299s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c065_vs_c015_direct_s1hp_8751400_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751400 8751401 8751402 8751403 8751404 8751405 8751406 8751407 8751408 8751409 8751410 8751411 8751412 8751413 8751414 8751415 8751416 8751417 8751418 8751419 8751420 8751421 8751422 8751423 8751424 8751425 8751426 8751427 8751428 8751429 8751430 8751431 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c065_vs_c015_direct_s1hp_8751400_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_frozen_32g_mb512_main_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_074350_c065_vs_c015_direct_s1hp_8751400_20261213/output.log`
+- **result**: C065 对 C015 换座 32 胜 32 负，平均血差 +0.17。
+
+## 2026-12-13 07:48:55 — quiet_groups_main512_frozen_20261213
+
+- **commit**: `e43de02` (dirty: 9 files)
+- **exit**: 0，用时 19s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_frozen_32g_mb512_main_20261213/iter0012.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_main512_frozen.json
+  ```
+- **output**: `training_history/runs/20261213_074855_quiet_groups_main512_frozen_20261213/output.log`
+- **result**: 冻结面板相较 E3 改变 14/768，重复棋盘与重复 stats 各改变 1、10 次。
+
+## 2026-12-13 07:49:14 — quiet_rng_main512_frozen_20261213
+
+- **commit**: `e43de02` (dirty: 9 files)
+- **exit**: 0，用时 27s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_main512_frozen.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_main512_frozen.json
+  ```
+- **output**: `training_history/runs/20261213_074914_quiet_rng_main512_frozen_20261213/output.log`
+- **result**: C065 换流改变首选 29/3072 次，涉及 15 个根。
+
+## 2026-12-13 07:52:34 — c065_first_disagreement_64_20261213
+
+- **commit**: `4f3f470` (dirty: 9 files)
+- **exit**: 0，用时 257s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/c065_first_disagreement.py --seeds 32 --jobs 8 --out training_history/ppo_quiet_future_dev_20261213/c065_branch_64
+  ```
+- **output**: `training_history/runs/20261213_075234_c065_first_disagreement_64_20261213/output.log`
+- **result**: 64 局的 63 个首次分歧根均复现，后续统一 E3 时两支各 31 胜，C065 相对终局血差 +1.86。[诊断](c065_first_disagreement_20261213.md)
+
+## 2026-12-13 07:58:04 — ppo_quiet_future_frozen48_32g_mb512_main_20261213
+
+- **commit**: `5cf9380` (dirty: 9 files)
+- **exit**: 0，用时 5320s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume training_history/ppo_quiet_future_frozen_32g_mb512_main_20261213/iter0012.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters-mode total --iters 48 --games-per-iter 32 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_075804_ppo_quiet_future_frozen48_32g_mb512_main_20261213/output.log`
+- **result**: C066 累计 48 轮。新增 36 轮共 1,147,600 决策，检查全部通过，原 E3 18 张量不变。
+
+## 2026-12-13 09:26:52 — c066_vs_c015_direct_s1hp_8751500_20261213
+
+- **commit**: `5cf9380` (dirty: 9 files)
+- **exit**: 0，用时 303s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c066_vs_c015_direct_s1hp_8751500_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751500 8751501 8751502 8751503 8751504 8751505 8751506 8751507 8751508 8751509 8751510 8751511 8751512 8751513 8751514 8751515 8751516 8751517 8751518 8751519 8751520 8751521 8751522 8751523 8751524 8751525 8751526 8751527 8751528 8751529 8751530 8751531 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c066_vs_c015_direct_s1hp_8751500_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213/iter0048.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_092652_c066_vs_c015_direct_s1hp_8751500_20261213/output.log`
+- **result**: C066 对 C015 换座 40 胜 24 负，平均血差 +4.17 HP，64 局有效。
+
+## 2026-12-13 09:32:00 — quiet_groups_main512_frozen48_20261213
+
+- **commit**: `5cf9380` (dirty: 9 files)
+- **exit**: 0，用时 23s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213/iter0048.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_main512_frozen48.json
+  ```
+- **output**: `training_history/runs/20261213_093200_quiet_groups_main512_frozen48_20261213/output.log`
+- **result**: C066 冻结面板与 E3 首选不同 138/768 次。重复棋盘改变 37 次，重复 stats 改变 58 次。
+
+## 2026-12-13 09:32:24 — quiet_rng_main512_frozen48_20261213
+
+- **commit**: `5cf9380` (dirty: 9 files)
+- **exit**: 0，用时 35s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_main512_frozen48.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_main512_frozen48.json
+  ```
+- **output**: `training_history/runs/20261213_093224_quiet_rng_main512_frozen48_20261213/output.log`
+- **result**: C066 换流改变 216/3072 次首选，涉及 113 个根。
+
+## 2026-12-13 09:33:19 — c066_vs_c015_direct_s1hp_8751600_20261213
+
+- **commit**: `5cf9380` (dirty: 9 files)
+- **exit**: 0，用时 642s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c066_vs_c015_direct_s1hp_8751600_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751600 8751601 8751602 8751603 8751604 8751605 8751606 8751607 8751608 8751609 8751610 8751611 8751612 8751613 8751614 8751615 8751616 8751617 8751618 8751619 8751620 8751621 8751622 8751623 8751624 8751625 8751626 8751627 8751628 8751629 8751630 8751631 8751632 8751633 8751634 8751635 8751636 8751637 8751638 8751639 8751640 8751641 8751642 8751643 8751644 8751645 8751646 8751647 8751648 8751649 8751650 8751651 8751652 8751653 8751654 8751655 8751656 8751657 8751658 8751659 8751660 8751661 8751662 8751663 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c066_vs_c015_direct_s1hp_8751600_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213/iter0048.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_093319_c066_vs_c015_direct_s1hp_8751600_20261213/output.log`
+- **result**: C066 对 C015 新种子独立复测 78/128，平均血差 +2.84。累计 118/192，原生回放均通过。
+
+## 2026-12-13 09:44:55 — c067_vs_c002_m52_8751700_20261213
+
+- **commit**: `429f7a4` (dirty: 9 files)
+- **exit**: 0，用时 3122s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c067_vs_c002_m52_8751700_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751700 8751701 8751702 8751703 8751704 8751705 8751706 8751707 8751708 8751709 8751710 8751711 8751712 8751713 8751714 8751715 8751716 8751717 8751718 8751719 8751720 8751721 8751722 8751723 8751724 8751725 8751726 8751727 8751728 8751729 8751730 8751731 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/c067_vs_c002_m52_8751700_20261213 --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD=1;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_M52_ACTOR_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD=1;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_094455_c067_vs_c002_m52_8751700_20261213/output.log`
+- **result**: C067 对 C002 33 胜 31 负，先手 14/32，后手 19/32，平均血差 −0.84，64 局有效且启动核验通过。
+
+## 2026-12-13 10:37:14 — c067_champion_8750980_20261213
+
+- **commit**: `8929005` (dirty: 9 files)
+- **exit**: 0，用时 2492s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 AZAI_TORCH_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_M52_ROLLOUTS=64 AZAI_M52_HORIZON=16 AZAI_M52_KPOS=8 AZAI_M52_UCB1_C=0 AZAI_FLAT_SPARSE_UCB=0 AZAI_FLAT_CLASS_LOGP_BONUS_HP=0 AZAI_S1HP_H=32 AZAI_PPO_V3_S1HP_H=32 AZAI_S1HP_TIEBREAK=x AZAI_S1HP_TOPK=24 AZAI_S1HP_LEAF_SOURCE=hp AZAI_POSPIN_PPO_HOLD=1 AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0 AZAI_C055_QUIET_REBUILD=0 AZAI_M52_QUIET_UPGRADE=0 AZAI_M52_ACTOR_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt AZAI_ORACLE_INJECT= MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_c067_champion_8750980_20261213 MVS_TIMEOUT_SECONDS=1800 MVS_MAGICA_DLL_DIR=C:/mingw64/bin LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c067_champion_8750980_20261213 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep 8750980 8750980r 8750981 8750981r 8750982 8750982r 8750983 8750983r 8750984 8750984r 8750985 8750985r 8750986 8750986r 8750987 8750987r
+  ```
+- **output**: `training_history/runs/20261213_103714_c067_champion_8750980_20261213/output.log`
+- **result**: C067 冠军开发组 3/16，平均血差 −13.38。历史 C002 同种子 5/16，配对胜率差 −12.5 个百分点，95% 区间 −37.5 至 +18.75 个百分点。
+
+## 2026-12-13 11:18:54 — ppo_quiet_stconv_smoke_20261213
+
+- **commit**: `5967b14` (dirty: 9 files)
+- **exit**: 0，用时 17s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant stconv --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 1 --games-per-iter 2 --workers 2 --max-rounds 128 --minibatch 512 --epochs 2 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_stconv_smoke_20261213
+  ```
+- **output**: `training_history/runs/20261213_111854_ppo_quiet_stconv_smoke_20261213/output.log`
+- **result**: STConv CUDA 两局共 512 决策，所有门槛通过，重载 logits 逐位相等。
+
+## 2026-12-13 11:19:19 — ppo_quiet_stconv_48g_mb512_20261213
+
+- **commit**: `5967b14` (dirty: 9 files)
+- **exit**: 0，用时 3997s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant stconv --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 48 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_stconv_48g_mb512_20261213
+  ```
+- **output**: `training_history/runs/20261213_111919_ppo_quiet_stconv_48g_mb512_20261213/output.log`
+- **result**: C069 12×48 局，564358 个决策，全部检查通过。冻结的 E3 18 个张量未变。
+
+## 2026-12-13 12:26:26 — quiet_groups_main512_stconv_20261213
+
+- **commit**: `74a68e6` (dirty: 9 files)
+- **exit**: 0，用时 37s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_stconv_48g_mb512_20261213/iter0012.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_main512_stconv.json
+  ```
+- **output**: `training_history/runs/20261213_122626_quiet_groups_main512_stconv_20261213/output.log`
+- **result**: 768 根替换棋盘 0 个首选改变，替换 stats 17 个。
+
+## 2026-12-13 12:27:04 — quiet_rng_main512_stconv_20261213
+
+- **commit**: `74a68e6` (dirty: 9 files)
+- **exit**: 0，用时 38s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_main512_stconv.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_main512_stconv.json
+  ```
+- **output**: `training_history/runs/20261213_122704_quiet_rng_main512_stconv_20261213/output.log`
+- **result**: 768 根各 4 组随机流，共 42/3072 次首选改变，涉及 26 根。
+
+## 2026-12-13 12:42:47 — quiet_jac_c069_20261213
+
+- **commit**: `c53b620` (dirty: 9 files)
+- **exit**: 0，用时 21s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_jacobian.py training_history/ppo_quiet_future_dev_20261213/groups_main512_stconv.json training_history/ppo_quiet_future_dev_20261213/jac_c069.json
+  ```
+- **output**: `training_history/runs/20261213_124247_quiet_jac_c069_20261213/output.log`
+- **result**: C069 合法概率关于未来棋盘与 stats 的平均雅可比范数分别为 0.000434、0.004712。
+
+## 2026-12-13 12:43:14 — quiet_jac_c066_20261213
+
+- **commit**: `f2360c3` (dirty: 9 files)
+- **exit**: 0，用时 13s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_jacobian.py training_history/ppo_quiet_future_dev_20261213/groups_main512_frozen48.json training_history/ppo_quiet_future_dev_20261213/jac_c066.json
+  ```
+- **output**: `training_history/runs/20261213_124314_quiet_jac_c066_20261213/output.log`
+- **result**: C066 相同测量结果 0.30375、0.02113，训练轮数不同。
+
+## 2026-12-13 12:26:09 — ppo_quiet_balanced_48g_mb512_20261213
+
+- **commit**: `74a68e6` (dirty: 9 files)
+- **exit**: 0，用时 2914s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume training_history/ppo_v3_e3_long/iter0150.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters 12 --games-per-iter 48 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_balanced_48g_mb512_20261213
+  ```
+- **output**: `training_history/runs/20261213_122609_ppo_quiet_balanced_48g_mb512_20261213/output.log`
+- **result**: C070 565092 决策，12×48 局，零失败门槛。
+
+## 2026-12-13 13:14:52 — quiet_groups_main48g_balanced_20261213
+
+- **commit**: `b3ff2e4` (dirty: 9 files)
+- **exit**: 0，用时 39s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_balanced_48g_mb512_20261213/iter0012.pt --small training_history/ppo_v3_e3_long/iter0150.pt --ablate --stats-groups --out training_history/ppo_quiet_future_dev_20261213/groups_main48g_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_131452_quiet_groups_main48g_balanced_20261213/output.log`
+- **result**: C070 相对 E3 改首选 20/768，替换未来棋盘 0，stats 6。
+
+## 2026-12-13 13:15:32 — quiet_rng_main48g_balanced_20261213
+
+- **commit**: `b3ff2e4` (dirty: 9 files)
+- **exit**: 0，用时 32s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_rng_probe.py --reference training_history/ppo_quiet_future_dev_20261213/groups_main48g_balanced.json --k 4 --out training_history/ppo_quiet_future_dev_20261213/rng_main48g_balanced.json
+  ```
+- **output**: `training_history/runs/20261213_131532_quiet_rng_main48g_balanced_20261213/output.log`
+- **result**: C070 仅换 RNG，12 根共 16/3072 次首选改变。
+
+## 2026-12-13 13:16:06 — quiet_jac_c070_20261213
+
+- **commit**: `b3ff2e4` (dirty: 9 files)
+- **exit**: 0，用时 18s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_future_jacobian.py training_history/ppo_quiet_future_dev_20261213/groups_main48g_balanced.json training_history/ppo_quiet_future_dev_20261213/jac_c070.json
+  ```
+- **output**: `training_history/runs/20261213_131606_quiet_jac_c070_20261213/output.log`
+- **result**: C070 棋盘和 stats 的概率雅可比范数均值分别为 0.003844 和 0.005990。
+
+## 2026-12-13 13:14:52 — c069_vs_c070_direct_s1hp_8751900_20261213
+
+- **commit**: `b3ff2e4` (dirty: 9 files)
+- **exit**: 0，用时 321s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c069_vs_c070_direct_s1hp_8751900_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751900 8751901 8751902 8751903 8751904 8751905 8751906 8751907 8751908 8751909 8751910 8751911 8751912 8751913 8751914 8751915 8751916 8751917 8751918 8751919 8751920 8751921 8751922 8751923 8751924 8751925 8751926 8751927 8751928 8751929 8751930 8751931 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c069_vs_c070_direct_s1hp_8751900_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_stconv_48g_mb512_20261213/iter0012.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_balanced_48g_mb512_20261213/iter0012.pt
+  ```
+- **output**: `training_history/runs/20261213_131452_c069_vs_c070_direct_s1hp_8751900_20261213/output.log`
+- **result**: C069 对 C070 29 胜 35 负，ΔHP −0.69，所有 64 局有效。
+
+## 2026-12-13 13:22:51 — c071_vs_c066_direct_s1hp_8752000_20261213
+
+- **commit**: `ab2a807` (dirty: 9 files)
+- **exit**: 0，用时 551s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c071_vs_c066_direct_s1hp_8752000_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752000 8752001 8752002 8752003 8752004 8752005 8752006 8752007 8752008 8752009 8752010 8752011 8752012 8752013 8752014 8752015 8752016 8752017 8752018 8752019 8752020 8752021 8752022 8752023 8752024 8752025 8752026 8752027 8752028 8752029 8752030 8752031 8752032 8752033 8752034 8752035 8752036 8752037 8752038 8752039 8752040 8752041 8752042 8752043 8752044 8752045 8752046 8752047 8752048 8752049 8752050 8752051 8752052 8752053 8752054 8752055 8752056 8752057 8752058 8752059 8752060 8752061 8752062 8752063 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c071_vs_c066_direct_s1hp_8752000_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt;AZAI_PPO_FUTURE_INPUT=repeat_board --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt;AZAI_PPO_FUTURE_INPUT=real
+  ```
+- **output**: `training_history/runs/20261213_132251_c071_vs_c066_direct_s1hp_8752000_20261213/output.log`
+- **result**: C071 替换棋盘对 C066 为 64/128，平均血差 −1.23。
+
+## 2026-12-13 13:32:16 — c072_vs_c066_direct_s1hp_8752000_20261213
+
+- **commit**: `ab2a807` (dirty: 9 files)
+- **exit**: 0，用时 535s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c072_vs_c066_direct_s1hp_8752000_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752000 8752001 8752002 8752003 8752004 8752005 8752006 8752007 8752008 8752009 8752010 8752011 8752012 8752013 8752014 8752015 8752016 8752017 8752018 8752019 8752020 8752021 8752022 8752023 8752024 8752025 8752026 8752027 8752028 8752029 8752030 8752031 8752032 8752033 8752034 8752035 8752036 8752037 8752038 8752039 8752040 8752041 8752042 8752043 8752044 8752045 8752046 8752047 8752048 8752049 8752050 8752051 8752052 8752053 8752054 8752055 8752056 8752057 8752058 8752059 8752060 8752061 8752062 8752063 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c072_vs_c066_direct_s1hp_8752000_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt;AZAI_PPO_FUTURE_INPUT=repeat_stats --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt;AZAI_PPO_FUTURE_INPUT=real
+  ```
+- **output**: `training_history/runs/20261213_133216_c072_vs_c066_direct_s1hp_8752000_20261213/output.log`
+- **result**: C072 替换 stats 对 C066 为 62/128，平均血差 −1.02。
+
+## 2026-12-13 13:42:10 — c073_vs_c066_direct_s1hp_8752000_20261213
+
+- **commit**: `d52b844` (dirty: 9 files)
+- **exit**: 0，用时 569s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c073_vs_c066_direct_s1hp_8752000_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752000 8752001 8752002 8752003 8752004 8752005 8752006 8752007 8752008 8752009 8752010 8752011 8752012 8752013 8752014 8752015 8752016 8752017 8752018 8752019 8752020 8752021 8752022 8752023 8752024 8752025 8752026 8752027 8752028 8752029 8752030 8752031 8752032 8752033 8752034 8752035 8752036 8752037 8752038 8752039 8752040 8752041 8752042 8752043 8752044 8752045 8752046 8752047 8752048 8752049 8752050 8752051 8752052 8752053 8752054 8752055 8752056 8752057 8752058 8752059 8752060 8752061 8752062 8752063 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c073_vs_c066_direct_s1hp_8752000_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt;AZAI_PPO_FUTURE_INPUT=repeat_both --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt;AZAI_PPO_FUTURE_INPUT=real
+  ```
+- **output**: `training_history/runs/20261213_134210_c073_vs_c066_direct_s1hp_8752000_20261213/output.log`
+- **result**: C073 同时替换棋盘和 stats，52/128，ΔHP −4.02，逐局启动及原生结果通过。
+
+## 2026-12-13 13:44:18 — c066_learning_trajectory_20261213
+
+- **commit**: `d52b844` (dirty: 9 files)
+- **exit**: 0，用时 539s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 bash -ec d=training_history/ppo_quiet_future_dev_20261213; py=/d/anaconda3/envs/pytorch-gpu/python.exe; for n in 3 6 9 12 15 18 21 24 27 30 33 36 39 42 45 48; do dir=training_history/ppo_quiet_future_frozen48_32g_mb512_main_20261213; if ((n<=12)); then dir=training_history/ppo_quiet_future_frozen_32g_mb512_main_20261213; fi; ck=$(printf iter%04d.pt $n); echo iter=$n; $py code/test_match/quiet_future_frozen_decisions.py --full16 $dir/$ck --small training_history/ppo_v3_e3_long/iter0150.pt --out $d/curve$n.json --ablate; $py code/test_match/quiet_future_jacobian.py $d/curve$n.json $d/curvejac$n.json; done
+  ```
+- **output**: `training_history/runs/20261213_134418_c066_learning_trajectory_20261213/output.log`
+- **result**: C066 沿同一训练轨迹 16 份 checkpoint 各 768 根，iter12 到 48 替换棋盘平均 TV 上升约 74 倍。
+
+## 2026-12-13 13:57:24 — quiet_svd_20261213
+
+- **commit**: `760a65e` (dirty: 9 files)
+- **exit**: 0，用时 91s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 bash -ec d=training_history/ppo_quiet_future_dev_20261213; for i in curve12 curve36 curve48 groups_main512_stconv groups_main48g_balanced; do /d/anaconda3/envs/pytorch-gpu/python.exe code/test_match/quiet_future_jacobian.py $d/$i.json $d/svd_$i.json; done
+  ```
+- **output**: `training_history/runs/20261213_135724_quiet_svd_20261213/output.log`
+- **result**: 5 份 checkpoint × 768 根。C066 在至少 3 个合法动作的 550 根上，棋盘概率雅可比首项占 97.1%，中心化 logits 约 72.2%。
+
+## 2026-12-13 15:35:01 — quiet_iter72_diagnostics_20261213
+
+- **commit**: `d150902` (dirty: 9 files)
+- **exit**: 0，用时 85s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 bash -ec d=training_history/ppo_quiet_future_dev_20261213; py=/d/anaconda3/envs/pytorch-gpu/python.exe; $py code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0072.pt --small training_history/ppo_v3_e3_long/iter0150.pt --out $d/curve72.json --ablate; $py code/test_match/quiet_future_jacobian.py $d/curve72.json $d/curvejac72.json; $py code/test_match/quiet_future_rng_probe.py --reference $d/curve72.json --k 4 --out $d/longrng72.json
+  ```
+- **output**: `training_history/runs/20261213_153501_quiet_iter72_diagnostics_20261213/output.log`
+- **result**: C068 棋盘替换使 106/768 个首选改变，换随机流 499/3072。
+
+## 2026-12-13 13:54:19 — ppo_quiet_future_frozen96_48g_mb512_main_20261213
+
+- **commit**: `08facb8` (dirty: 9 files)
+- **exit**: 0，用时 12261s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume checkpoints/c066_e3_quiet_balanced_frozen48.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters-mode total --iters 96 --games-per-iter 48 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213
+  ```
+- **output**: `training_history/runs/20261213_135419_ppo_quiet_future_frozen96_48g_mb512_main_20261213/output.log`
+- **result**: C066 续至 96 轮，2304 局共 2298658 个决策，16 份 checkpoint 和采样指纹均通过。
+
+## 2026-12-13 17:19:01 — quiet_iter96_diagnostics_20261213
+
+- **commit**: `4b41f27` (dirty: 9 files)
+- **exit**: 0，用时 90s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 bash -ec d=training_history/ppo_quiet_future_dev_20261213; py=/d/anaconda3/envs/pytorch-gpu/python.exe; $py code/test_match/quiet_future_frozen_decisions.py --full16 training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0096.pt --small training_history/ppo_v3_e3_long/iter0150.pt --out $d/curve96.json --ablate; $py code/test_match/quiet_future_jacobian.py $d/curve96.json $d/curvejac96.json; $py code/test_match/quiet_future_rng_probe.py --reference $d/curve96.json --k 4 --out $d/longrng96.json
+  ```
+- **output**: `training_history/runs/20261213_171901_quiet_iter96_diagnostics_20261213/output.log`
+- **result**: C074 棋盘替换使 162/768 个首选改变，换随机流 522/3072。
+
+## 2026-12-13 17:19:01 — c074_vs_c066_direct_s1hp_8752200_20261213
+
+- **commit**: `4b41f27` (dirty: 9 files)
+- **exit**: 0，用时 547s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c074_vs_c066_direct_s1hp_8752200_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752200 8752201 8752202 8752203 8752204 8752205 8752206 8752207 8752208 8752209 8752210 8752211 8752212 8752213 8752214 8752215 8752216 8752217 8752218 8752219 8752220 8752221 8752222 8752223 8752224 8752225 8752226 8752227 8752228 8752229 8752230 8752231 8752232 8752233 8752234 8752235 8752236 8752237 8752238 8752239 8752240 8752241 8752242 8752243 8752244 8752245 8752246 8752247 8752248 8752249 8752250 8752251 8752252 8752253 8752254 8752255 8752256 8752257 8752258 8752259 8752260 8752261 8752262 8752263 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c074_vs_c066_direct_s1hp_8752200_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0096.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt
+  ```
+- **output**: `training_history/runs/20261213_171901_c074_vs_c066_direct_s1hp_8752200_20261213/output.log`
+- **result**: C074 对 C066 86/128，ΔHP +5.625，先手 34/64，后手 52/64。
+
+## 2026-12-13 17:28:21 — c068_vs_c066_direct_s1hp_8751800_20261213
+
+- **commit**: `4b41f27` (dirty: 9 files)
+- **exit**: 0，用时 528s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c068_vs_c066_direct_s1hp_8751800_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8751800 8751801 8751802 8751803 8751804 8751805 8751806 8751807 8751808 8751809 8751810 8751811 8751812 8751813 8751814 8751815 8751816 8751817 8751818 8751819 8751820 8751821 8751822 8751823 8751824 8751825 8751826 8751827 8751828 8751829 8751830 8751831 8751832 8751833 8751834 8751835 8751836 8751837 8751838 8751839 8751840 8751841 8751842 8751843 8751844 8751845 8751846 8751847 8751848 8751849 8751850 8751851 8751852 8751853 8751854 8751855 8751856 8751857 8751858 8751859 8751860 8751861 8751862 8751863 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c068_vs_c066_direct_s1hp_8751800_20261213 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0072.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c066_e3_quiet_balanced_frozen48.pt
+  ```
+- **output**: `training_history/runs/20261213_172821_c068_vs_c066_direct_s1hp_8751800_20261213/output.log`
+- **result**: C068 对 C066 71/128，血差 +2.14。
+
+## 2026-12-13 17:37:23 — c075_vs_c002_m52_8752300_20261213
+
+- **commit**: `fcdb4f3` (dirty: 9 files)
+- **exit**: 0，用时 3215s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c075_vs_c002_m52_8752300_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752300 8752301 8752302 8752303 8752304 8752305 8752306 8752307 8752308 8752309 8752310 8752311 8752312 8752313 8752314 8752315 8752316 8752317 8752318 8752319 8752320 8752321 8752322 8752323 8752324 8752325 8752326 8752327 8752328 8752329 8752330 8752331 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/c075_vs_c002_m52_8752300_20261213 --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD=1;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_M52_ACTOR_CKPT=checkpoints/c074_e3_quiet_balanced_frozen96.pt --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD=1;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_173723_c075_vs_c002_m52_8752300_20261213/output.log`
+- **result**: C075 对 C002 43/64，血差 +5.30，先手 19/32、后手 24/32，所有原生结果与启动核验通过。
+
+## 2026-12-13 18:31:05 — c076_vs_c002_m52_8752300_20261213
+
+- **commit**: `e198fcc` (dirty: 9 files)
+- **exit**: 0，用时 3112s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c076_vs_c002_m52_8752300_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752300 8752301 8752302 8752303 8752304 8752305 8752306 8752307 8752308 8752309 8752310 8752311 8752312 8752313 8752314 8752315 8752316 8752317 8752318 8752319 8752320 8752321 8752322 8752323 8752324 8752325 8752326 8752327 8752328 8752329 8752330 8752331 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/c076_vs_c002_m52_8752300_20261213 --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=0;AZAI_M52_ACTOR_CKPT=checkpoints/c074_e3_quiet_balanced_frozen96.pt --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=1;AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_183105_c076_vs_c002_m52_8752300_20261213/output.log`
+- **result**: C076 对 C002 30/64，血差 −1.44。原生 64 局有效，seed 8752319 先手末行遥测缺失，另行复核。
+
+## 2026-12-13 19:23:15 — c076_vs_c075_m52_8752300_20261213
+
+- **commit**: `bc46dc0` (dirty: 9 files)
+- **exit**: 1，用时 227s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c076_vs_c075_m52_8752300_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752300 8752301 8752302 8752303 8752304 8752305 8752306 8752307 8752308 8752309 8752310 8752311 8752312 8752313 8752314 8752315 8752316 8752317 8752318 8752319 8752320 8752321 8752322 8752323 8752324 8752325 8752326 8752327 8752328 8752329 8752330 8752331 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/c076_vs_c075_m52_8752300_20261213 --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=0;AZAI_M52_ACTOR_CKPT=checkpoints/c074_e3_quiet_balanced_frozen96.pt --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=1;AZAI_M52_ACTOR_CKPT=checkpoints/c074_e3_quiet_balanced_frozen96.pt
+  ```
+- **output**: `training_history/runs/20261213_192315_c076_vs_c075_m52_8752300_20261213/output.log`
+- **result**: 用户要求停止并改测 C075 对亚军，已终止，不计结果。
+
+## 2026-12-13 19:23:33 — hold_trace_recheck_8752319_20261213
+
+- **commit**: `bc46dc0` (dirty: 9 files)
+- **exit**: 0，用时 359s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_hold_trace_recheck_8752319_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752319 --jobs 2 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --out-dir training_history/hold_trace_recheck_8752319_20261213 --flat-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=0;AZAI_M52_ACTOR_CKPT=checkpoints/c074_e3_quiet_balanced_frozen96.pt --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=1;AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt
+  ```
+- **output**: `training_history/runs/20261213_192333_hold_trace_recheck_8752319_20261213/output.log`
+- **result**: 8752319 换座 2 局完整核验，原始双方动作各局 1024 条与复跑逐条一致，两负，血差 −10 和 −16。不重复计分。
+
+## 2026-12-13 19:27:41 — c075_runnerup_7_22_20261213
+
+- **commit**: `f25b8ae` (dirty: 9 files)
+- **exit**: 0，用时 4475s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 AZAI_TORCH_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_M52_ROLLOUTS=64 AZAI_M52_HORIZON=16 AZAI_M52_KPOS=8 AZAI_M52_UCB1_C=0 AZAI_FLAT_SPARSE_UCB=0 AZAI_FLAT_CLASS_LOGP_BONUS_HP=0 AZAI_S1HP_H=32 AZAI_PPO_V3_S1HP_H=32 AZAI_S1HP_TIEBREAK=x AZAI_S1HP_TOPK=24 AZAI_S1HP_LEAF_SOURCE=hp AZAI_POSPIN_PPO_HOLD=1 AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0 AZAI_C055_QUIET_REBUILD=0 AZAI_M52_QUIET_UPGRADE=0 AZAI_M52_ACTOR_CKPT=checkpoints/c074_e3_quiet_balanced_frozen96.pt AZAI_ORACLE_INJECT= MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_c075_runnerup_7_22_20261213 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c075_runnerup_7_22_20261213 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261213_192741_c075_runnerup_7_22_20261213/output.log`
+- **result**: C075 对亚军 13/32，先 7 后 6，平均血差 −2.59。16378 次 HOLD 开关核验通过，历史 C002 同种子 17/32。
+
+## 2026-12-13 20:42:34 — c075_producer_128_20261213
+
+- **commit**: `7ee42e9` (dirty: 9 files)
+- **exit**: 0，用时 26s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 /d/anaconda3/envs/pytorch-gpu/python.exe -B code/test_match/analyze_c075_producer.py --out training_history/ppo_quiet_future_dev_20261213/c075_producer_128.json
+  ```
+- **output**: `training_history/runs/20261213_204234_c075_producer_128_20261213/output.log`
+- **result**: 128 局回放核验通过。C075 塔产蚁内战到达 17/38，对亚军 11/59，未产即主动降级分别 5 和 20 次。
+
+## 2026-12-13 20:47:50 — c077_runnerup_7_22_20261213
+
+- **commit**: `22a9992` (dirty: 9 files)
+- **exit**: 0，用时 4227s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 AZAI_TORCH_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_M52_ROLLOUTS=64 AZAI_M52_HORIZON=16 AZAI_M52_KPOS=8 AZAI_M52_UCB1_C=0 AZAI_FLAT_SPARSE_UCB=0 AZAI_FLAT_CLASS_LOGP_BONUS_HP=0 AZAI_S1HP_H=32 AZAI_PPO_V3_S1HP_H=32 AZAI_S1HP_TIEBREAK=x AZAI_S1HP_TOPK=24 AZAI_S1HP_LEAF_SOURCE=hp AZAI_POSPIN_PPO_HOLD=1 AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0 AZAI_C055_QUIET_REBUILD=0 AZAI_M52_QUIET_UPGRADE=0 AZAI_M52_ACTOR_CKPT=checkpoints/c074_e3_quiet_balanced_frozen96.pt AZAI_ORACLE_INJECT= AZAI_POSPIN_NO_BASIC_PRODUCER=1 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_c077_runnerup_7_22_20261213 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c077_runnerup_7_22_20261213 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261213_204750_c077_runnerup_7_22_20261213/output.log`
+- **result**: C077 对亚军 11/32，C075 同种子 13/32。生产塔 48→0，闪电 422→427，其他升级 12→38。平均血差变化 +1.53，合计 +49 中 +46 来自 15 号先手。
+
+## 2026-12-13 22:00:49 — ppo_quiet_future_ban13_108_48g_20261213
+
+- **commit**: `9017214` (dirty: 9 files)
+- **exit**: 0，用时 3155s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume checkpoints/c074_e3_quiet_balanced_frozen96.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters-mode total --iters 108 --ban-classes 13 --games-per-iter 48 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_quiet_future_ban13_108_48g_20261213
+  ```
+- **output**: `training_history/runs/20261213_220049_ppo_quiet_future_ban13_108_48g_20261213/output.log`
+- **result**: C074 禁 13 续训至 108，576 局 570736 决策，生产塔升级为零，原 E3 冻结，分支和 critic 均更新。[核查](plan_c075_producer_20261213.md)
+
+## 2026-12-13 22:53:40 — c078_vs_c079_direct_s1hp_8752500_20261213
+
+- **commit**: `e30cdf1` (dirty: 9 files)
+- **exit**: 0，用时 247s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c078_vs_c079_direct_s1hp_8752500_20261213 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752500 8752501 8752502 8752503 8752504 8752505 8752506 8752507 8752508 8752509 8752510 8752511 8752512 8752513 8752514 8752515 8752516 8752517 8752518 8752519 8752520 8752521 8752522 8752523 8752524 8752525 8752526 8752527 8752528 8752529 8752530 8752531 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c078_vs_c079_direct_s1hp_8752500_20261213 --flat-env AZAI_PPO_V3_BAN_CLASSES=13;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=training_history/ppo_quiet_future_ban13_108_48g_20261213/iter0108.pt --mcts-env AZAI_PPO_V3_BAN_CLASSES=13;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/c074_e3_quiet_balanced_frozen96.pt
+  ```
+- **output**: `training_history/runs/20261213_225340_c078_vs_c079_direct_s1hp_8752500_20261213/output.log`
+- **result**: 同禁 13 的直接对照 C078 胜 C079 39/64，平均 ΔHP +3.08，32 对种子中双胜 10、双负 3、平分 19。[结果](plan_c075_producer_20261213.md)
+
+## 2026-12-13 22:59:52 — c080_runnerup_7_22_20261213
+
+- **commit**: `7a6560a` (dirty: 9 files)
+- **exit**: 0，用时 33155s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 AZAI_TORCH_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_M52_ROLLOUTS=64 AZAI_M52_HORIZON=16 AZAI_M52_KPOS=8 AZAI_M52_UCB1_C=0 AZAI_FLAT_SPARSE_UCB=0 AZAI_FLAT_CLASS_LOGP_BONUS_HP=0 AZAI_S1HP_H=32 AZAI_PPO_V3_S1HP_H=32 AZAI_S1HP_TIEBREAK=x AZAI_S1HP_TOPK=24 AZAI_S1HP_LEAF_SOURCE=hp AZAI_POSPIN_PPO_HOLD=1 AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0 AZAI_C055_QUIET_REBUILD=0 AZAI_M52_QUIET_UPGRADE=0 AZAI_M52_ACTOR_CKPT=training_history/ppo_quiet_future_ban13_108_48g_20261213/iter0108.pt AZAI_ORACLE_INJECT= AZAI_POSPIN_NO_BASIC_PRODUCER=1 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_c080_runnerup_7_22_20261213 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c080_runnerup_7_22_20261213 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261213_225952_c080_runnerup_7_22_20261213/output.log`
+- **result**: C080 对亚军 17/32，先手 4/16、后手 13/16，平均血差 −2.06。与 C077 同种子多赢 6 局，32 局均有效。耗时含过夜暂停。[结果](plan_c075_producer_20261213.md)
+
+## 2026-12-14 08:21:32 — ppo_ban13_l2_check96_20261214
+
+- **commit**: `3473436` (dirty: 9 files)
+- **exit**: 0，用时 262s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume checkpoints/c074_e3_quiet_balanced_frozen96.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters-mode total --iters 97 --ban-classes 13 --games-per-iter 48 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_ban13_l2_check96_20261214
+  ```
+- **output**: `training_history/runs/20261214_082132_ppo_ban13_l2_check96_20261214/output.log`
+- **result**: 首轮 47918 决策复现，36 局重叠掩码逐字节相同，补查 12 局无 L2。全程 373 次金币 ≥200，0 次 ≥260。[结果](plan_c075_producer_20261213.md)

@@ -55,11 +55,47 @@ def main():
         print(("  PASS  " if good else "  FAIL  ") + f"mtime 600s 前 ⇒ live=None：{d.get('live')}")
         ok &= good
 
+        # 2b) **100 s 没更新 ⇒ 仍然显示**（阈值 180 s；以前 90 s 会把卡片闪没，正是用户报的现象）
+        write_live(TARGET, phase="rollout", iter=7, done=12, total=32, ts=time.time() - 100)
+        old = time.time() - 100
+        os.utime(TARGET / "live.json", (old, old))
+        code, d = http("/api/progress?run=ppo_v3_e3_long")
+        L = d.get("live") or {}
+        good = code == 200 and L.get("done") == 12
+        print(("  PASS  " if good else "  FAIL  ") +
+              f"100 s 没更新仍显示（阈值 180 s）：age={L.get('age_s')}")
+        ok &= good
+
+        # 2c) `phase=idle` ⇒ 不显示（训练自己说"这轮结束了"）
+        write_live(TARGET, phase="idle", iter=7, done=32, total=32, ts=time.time())
+        code, d = http("/api/progress?run=ppo_v3_e3_long")
+        good = code == 200 and d.get("live") is None
+        print(("  PASS  " if good else "  FAIL  ") + f"phase=idle ⇒ live=None：{d.get('live')}")
+        ok &= good
+
         # 3) 坏文件
         (TARGET / "live.json").write_text("{not json", encoding="utf-8")
         code, d = http("/api/progress?run=ppo_v3_e3_long")
         good = code == 200 and d.get("live") is None
         print(("  PASS  " if good else "  FAIL  ") + f"坏 json ⇒ 200 且 live=None（实际 {code}）")
+        ok &= good
+
+        # 3b) **心跳**：Tracker 活着但一直不 advance，文件也必须保持新鲜（否则卡片会"闪没"）
+        from my_ai.az_intent import live_progress as LP  # noqa: E402
+        hb = TARGET / "live.json"
+        tr = LP.Tracker(hb, iter=9, total=64, beat_s=0.4)
+        time.sleep(0.2)
+        m0 = hb.stat().st_mtime
+        time.sleep(1.6)
+        m1 = hb.stat().st_mtime
+        age = time.time() - m1
+        good = m1 > m0 and age < 1.0
+        print(("  PASS  " if good else "  FAIL  ") +
+              f"心跳：1.6 s 内 mtime 前进了 {round(m1 - m0, 2)}s，文件 age={round(age, 2)}s（<1）")
+        ok &= good
+        tr.finish("assemble")
+        good = json.loads(hb.read_text(encoding="utf-8")).get("phase") == "assemble"
+        print(("  PASS  " if good else "  FAIL  ") + "finish() 写入 phase=assemble 并停心跳")
         ok &= good
     finally:
         live.unlink(missing_ok=True)
