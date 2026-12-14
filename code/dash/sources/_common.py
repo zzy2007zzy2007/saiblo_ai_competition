@@ -674,10 +674,15 @@ def _build_ppo_runs() -> list[dict]:
             except Exception:                 # noqa: BLE001
                 pass
         last = rows[-1] if rows else {}
-        kind = "position" if "n_position" in last and "by_class" in last else "class"
+        kind = ("leaf" if "leaves" in last and "class_entropy" in last
+                else "position" if "n_position" in last and "by_class" in last else "class")
         if kind == "position":
             st = _position_run_stats(run, rows, total)
-        ch = last.get("class_hist") or [0] * 24
+        elif kind == "leaf":
+            st = _leaf_run_stats(run, rows, total)
+        # 动作类专有的百分比（来源 = 24 类 class_hist）；位置/叶子模式没有这个字段 ⇒ 留 None
+        # （以前写 `ch = last.get("class_hist") or [0]*24` ⇒ 叶子 run 会显示成 0% 的假数据）
+        ch = last.get("class_hist") if kind == "class" else None
         d = max(1, int(last.get("decisions", 1) or 1))
         n_ckpt = _ckpt_count(run)
         out.append({
@@ -695,22 +700,57 @@ def _build_ppo_runs() -> list[dict]:
             "loss_pi": last.get("loss_pi"), "clip_frac": last.get("clip_frac"),
             "approx_kl": last.get("approx_kl"),
             "build_pct": (100.0 * ch[0] / d) if ch else None,
-            "downgrade_pct": (100.0 * ch[16] / d) if len(ch) > 16 else None,
-            "upgrade_pct": (100.0 * sum(ch[1:16]) / d) if len(ch) > 16 else None,
+            "downgrade_pct": (100.0 * ch[16] / d) if ch and len(ch) > 16 else None,
+            "upgrade_pct": (100.0 * sum(ch[1:16]) / d) if ch and len(ch) > 16 else None,
             # 升级% 按目标塔型拆：< 10 = L1（1/5/9）；≥ 10 = L2；类 13 = 歧义（一/二级混合）
-            "upgrade_l1_pct": (100.0 * sum(ch[i] for i in UPG1_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
-            "upgrade_l2_pct": (100.0 * sum(ch[i] for i in UPG2_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
-            "upgrade_ambig_pct": (100.0 * sum(ch[i] for i in AMBIG_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
-            "lightning_pct": (100.0 * ch[17] / d) if len(ch) > 17 else None,
+            "upgrade_l1_pct": (100.0 * sum(ch[i] for i in UPG1_CLASSES if i < len(ch)) / d) if ch and len(ch) > 16 else None,
+            "upgrade_l2_pct": (100.0 * sum(ch[i] for i in UPG2_CLASSES if i < len(ch)) / d) if ch and len(ch) > 16 else None,
+            "upgrade_ambig_pct": (100.0 * sum(ch[i] for i in AMBIG_CLASSES if i < len(ch)) / d) if ch and len(ch) > 16 else None,
+            "lightning_pct": (100.0 * ch[17] / d) if ch and len(ch) > 17 else None,
             # 其他动作（18 EMP / 19 偏转 / 20 急避 / 21 基地产速 / 22 基地产蚁）
-            "other_pct": (100.0 * sum(ch[i] for i in OTHER_CLASSES if i < len(ch)) / d) if len(ch) > 22 else None,
+            "other_pct": (100.0 * sum(ch[i] for i in OTHER_CLASSES if i < len(ch)) / d) if ch and len(ch) > 22 else None,
             "games": last.get("games"), "decisions": last.get("decisions"),
             "gates_pass": last.get("gates_pass"),
+            # ── 叶子评分 PPO（ppo_leaf）专有（其它 kind 为 None；只用于 run 列表的类型列/卡片）──
+            "leaves": last.get("leaves"), "mean_candidates": last.get("mean_candidates"),
+            "greedy_action_change": last.get("greedy_action_change"),
+            "hp_diff": last.get("hp_diff"), "wins": last.get("wins"),
             "n_ckpt": n_ckpt, "size_mb": (f.stat().st_size / 1e6) if f.exists() else None,
             "state": state_from_age(st.get("age_s"),
                                     done=bool(total and (st.get("iters_done") or 0) >= int(total))),
         })
     return out
+
+
+def _leaf_run_stats(run: Path, rows: list[dict], total: int | None) -> dict:
+    """叶子评分 PPO（`ppo_leaf_train.py`，2026-12-14）：日志里没有 `decisions_per_s`，
+    用 `wall_iter_s`（它自己记的，精确）算速度与 ETA；其余口径同 `cp.stats()`。"""
+    f = run / "train.jsonl"
+    last = rows[-1]
+    done = int(last.get("iter", len(rows) - 1)) + 1
+    walls = [_fnum(r.get("wall_iter_s")) for r in rows]
+    walls = [w for w in walls if w and w > 0]
+    recent = walls[-10:]
+    avg = sum(recent) / len(recent) if recent else None
+    dts = [_fnum(r.get("decisions")) for r in rows]
+    lw = _fnum(last.get("wall_iter_s"))
+    age = age_of(f)
+    started = (time.time() - age - sum(walls)) if (age is not None and walls) else None
+    return {"iters_done": done,
+            "eta_s": avg * max(0, total - done) if avg and total else None,
+            "speed_last": (dts[-1] / lw) if lw and dts else None,
+            "speed_avg": (sum(dts) / sum(walls)) if walls and sum(walls) > 0 else None,
+            "per_iter_avg_s": avg,
+            "age_s": age, "started_ts": started,
+            "decisions_total": int(sum(dts))}
+
+
+def _fnum(v) -> float:
+    """宽松转 float（None/坏值 ⇒ 0.0）。"""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _position_run_stats(run: Path, rows: list[dict], total: int | None) -> dict:

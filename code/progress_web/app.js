@@ -354,6 +354,83 @@ const POSITION_PANELS = [
   { id: "custom", title: "自定义指标", custom: true, series: [] },
 ];
 
+/* ══════════ 叶子评分 PPO（ppo_leaf_train.py，2026-12-14 新版）══════════════════════════
+ * 每个决策根：冻结动作网给合法 Top-2 类 → 展开全部候选落点 → 每个候选做一次静默 H16 →
+ * 冻结 critic 打底 b + 可训练修正 fθ → 联合概率 P(类)·P(位置|类) 采样。
+ * 字段和动作类/位置模式完全不同（见 `check_progress_web.LEAF_ORDER`）：
+ *   decisions 全部训练方决策 / active 参与更新的决策（去掉全终局·单候选的强制步）/ leaves 候选叶总数
+ *   greedy_* 是"新分数 argmax vs 零修正 base argmax"的差异比例（0..1）；*_change 是**小数**，画图要 ×100
+ */
+const LEAF_PANELS = [
+  { id: "time", title: "耗时 / iter (s)", trend: true,
+    series: [{ k: "wall_iter_s", l: "总" }, { k: "rollout_s", l: "rollout/采样" },
+             { k: "update_s", l: "update" }] },
+  { id: "cand", title: "候选叶（每个根）", trend: true,
+    series: [{ k: "mean_candidates", l: "均值" }, { k: "p95_candidates", l: "p95" },
+             { k: "max_candidates", l: "max" }] },
+  { id: "decisions", title: "决策数 / iter",
+    series: [{ k: "decisions", l: "全部决策" }, { k: "active", l: "可训练（active）" }] },
+  { id: "leaves", title: "候选叶总数 / iter", trend: true,
+    series: [{ k: "leaves", l: "叶数" }] },
+  { id: "entropy", title: "联合策略熵（nats）", trend: true,
+    series: [{ k: "entropy", l: "总" }, { k: "class_entropy", l: "类 H" },
+             { k: "pos_entropy", l: "位置 H" }] },
+  { id: "ppo", title: "PPO 诊断",
+    series: [{ k: "clip_frac", l: "clip_frac%", s: 100 },
+             { k: "approx_kl", l: "approx_kl×1000", s: 1000 }] },
+  { id: "nll", title: "采样损失 nll / 类内采样损失",
+    series: [{ k: "sample_nll", l: "nll" }, { k: "sampled_position_gap", l: "类内 gap" }] },
+  { id: "change", title: "贪心改动作（新分数 vs 零修正）",
+    series: [{ k: "greedy_action_change", l: "改动作%", s: 100 },
+             { k: "greedy_class_change", l: "跨类%", s: 100 },
+             { k: "second_class_rate", l: "二类采样%", s: 100 }] },
+  { id: "corr", title: "修正幅度 |f| 与梯度",
+    series: [{ k: "mean_abs_correction", l: "mean|f|" }, { k: "grad_norm", l: "grad_norm" }] },
+  { id: "satur", title: "修正饱和 / 两个最高类的分差",
+    series: [{ k: "saturated_frac", l: "饱和率%", s: 100 },
+             { k: "gap_over6", l: "类差>6 占比%", s: 100 }] },
+  { id: "win", title: "训练对局胜率（vs C015，含采样温度）", trend: true,
+    series: [{ k: "calc.win_rate_pct", l: "胜率%" }] },
+  { id: "hp", title: "平均血差 hp_diff（训练方视角）", trend: true,
+    series: [{ k: "hp_diff", l: "血差" }] },
+  { id: "behav", title: "行为构成 (%) · 对数轴（由 actions 计数换算）",
+    ylog: true, yMin: 0.01, yMax: 100, floor: 0.01,
+    series: [
+      { k: "calc.hold_pct", l: "HOLD" }, { k: "calc.build_pct", l: "建" },
+      { k: "calc.downgrade_pct", l: "拆" }, { k: "calc.upgrade_pct", l: "升级(1-15)" },
+      { k: "calc.lightning_pct", l: "闪" }, { k: "calc.other_pct", l: "其他" },
+    ] },
+  { id: "adv", title: "原始优势均值（两个座位）",
+    series: [{ k: "adv0_mean", l: "seat0" }, { k: "adv1_mean", l: "seat1" }] },
+  { id: "mem", title: "内存 (MB)",
+    series: [{ k: "cuda_mib", l: "CUDA 峰值" }, { k: "board_mib", l: "叶棋盘(压缩)" }] },
+  { id: "custom", title: "自定义指标", custom: true, series: [] },
+];
+
+/** 小数 → 百分比文本（0.2268 ⇒ "22.7"）；缺失 ⇒ "—" */
+const asPct = (v) => (isNum(v) ? (v * 100).toFixed(1) : "—");
+
+const LEAF_TABLE_COLS = [
+  { k: "iter", h: "iter", f: f0 },
+  { k: "games", h: "局", f: f0 },
+  { k: "decisions", h: "决策", f: f0 },
+  { k: "active", h: "可训练", f: f0, title: "参与更新的决策数 = decisions − 强制步（只剩一个候选 / 所有叶都终局）" },
+  { k: "leaves", h: "候选叶", f: f0, title: "该 iter 全部根展开出的候选叶总数（每个候选一次静默 H16）" },
+  { k: "mean_candidates", h: "叶/根", f: (v) => (isNum(v) ? v.toFixed(1) : "—") },
+  { k: "calc.win_rate_pct", h: "胜率%", f: f1, title: "wins / games（训练对局，训练有采样温度）" },
+  { k: "hp_diff", h: "血差", f: f2 },
+  { k: "greedy_action_change", h: "改动作%", f: asPct,
+    title: "贪心（base+f 的 argmax）与零修正（base 的 argmax）选出的**具体动作**不同的比例" },
+  { k: "greedy_class_change", h: "跨类%", f: asPct, title: "上面那些改动里跨了动作类的比例（同根比较）" },
+  { k: "mean_abs_correction", h: "|f|均值", f: f3 },
+  { k: "entropy", h: "熵", f: f3 },
+  { k: "approx_kl", h: "KL", f: compact },
+  { k: "clip_frac", h: "clip%", f: asPct },
+  { k: "rollout_s", h: "采样", f: secText },
+  { k: "update_s", h: "更新", f: secText },
+  // 同动作类：有 rollout/update 拆分就不放「每iter」列（总共 210 ≈ 147+63）
+];
+
 function seriesOf(p) {
   if (p.def.custom) return currentCustomSeries();
   // `need`：派生线（如「低频奖励/局」）要求本 run 至少有一个相关键，否则连图例一起不显示
@@ -415,7 +492,8 @@ function currentCustomSeries() {
 function buildPanels() {
   const host = $("#charts");
   host.innerHTML = "";
-  panels = (state.kind === "position" ? POSITION_PANELS : PANELS).map((def) => {
+  panels = (state.kind === "position" ? POSITION_PANELS
+    : state.kind === "leaf" ? LEAF_PANELS : PANELS).map((def) => {
     const sec = document.createElement("section");
     sec.className = "panel";
     sec.dataset.id = def.id;
@@ -935,6 +1013,33 @@ function renderCards() {
     return;
   }
 
+  if (state.kind === "leaf") {
+    // ── 叶子评分 PPO（ppo_leaf_train.py，2026-12-14）──
+    const i = state.rows.length - 1;
+    const ck = state.ckpts[state.ckpts.length - 1];
+    cards.push(`<div class="card good"><div class="k">训练胜率（最新 iter）</div>
+      <div class="v">${f1(val(i, "calc.win_rate_pct"))}% <small>${f0(val(i, "wins"))}/${f0(val(i, "games"))} 胜</small></div>
+      <div class="k">血差 ${f2(val(i, "hp_diff"))} · 含采样温度，非贪心评测</div></div>`);
+    cards.push(`<div class="card"><div class="k">候选叶 / 根</div>
+      <div class="v">${f1(val(i, "mean_candidates"))}</div>
+      <div class="k">p95 ${f0(val(i, "p95_candidates"))} · max ${f0(val(i, "max_candidates"))} · ${f0(val(i, "leaves"))} 叶</div></div>`);
+    cards.push(`<div class="card"><div class="k">贪心改动作（vs 零修正）</div>
+      <div class="v">${asPct(val(i, "greedy_action_change"))}%</div>
+      <div class="k">跨类 ${asPct(val(i, "greedy_class_change"))}% · 平均|f| ${f3(val(i, "mean_abs_correction"))}</div></div>`);
+    cards.push(`<div class="card"><div class="k">ETA</div>
+      <div class="v">${st.eta_s ? dur(st.eta_s) : "—"}</div>
+      <div class="k">每 iter ≈ ${dur(st.per_iter_avg_s)}</div></div>`);
+    cards.push(`<div class="card ${total && it >= total ? "good" : ""}"><div class="k">状态${total && it >= total ? "（已跑完）" : ""}</div>
+      <div class="v">${ago(age)}</div>
+      <div class="k">可训练 ${f0(val(i, "active"))}/${f0(val(i, "decisions"))} · 回退 ${f0(val(i, "fallback"))}</div></div>`);
+    cards.push(`<div class="card"><div class="k">ckpt</div><div class="v">${state.ckptCount} 个</div>
+      <div class="k">${ck ? `${esc(ck.name)} · ${ck.mb} MB · ${ago(ck.age_s)}` : "还没有"}</div></div>`);
+    cards.push(`<div class="card"><div class="k">决策数</div><div class="v">${f0(st.decisions_total)}</div>
+      <div class="k">每 iter ${f0(val(i, "decisions"))} 决策 · ${f0(val(i, "games"))} 局</div></div>`);
+    host.innerHTML = cards.join("");
+    return;
+  }
+
   cards.push(`
     <div class="card">
       <div class="k">决策数</div>
@@ -1046,11 +1151,13 @@ const POSITION_TABLE_COLS = [
 
 /** 这次显示哪些列：
  *  · 位置模式 ⇒ 固定 `POSITION_TABLE_COLS`（那张表本来就没有 rollout/update）；
+ *  · 叶子模式（ppo_leaf）⇒ `LEAF_TABLE_COLS`；
  *  · 动作类模式 ⇒ `TABLE_COLS`；**只有当这个 run 没有 rollout/update 拆分时**才补一列 `每iter`
  *    （有拆分就不补 —— 用户要求：`每iter` ≈ rollout+update，三列并排是冗余）。
  */
 function tableColsFor() {
   if (state.kind === "position") return POSITION_TABLE_COLS;
+  if (state.kind === "leaf") return LEAF_TABLE_COLS;
   const hasSplit = state.IX["wall_rollout_s"] !== undefined && state.IX["wall_train_s"] !== undefined;
   if (hasSplit) return TABLE_COLS;
   const cols = TABLE_COLS.slice();
@@ -1098,7 +1205,9 @@ function renderTable() {
     const cells = tableCols.map((c) => {
       const v = val(i, c.k);
       const txt = c.f(v);
-      const bk = state.kind === "position" ? null : BUCKETS[c.k];
+      // 「点数字看桶内每个类」只对**动作类**模式成立（它的 calc.*_pct 来自 24 类 class_hist）。
+      // 位置模式没有类占比；叶子模式的 calc.*_pct 是 `actions` 被选次数换算来的（没有"桶内 24 类"这回事）
+      const bk = state.kind === "class" ? BUCKETS[c.k] : null;
       if (bk) {
         return `<td class="bk" data-i="${i}" data-bk="${esc(c.k)}" title="点一下看「${esc(bk.h)}」桶里每个类各多少">${txt}</td>`;
       }
@@ -1124,9 +1233,12 @@ function renderTable() {
         : "『每iter』该 run 拿不到（既没 wall_iter_s 也没 ckpt 序列）");
   const base = state.kind === "position"
     ? `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter；位置更新只来自轮换的训练座位；建塔/降级/闪电是位置样本数，不是动作类占比`
-    : `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；点**数字**看这个桶里每个类各多少；图表里有 ${state.cols.length} 个指标可选）`
-      + "；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2"
-      + "；HOLD+建+拆+升L1+升L2+类13+闪+其他 = 100%";
+    : state.kind === "leaf"
+      ? `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter · 叶子评分 PPO（ppo_leaf）：冻结动作网给合法 Top-2 类 → 全部候选落点各做一次静默 H16 → 冻结 critic 打底 b + 可训练修正 fθ → 联合概率 P(类)·P(位置|类) 采样`
+        + "；『可训练』= active（去掉全终局/单候选的强制步）；『叶/根』= 每个根平均候选叶数；『改动作%』= 新分数 argmax 与零修正 argmax 不同的比例（同根比较）；『行为构成』由 actions 被选次数换算，合计 100%"
+      : `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；点**数字**看这个桶里每个类各多少；图表里有 ${state.cols.length} 个指标可选）`
+        + "；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2"
+        + "；HOLD+建+拆+升L1+升L2+类13+闪+其他 = 100%";
   $("#table-note").textContent = wallNote ? `${base}；${wallNote}` : base;
 
   if (pop.el && pop.key) refreshBucketPop();      // 弹着的时候刷新一下数字（不重建 DOM 骨架）
@@ -1658,6 +1770,7 @@ function closeRowDetail() {
 
 function refreshRowDetail() {
   if (!DET.el || DET.el.style.display === "none" || DET.iter < 0) return;
+  if (state.kind !== "class") { closeRowDetail(); return; }   // 详情窗是动作类专用的（见点击处理）
   if (DET.iter >= state.rows.length) { closeRowDetail(); return; }
   const tr = document.querySelector(`#table tbody tr[data-i="${DET.iter}"]`);
   if (!tr) { closeRowDetail(); return; }          // 那一行不在当前"行数"窗口里了
@@ -1716,6 +1829,19 @@ function renderTrends() {
     host.textContent = i < 0 ? "" :
       `位置更新 ${f0(val(i, "n_position"))} · 建塔 ${f0(val(i, "pos.0.n"))} · 降级 ${f0(val(i, "pos.16.n"))} · 闪电 ${f0(val(i, "pos.17.n"))}\n` +
       `零样本通道正常：固定 E3 类网主要选择少数类。`;
+    return;
+  }
+  if (state.kind === "leaf") {
+    // 叶子评分 PPO：一行摘要（最新 iter）
+    const i = rows.length - 1;
+    if (i < 0) { host.textContent = ""; return; }
+    const tot = state.total;
+    host.textContent =
+      `候选叶/根 ${f1(val(i, "mean_candidates"))}（p95 ${f0(val(i, "p95_candidates"))}） · 可训练 ${f0(val(i, "active"))}/${f0(val(i, "decisions"))} 决策\n` +
+      `训练胜率 ${f1(val(i, "calc.win_rate_pct"))}%（${f0(val(i, "wins"))}/${f0(val(i, "games"))}） · 血差 ${f2(val(i, "hp_diff"))} · ` +
+      `改动作 ${asPct(val(i, "greedy_action_change"))}%（跨类 ${asPct(val(i, "greedy_class_change"))}%）\n` +
+      `每 iter ${dur(val(i, "wall_iter_s"))} = 采样 ${dur(val(i, "rollout_s"))} + 更新 ${dur(val(i, "update_s"))}` +
+      (tot ? ` · 进度 ${Math.round(val(i, "iter") ?? i) + 1} / ${tot}` : "");
     return;
   }
   if (rows.length < 4) {
@@ -1954,7 +2080,9 @@ function bindControls() {
     renderInspect();
     for (const p of panels) updateLegendValues(p);
     drawAll();
-    if (state.kind === "position") closeRowDetail();
+    // 行详情窗（① 金币 ② goal-bias ③ explore ④ 目标类 ⑤ 每类 N）是**动作类专用**的：
+    // 位置模式 / 叶子模式没有这些通道 ⇒ 不弹（它们的 per-iter 全量指标在右侧「iter 明细」里）
+    if (state.kind !== "class") closeRowDetail();
     else if (wasDetail) closeRowDetail();
     else openRowDetail(i, document.querySelector(`#table tbody tr[data-i="${i}"]`) || tr);
     // 记下这一次事件：document 上的"点外面关闭"要放行它（否则刚开就被关）

@@ -86,10 +86,13 @@ class PpoTrain(BaseSource):
                     f"正在跑 {len(running)} 个（train.jsonl 最近 2 分钟内有写入；"
                     f"2~10 分钟 = 可能卡住）",
                     state="running" if running else "done")]
-        for r in running:
+        for r in runs:
             detail = (f"位置更新 {int(r['n_position'] or 0):,} · "
                       f"每 iter {(r['per_iter_avg_s'] or 0):.0f}s"
                       if r.get("kind") == "position" else
+                      f"叶/根 {_f(r.get('mean_candidates'), 1)} · 改动作 {_f(100 * (r.get('greedy_action_change') or 0), 1)}% · "
+                      f"胜 {_f(r.get('wins'), 0)}/{_f(r.get('games'), 0)} · 每 iter {(r['per_iter_avg_s'] or 0):.0f}s"
+                      if r.get("kind") == "leaf" else
                       f"{(r['speed_last'] or 0):,.0f} 决策/s · "
                       f"每 iter {(r['per_iter_avg_s'] or 0):.0f}s · hold {_f(r['hold_pct'])}")
             out.append(Card(
@@ -103,6 +106,10 @@ class PpoTrain(BaseSource):
                       f"epoch0 logp 误差 {_f(sel['ratio_epoch0_logerr'], 7)} · "
                       f"非法 {sel['illegal']} · ckpt {sel['n_ckpt']} 个"
                       if sel.get("kind") == "position" else
+                      f"叶/根 {_f(sel.get('mean_candidates'), 1)} · 改动作 {_f(100 * (sel.get('greedy_action_change') or 0), 1)}% · "
+                      f"胜 {_f(sel.get('wins'), 0)}/{_f(sel.get('games'), 0)} · 血差 {_f(sel.get('hp_diff'), 2)} · "
+                      f"ckpt {sel['n_ckpt']} 个"
+                      if sel.get("kind") == "leaf" else
                       f"hold {_f(sel['hold_pct'])}% · ent {_f(sel['entropy'], 3)} · "
                       f"loss_pi {_f(sel['loss_pi'], 4)} · ckpt {sel['n_ckpt']} 个")
             out.append(Card(
@@ -122,11 +129,11 @@ class PpoTrain(BaseSource):
         sel, runs = self._sel()
         cols = ["run", "类型", "iter", "总", "进度%", "状态", "最后写入", "速度(决策/s)", "每iter(s)",
                 "ETA", "hold%", "ent", "loss_pi", "建%", "拆%", "升L1%", "升L2%", "类13%",
-                "闪%", "其他%", "ckpt", "train.jsonl(MB)"]
+                "闪%", "其他%", "ckpt", "train.jsonl(MB)", "改动作%", "叶/根"]
         rows = []
         for r in runs:
             rows.append([
-                r["name"], "位置" if r.get("kind") == "position" else "动作类",
+                r["name"], {"position": "位置", "leaf": "叶子"}.get(r.get("kind"), "动作类"),
                 r["iters_done"], r["total"] or "",
                 round(100 * (r["iters_done"] or 0) / r["total"], 1) if r["total"] else "",
                 _ZH.get(r["state"], r["state"]), C.fmt_age(r["age_s"]),
@@ -136,15 +143,65 @@ class PpoTrain(BaseSource):
                 _f(r["build_pct"], 2), _f(r["downgrade_pct"], 2),
                 _f(r["upgrade_l1_pct"], 2), _f(r["upgrade_l2_pct"], 2), _f(r["upgrade_ambig_pct"], 2),
                 _f(r["lightning_pct"], 2), _f(r["other_pct"], 2), r["n_ckpt"], _f(r["size_mb"], 2),
+                # 叶子评分 PPO 专有（其它 kind 留空）：贪心改动作%、每个根的候选叶数
+                _f(100 * r["greedy_action_change"], 1) if r.get("kind") == "leaf" else "",
+                _f(r.get("mean_candidates"), 1) if r.get("kind") == "leaf" else "",
             ])
         out = [Table(cols, rows, title=f"run 列表（{len(runs)} 个，按 train.jsonl mtime 倒序）",
-                     note="点表头排序。『速度』= 最近一个 iter 的 decisions_per_s；『每iter』= 最近 10 iter 均值。"  ,
+                     note="点表头排序。『速度』= 最近一个 iter 的 decisions/s；『每iter』= 最近 10 iter 均值。"
+                          "『类型』：动作类（旧的类 PPO）/ 位置（位置 PPO）/ 叶子（ppo_leaf：根叶共享修正器，"
+                          "见 docs/plan_ppo_leaf_scorer_20261214.md）；叶子 run 的 hold/建/拆… 这些列来自 class_hist，"
+                          "它没有 ⇒ 留空（别当成 0）。",
                      raw=[r["rel"] for r in runs])]
         if sel:
             if sel.get("kind") == "position":
                 out.extend(self._position_tables(sel))
+            elif sel.get("kind") == "leaf":
+                out.extend(self._leaf_tables(sel))
             else:
                 out.append(self._iter_table(sel))
+        return out
+
+    def _leaf_tables(self, sel) -> list[Table]:
+        """叶子评分 PPO（ppo_leaf）的两张表：逐 iter 指标 + 最新 iter 的采样耗时分解。"""
+        rows_all = cache.cached("jsonl", Path(sel["dir"]) / "train.jsonl", cache.load_jsonl) or []
+        cols = ["iter", "局", "决策", "可训练", "候选叶", "叶/根", "胜率%", "血差", "改动作%", "跨类%",
+                "二类采样%", "|f|均值", "饱和%", "熵", "类H", "位置H", "KL", "clip%", "采样(s)", "更新(s)"]
+        rows = []
+        for r in rows_all[-100:]:
+            d = _num(r.get("decisions"), 1.0) or 1.0
+            g = _num(r.get("games"), 0.0)
+            rows.append([
+                r.get("iter"), int(g), int(_num(r.get("decisions"))), int(_num(r.get("active"))),
+                int(_num(r.get("leaves"))), _f(r.get("mean_candidates"), 1),
+                _f(100 * _num(r.get("wins")) / g if g else None, 1), _f(r.get("hp_diff"), 2),
+                _f(100 * _num(r.get("greedy_action_change")), 1),
+                _f(100 * _num(r.get("greedy_class_change")), 1),
+                _f(100 * _num(r.get("second_class_rate")), 1),
+                _f(r.get("mean_abs_correction"), 3), _f(100 * _num(r.get("saturated_frac")), 2),
+                _f(r.get("entropy"), 3), _f(r.get("class_entropy"), 3), _f(r.get("pos_entropy"), 3),
+                _f(r.get("approx_kl"), 6), _f(100 * _num(r.get("clip_frac")), 3),
+                _f(r.get("rollout_s"), 1), _f(r.get("update_s"), 1),
+            ])
+        main = Table(cols, rows, title=f"{sel['name']} · 叶子评分 PPO 最近 {len(rows)} iter",
+                     note="每个根（一次决策）：冻结动作网给合法 Top-2 类 → 展开全部候选落点 → 每个候选一次静默 H16 → "
+                          "冻结 critic 打底 b + 可训练修正 fθ → 联合概率 P(类)·P(位置|类) 采样。"
+                          "『可训练』= active（去掉全终局/单候选的强制步）；『改动作%』= 新分数 argmax 与零修正 argmax "
+                          "选出的具体动作不同的比例（同根比较）；『跨类%』= 其中跨动作类的比例；『二类采样%』= 有两个类时采到第二类的比例；"
+                          "『胜率%』是训练对局（有采样温度），不是贪心评测。")
+        out = [main]
+        last = rows_all[-1] if rows_all else {}
+        timing = last.get("timing") or {}
+        if timing:
+            tot = sum(v for v in (_num(x) for x in timing.values()) if v > 0) or 0.0
+            order = ["decision_s", "candidates_s", "advance_s", "encode_s", "critic_s", "total_s"]
+            keys = [k for k in order if k in timing] + [k for k in timing if k not in order]
+            trows = [[k, _f(timing.get(k), 1), _f(100 * _num(timing.get(k)) / tot if tot else None, 1)]
+                     for k in keys]
+            out.append(Table(["阶段", "秒（worker 内累加）", "占比%"], trows,
+                             title=f"最新 iter（iter {last.get('iter')}）采样耗时分解",
+                             note="这些秒数是 **worker 内训练方决策的累加**（不是墙钟）；"
+                                  "『占比』分母 = 各阶段之和。rollout_s 才是主进程墙钟（含 IPC/等待）。"))
         return out
 
     def _position_tables(self, sel) -> list[Table]:
@@ -243,6 +300,23 @@ class PpoTrain(BaseSource):
                                   y=[(r.get("by_class") or {}).get(str(cls), {}).get("n", 0)
                                      for r in rows], title=title))
             return out
+        if sel.get("kind") == "leaf":
+            curves = (("mean_candidates", "候选叶/根", ""),
+                      ("leaves", "候选叶总数 / iter", ""),
+                      ("entropy", "联合策略熵（总）", "nats"),
+                      ("class_entropy", "类熵", "nats"),
+                      ("pos_entropy", "位置条件熵", "nats"),
+                      ("approx_kl", "联合 PPO KL", ""),
+                      ("clip_frac", "clip 比例", ""),
+                      ("greedy_action_change", "贪心改动作比例", ""),
+                      ("greedy_class_change", "跨类改动作比例", ""),
+                      ("mean_abs_correction", "平均 |f|", ""),
+                      ("grad_norm", "grad norm", ""),
+                      ("hp_diff", "平均血差", ""),
+                      ("rollout_s", "采样耗时", "s"),
+                      ("update_s", "更新耗时", "s"))
+            return [Series(name=k, x=x, y=[r.get(k) for r in rows], title=title, unit=unit)
+                    for k, title, unit in curves]
         out = []
         for name, (get, unit, desc) in CURVES.items():
             ys = [get(r) for r in rows]
@@ -306,6 +380,9 @@ class PpoTrain(BaseSource):
             "`basic→PRODUCER` 或 L2 的 `PRODUCER→PRODUCER_+`；单列、不计入 L1/L2。"
             "三者之和 = 原来的『升级%』。依据：`Ant-Game/README.md` 塔表 + "
             "`SDK/utils/constants.py: TOWER_UPGRADE_TREE` + `SDK/backend/model.py: Tower.level`。",
+            "『叶子』类型 = 2026-12-14 的 `ppo_leaf_train.py`（根叶共享修正器 / 静默叶子评分 PPO，"
+            "见 `docs/plan_ppo_leaf_scorer_20261214.md`）：它没有 `class_hist`，所以 hold%/建%/拆%… 留空；"
+            "看它的指标请点 run 名进面板（叶子模式的数字表/图表，或看下面 `_leaf_tables` 的逐 iter 表）。",
         ]
 
 

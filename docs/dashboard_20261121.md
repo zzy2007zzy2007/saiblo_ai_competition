@@ -338,6 +338,52 @@ wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —`�
 
 ---
 
+### 3.7 **叶子评分 PPO（`ppo_leaf_train.py`，2026-12-14 新版）**（v1.21）
+
+新训练入口 `code/my_ai/az_intent/ppo_leaf_train.py`（计划/结果见 `docs/plan_ppo_leaf_scorer_20261214.md`）：
+每个根 → 冻结动作网给合法 Top-2 类 → 展开全部候选落点 → 每个候选一次静默 H16 → 冻结 critic 打底 `b`
++ 可训练修正 `fθ` → 联合概率 `P(类)·P(位置|类)` 采样。`train.jsonl` 的字段和动作类/位置模式完全不同
+（没有 `class_hist`，没有 `wall_rollout_s`），所以看板**加了一种 `kind = "leaf"`**：
+
+| | |
+|---|---|
+| 判定 | `"leaves" in last and "class_entropy" in last` ⇒ `leaf`（`build_table` / `payload_progress` / `_common.ppo_runs` 三处同一口径） |
+| 数字表 | `iter 局 决策 可训练 候选叶 叶/根 胜率% 血差 改动作% 跨类% |f|均值 熵 KL clip% 采样 更新` |
+| 卡片 | 进度 · **训练胜率**（wins/games，含采样温度）· **候选叶/根**（p50/p95/max）· **贪心改动作**（vs 零修正）· ETA · 状态（可训练/回退）· ckpt · 决策数 |
+| 图（15 张 + 自定义） | 耗时（总/rollout/update）、候选叶（均值/p95/max）、决策数、候选叶总数、联合熵（总/类/位置）、PPO 诊断、采样损失（nll/类内 gap）、贪心改动作（改动作/跨类/二类采样）、修正幅度（\|f\|/grad）、饱和与类差>6、训练胜率、平均血差、行为构成（`actions` 换算，log 轴）、原始优势（seat0/1 均值）、内存（CUDA/叶棋盘） |
+| iter 明细 | 全部 105 列（含 `timing.*` 6 个阶段、`actions.*`、`pairs.*`、`class_changes.*`）都在右侧「iter 明细」的筛选框里 |
+
+**派生列（`check_progress_web._leaf_pcts`）**：
+`calc.win_rate_pct = 100·wins/games`、`calc.trainable_pct = 100·active/decisions`、
+`calc.leaves_per_active = leaves/active`，以及从 `actions.{cls}` 计数换算的行为占比
+`calc.hold_pct`（类 23）/ `calc.build_pct`（0）/ `calc.downgrade_pct`（16）/ `calc.lightning_pct`（17）/
+`calc.upgrade_pct`（1..15）/ `calc.other_pct`（18..22）—— 六项合计 = 100%（实测 iter19：42.1+28.1+26.9+2.5+0.34+0.04）。
+
+**几个口径上的坑（都已在注释里写明）**：
+* `active` = 参与更新的决策 = `decisions` − 强制步（只剩一个候选 / 所有叶都终局）⇒ 可训练占比 ~96%；
+* `greedy_action_change` / `greedy_class_change` / `second_class_rate` / `saturated_frac` / `gap_over6`
+  是 **0..1 的小数**（画图 `s: 100`、表格 `asPct`）；
+* `decisions` = 训练方**全部**决策（含强制步），`leaves` = 全部候选叶总数 ⇒ 「叶/根」= `leaves/active`；
+* `wins` 是**训练对局**（有采样温度）的胜场，不是贪心评测胜率；图标题/卡片里都写了；
+* 类专有的 `calc.*_pct`（来自 `class_hist`）在 leaf 模式**不算、不显示**（缺失时会变成一堆 0 的假数据）⇒
+  `hist24` 对 `kind != "class"` 一律 `None`，桶内明细（点数字）只对 class 模式启用；
+* **行详情窗**（① 金币 ② goal-bias ③ explore ④ 目标类 ⑤ 每类 N）是动作类专用 ⇒ leaf 点行不弹（同 position），
+  它的 per-iter 全量指标在右侧「iter 明细」里；
+* 它写了 `live.json`（`live_progress.Tracker`，每局 advance）⇒ 实时进度卡天然可用；`wall_iter_s` 自己记了 ⇒ 每iter 列精确。
+
+**看板来源（`code/dash/sources/ppo_train.py` + `_common.py`）**：run 列表的类型列显示「叶子」；
+选中 run 的卡片走 leaf 分支（叶/根 · 改动作% · 胜/局 · 血差）；`_leaf_tables` 给两张表 ——
+「逐 iter 指标」20 列 + 「最新 iter 的采样耗时分解」（`timing.*` 秒与占比）；
+`series()` 给 14 条曲线；`view()` 对 leaf 走 iframe（面板已支持 leaf）；
+`_common._leaf_run_stats()` 用 `wall_iter_s` 算速度/ETA（`cp.stats()` 对它算出来速度是 0）。
+
+![叶子评分 PPO 面板（`ppo_leaf_top2_h16_20x64_20261214`，20 iter 已跑完）](dashboard_leaf_mode_20261214.png)
+
+**回归**：class run 仍 `kind=class`（48 个 `.bk` 单元格、行详情窗正常弹）；position run 仍 `kind=position`；
+leaf run 点行 `det=null`、`bk=0`；`dash.py --check` 五来源全过（ppo_train: 3 表、14 条 series）。
+
+---
+
 ## 4. 怎么加一个新来源（10 行）
 
 **新建 `code/dash/sources/my_thing.py`，就完了**——`sources/__init__.py` 用
@@ -629,14 +675,14 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/server.py` | 754 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 + **NaN 防护** |
 | `code/dash/sources/base.py` | 160 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
 | `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
-| `code/dash/sources/_common.py` | 671 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
+| `code/dash/sources/_common.py` | 728 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
 | `code/dash/sources/overview.py` | 167 | 总览来源 |
-| `code/dash/sources/ppo_train.py` | 238 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
+| `code/dash/sources/ppo_train.py` | 373 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
 | `code/dash/sources/ladder.py` | 217 | 对局批次来源 |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
-| `code/check_progress_web.py` | 559 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 1903 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/check_progress_web.py` | 657 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
+| `code/progress_web/app.js` | 2027 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
 | `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 |（v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / 真 NaN run） |
 | `code/test_match/_live_progress_check.py` | 125 |（v1.16/1.17）`live.json` 端到端回归：正常 / 过期 / 100 s 仍显示 / idle / 坏文件 / 心跳 / finish / 真跑递增 |
@@ -647,6 +693,18 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.21（2026-12-14，新版 PPO「叶子评分 / 根叶共享修正器」的可视化）** 用户："最近PPO训练又更新了一个版本，
+  你要不看看，补一下可视化相关的内容"。新入口 `ppo_leaf_train.py`（`docs/plan_ppo_leaf_scorer_20261214.md`）
+  的 `train.jsonl` 和旧的动作类/位置模式都不一样 ⇒ 看板之前把它当 class 模式渲染（表里一片 `—`、图基本空、kind 标错）。
+  - 新增 **`kind = "leaf"`**（`leaves` + `class_entropy` 判定，三处同口径）：`check_progress_web.LEAF_ORDER` +
+    `_leaf_pcts()`（`calc.win_rate_pct` / `calc.trainable_pct` / `calc.leaves_per_active` + 从 `actions` 计数换算的
+    6 项行为占比）、`_leaf_stats()`（用 `wall_iter_s` 算速度/ETA，修 `cp.stats()` 对 leaf 算出 speed=0）；
+  - 前端 **`LEAF_PANELS`（15 张 + 自定义）+ `LEAF_TABLE_COLS`（16 列）+ leaf 卡片/趋势/表注**；见 §3.7；
+  - leaf 不算 class 的 `calc.*` ⇒ `hist24 = None`、桶内明细只对 class 启用；行详情窗（金币/goal-bias/explore）leaf 不弹；
+  - `_common.ppo_runs()` 认识 leaf（类型列「叶子」、`_leaf_run_stats`、class 专用百分比对 leaf 置 None 而不是 0）；
+    `ppo_train.py` 卡片/表格/series 加 leaf 分支（`_leaf_tables`：逐 iter 指标 + 采样耗时分解 `timing.*`），`view()` 走 iframe；
+  - 验证：leaf run `kind=leaf`、105 列、16 张图全有数据、`dash.py --check` 全过（ppo_train 3 表 / 14 条 series）；
+    class & position run 回归无变化。新增计划文档 `docs/plan_dashboard_leaf_mode_20261214.md`。
 * **v1.20（2026-12-13，金币直方图加第三档「260 = 连升两级」）** 用户要求"金币能不能再加一个档，260 以上？
   相当于连升两级的金币，现在只有 90 和 200"。原来最右一桶是**没有上界**的 `200+`，光画一条 260 的线会从
   那根柱子中间切过去、而数据里其实分不出来 ⇒ 必须**先把桶拆开**：
