@@ -251,9 +251,15 @@ def train_arm(name: str, initial: dict | None, train: dict, val: dict, args, out
                                        "top1_aux_weight": args.top1_aux_weight,
                                        "train_iters": list(args.train_iters),
                                        "val_iters": list(args.val_iters)}
+    extra = {}
+    if args.games_per_iter < 64:
+        checkpoint["subset"] = args.subset
+        net.load_state_dict(best_state)
+        extra["train_at_best"] = summarize(net, train, name, args.device, args.batch_size,
+                                          future_cache=train_future_cache)
     torch.save(checkpoint, path)
     return {"checkpoint": str(path), "best_epoch": best_epoch, "initial": before,
-            "best": best_report, "epoch6": fixed_epoch_report}
+            "best": best_report, "epoch6": fixed_epoch_report, **extra}
 
 
 def main() -> int:
@@ -261,6 +267,9 @@ def main() -> int:
     ap.add_argument("--data-dir", type=Path, required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--train-iters", type=int, nargs="+", default=[1, 2, 3])
+    ap.add_argument("--games-per-iter", type=int, default=64,
+                    help="Nested training subset per iteration, validation stays complete")
+    ap.add_argument("--subset-seed", type=int, default=20261214)
     ap.add_argument("--val-iters", type=int, nargs="+", default=[4])
     ap.add_argument("--q-temperature", type=float, default=0.25)
     ap.add_argument("--epochs", type=int, default=4)
@@ -294,6 +303,19 @@ def main() -> int:
     torch.set_num_threads(2)
     os.environ["OMP_NUM_THREADS"] = "2"
     tr_files, va_files = manifest(args.data_dir, args.train_iters, args.val_iters)
+    if not 1 <= args.games_per_iter <= 64:
+        ap.error("--games-per-iter must be in [1, 64]")
+    if args.games_per_iter < 64:
+        if args.max_samples:
+            ap.error("whole-game subsets cannot use --max-samples")
+        selected = []
+        for i, it in enumerate(args.train_iters):
+            rng = np.random.default_rng([args.subset_seed, it])
+            indices = sorted(rng.permutation(64)[:args.games_per_iter])
+            selected.extend(tr_files[i * 64 + j] for j in indices)
+        tr_files = selected
+        args.subset = {"seed": args.subset_seed, "games_per_iter": args.games_per_iter,
+                       "files": [p.name for p in tr_files]}
     train = load_rows(tr_files, q_temperature=args.q_temperature, max_samples=args.max_samples)
     val = load_rows(va_files, q_temperature=args.q_temperature, max_samples=args.max_samples)
     train_future_cache = val_future_cache = None
@@ -324,6 +346,8 @@ def main() -> int:
               "train_counts": train["counts"], "val_counts": val["counts"],
               "q_temperature": args.q_temperature, "seed": args.seed,
               "top1_aux_weight": args.top1_aux_weight, "arms": {}}
+    if args.games_per_iter < 64:
+        result["subset"] = args.subset
     if train_future_cache is not None:
         result["future_config"] = {"future_variant": args.future_variant, "train_base": True,
                                    "cache_dir": str(args.future_cache)}
