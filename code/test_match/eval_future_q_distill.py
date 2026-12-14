@@ -135,7 +135,7 @@ def paired_game_bootstrap(base: np.ndarray, future: np.ndarray, rows: dict,
     per_game = {}
     for game_id in np.unique(game_ids[lightning]):
         take = lightning & (game_ids == game_id)
-        per_game[int(game_id)] = (float(base[take].mean()), float(future[take].mean()))
+        per_game[int(game_id)] = (base[take].sum(), future[take].sum(), take.sum())
     if len(per_game) < 2:
         raise RuntimeError(f"paired bootstrap needs at least two lightning games; found {len(per_game)}")
     ids = np.asarray(sorted(per_game), dtype=np.int32)
@@ -143,8 +143,13 @@ def paired_game_bootstrap(base: np.ndarray, future: np.ndarray, rows: dict,
     delta = pair[:, 1] - pair[:, 0]
     rng = np.random.default_rng(seed)
     draws = rng.integers(0, len(ids), size=(reps, len(ids)))
-    boot = delta[draws].mean(axis=1)
-    return {"metric": "lightning_q_recall@24", "difference_future_minus_baseline": float(delta.mean()),
+    # Resample whole games but keep the reported estimand per decision.
+    counts = pair[:, 2]
+    boot = delta[draws].sum(axis=1) / counts[draws].sum(axis=1)
+    return {"metric": "lightning_q_recall@24",
+            "difference_future_minus_baseline": float(delta.sum() / counts.sum()),
+            "hits_baseline": int(pair[:, 0].sum()), "hits_future": int(pair[:, 1].sum()),
+            "equal_game_weight_difference": float((delta / counts).mean()),
             "ci95": [float(x) for x in np.quantile(boot, [0.025, 0.975])],
             "games": int(len(ids)), "samples": int(lightning.sum()),
             "bootstrap_reps": int(reps), "seed": int(seed)}
@@ -176,7 +181,7 @@ def main() -> int:
     from my_ai.az_intent.distill_future_cache import FutureCache
 
     cache = FutureCache(args.future_cache, files)
-    if len(cache) < len(rows["cls"]):
+    if len(cache) != len(rows["cls"]):
         raise RuntimeError(f"future cache is short: {len(cache)} rows for {len(rows['cls'])} filtered samples")
 
     baseline = load_baseline(args.baseline, args.device)
