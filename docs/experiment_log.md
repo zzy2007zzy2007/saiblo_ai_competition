@@ -21419,3 +21419,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_225340_c078_vs_c079_direct_s1hp_8752500_20261213/output.log`
 - **result**: 同禁 13 的直接对照 C078 胜 C079 39/64，平均 ΔHP +3.08，32 对种子中双胜 10、双负 3、平分 19。[结果](plan_c075_producer_20261213.md)
+
+## 2026-12-13 22:59:52 — c080_runnerup_7_22_20261213
+
+- **commit**: `7a6560a` (dirty: 9 files)
+- **exit**: 0，用时 33155s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_LEAF_CRITIC_GAMMA=0.99 AZAI_LEAF_CRITIC_HP_SCALE=1.0 AZAI_TORCH_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_M52_ROLLOUTS=64 AZAI_M52_HORIZON=16 AZAI_M52_KPOS=8 AZAI_M52_UCB1_C=0 AZAI_FLAT_SPARSE_UCB=0 AZAI_FLAT_CLASS_LOGP_BONUS_HP=0 AZAI_S1HP_H=32 AZAI_PPO_V3_S1HP_H=32 AZAI_S1HP_TIEBREAK=x AZAI_S1HP_TOPK=24 AZAI_S1HP_LEAF_SOURCE=hp AZAI_POSPIN_PPO_HOLD=1 AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0 AZAI_C055_QUIET_REBUILD=0 AZAI_M52_QUIET_UPGRADE=0 AZAI_M52_ACTOR_CKPT=training_history/ppo_quiet_future_ban13_108_48g_20261213/iter0108.pt AZAI_ORACLE_INJECT= AZAI_POSPIN_NO_BASIC_PRODUCER=1 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_c080_runnerup_7_22_20261213 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c080_runnerup_7_22_20261213 --jobs=8 --ai0=code/test_match/az_bridge_ai_m52_criticleaf.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261213_225952_c080_runnerup_7_22_20261213/output.log`
+- **result**: C080 对亚军 17/32，先手 4/16、后手 13/16，平均血差 −2.06。与 C077 同种子多赢 6 局，32 局均有效。耗时含过夜暂停。[结果](plan_c075_producer_20261213.md)
