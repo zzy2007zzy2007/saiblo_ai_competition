@@ -619,3 +619,7 @@ e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
 
 - [c074_e3_quiet_balanced_frozen96.pt](../checkpoints/c074_e3_quiet_balanced_frozen96.pt) 来自 training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0096.pt，SHA256 1885691d9c516486550177d554e25aa978dd11437e2083246f9dced3dc8fa85b。
 - 从 C066 载入 actor 和 vsep，重置 Adam，续 48 轮，每轮 48 局，仍冻结 E3。直接用 top-1 + S1HP 对 C066 得 86/128，收益主要在后手。[训练与对战](plan_ppo_quiet_future_20261213.md)
+
+## 2026-12-14 C081 静默未来位置网试验
+
+[c081_position_future_iter0050.pt](../checkpoints/c081_position_future_iter0050.pt) 来自 training_history/ppo_position_future_e3_total50x32_20261214/iter0050.pt，SHA256 5CB00D7DA2081008D2ADEAE633E6AB945C87487C8F2DF5EEDD7E220927FBCAC2 。此文件为位置网，搭配固定 ppo_e3_s1hp_mlp_iter0150.pt 动作类网。保留旧位置 iter150 网络，训练 H16 未来分支 50×32 局。用 AZAI_PPO_POSITION_CKPT 加载，非 M52 叶值。对旧位置网 38/64，作为后续研究起点。[结果](plan_position_future_20261214.md)
