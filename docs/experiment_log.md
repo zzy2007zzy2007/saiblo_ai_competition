@@ -21507,3 +21507,58 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261214_095333_c081_vs_c083_pos_future_s1hp_64_20261214/output.log`
 - **result**: C081 对 C083 8/64，平均血差 −12.359，全部原生有效。[记录](plan_position_future_20261214.md)
+
+## 2026-12-14 10:03:00 — ppo_position_conv3d_smoke_20261214
+
+- **commit**: `225d9c2` (dirty: 11 files)
+- **exit**: 0，用时 11s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_position_train.py --class-ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --quiet-future --init-position checkpoints/ppo_position_e3_iter0150.pt --out-dir training_history/ppo_position_conv3d_smoke_20261214 --device cuda --gamma 0.98 --aux-lambda 0.1 --epochs 4 --minibatch 256 --lr 0.0001 --save-replays --future-variant conv3d --iters 1 --games-per-iter 4 --workers 4 --max-rounds 96 --seed 9024000
+  ```
+- **output**: `training_history/runs/20261214_100300_ppo_position_conv3d_smoke_20261214/output.log`
+- **result**: 4 局 96 回合冒烟，132 个位置样本，最大 logp 误差 0.00177。[记录](plan_position_conv3d_20261214.md)
+
+## 2026-12-14 10:03:31 — ppo_position_conv3d_resume_smoke_20261214
+
+- **commit**: `225d9c2` (dirty: 11 files)
+- **exit**: 0，用时 12s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_position_train.py --class-ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --quiet-future --out-dir training_history/ppo_position_conv3d_resume_smoke_20261214 --device cuda --gamma 0.98 --aux-lambda 0.1 --epochs 4 --minibatch 256 --lr 0.0001 --save-replays --iters 2 --future-variant conv3d --games-per-iter 4 --workers 4 --max-rounds 96 --seed 9024000 --resume training_history/ppo_position_conv3d_smoke_20261214/iter0001.pt
+  ```
+- **output**: `training_history/runs/20261214_100331_ppo_position_conv3d_resume_smoke_20261214/output.log`
+- **result**: 恢复至第 2 轮，96 个位置样本，最大 logp 误差 0.00265。[记录](plan_position_conv3d_20261214.md)
+
+## 2026-12-14 10:03:57 — ppo_position_conv3d_e3_50x32_20261214
+
+- **commit**: `adc8584` (dirty: 9 files)
+- **exit**: 0，用时 3898s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_position_train.py --class-ckpt checkpoints/ppo_e3_s1hp_mlp_iter0150.pt --quiet-future --init-position checkpoints/ppo_position_e3_iter0150.pt --out-dir training_history/ppo_position_conv3d_e3_50x32_20261214 --device cuda --gamma 0.98 --aux-lambda 0.1 --epochs 4 --minibatch 256 --lr 0.0001 --save-replays --future-variant conv3d --iters 50 --games-per-iter 32 --workers 8 --max-rounds 512 --seed 9025000
+  ```
+- **output**: `training_history/runs/20261214_100357_ppo_position_conv3d_e3_50x32_20261214/output.log`
+- **result**: 50 轮 1600 局，306567 个位置样本，零非法，首轮回放与 C081 完全相同。[记录](plan_position_conv3d_20261214.md)
+
+## 2026-12-14 11:09:08 — c084_vs_c081_position_64_20261214
+
+- **commit**: `adc8584` (dirty: 9 files)
+- **exit**: 0，用时 241s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c084_vs_c081_position_64_20261214 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8752600 8752601 8752602 8752603 8752604 8752605 8752606 8752607 8752608 8752609 8752610 8752611 8752612 8752613 8752614 8752615 8752616 8752617 8752618 8752619 8752620 8752621 8752622 8752623 8752624 8752625 8752626 8752627 8752628 8752629 8752630 8752631 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c084_vs_c081_position_64_20261214 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_POSITION_CKPT=training_history/ppo_position_conv3d_e3_50x32_20261214/iter0050.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_POSITION_CKPT=checkpoints/c081_position_future_iter0050.pt
+  ```
+- **output**: `training_history/runs/20261214_110908_c084_vs_c081_position_64_20261214/output.log`
+- **result**: C084 对 C081 34/64，平均血差 +1.469，64 局原生有效。[记录](plan_position_conv3d_20261214.md)
+
+## 2026-12-14 11:13:47 — c084_vs_c083_position_64_20261214
+
+- **commit**: `adc8584` (dirty: 9 files)
+- **exit**: 0，用时 243s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=c084_vs_c083_position_64_20261214 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8300000 8300001 8300002 8300003 8300004 8300005 8300006 8300007 8300008 8300009 8300010 8300011 8300012 8300013 8300014 8300015 8300016 8300017 8300018 8300019 8300020 8300021 8300022 8300023 8300024 8300025 8300026 8300027 8300028 8300029 8300030 8300031 --jobs 8 --retry-invalid 1 --game-timeout-s 1800 --ai-script code/test_match/ppo_v3_ai.py --out-dir training_history/c084_vs_c083_position_64_20261214 --flat-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_POSITION_CKPT=training_history/ppo_position_conv3d_e3_50x32_20261214/iter0050.pt --mcts-env AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_TEMP=0;AZAI_PPO_DEVICE=cpu;AZAI_PPO_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt
+  ```
+- **output**: `training_history/runs/20261214_111347_c084_vs_c083_position_64_20261214/output.log`
+- **result**: C084 对 C083 3/64，平均血差 −12.25，64 局原生有效。[记录](plan_position_conv3d_20261214.md)
