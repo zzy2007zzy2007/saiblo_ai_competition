@@ -25,8 +25,8 @@ def main() -> None:
     model = FuturePositionNet().eval()
     assert all(not p.requires_grad for p in model.base.parameters())
     board = torch.randn(2, 28, 19, 19)
-    fb = torch.randn(2, 16, 28, 19, 19)
-    fs = torch.randn(2, 16, 42)
+    fb = torch.randn(2, 16, 28, 19, 19).half()
+    fs = torch.randn(2, 16, 42).half()
     valid = torch.tensor([[1] * 7 + [0] * 9, [0] * 16], dtype=torch.bool)
     with torch.no_grad():
         expected = model.base(board)["action_map"]
@@ -37,9 +37,8 @@ def main() -> None:
     # invalid frames are ignored exactly (including encoder biases).
     torch.nn.init.normal_(model.fusion[-1].weight, std=0.01)
     torch.nn.init.normal_(model.fusion[-1].bias, std=0.01)
-    fb_pad = fb.clone(); fs_pad = fs.clone()
-    fb_pad[0, 7:] = 1e4; fs_pad[0, 7:] = -1e4
-    fb_pad[1] = 1e4; fs_pad[1] = -1e4
+    fb_pad = fb.masked_fill(~valid[:, :, None, None, None], float("nan"))
+    fs_pad = fs.masked_fill(~valid[:, :, None], float("nan"))
     with torch.no_grad():
         ref = model(board, fb, fs, valid)["action_map"]
         masked = model(board, fb_pad, fs_pad, valid)["action_map"]
@@ -50,6 +49,7 @@ def main() -> None:
     model(board[:1], fb[:1], fs[:1], valid[:1])["action_map"].square().mean().backward()
     assert model.future_board_encoder.weight.grad is not None
     assert model.future_board_encoder.weight.grad.abs().sum().item() > 0
+    assert model.future_stats_frame_encoder[0].weight.grad.abs().sum().item() > 0
     assert all(p.grad is None for p in model.base.parameters())
 
     # Both checkpoint formats load to the appropriate eval-mode network.
