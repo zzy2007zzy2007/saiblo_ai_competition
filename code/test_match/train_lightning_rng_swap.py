@@ -34,10 +34,10 @@ LABELS = ("original_rng", "mean8_including_original", "mean8_replacements_only")
 
 
 class PerGameFuture:
-    """Small LRU of one-game FutureCaches; batch access keeps H16 decode bounded."""
+    """Bounded LRU of one-game FutureCaches; batch access keeps H16 decode bounded."""
 
     def __init__(self, cache_dir: Path, game_paths: list[Path], spatial_rows: list[np.ndarray],
-                 *, max_open_games: int = 6):
+                 *, max_open_games: int = 192):
         from my_ai.az_intent.distill_future_cache import FutureCache
 
         self.cache_dir = Path(cache_dir)
