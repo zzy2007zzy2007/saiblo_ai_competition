@@ -21430,3 +21430,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261213_225952_c080_runnerup_7_22_20261213/output.log`
 - **result**: C080 对亚军 17/32，先手 4/16、后手 13/16，平均血差 −2.06。与 C077 同种子多赢 6 局，32 局均有效。耗时含过夜暂停。[结果](plan_c075_producer_20261213.md)
+
+## 2026-12-14 08:21:32 — ppo_ban13_l2_check96_20261214
+
+- **commit**: `3473436` (dirty: 9 files)
+- **exit**: 0，用时 262s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_v3_train.py --quiet-future --quiet-future-variant balanced --prealloc-ipc file --resume checkpoints/c074_e3_quiet_balanced_frozen96.pt --resume-allow-missing-explore-state 1 --head-mlp 64 --train-scope quiet-only --critic vsep --gamma 0.99 --gae-lam 1 --aux-lambda 0 --iters-mode total --iters 97 --ban-classes 13 --games-per-iter 48 --workers 8 --minibatch 512 --epochs 4 --ckpt-every 3 --seed 762 --epoch0-rows 128 --threads 1 --pos-source s1hp --board-dtype fp16 --ckpt-roundtrip --device cuda --out-dir training_history/ppo_ban13_l2_check96_20261214
+  ```
+- **output**: `training_history/runs/20261214_082132_ppo_ban13_l2_check96_20261214/output.log`
+- **result**: 首轮 47918 决策复现，36 局重叠掩码逐字节相同，补查 12 局无 L2。全程 373 次金币 ≥200，0 次 ≥260。[结果](plan_c075_producer_20261213.md)
