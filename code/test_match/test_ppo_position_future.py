@@ -72,6 +72,14 @@ def main() -> None:
     assert temporal.future_temporal[2].weight.grad.abs().sum().item() > 0
     assert all(p.grad is None for p in temporal.base.parameters())
 
+    # Distillation trains the base as well. Verify that grads actually reach
+    # the first current-board convolution and both temporal convolutions.
+    student = FuturePositionNet("conv3d", train_base=True)
+    student.load_state_dict(temporal.state_dict())
+    student(board, fb, fs, valid)["action_map"].square().mean().backward()
+    for layer in (student.base[0], student.future_temporal[0], student.future_temporal[2]):
+        assert layer.weight.grad is not None and layer.weight.grad.abs().sum() > 0
+
     # Both checkpoint formats load to the appropriate eval-mode network.
     with tempfile.TemporaryDirectory() as td:
         old = make_position_net(False)

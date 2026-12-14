@@ -1,4 +1,4 @@
-"""Frozen independent position policy with a quiet-future residual branch."""
+"""Independent position policy with a quiet-future residual branch."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -16,17 +16,18 @@ HORIZON = 16
 
 
 class FuturePositionNet(nn.Module):
-    """Old frozen spatial scorer plus a zero-initialized quiet-future residual."""
+    """Freeze the positional base for PPO or train both branches for distillation."""
 
     quiet_future = True
 
-    def __init__(self, variant: str = "linear"):
+    def __init__(self, variant: str = "linear", *, train_base: bool = False):
         super().__init__()
         if variant not in ("linear", "conv3d"):
             raise ValueError(f"unknown future position variant: {variant!r}")
         self.future_variant = variant
         self.base = make_small_posnet(dropout=0.0)
-        self.base.requires_grad_(False)
+        self.train_base = train_base
+        self.base.requires_grad_(train_base)
 
         # Share the 28→8 spatial projection across the 16 future frames, then
         # retain each frame as a separate channel group for the fusion stack.
@@ -72,7 +73,7 @@ class FuturePositionNet(nn.Module):
         clean_board = torch.where(valid_map, future_board, torch.zeros_like(future_board))
         clean_stats = torch.where(valid_bool[:, :, None], future_stats,
                                   torch.zeros_like(future_stats))
-        with torch.no_grad():
+        with torch.set_grad_enabled(self.train_base and torch.is_grad_enabled()):
             base_logits = self.base(board)["action_map"]
         base_features = nn.functional.group_norm(base_logits, 1)
 
@@ -119,7 +120,7 @@ def load_position_checkpoint(path: str | Path, device: str | torch.device = "cpu
     elif fmt == FUTURE_FORMAT:
         config = blob.get("config") or {}
         variant = config.get("future_variant", "linear")
-        net = make_position_net(future=True, variant=variant)
+        net = FuturePositionNet(variant, train_base=config.get("train_base", False))
     else:
         raise ValueError(f"unsupported position checkpoint format: {fmt!r}")
     state = blob.get("model_state")
