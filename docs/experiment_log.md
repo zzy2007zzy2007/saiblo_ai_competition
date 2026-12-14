@@ -21716,3 +21716,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261214_154412_repeat_q_quiet_check_20261214/output.log`
 - **result**: 扣除原始静默首样本后静默 @24 94.30%，3D 网 54.68%。[记录](plan_position_q_noise_20261214.md)
+
+## 2026-12-14 16:05:16 — conv3d_quiet_distill_12ep_20261214
+
+- **commit**: `249086c` (dirty: 9 files)
+- **exit**: 0，用时 1037s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/conv3d_quiet_distill_12ep_20261214 --epochs 12 --batch-size 128 --seed 20261130 --arms quiet --device cuda --future-variant conv3d
+  ```
+- **output**: `training_history/runs/20261214_160516_conv3d_quiet_distill_12ep_20261214/output.log`
+- **result**: 第 5 轮静默验证 balanced CE 4.02423 最低，闪电 @24 53.26%。[记录](plan_quiet_distill_20261214.md)
+
+## 2026-12-14 16:22:36 — quiet_rng_divergence_20261214
+
+- **commit**: `75da2ba` (dirty: 9 files)
+- **exit**: 0，用时 225s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/quiet_rng_divergence.py --workers 8 --out training_history/quiet_rng_divergence_20261214/report.json
+  ```
+- **output**: `training_history/runs/20261214_162236_quiet_rng_divergence_20261214/output.log`
+- **result**: 192 局 1255814 候选，第一回合 RNG 不同 71.35%。[记录](plan_quiet_distill_20261214.md)
+
+## 2026-12-14 16:26:21 — quiet_distill_cross_20261214
+
+- **commit**: `75da2ba` (dirty: 9 files)
+- **exit**: 1，用时 99s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_quiet_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --q-checkpoint checkpoints/position_q_conv3d_h16_ep05_20261214.pt --quiet-checkpoint training_history/conv3d_quiet_distill_12ep_20261214/position_quiet.pt --out training_history/conv3d_quiet_distill_12ep_20261214/cross.json --device cuda --batch-size 128
+  ```
+- **output**: `training_history/runs/20261214_162621_quiet_distill_cross_20261214/output.log`
+- **result**: 输出 JSON 后打印闪电分组名出错，修正并重跑。[记录](plan_quiet_distill_20261214.md)
+
+## 2026-12-14 16:28:15 — quiet_distill_cross_20261214_fix
+
+- **commit**: `b394062` (dirty: 9 files)
+- **exit**: 0，用时 97s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_quiet_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --q-checkpoint checkpoints/position_q_conv3d_h16_ep05_20261214.pt --quiet-checkpoint training_history/conv3d_quiet_distill_12ep_20261214/position_quiet.pt --out training_history/conv3d_quiet_distill_12ep_20261214/cross_verified.json --device cuda --batch-size 128
+  ```
+- **output**: `training_history/runs/20261214_162815_quiet_distill_cross_20261214_fix/output.log`
+- **result**: 重跑通过，前后 JSON SHA256 相同。按 Q 评测静默网闪电 @24 54.10%，建塔 @8 44.21%。[记录](plan_quiet_distill_20261214.md)
