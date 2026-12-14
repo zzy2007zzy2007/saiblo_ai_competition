@@ -70,7 +70,7 @@
 | **C078 · Quiet108-Ban13** | 禁生产塔续训 | C074 禁类 13 续训至 iter108，推理禁 13，top-1 + S1HP，无额外搜索或叶值 | 对 C079 39/64，ΔHP +3.08。[方案](plan_c075_producer_20261213.md) |
 | **C079 · Quiet96-Ban13** | 同掩码对照 | C074 iter96 仅推理禁 13，top-1 + S1HP，无额外搜索或叶值 | 对 C078 25/64。[方案](plan_c075_producer_20261213.md) |
 | **C080 · M52-Quiet108-NoProducer** | 禁生产塔续训部署 | C077 仅换 C078 actor，保留禁生产塔、额外 HOLD、M52 8×64 H16 和原 E3 critic | 对亚军 17/32，先 4 后 13，平均血差 −2.06。[结果](plan_c075_producer_20261213.md) |
-| **C081 · E3-PosFuture12** | 未来位置挑战臂 | 固定 E3 top-1 选类，旧位置网冻结加 H16 静默分支训练 12 轮，合法位置 top-1，无搜索和叶值 | 待测 C082。[方案](plan_position_future_20261214.md) |
+| **C081 · E3-PosFuture50** | 未来位置挑战臂 | 固定 E3 top-1 选类，旧位置网冻结加 H16 静默分支训练 50 轮，合法位置 top-1，无搜索和叶值 | 待测 C082。[方案](plan_position_future_20261214.md) |
 | **C082 · E3-Pos150** | 原位置对照 | 同 E3 top-1，原位置 PPO iter150 合法位置 top-1，无搜索和叶值 | 待测 C081。[方案](plan_position_future_20261214.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。
