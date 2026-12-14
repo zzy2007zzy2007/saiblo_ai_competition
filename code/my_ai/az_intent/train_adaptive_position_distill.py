@@ -23,6 +23,7 @@ from my_ai.az_intent.train_pos_rng import make_small_posnet  # noqa: E402
 
 SPATIAL_CLASSES = frozenset((0, 17, 18, 19, 20))
 FORMAT = "adaptive_position_distill/1"
+FUTURE_FORMAT = "ppo_independent_position_future/1"
 
 
 def manifest(data_dir: Path, train_iters: tuple[int, ...],
@@ -108,27 +109,31 @@ def load_rows(files: list[Path], *, q_temperature: float, max_samples: int = 0) 
     return rows
 
 
-def batches(rows: dict, indices: np.ndarray, device: str, target_name: str) -> tuple:
+def batches(rows: dict, indices: np.ndarray, device: str, target_name: str,
+            future_cache=None) -> tuple:
     board = torch.from_numpy(rows["board"][indices].astype(np.float32)).to(device)
     cls = torch.from_numpy(rows["cls"][indices]).to(device)
     mask = torch.from_numpy(rows["mask"][indices]).to(device)
     target = torch.from_numpy(rows[f"target_{target_name}"][indices]).to(device)
-    return board, cls, mask, target
+    future = future_cache.batch(indices, device) if future_cache is not None else None
+    return board, cls, mask, target, future
 
 
-def logits_for(net, board, cls, mask):
-    out = net(board)["action_map"][torch.arange(len(cls), device=board.device), cls]
+def logits_for(net, board, cls, mask, future=None):
+    out = net(board, **(future or {}))["action_map"][torch.arange(len(cls), device=board.device), cls]
     return out.reshape(-1, 361).masked_fill(~mask, -1e9)
 
 
-def summarize(net, rows: dict, target_name: str, device: str, batch_size: int) -> dict:
+def summarize(net, rows: dict, target_name: str, device: str, batch_size: int,
+              future_cache=None) -> dict:
     net.eval()
     all_pred, all_scores, ce = [], [], []
     with torch.no_grad():
         for ix in np.array_split(np.arange(len(rows["cls"])),
                                  max(1, int(np.ceil(len(rows["cls"]) / batch_size)))):
-            board, cls, mask, target = batches(rows, ix, device, target_name)
-            logp = torch.log_softmax(logits_for(net, board, cls, mask), dim=1)
+            board, cls, mask, target, future = batches(rows, ix, device, target_name,
+                                                       future_cache=future_cache)
+            logp = torch.log_softmax(logits_for(net, board, cls, mask, future), dim=1)
             all_pred.append(logp.argmax(1).cpu().numpy())
             all_scores.append(logp.cpu().numpy())
             ce.append((-(target * logp).sum(1)).cpu().numpy())
@@ -180,13 +185,20 @@ def training_indices(rows: dict, rng: np.random.Generator) -> np.ndarray:
     return chosen
 
 
-def train_arm(name: str, initial: dict, train: dict, val: dict, args, out_dir: Path) -> dict:
+def train_arm(name: str, initial: dict | None, train: dict, val: dict, args, out_dir: Path,
+              train_future_cache=None, val_future_cache=None) -> dict:
     torch.manual_seed(args.seed)
-    net = make_small_posnet(in_ch=28, ch=32, n_conv=6, n_out=24, dropout=0.0).to(args.device)
-    net.load_state_dict(initial, strict=True)
+    if train_future_cache is not None:
+        from my_ai.az_intent.ppo_position_future import FuturePositionNet
+
+        net = FuturePositionNet(variant="conv3d", train_base=True).to(args.device)
+    else:
+        net = make_small_posnet(in_ch=28, ch=32, n_conv=6, n_out=24, dropout=0.0).to(args.device)
+        net.load_state_dict(initial, strict=True)
     opt = torch.optim.Adam(net.parameters(), lr=args.lr, betas=(0.9, 0.95))
     rng = np.random.default_rng(args.seed + 119)
-    before = summarize(net, val, name, args.device, args.batch_size)
+    before = summarize(net, val, name, args.device, args.batch_size,
+                       future_cache=val_future_cache)
     print(f"[{name}] epoch=0 val={json.dumps(before, ensure_ascii=False)}", flush=True)
     best_ce, best_epoch, best_state, best_report = before["balanced_ce"], 0, copy.deepcopy(net.state_dict()), before
     fixed_epoch_report = None
@@ -195,8 +207,9 @@ def train_arm(name: str, initial: dict, train: dict, val: dict, args, out_dir: P
         net.train()
         loss_sum = 0.0
         for ix in np.array_split(order, int(np.ceil(len(order) / args.batch_size))):
-            board, cls, mask, target = batches(train, ix, args.device, name)
-            logits = logits_for(net, board, cls, mask)
+            board, cls, mask, target, future = batches(
+                train, ix, args.device, name, future_cache=train_future_cache)
+            logits = logits_for(net, board, cls, mask, future)
             logp = torch.log_softmax(logits, dim=1)
             loss = -(target * logp).sum(1).mean()
             if name == "q" and args.top1_aux_weight > 0:
@@ -212,7 +225,8 @@ def train_arm(name: str, initial: dict, train: dict, val: dict, args, out_dir: P
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
             loss_sum += float(loss.detach()) * len(ix)
-        report = summarize(net, val, name, args.device, args.batch_size)
+        report = summarize(net, val, name, args.device, args.batch_size,
+                           future_cache=val_future_cache)
         if epoch == 6:
             fixed_epoch_report = report
         print(f"[{name}] epoch={epoch} train_loss={loss_sum/len(order):.5f} "
@@ -221,12 +235,23 @@ def train_arm(name: str, initial: dict, train: dict, val: dict, args, out_dir: P
             best_ce, best_epoch, best_state, best_report = (report["balanced_ce"], epoch,
                                                             copy.deepcopy(net.state_dict()), report)
     path = out_dir / f"position_{name}.pt"
-    torch.save({"format": FORMAT, "target": name, "model_state": best_state,
+    future_mode = train_future_cache is not None
+    checkpoint = {"format": FUTURE_FORMAT if future_mode else FORMAT,
+                "target": name, "model_state": best_state,
                 "spec": {"in_ch": 28, "ch": 32, "n_conv": 6, "n_out": 24, "dropout": 0.0},
                 "best_epoch": best_epoch, "val": best_report,
                 "train_iters": list(args.train_iters), "val_iters": list(args.val_iters),
                 "q_temperature": args.q_temperature,
-                "top1_aux_weight": args.top1_aux_weight if name == "q" else 0.0}, path)
+                "top1_aux_weight": args.top1_aux_weight if name == "q" else 0.0}
+    if future_mode:
+        checkpoint["config"] = {"future_variant": "conv3d", "train_base": True}
+        checkpoint["train_config"] = {"epochs": args.epochs, "batch_size": args.batch_size,
+                                       "lr": args.lr, "seed": args.seed,
+                                       "q_temperature": args.q_temperature,
+                                       "top1_aux_weight": args.top1_aux_weight,
+                                       "train_iters": list(args.train_iters),
+                                       "val_iters": list(args.val_iters)}
+    torch.save(checkpoint, path)
     return {"checkpoint": str(path), "best_epoch": best_epoch, "initial": before,
             "best": best_report, "epoch6": fixed_epoch_report}
 
@@ -246,6 +271,8 @@ def main() -> int:
     ap.add_argument("--max-samples", type=int, default=0, help="smoke only; per split")
     ap.add_argument("--top1-aux-weight", type=float, default=0.0,
                     help="Q arm auxiliary weight on mass assigned to exact teacher-max legal cells")
+    ap.add_argument("--future-cache", type=Path, default=None,
+                    help="enable conv3d quiet-future Q distillation using a prepared cache directory")
     ap.add_argument("--arms", nargs="+", choices=("q", "n"), default=("q", "n"),
                     help="arms to train; default preserves the historical Q/N run")
     ap.add_argument("--dry-run", action="store_true")
@@ -254,6 +281,8 @@ def main() -> int:
         ap.error("invalid temperature, epochs, or batch size")
     if set(args.val_iters) & set(args.train_iters):
         ap.error("validation iters must be excluded from training")
+    if args.future_cache is not None and args.arms != ["q"]:
+        ap.error("--future-cache requires --arms q")
     args.train_iters = tuple(args.train_iters)
     args.val_iters = tuple(args.val_iters)
     torch.set_num_threads(2)
@@ -261,6 +290,18 @@ def main() -> int:
     tr_files, va_files = manifest(args.data_dir, args.train_iters, args.val_iters)
     train = load_rows(tr_files, q_temperature=args.q_temperature, max_samples=args.max_samples)
     val = load_rows(va_files, q_temperature=args.q_temperature, max_samples=args.max_samples)
+    train_future_cache = val_future_cache = None
+    if args.future_cache is not None:
+        from my_ai.az_intent.distill_future_cache import FutureCache
+
+        train_future_cache = FutureCache(args.future_cache, tr_files)
+        val_future_cache = FutureCache(args.future_cache, va_files)
+        train_mismatch = (len(train_future_cache) < len(train["cls"])
+                          or (not args.max_samples and len(train_future_cache) != len(train["cls"])))
+        val_mismatch = (len(val_future_cache) < len(val["cls"])
+                        or (not args.max_samples and len(val_future_cache) != len(val["cls"])))
+        if train_mismatch or val_mismatch:
+            ap.error("future cache row counts do not match the filtered distillation split")
     print(f"[data] train_games={len(tr_files)} val_games={len(va_files)} "
           f"train={len(train['cls'])} val={len(val['cls'])} "
           f"train_counts={train['counts']} val_counts={val['counts']}", flush=True)
@@ -268,16 +309,22 @@ def main() -> int:
     if args.dry_run:
         return 0
     torch.manual_seed(args.seed)
-    initial = copy.deepcopy(make_small_posnet(in_ch=28, ch=32, n_conv=6, n_out=24,
-                                               dropout=0.0).state_dict())
+    initial = (None if train_future_cache is not None else
+               copy.deepcopy(make_small_posnet(in_ch=28, ch=32, n_conv=6, n_out=24,
+                                               dropout=0.0).state_dict()))
     result = {"format": FORMAT, "data_dir": str(args.data_dir),
               "train_iters": list(args.train_iters), "val_iters": list(args.val_iters),
               "train_games": len(tr_files), "val_games": len(va_files),
               "train_counts": train["counts"], "val_counts": val["counts"],
               "q_temperature": args.q_temperature, "seed": args.seed,
               "top1_aux_weight": args.top1_aux_weight, "arms": {}}
+    if train_future_cache is not None:
+        result["future_config"] = {"future_variant": "conv3d", "train_base": True,
+                                   "cache_dir": str(args.future_cache)}
     for name in args.arms:
-        result["arms"][name] = train_arm(name, initial, train, val, args, args.out_dir)
+        result["arms"][name] = train_arm(
+            name, initial, train, val, args, args.out_dir,
+            train_future_cache=train_future_cache, val_future_cache=val_future_cache)
         (args.out_dir / "report.json").write_text(json.dumps(result, indent=2, ensure_ascii=False),
                                                   encoding="utf-8")
     return 0
