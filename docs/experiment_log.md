@@ -21804,3 +21804,91 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261214_175814_lightning_rng_swap_equal_train_20261214/output.log`
 - **result**: 8 流均分训练相对单流，原流 @24 +1.38 个百分点，独立均分 +4.94。[记录](plan_lightning_rng_swap_20261214.md)
+
+## 2026-12-14 18:36:21 — ppo_leaf_smoke_20261214
+
+- **commit**: `09417d0` (dirty: 9 files)
+- **exit**: 0，用时 11s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_leaf_train.py --out-dir training_history/ppo_leaf_smoke_20261214 --workers 2 --games 2 --iters 2 --max-rounds 48
+  ```
+- **output**: `training_history/runs/20261214_183621_ppo_leaf_smoke_20261214/output.log`
+- **result**: 2×2 局 48 步联调通过。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-14 18:37:49 — ppo_leaf_pilot_2x8_20261214
+
+- **commit**: `09417d0` (dirty: 9 files)
+- **exit**: 0，用时 75s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_leaf_train.py --out-dir training_history/ppo_leaf_pilot_2x8_20261214 --workers 8 --games 8 --iters 2
+  ```
+- **output**: `training_history/runs/20261214_183749_ppo_leaf_pilot_2x8_20261214/output.log`
+- **result**: 完整 2×8 局联调每轮约 33 秒。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-14 18:39:09 — ppo_leaf_top2_h16_20x64_20261214
+
+- **commit**: `eec249e` (dirty: 9 files)
+- **exit**: 0，用时 4902s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_leaf_train.py --out-dir training_history/ppo_leaf_top2_h16_20x64_20261214 --workers 10 --games 64 --iters 20
+  ```
+- **output**: `training_history/runs/20261214_183909_ppo_leaf_top2_h16_20x64_20261214/output.log`
+- **result**: 20×64 局完成，1,280 局全部终局，采集 601,987 个决策。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-14 20:00:57 — c086_vs_c085_64_20261214
+
+- **commit**: `ae43f44` (dirty: 9 files)
+- **exit**: 0，用时 327s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754100 8754101 8754102 8754103 8754104 8754105 8754106 8754107 8754108 8754109 8754110 8754111 8754112 8754113 8754114 8754115 8754116 8754117 8754118 8754119 8754120 8754121 8754122 8754123 8754124 8754125 8754126 8754127 8754128 8754129 8754130 8754131 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT=training_history/ppo_leaf_top2_h16_20x64_20261214/iter0020.pt --mcts-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 420 --out-dir training_history/c086_vs_c085_64_20261214
+  ```
+- **output**: `training_history/runs/20261214_200057_c086_vs_c085_64_20261214/output.log`
+- **result**: C086 首测 37/64，ΔHP +3.81。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-14 20:06:29 — c085_vs_c015_64_20261214
+
+- **commit**: `c51ea27` (dirty: 9 files)
+- **exit**: 0，用时 247s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754100 8754101 8754102 8754103 8754104 8754105 8754106 8754107 8754108 8754109 8754110 8754111 8754112 8754113 8754114 8754115 8754116 8754117 8754118 8754119 8754120 8754121 8754122 8754123 8754124 8754125 8754126 8754127 8754128 8754129 8754130 8754131 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_TEMP=0 --retry-invalid 1 --game-timeout-s 420 --out-dir training_history/c085_vs_c015_64_20261214
+  ```
+- **output**: `training_history/runs/20261214_200629_c085_vs_c015_64_20261214/output.log`
+- **result**: C085 对 C015 为 64/64，ΔHP +32.09。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-14 20:10:43 — c086_vs_c085_128_20261214
+
+- **commit**: `c51ea27` (dirty: 9 files)
+- **exit**: 0，用时 606s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754132 8754133 8754134 8754135 8754136 8754137 8754138 8754139 8754140 8754141 8754142 8754143 8754144 8754145 8754146 8754147 8754148 8754149 8754150 8754151 8754152 8754153 8754154 8754155 8754156 8754157 8754158 8754159 8754160 8754161 8754162 8754163 8754164 8754165 8754166 8754167 8754168 8754169 8754170 8754171 8754172 8754173 8754174 8754175 8754176 8754177 8754178 8754179 8754180 8754181 8754182 8754183 8754184 8754185 8754186 8754187 8754188 8754189 8754190 8754191 8754192 8754193 8754194 8754195 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT=training_history/ppo_leaf_top2_h16_20x64_20261214/iter0020.pt --mcts-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 420 --out-dir training_history/c086_vs_c085_128_20261214
+  ```
+- **output**: `training_history/runs/20261214_201043_c086_vs_c085_128_20261214/output.log`
+- **result**: C086 独立复测 65/128，ΔHP +0.95。合计 102/192。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-14 20:20:57 — c086_vs_c015_64_20261214
+
+- **commit**: `c51ea27` (dirty: 9 files)
+- **exit**: 0，用时 267s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754100 8754101 8754102 8754103 8754104 8754105 8754106 8754107 8754108 8754109 8754110 8754111 8754112 8754113 8754114 8754115 8754116 8754117 8754118 8754119 8754120 8754121 8754122 8754123 8754124 8754125 8754126 8754127 8754128 8754129 8754130 8754131 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_v3_ai.py --flat-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT=training_history/ppo_leaf_top2_h16_20x64_20261214/iter0020.pt --mcts-env AZAI_PPO_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_POS_SOURCE=s1hp;AZAI_PPO_V3_POS_SOURCE=s1hp;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_PPO_TEMP=0 --retry-invalid 1 --game-timeout-s 420 --out-dir training_history/c086_vs_c015_64_20261214
+  ```
+- **output**: `training_history/runs/20261214_202057_c086_vs_c015_64_20261214/output.log`
+- **result**: C086 对 C015 为 64/64，ΔHP +35.03。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-14 20:25:32 — c086_runnerup_7_22_20261214
+
+- **commit**: `c51ea27` (dirty: 10 files)
+- **exit**: 0，用时 3138s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_PPO_LEAF_CKPT=checkpoints/ppo_leaf_e3_top2_h16_iter0020.pt MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_c086_runnerup_7_22_20261214 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c086_runnerup_7_22_20261214 --jobs=8 --ai0=code/test_match/ppo_leaf_ai.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261214_202532_c086_runnerup_7_22_20261214/output.log`
+- **result**: C086 对亚军 14/32，ΔHP −1.97。[记录](plan_ppo_leaf_scorer_20261214.md)
