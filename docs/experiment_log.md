@@ -21892,3 +21892,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261214_202532_c086_runnerup_7_22_20261214/output.log`
 - **result**: C086 对亚军 14/32，ΔHP −1.97。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-14 21:28:23 — c085_vs_c002_64_8754200_20261214
+
+- **commit**: `c231129` (dirty: 9 files)
+- **exit**: 0，用时 1748s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c085_vs_c002_64_8754200_20261214 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754200 8754201 8754202 8754203 8754204 8754205 8754206 8754207 8754208 8754209 8754210 8754211 8754212 8754213 8754214 8754215 8754216 8754217 8754218 8754219 8754220 8754221 8754222 8754223 8754224 8754225 8754226 8754227 8754228 8754229 8754230 8754231 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=1;AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c085_vs_c002_64_8754200_20261214
+  ```
+- **output**: `training_history/runs/20261214_212823_c085_vs_c002_64_8754200_20261214/output.log`
+- **result**: C085 对 C002 为 45/64，ΔHP +9.13。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-14 21:57:37 — c086_vs_c002_64_8754200_20261214
+
+- **commit**: `c231129` (dirty: 9 files)
+- **exit**: 0，用时 1593s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c086_vs_c002_64_8754200_20261214 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754200 8754201 8754202 8754203 8754204 8754205 8754206 8754207 8754208 8754209 8754210 8754211 8754212 8754213 8754214 8754215 8754216 8754217 8754218 8754219 8754220 8754221 8754222 8754223 8754224 8754225 8754226 8754227 8754228 8754229 8754230 8754231 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT=checkpoints/ppo_leaf_e3_top2_h16_iter0020.pt --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=1;AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c086_vs_c002_64_8754200_20261214
+  ```
+- **output**: `training_history/runs/20261214_215737_c086_vs_c002_64_8754200_20261214/output.log`
+- **result**: C086 对 C002 为 53/64，ΔHP +17.17。[记录](plan_ppo_leaf_scorer_20261214.md)
