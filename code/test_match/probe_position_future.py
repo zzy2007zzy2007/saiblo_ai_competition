@@ -48,7 +48,7 @@ def check_policies(path, text, seed, seat, args):
 
 
 @torch.inference_mode()
-def probe(game, seat, op, model, counts):
+def probe(game, seat, op, model, counts, *, verify_choice=True):
     cls = P._op_class(op)
     if cls not in (0, 16, 17):
         return
@@ -68,7 +68,7 @@ def probe(game, seat, op, model, counts):
         return cells[int(scores[tuple(zip(*cells))].argmax())]
 
     real = pick(model, **inputs)
-    if choices[real].to_protocol_tokens() != op.to_protocol_tokens():
+    if verify_choice and choices[real].to_protocol_tokens() != op.to_protocol_tokens():
         raise ValueError(f"replay disagrees with deployed position at round {game.round_index} seat {seat}")
     row = counts[cls]
     row["n"] += 1
@@ -79,10 +79,40 @@ def probe(game, seat, op, model, counts):
         row[label] += int(pick(model, **(inputs | change)) != real)
 
 
+def probe_training(shard, n_games, model):
+    """Condition on the recorded class, not its sampled position."""
+    from replay_min import ShardReader
+    from replay_adaptive_decisions import Operation, OperationType
+
+    counts = defaultdict(Counter)
+    with ShardReader(shard) as reader:
+        for i in range(n_games):
+            replay = reader.get_game(k=i)
+            game = GameStateFacade.initial(seed=replay["seed"], cold_handle_rule_illegal=False)
+            for rnd, p0, p1 in replay["rounds"]:
+                if game.round_index != rnd or game.terminal:
+                    raise ValueError(f"bad replay at game {i}, round {rnd}")
+                for seat, tokens in enumerate((p0, p1)):
+                    ops = [Operation(OperationType(t[0]), *t[1:]) for t in tokens]
+                    if any(not game.can_apply_operation(seat, op) for op in ops) or len(ops) > 1:
+                        raise ValueError(f"invalid position PPO action in game {i}, round {rnd}")
+                    if seat == i % 2 and ops:
+                        probe(game, seat, ops[0], model, counts, verify_choice=False)
+                    game.apply_operation_list(seat, ops)
+                    if game.terminal:
+                        break
+                if not game.terminal:
+                    game.advance_round()
+    return dict(shard=str(shard), n_games=n_games, changed=counts)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--directory", type=Path, required=True)
-    parser.add_argument("--seeds", type=_seed_values, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--directory", type=Path)
+    source.add_argument("--training-shard", type=Path)
+    parser.add_argument("--training-games", type=int, default=8)
+    parser.add_argument("--seeds", type=_seed_values)
     parser.add_argument("--checkpoint", required=True, help="A: future position net")
     parser.add_argument("--actor", default="checkpoints/ppo_e3_s1hp_mlp_iter0150.pt")
     parser.add_argument("--control", help="B: legacy position net (omit for S1HP)")
@@ -91,6 +121,15 @@ def main():
     args = parser.parse_args()
     torch.set_num_threads(1)
     model = load_position_checkpoint(args.checkpoint)
+    if args.training_shard:
+        report = probe_training(args.training_shard, args.training_games, model)
+        report["checkpoint"] = args.checkpoint
+        print(json.dumps(report))
+        with args.out.open("x", encoding="utf-8") as f:
+            json.dump(report, f, indent=2)
+        return
+    if not args.seeds:
+        parser.error("--directory requires --seeds")
     counts = defaultdict(Counter)
     games = []
     for i, seed in enumerate(args.seeds):
