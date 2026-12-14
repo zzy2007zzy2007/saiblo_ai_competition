@@ -104,12 +104,13 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--games-per-iter", type=int, default=64)
+    p.add_argument("--split", choices=("train", "val"), default="val")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     files = []
-    for it in (9, 10, 11):
+    for it in (range(1, 9) if args.split == "train" else (9, 10, 11)):
         group = sorted(DATA.glob(f"iter{it:04d}_game*_seed*.npz"))
         assert len(group) == 64
         files.extend(np.random.default_rng([20261214, it]).permutation(group)[:args.games_per_iter])
