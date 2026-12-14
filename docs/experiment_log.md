@@ -21672,3 +21672,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261214_140215_q_distill_scale_pair_20261214/output.log`
 - **result**: 512 对 256 局闪电 @24 多命中 73/4634，提升 1.58 个百分点，按局配对区间 [+0.51,+2.65]。[记录](plan_conv3d_q_distill_20261214.md)
+
+## 2026-12-14 15:26:37 — m52_pos_noise_20261214
+
+- **commit**: `dd0b272` (dirty: 9 files)
+- **exit**: 0，用时 5s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/analyze_m52_position_noise.py --input training_history/m52_flat_top1_stability_n512_20261208/raw.jsonl --out training_history/m52_pos_noise_20261214/report.json
+  ```
+- **output**: `training_history/runs/20261214_152637_m52_pos_noise_20261214/output.log`
+- **result**: M52 闪电 8 格独立 n64 同首选 73.88%，互含前三 96.55%。[记录](plan_position_q_noise_20261214.md)
+
+## 2026-12-14 15:25:43 — repeat_q_lightning_192_20261214
+
+- **commit**: `9e6744a` (dirty: 9 files)
+- **exit**: 0，用时 1072s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_PPO_V3_ADAPTIVE_LEAF_SOURCE=critic AZAI_PPO_V3_ADAPTIVE_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt AZAI_PPO_V3_ADAPTIVE_EVAL_BATCH=8 AZAI_PPO_V3_ADAPTIVE_B_PER_CAND=16 AZAI_PPO_V3_ADAPTIVE_BETA=5 AZAI_PPO_V3_ADAPTIVE_B_CAP=1024 AZAI_PPO_V3_ADAPTIVE_SPARSE_ROUNDS=1,4,8 AZAI_PPO_V3_ADAPTIVE_SPARSE_BOTH=0 AZAI_PPO_V3_ADAPTIVE_PREFIX=1 AZAI_PPO_V3_ADAPTIVE_PREFIX_MODE=full AZAI_PPO_V3_ADAPTIVE_PREFIX_MAX_NODES=100000 AZAI_FLAT_PROB_MODE=const AZAI_FLAT_ACT_PROB=1 AZAI_PPO_V3_POS_MAX_MS=20000 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/repeat_q_teacher.py --workers 10 --out training_history/repeat_q_lightning_192_20261214
+  ```
+- **output**: `training_history/runs/20261214_152543_repeat_q_lightning_192_20261214/output.log`
+- **result**: 192 局 4634 次闪电重搜，每局首条控制复现误差 0。[记录](plan_position_q_noise_20261214.md)
+
+## 2026-12-14 15:43:35 — evaluate_repeat_q_20261214
+
+- **commit**: `8edfc7d` (dirty: 9 files)
+- **exit**: 0，用时 12s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/score_repeated_q.py --repeat training_history/repeat_q_lightning_192_20261214
+  ```
+- **output**: `training_history/runs/20261214_154335_evaluate_repeat_q_20261214/output.log`
+- **result**: 搜索互召回 @24 99.44%，3D 网对新标签 55.85%。[记录](plan_position_q_noise_20261214.md)
+
+## 2026-12-14 15:44:12 — repeat_q_quiet_check_20261214
+
+- **commit**: `cd53e62` (dirty: 9 files)
+- **exit**: 0，用时 9s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/score_repeated_q.py --repeat training_history/repeat_q_lightning_192_20261214
+  ```
+- **output**: `training_history/runs/20261214_154412_repeat_q_quiet_check_20261214/output.log`
+- **result**: 扣除原始静默首样本后静默 @24 94.30%，3D 网 54.68%。[记录](plan_position_q_noise_20261214.md)
