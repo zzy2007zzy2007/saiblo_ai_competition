@@ -21562,3 +21562,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261214_111347_c084_vs_c083_position_64_20261214/output.log`
 - **result**: C084 对 C083 3/64，平均血差 −12.25，64 局原生有效。[记录](plan_position_conv3d_20261214.md)
+
+## 2026-12-14 11:52:11 — qdistill_replay_h16_20261214
+
+- **commit**: `390f565` (dirty: 9 files)
+- **exit**: 0，用时 223s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/distill_future_cache.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --cache-dir training_history/qdistill_h16_cache_20261214 --workers 8
+  ```
+- **output**: `training_history/runs/20261214_115211_qdistill_replay_h16_20261214/output.log`
+- **result**: 704 局 171079 条样本，重建全部成功，复用一局已验缓存。[记录](plan_conv3d_q_distill_20261214.md)
+
+## 2026-12-14 11:55:58 — conv3d_q_distill_12ep_20261214
+
+- **commit**: `390f565` (dirty: 9 files)
+- **exit**: 0，用时 993s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/conv3d_q_distill_12ep_20261214 --epochs 12 --batch-size 128 --seed 20261130 --arms q --device cuda
+  ```
+- **output**: `training_history/runs/20261214_115558_conv3d_q_distill_12ep_20261214/output.log`
+- **result**: Q 蒸馏 12 epochs，按 balanced CE 选中 epoch 5，CE 4.00049。[记录](plan_conv3d_q_distill_20261214.md)
+
+## 2026-12-14 12:12:46 — conv3d_q_distill_eval_20261214
+
+- **commit**: `390f565` (dirty: 9 files)
+- **exit**: 0，用时 95s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_future_q_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --baseline training_history/top1_position_distill_20261206/control_repro/position_q.pt --checkpoint training_history/conv3d_q_distill_12ep_20261214/position_q.pt --out training_history/conv3d_q_distill_12ep_20261214/eval.json --device cuda
+  ```
+- **output**: `training_history/runs/20261214_121246_conv3d_q_distill_eval_20261214/output.log`
+- **result**: 逐局等权的闪电 @24 差值 +2.47pp，按决策加权见下一条。[记录](plan_conv3d_q_distill_20261214.md)
+
+## 2026-12-14 12:14:41 — conv3d_q_distill_eval_paired_20261214
+
+- **commit**: `3cbf828` (dirty: 9 files)
+- **exit**: 0，用时 94s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_future_q_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --baseline training_history/top1_position_distill_20261206/control_repro/position_q.pt --checkpoint training_history/conv3d_q_distill_12ep_20261214/position_q.pt --out training_history/conv3d_q_distill_12ep_20261214/eval_paired.json --device cuda
+  ```
+- **output**: `training_history/runs/20261214_121441_conv3d_q_distill_eval_paired_20261214/output.log`
+- **result**: 闪电 @24 从 2447 增至 2554/4634，按局配对重采样 +2.31pp，95% 区间 [+1.01,+3.55]pp。[记录](plan_conv3d_q_distill_20261214.md)
