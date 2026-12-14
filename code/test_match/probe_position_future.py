@@ -15,11 +15,11 @@ from audit_quiet_future_mirror import (
     ACTION, COMMON, GameStateFacade, LABEL, ROOT, _path_key, _seed_values,
     outcomes, parse_action, read_engine_result,
 )
-from my_ai.az_intent.ppo_position_future import future_inputs, load_position_checkpoint
+from my_ai.az_intent.ppo_position_future import FuturePositionNet, future_inputs, load_position_checkpoint
 from my_ai.az_intent.ppo_position_train import C, P, legal_position_ops
 
 
-def check_policies(path, text, seed, seat, args):
+def check_policies(path, text, seed, seat, args, control_future):
     for player in (0, 1):
         expected = args.checkpoint if player == seat else args.control
         specs = re.findall(rf"^\[bridge\] AI{player} spec: args=\[\] cwd=None env=(.+)$", text, re.M)
@@ -41,7 +41,7 @@ def check_policies(path, text, seed, seat, args):
         modes = re.findall(r"position_top1=on ckpt=(.+?) future=(True|False)", log)
         if expected:
             if (len(modes) != 1 or _path_key(modes[0][0]) != _path_key(expected)
-                    or modes[0][1] != str(player == seat)):
+                    or modes[0][1] != str(player == seat or control_future)):
                 raise ValueError(f"wrong position policy in {stderr}")
         elif modes:
             raise ValueError(f"expected S1HP in {stderr}")
@@ -115,12 +115,14 @@ def main():
     parser.add_argument("--seeds", type=_seed_values)
     parser.add_argument("--checkpoint", required=True, help="A: future position net")
     parser.add_argument("--actor", default="checkpoints/ppo_e3_s1hp_mlp_iter0150.pt")
-    parser.add_argument("--control", help="B: legacy position net (omit for S1HP)")
+    parser.add_argument("--control", help="B: legacy or future position net (omit for S1HP)")
     parser.add_argument("--probe-pairs", type=int, default=4)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     torch.set_num_threads(1)
     model = load_position_checkpoint(args.checkpoint)
+    if not isinstance(model, FuturePositionNet):
+        parser.error("A must be a quiet-future position checkpoint")
     if args.training_shard:
         report = probe_training(args.training_shard, args.training_games, model)
         report["checkpoint"] = args.checkpoint
@@ -130,6 +132,9 @@ def main():
         return
     if not args.seeds:
         parser.error("--directory requires --seeds")
+    control = load_position_checkpoint(args.control) if args.control else None
+    control_future = isinstance(control, FuturePositionNet)
+    control_counts = defaultdict(Counter)
     counts = defaultdict(Counter)
     games = []
     for i, seed in enumerate(args.seeds):
@@ -138,7 +143,7 @@ def main():
             result = read_engine_result(path, seed, seat, LABEL, LABEL)
             game = GameStateFacade.initial(seed=seed, cold_handle_rule_illegal=False)
             text = path.read_text(encoding="utf-8")
-            check_policies(path, text, seed, seat, args)
+            check_policies(path, text, seed, seat, args, control_future)
             for j, match in enumerate(ACTION.finditer(text)):
                 rnd, side = map(int, match.group(1, 2))
                 if divmod(j, 2) != (rnd, side) or game.terminal:
@@ -146,6 +151,8 @@ def main():
                 ops = parse_action(*match.group(3, 4))
                 if ops and side == seat and i < args.probe_pairs:
                     probe(game, seat, ops[0], model, counts)
+                elif ops and control_future and i < args.probe_pairs:
+                    probe(game, side, ops[0], control, control_counts)
                 game.apply_operation_list(side, ops)
                 if side == 1:
                     game.advance_round()
@@ -158,9 +165,12 @@ def main():
                    pair_wins=Counter(int(a["win"]) + int(b["win"])
                                      for a, b in zip(games[::2], games[1::2])),
                    changed=counts, probe_pairs=min(len(args.seeds), args.probe_pairs))
+    if control_future:
+        summary["control_changed"] = control_counts
     print(json.dumps(summary, ensure_ascii=False))
     with args.out.open("x", encoding="utf-8") as f:
-        json.dump(dict(summary=summary, games=games, checkpoint=args.checkpoint), f, indent=2)
+        json.dump(dict(summary=summary, games=games, checkpoint=args.checkpoint,
+                       control=args.control), f, indent=2)
 
 
 if __name__ == "__main__":
