@@ -21606,3 +21606,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261214_121441_conv3d_q_distill_eval_paired_20261214/output.log`
 - **result**: 闪电 @24 从 2447 增至 2554/4634，按局配对重采样 +2.31pp，95% 区间 [+1.01,+3.55]pp。[记录](plan_conv3d_q_distill_20261214.md)
+
+## 2026-12-14 13:07:59 — linear_q_distill_12ep_20261214
+
+- **commit**: `95b62cb` (dirty: 9 files)
+- **exit**: 0，用时 930s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/train_adaptive_position_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --train-iters 1 2 3 4 5 6 7 8 --val-iters 9 10 11 --out-dir training_history/linear_q_distill_12ep_20261214 --epochs 12 --batch-size 128 --seed 20261130 --arms q --device cuda --future-variant linear
+  ```
+- **output**: `training_history/runs/20261214_130759_linear_q_distill_12ep_20261214/output.log`
+- **result**: 普通 H16 时间压缩第 5 轮验证 balanced CE 4.01210 最低，建塔 @8 44.59%。[记录](plan_conv3d_q_distill_20261214.md)
+
+## 2026-12-14 13:23:31 — linear_q_distill_eval_20261214
+
+- **commit**: `6457f3f` (dirty: 9 files)
+- **exit**: 0，用时 122s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/eval_future_q_distill.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --baseline training_history/top1_position_distill_20261206/control_repro/position_q.pt --checkpoint training_history/linear_q_distill_12ep_20261214/position_q.pt --out training_history/linear_q_distill_12ep_20261214/eval.json --device cuda --compare-future training_history/conv3d_q_distill_12ep_20261214/position_q.pt
+  ```
+- **output**: `training_history/runs/20261214_132331_linear_q_distill_eval_20261214/output.log`
+- **result**: 闪电 @24 普通 53.24%，比旧 CNN 高 0.43 个百分点，比 3D 低 1.88 个百分点。[记录](plan_conv3d_q_distill_20261214.md)
+
+## 2026-12-14 13:25:34 — q_distill_gap_20261214
+
+- **commit**: `6457f3f` (dirty: 9 files)
+- **exit**: 0，用时 117s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/check_q_distill_gap.py --data-dir training_history/ppo_e3_adaptive_critic_k8_beta5_noq_12iter_20261130/distill --future-cache training_history/qdistill_h16_cache_20261214 --baseline training_history/top1_position_distill_20261206/control_repro/position_q.pt --linear training_history/linear_q_distill_12ep_20261214/position_q.pt --conv3d training_history/conv3d_q_distill_12ep_20261214/position_q.pt --out training_history/linear_q_distill_12ep_20261214/train_gap.json --device cuda
+  ```
+- **output**: `training_history/runs/20261214_132534_q_distill_gap_20261214/output.log`
+- **result**: 最佳权重完整训练集与验证集闪电 @24 差距，旧 CNN 3.09、普通 5.45、3D 4.07 个百分点。[记录](plan_conv3d_q_distill_20261214.md)
