@@ -42,18 +42,15 @@ def score_net(net, rows: dict, cache, raw_stats: np.ndarray, device: str,
             board = torch.from_numpy(rows["board"][ix].astype(np.float32)).to(device)
             cls = torch.from_numpy(rows["cls"][ix]).to(device)
             mask = torch.from_numpy(rows["mask"][ix]).to(device)
-            if future_mode == "none":
-                future = None
-            else:
-                future = cache.batch(ix, device)
-                if not isinstance(future, dict) or set(
-                        ("future_board", "future_stats", "future_valid")) - future.keys():
-                    raise ValueError("FutureCache.batch omitted a future input tensor")
-                if future_mode == "repeat_both":
-                    current_stats = torch.from_numpy(raw_stats[ix].astype(np.float32)).to(device)
-                    future = old_eval.make_future_variant(future, board, current_stats, "repeat_both")
-                elif future_mode != "real":
-                    raise ValueError(f"unknown future mode: {future_mode}")
+            future = cache.batch(ix, device)
+            if not isinstance(future, dict) or set(
+                    ("future_board", "future_stats", "future_valid")) - future.keys():
+                raise ValueError("FutureCache.batch omitted a future input tensor")
+            if future_mode == "repeat_both":
+                current_stats = torch.from_numpy(raw_stats[ix].astype(np.float32)).to(device)
+                future = old_eval.make_future_variant(future, board, current_stats, "repeat_both")
+            elif future_mode != "real":
+                raise ValueError(f"unknown future mode: {future_mode}")
             scores[ix] = logits_for(net, board, cls, mask, future).float().cpu().numpy()
     return scores
 
@@ -66,6 +63,7 @@ def target_metrics(scores: np.ndarray, rows: dict, target_name: str) -> dict:
     n = len(rows["cls"])
     values = {f"recall@{k}_pct": np.zeros(n, dtype=np.float64) for k in KS}
     values.update({f"set_nll@{k}": np.zeros(n, dtype=np.float64) for k in KS})
+    values.update({f"regret@{k}": np.zeros(n, dtype=np.float64) for k in KS})
     tie_count = np.zeros(n, dtype=np.int32)
     teacher_ce = np.zeros(n, dtype=np.float64)
     for i in range(n):
@@ -85,6 +83,7 @@ def target_metrics(scores: np.ndarray, rows: dict, target_name: str) -> dict:
             values[f"recall@{k}_pct"][i] = 100.0 * float(np.any(raw[i, top] == max_score))
             target_mass = float(probs[i, top].sum())
             values[f"set_nll@{k}"][i] = -float(np.log(max(target_mass, 1e-30)))
+            values[f"regret@{k}"][i] = float(max_score - np.max(raw[i, top]))
 
     values["teacher_ce"] = teacher_ce
     values["tie_count"] = tie_count.astype(np.float64)
@@ -130,17 +129,24 @@ def bootstrap_diff(left: np.ndarray, right: np.ndarray, rows: dict, game_ids: np
             "bootstrap_reps": reps, "seed": seed}
 
 
-def game_ids_for_rows(files: list[Path], rows: dict) -> np.ndarray:
-    ids = []
+def source_metadata(files: list[Path], rows: dict) -> tuple[np.ndarray, np.ndarray, list[str], np.ndarray]:
+    stats_rows, ids, source_files, source_rows = [], [], [], []
     for file_id, path in enumerate(files):
         with np.load(path, allow_pickle=False) as z:
-            for cls in z["cls"]:
+            classes = z["cls"]
+            stats = z["stats"]
+            if stats.shape != (len(classes), 42):
+                raise ValueError(f"unexpected stats shape in {path}: {stats.shape}")
+            for source_row, cls in enumerate(classes):
                 if int(cls) in (0, 17, 18, 19, 20):
                     ids.append(file_id)
-    result = np.asarray(ids, dtype=np.int32)
-    if len(result) != len(rows["cls"]):
+                    stats_rows.append(np.asarray(stats[source_row]))
+                    source_files.append(str(path))
+                    source_rows.append(source_row)
+    if len(ids) != len(rows["cls"]):
         raise RuntimeError("game-ID mapping does not align with filtered rows")
-    return result
+    return (np.stack(stats_rows), np.asarray(ids, dtype=np.int32), source_files,
+            np.asarray(source_rows, dtype=np.int32))
 
 
 def main() -> int:
@@ -168,30 +174,30 @@ def main() -> int:
     if not np.allclose(rows["target_quiet"].sum(1), 1.0, atol=1e-5):
         raise ValueError("quiet soft targets are not normalized")
 
-    raw_stats, game_ids = old_eval.load_row_metadata(files)
-    if len(raw_stats) != len(rows["cls"]):
-        raise RuntimeError("stats do not align with quiet-enabled load_rows")
-    game_ids = game_ids_for_rows(files, rows)
+    raw_stats, game_ids, source_files, source_rows = source_metadata(files, rows)
     from my_ai.az_intent.distill_future_cache import FutureCache
 
     cache = FutureCache(args.future_cache, files)
     if len(cache) != len(rows["cls"]):
         raise RuntimeError("future-cache rows do not align with validation rows")
 
-    q_net = old_eval.load_baseline(args.q_checkpoint, args.device)
+    q_net = load_position_checkpoint(args.q_checkpoint, device=args.device)
     quiet_net = load_position_checkpoint(args.quiet_checkpoint, device=args.device)
+    if not isinstance(q_net, FuturePositionNet):
+        raise ValueError("Q checkpoint must be a FuturePositionNet")
     if not isinstance(quiet_net, FuturePositionNet):
         raise ValueError("quiet checkpoint must be a FuturePositionNet")
 
-    q_scores = score_net(q_net, rows, cache, raw_stats, args.device,
-                         args.batch_size, future_mode="none")
-    quiet_scores = score_net(quiet_net, rows, cache, raw_stats, args.device,
-                             args.batch_size, future_mode="real")
-    repeat_scores = score_net(quiet_net, rows, cache, raw_stats, args.device,
-                              args.batch_size, future_mode="repeat_both")
-
-    score_sets = {"q_model": q_scores, "q_model_repeat_both": q_scores,
-                  "quiet_model": quiet_scores, "quiet_model_repeat_both": repeat_scores}
+    score_sets = {
+        "q_model_real": score_net(q_net, rows, cache, raw_stats, args.device,
+                                   args.batch_size, future_mode="real"),
+        "q_model_repeat_both": score_net(q_net, rows, cache, raw_stats, args.device,
+                                          args.batch_size, future_mode="repeat_both"),
+        "quiet_model_real": score_net(quiet_net, rows, cache, raw_stats, args.device,
+                                       args.batch_size, future_mode="real"),
+        "quiet_model_repeat_both": score_net(quiet_net, rows, cache, raw_stats, args.device,
+                                              args.batch_size, future_mode="repeat_both"),
+    }
     reports = {}
     metrics_by_arm_target = {}
     for arm, scores in score_sets.items():
@@ -200,26 +206,38 @@ def main() -> int:
             metrics = target_metrics(scores, rows, target)
             metrics_by_arm_target[(arm, target)] = metrics
             arm_report[target] = grouped_summary(metrics, rows)
-        if arm == "q_model_repeat_both":
-            arm_report["input_note"] = "Q baseline has no future branch; repeat_both is an exact no-op."
         reports[arm] = arm_report
 
     bootstraps = {}
     for target in TARGETS:
         for group, cls, k in (("lightning", 17, 24), ("build", 0, 8)):
             metric = f"recall@{k}_pct"
-            qv = metrics_by_arm_target[("q_model", target)][metric]
-            rv = metrics_by_arm_target[("quiet_model", target)][metric]
+            qv = metrics_by_arm_target[("q_model_real", target)][metric]
+            qr = metrics_by_arm_target[("q_model_repeat_both", target)][metric]
+            rv = metrics_by_arm_target[("quiet_model_real", target)][metric]
             repeat = metrics_by_arm_target[("quiet_model_repeat_both", target)][metric]
             key = f"{target}_{group}_recall@{k}"
             bootstraps[key] = {
-                "q_vs_quiet_real": bootstrap_diff(
+                "quiet_minus_q_real": bootstrap_diff(
                     rv, qv, rows, game_ids, cls, reps=args.bootstrap_reps,
-                    seed=args.bootstrap_seed, left_name="quiet_model", right_name="q_model"),
-                "quiet_real_vs_repeat_both": bootstrap_diff(
+                    seed=args.bootstrap_seed, left_name="quiet_model_real", right_name="q_model_real"),
+                "q_real_minus_repeat_both": bootstrap_diff(
+                    qv, qr, rows, game_ids, cls, reps=args.bootstrap_reps,
+                    seed=args.bootstrap_seed, left_name="q_model_real", right_name="q_model_repeat_both"),
+                "quiet_real_minus_repeat_both": bootstrap_diff(
                     rv, repeat, rows, game_ids, cls, reps=args.bootstrap_reps,
                     seed=args.bootstrap_seed, left_name="quiet_model_real", right_name="quiet_model_repeat_both"),
             }
+
+    lightning = rows["cls"] == GROUPS["lightning"]
+    q_q24 = metrics_by_arm_target[("q_model_real", "q")]["recall@24_pct"]
+    quiet_quiet24 = metrics_by_arm_target[("quiet_model_real", "quiet")]["recall@24_pct"]
+    per_lightning = [
+        {"file": source_files[i], "source_row": int(source_rows[i]),
+         "quiet_model_quiet_recall@24": bool(quiet_quiet24[i] > 0),
+         "q_model_q_recall@24": bool(q_q24[i] > 0)}
+        for i in np.flatnonzero(lightning)
+    ]
 
     report = {
         "data_dir": str(args.data_dir), "future_cache": str(args.future_cache),
@@ -229,16 +247,18 @@ def main() -> int:
         "metrics_definition": {
             "recall": "any model top-K legal cell with target's exact maximum score; ties count as hits",
             "set_nll": "mean -log(target soft-label mass covered by the model's legal top-K set)",
+            "regret": "target best legal score minus best target score in the model's legal top-K set",
             "teacher_ce": "full soft-label cross entropy, same masked logits as the trainer",
             "tie_rate": "fraction of decisions with multiple legal candidates exactly tied at target maximum",
             "bootstrap": "paired game resampling, decision-weighted",
         },
         "models": reports,
         "paired_bootstrap": bootstraps,
+        "per_lightning_decision": per_lightning,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    for arm in ("q_model", "quiet_model", "quiet_model_repeat_both"):
+    for arm in ("q_model_real", "q_model_repeat_both", "quiet_model_real", "quiet_model_repeat_both"):
         for target in TARGETS:
             for group in ("build", "lightning"):
                 values = reports[arm][target][group]
