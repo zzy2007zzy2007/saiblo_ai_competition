@@ -37,18 +37,25 @@ def main():
     rows = load_rows(files, q_temperature=0.25)
     cache = FutureCache(CACHE, files)
     ix = np.flatnonzero(rows["cls"] == 17)
-    pred, fresh, games, checks, quiet = [], [], [], [], []
+    pred, fresh, games, checks, quiet, random_only = [], [], [], [], [], []
     for i, path in enumerate(files):
         with np.load(path) as src, np.load(args.repeat / path.name) as z:
             ids = np.flatnonzero(src["cls"] == 17)
             np.testing.assert_array_equal(ids, z["ids"])
             ops, offsets, values = src["candidate_ops"], src["offsets"], src["quiet"]
+            visits, means = src["random_visits"], src["q"].astype(float)
             for j in ids:
                 lo, hi = offsets[j:j+2]
                 xy = ops[lo:hi, 1:3].astype(int)
                 row = np.full(361, -np.inf, dtype=np.float32)
                 row[xy[:, 0]*19 + xy[:, 1]] = values[lo:hi]
                 quiet.append(row)
+                # Original adaptive allocation still depends on quiet.
+                n = visits[lo:hi].astype(float)
+                assert n.min() > 0
+                r = row.copy()
+                r[xy[:, 0]*19 + xy[:, 1]] = ((n+1)*means[lo:hi] - values[lo:hi])/n
+                random_only.append(r)
             fresh.append(z["q"])
             checks.extend(z["errors"])
             games.extend([i]*len(ids))
@@ -71,7 +78,11 @@ def main():
 
     a, b = compare(q1, q2), compare(q2, q1)
     m1, m2 = compare(netq, q1), compare(netq, q2)
+    random_q = np.asarray(random_only)
     for label, data in (("orig_to_repeat", a), ("repeat_to_orig", b), ("net_orig", m1),
+                        ("quiet_orig", compare(np.asarray(quiet), q1)),
+                        ("quiet_random_only", compare(np.asarray(quiet), random_q)),
+                        ("net_random_only", compare(netq, random_q)),
                         ("net_repeat", m2), ("quiet_repeat", compare(np.asarray(quiet), q2)),
                         ("net_two_search_mean", compare(netq, (q1+q2)/2))):
         res[label] = {key: float(val.mean()) for key, val in data.items()}
