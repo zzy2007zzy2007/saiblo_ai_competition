@@ -1,4 +1,4 @@
-"""Evaluate 3D quiet-future Q distillation against the matched CNN baseline."""
+"""Evaluate quiet-future Q distillation against the matched CNN baseline."""
 
 from __future__ import annotations
 
@@ -155,12 +155,48 @@ def paired_game_bootstrap(base: np.ndarray, future: np.ndarray, rows: dict,
             "bootstrap_reps": int(reps), "seed": int(seed)}
 
 
+def paired_checkpoint_bootstrap(main: np.ndarray, compare: np.ndarray, rows: dict,
+                                game_ids: np.ndarray, *, reps: int, seed: int) -> dict:
+    """Paired, decision-weighted game bootstrap for main checkpoint minus comparator."""
+    lightning = rows["cls"] == GROUPS["lightning"]
+    per_game = {}
+    for game_id in np.unique(game_ids[lightning]):
+        take = lightning & (game_ids == game_id)
+        per_game[int(game_id)] = (main[take].sum(), compare[take].sum(), take.sum())
+    if len(per_game) < 2:
+        raise RuntimeError(f"paired bootstrap needs at least two lightning games; found {len(per_game)}")
+    ids = np.asarray(sorted(per_game), dtype=np.int32)
+    pair = np.asarray([per_game[int(i)] for i in ids], dtype=np.float64)
+    delta = pair[:, 0] - pair[:, 1]
+    counts = pair[:, 2]
+    rng = np.random.default_rng(seed)
+    draws = rng.integers(0, len(ids), size=(reps, len(ids)))
+    boot = delta[draws].sum(axis=1) / counts[draws].sum(axis=1)
+    return {"metric": "lightning_q_recall@24",
+            "contrast": "main_checkpoint_minus_compare_future",
+            "direction": "positive favors --checkpoint; negative favors --compare-future",
+            "difference": float(delta.sum() / counts.sum()),
+            "hits_main": int(pair[:, 0].sum()), "hits_compare": int(pair[:, 1].sum()),
+            "equal_game_weight_difference": float((delta / counts).mean()),
+            "ci95": [float(x) for x in np.quantile(boot, [0.025, 0.975])],
+            "games": int(len(ids)), "samples": int(lightning.sum()),
+            "bootstrap_reps": int(reps), "seed": int(seed)}
+
+
+def future_arm_key(net: FuturePositionNet) -> str:
+    if net.future_variant not in ("linear", "conv3d"):
+        raise ValueError(f"unsupported future position variant: {net.future_variant!r}")
+    return f"future_{net.future_variant}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--future-cache", type=Path, required=True)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--compare-future", type=Path, default=None,
+                         help="optional future-position checkpoint compared to --checkpoint")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--batch-size", type=int, default=256)
@@ -186,13 +222,25 @@ def main() -> int:
 
     baseline = load_baseline(args.baseline, args.device)
     future_net = load_position_checkpoint(args.checkpoint, device=args.device)
-    if not isinstance(future_net, FuturePositionNet) or future_net.future_variant != "conv3d":
-        raise ValueError("--checkpoint must be a conv3d FuturePositionNet checkpoint")
+    if not isinstance(future_net, FuturePositionNet):
+        raise ValueError("--checkpoint must be a FuturePositionNet checkpoint")
+    primary_key = future_arm_key(future_net)
+    compare_net = None
+    compare_key = None
+    if args.compare_future is not None:
+        compare_net = load_position_checkpoint(args.compare_future, device=args.device)
+        if not isinstance(compare_net, FuturePositionNet):
+            raise ValueError("--compare-future must be a FuturePositionNet checkpoint")
+        compare_key = f"compare_{future_arm_key(compare_net)}"
 
     base_metrics = score_rows(baseline, rows, cache, raw_stats, args.device,
                               args.batch_size, future_mode="none")
     future_metrics = score_rows(future_net, rows, cache, raw_stats, args.device,
                                 args.batch_size, future_mode="real")
+    compare_metrics = None
+    if compare_net is not None:
+        compare_metrics = score_rows(compare_net, rows, cache, raw_stats, args.device,
+                                     args.batch_size, future_mode="real")
     ablations = {}
     for mode in ("repeat_board", "repeat_stats", "repeat_both"):
         ablations[mode] = score_rows(future_net, rows, cache, raw_stats, args.device,
@@ -204,21 +252,37 @@ def main() -> int:
         "samples": int(len(rows["cls"])), "batch_size": args.batch_size,
         "baseline": {"checkpoint": str(args.baseline),
                      "by_group": summarize_groups(base_metrics, rows)},
-        "future_conv3d": {"checkpoint": str(args.checkpoint),
-                          "by_group": summarize_groups(future_metrics, rows)},
+        primary_key: {"checkpoint": str(args.checkpoint), "variant": future_net.future_variant,
+                      "by_group": summarize_groups(future_metrics, rows)},
         "future_ablation": {mode: summarize_groups(metrics, rows)
                             for mode, metrics in ablations.items()},
         "paired_bootstrap": paired_game_bootstrap(
             base_metrics["q_recall@24"], future_metrics["q_recall@24"], rows, game_ids,
             reps=args.bootstrap_reps, seed=args.bootstrap_seed),
     }
-    for arm in ("baseline", "future_conv3d"):
+    report["paired_bootstrap"]["direction"] = "difference_future_minus_baseline; positive favors --checkpoint"
+    report["paired_bootstrap"]["main_checkpoint"] = str(args.checkpoint)
+    if compare_metrics is not None:
+        report[compare_key] = {"checkpoint": str(args.compare_future),
+                               "variant": compare_net.future_variant,
+                               "by_group": summarize_groups(compare_metrics, rows)}
+        report["paired_future_bootstrap"] = paired_checkpoint_bootstrap(
+            future_metrics["q_recall@24"], compare_metrics["q_recall@24"], rows, game_ids,
+            reps=args.bootstrap_reps, seed=args.bootstrap_seed)
+        report["paired_future_bootstrap"]["main_checkpoint"] = str(args.checkpoint)
+        report["paired_future_bootstrap"]["compare_checkpoint"] = str(args.compare_future)
+    arms_to_print = ["baseline", primary_key]
+    if compare_key is not None:
+        arms_to_print.append(compare_key)
+    for arm in arms_to_print:
         for group in ("build", "lightning"):
             g = report[arm]["by_group"][group]
             print(f"[{arm}] {group} n={g['n']} " + " ".join(
                 f"@{k} Q={g[f'q_recall@{k}']:.4f} Q3={g[f'q_top3_any@{k}']:.4f} "
                 f"Qreg={g[f'q_regret@{k}']:.4f}" for k in (1, 8, 24)), flush=True)
     print("[paired-bootstrap] " + json.dumps(report["paired_bootstrap"]), flush=True)
+    if "paired_future_bootstrap" in report:
+        print("[paired-future-bootstrap] " + json.dumps(report["paired_future_bootstrap"]), flush=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
