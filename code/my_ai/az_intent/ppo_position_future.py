@@ -20,15 +20,25 @@ class FuturePositionNet(nn.Module):
 
     quiet_future = True
 
-    def __init__(self):
+    def __init__(self, variant: str = "linear"):
         super().__init__()
+        if variant not in ("linear", "conv3d"):
+            raise ValueError(f"unknown future position variant: {variant!r}")
+        self.future_variant = variant
         self.base = make_small_posnet(dropout=0.0)
         self.base.requires_grad_(False)
 
         # Share the 28→8 spatial projection across the 16 future frames, then
         # retain each frame as a separate channel group for the fusion stack.
         self.future_board_encoder_frame = nn.Conv2d(28, 8, kernel_size=1)
-        self.future_board_encoder = nn.Conv2d(HORIZON * 8, 16, kernel_size=1)
+        if variant == "linear":
+            self.future_board_encoder = nn.Conv2d(HORIZON * 8, 16, kernel_size=1)
+        else:
+            self.future_temporal = nn.Sequential(
+                nn.Conv3d(8, 8, kernel_size=3, stride=(2, 1, 1), padding=1), nn.ReLU(inplace=True),
+                nn.Conv3d(8, 8, kernel_size=3, stride=(2, 1, 1), padding=1), nn.ReLU(inplace=True),
+            )
+            self.future_board_encoder = nn.Conv2d(4 * 8, 16, kernel_size=1)
         self.future_spatial_norm = nn.GroupNorm(1, 16)
         self.future_stats_frame_encoder = nn.Sequential(nn.Linear(42, 8), nn.ReLU(inplace=True))
         self.future_stats_encoder = nn.Sequential(nn.Linear(HORIZON * 8 + HORIZON, 16),
@@ -69,8 +79,20 @@ class FuturePositionNet(nn.Module):
         fb = clean_board.reshape(b * HORIZON, 28, 19, 19)
         frame_spatial = self.future_board_encoder_frame(fb).reshape(b, HORIZON, 8, 19, 19)
         frame_spatial = torch.where(valid_map, frame_spatial, torch.zeros_like(frame_spatial))
-        spatial = self.future_spatial_norm(
-            self.future_board_encoder(frame_spatial.reshape(b, HORIZON * 8, 19, 19)))
+        if self.future_variant == "linear":
+            spatial_input = frame_spatial.reshape(b, HORIZON * 8, 19, 19)
+        else:
+            x = frame_spatial.permute(0, 2, 1, 3, 4).contiguous()
+            x = self.future_temporal[0](x)
+            temporal_valid = valid_bool.reshape(b, 8, 2).any(dim=2)
+            x = self.future_temporal[1](x)
+            x = x * temporal_valid[:, None, :, None, None].to(dtype=x.dtype)
+            x = self.future_temporal[2](x)
+            temporal_valid = temporal_valid.reshape(b, 4, 2).any(dim=2)
+            x = self.future_temporal[3](x)
+            x = x * temporal_valid[:, None, :, None, None].to(dtype=x.dtype)
+            spatial_input = x.transpose(1, 2).reshape(b, 4 * 8, 19, 19)
+        spatial = self.future_spatial_norm(self.future_board_encoder(spatial_input))
 
         fs = self.future_stats_frame_encoder(clean_stats.reshape(b * HORIZON, 42))
         fs = fs.reshape(b, HORIZON, 8)
@@ -81,9 +103,9 @@ class FuturePositionNet(nn.Module):
         return {"action_map": base_logits + residual}
 
 
-def make_position_net(future: bool) -> nn.Module:
+def make_position_net(future: bool, variant: str = "linear") -> nn.Module:
     """Construct the current frozen-future or legacy board-only scorer."""
-    return FuturePositionNet() if future else make_small_posnet(dropout=0.0)
+    return FuturePositionNet(variant=variant) if future else make_small_posnet(dropout=0.0)
 
 
 def load_position_checkpoint(path: str | Path, device: str | torch.device = "cpu") -> nn.Module:
@@ -95,7 +117,9 @@ def load_position_checkpoint(path: str | Path, device: str | torch.device = "cpu
     if fmt == OLD_FORMAT:
         net = make_position_net(future=False)
     elif fmt == FUTURE_FORMAT:
-        net = make_position_net(future=True)
+        config = blob.get("config") or {}
+        variant = config.get("future_variant", "linear")
+        net = make_position_net(future=True, variant=variant)
     else:
         raise ValueError(f"unsupported position checkpoint format: {fmt!r}")
     state = blob.get("model_state")

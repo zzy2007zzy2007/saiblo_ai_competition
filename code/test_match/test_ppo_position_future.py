@@ -52,6 +52,26 @@ def main() -> None:
     assert model.future_stats_frame_encoder[0].weight.grad.abs().sum().item() > 0
     assert all(p.grad is None for p in model.base.parameters())
 
+    # The temporal variant starts with the same logits, masks invalid temporal
+    # slots after each stride-2 convolution, and propagates gradients.
+    temporal = FuturePositionNet(variant="conv3d").eval()
+    with torch.no_grad():
+        temporal_initial = temporal(board, fb, fs, valid)["action_map"]
+    assert torch.equal(temporal_initial, temporal.base(board)["action_map"])
+    torch.nn.init.normal_(temporal.fusion[-1].weight, std=0.01)
+    torch.nn.init.normal_(temporal.fusion[-1].bias, std=0.01)
+    with torch.no_grad():
+        temporal_ref = temporal(board, fb, fs, valid)["action_map"]
+        temporal_masked = temporal(board, fb_pad, fs_pad, valid)["action_map"]
+    assert torch.equal(temporal_ref, temporal_masked)
+    temporal.train()
+    temporal.zero_grad(set_to_none=True)
+    temporal(board[:1], fb[:1], fs[:1], valid[:1])["action_map"].square().mean().backward()
+    assert temporal.future_temporal[0].weight.grad is not None
+    assert temporal.future_temporal[0].weight.grad.abs().sum().item() > 0
+    assert temporal.future_temporal[2].weight.grad.abs().sum().item() > 0
+    assert all(p.grad is None for p in temporal.base.parameters())
+
     # Both checkpoint formats load to the appropriate eval-mode network.
     with tempfile.TemporaryDirectory() as td:
         old = make_position_net(False)
@@ -60,9 +80,23 @@ def main() -> None:
         old_loaded = load_position_checkpoint(old_path)
         assert not isinstance(old_loaded, FuturePositionNet) and not old_loaded.training
         new_path = Path(td) / "new.pt"
-        torch.save({"format": FUTURE_FORMAT, "model_state": model.state_dict()}, new_path)
+        torch.save({"format": FUTURE_FORMAT, "config": {"future_variant": "linear"},
+                    "model_state": model.state_dict()}, new_path)
         new_loaded = load_position_checkpoint(new_path)
         assert isinstance(new_loaded, FuturePositionNet) and not new_loaded.training
+        assert new_loaded.future_variant == "linear"
+        # C081 checkpoints have no config and therefore remain linear-readable.
+        legacy_future_path = Path(td) / "c081.pt"
+        torch.save({"format": FUTURE_FORMAT, "model_state": model.state_dict()}, legacy_future_path)
+        legacy_future_loaded = load_position_checkpoint(legacy_future_path)
+        assert isinstance(legacy_future_loaded, FuturePositionNet)
+        assert legacy_future_loaded.future_variant == "linear"
+        temporal_path = Path(td) / "conv3d.pt"
+        torch.save({"format": FUTURE_FORMAT, "config": {"future_variant": "conv3d"},
+                    "model_state": temporal.state_dict()}, temporal_path)
+        temporal_loaded = load_position_checkpoint(temporal_path)
+        assert isinstance(temporal_loaded, FuturePositionNet)
+        assert temporal_loaded.future_variant == "conv3d" and not temporal_loaded.training
 
     from my_ai.az_intent.game_state_facade import GameStateFacade
     st = GameStateFacade.initial(seed=44, cold_handle_rule_illegal=False)
@@ -72,6 +106,11 @@ def main() -> None:
     assert encoded["future_board"].dtype == np.float16
     assert encoded["future_stats"].shape == (16, 42)
     assert encoded["future_valid"].shape == (16,) and encoded["future_valid"].dtype == np.bool_
+    c081 = ROOT / "checkpoints" / "c081_position_future_iter0050.pt"
+    if c081.is_file():
+        c081_net = load_position_checkpoint(c081)
+        assert isinstance(c081_net, FuturePositionNet)
+        assert c081_net.future_variant == "linear"
     print("PASS: base equivalence, future gradients, padding mask, both checkpoint formats, future_inputs")
 
 
