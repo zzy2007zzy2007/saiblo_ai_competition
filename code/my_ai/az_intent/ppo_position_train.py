@@ -130,8 +130,10 @@ def _worker_init(class_ckpt: str, aux_lam: float, temperature: float):
 
 
 def _collect_job(job):
-    seed, game_id, train_seat, pos_state, max_rounds, record_replay, quiet_future = job
-    net = F.make_position_net(future=quiet_future) if quiet_future else make_small_posnet(dropout=0.0)
+    (seed, game_id, train_seat, pos_state, max_rounds, record_replay,
+     quiet_future, future_variant) = job
+    net = (F.make_position_net(future=True, variant=future_variant) if quiet_future
+           else make_small_posnet(dropout=0.0))
     net.load_state_dict(pos_state, strict=True)
     net.eval()
     stats: dict[str, Any] = {}
@@ -259,6 +261,8 @@ def main() -> int:
     ap.add_argument("--resume", default="", help="resume a position checkpoint; --iters is total target")
     ap.add_argument("--quiet-future", action="store_true",
                     help="train the frozen-base position model with silent future observations")
+    ap.add_argument("--future-variant", choices=("linear", "conv3d"), default="linear",
+                    help="silent-future spatial encoder variant (default: linear)")
     ap.add_argument("--init-position", default="",
                     help="old position checkpoint used to initialize the frozen base for --quiet-future")
     ap.add_argument("--iters", type=int, default=1)
@@ -286,6 +290,8 @@ def main() -> int:
             pass
     if not (1 <= args.workers <= 12 and args.games_per_iter >= args.workers):
         ap.error("workers must be 1..12 and games-per-iter >= workers")
+    if not args.quiet_future and args.future_variant != "linear":
+        ap.error("--future-variant conv3d requires --quiet-future")
     if args.temperature <= 0 or args.class_baseline_shrink < 0 or not (0 < args.clip < 1):
         ap.error("invalid temperature, shrink, or PPO clip")
     if not Path(args.class_ckpt).is_file():
@@ -307,7 +313,7 @@ def main() -> int:
     class_blob = torch.load(args.class_ckpt, map_location="cpu", weights_only=False)
     macro = tuple(int(c) for c in class_blob["spec"]["macro"])
     ckpt_format = FUTURE_FORMAT if args.quiet_future else FORMAT
-    net = (F.make_position_net(future=True) if args.quiet_future
+    net = (F.make_position_net(future=True, variant=args.future_variant) if args.quiet_future
            else make_small_posnet(dropout=0.0)).to(args.device).eval()
     if args.quiet_future and not args.resume:
         if not args.init_position:
@@ -337,6 +343,8 @@ def main() -> int:
                       "aux_lambda", "class_baseline_shrink", "temperature", "clip",
                       "ent_coef", "lr", "epochs", "minibatch")
         changed = [k for k in controlled if old_cfg[k] != config[k]]
+        if old_cfg.get("future_variant", "linear") != config["future_variant"]:
+            changed.append("future_variant")
         if changed:
             raise ValueError(f"resume changes training distribution or optimizer: {changed}")
         if args.quiet_future:
@@ -359,7 +367,7 @@ def main() -> int:
             state = {k: v.detach().cpu() for k, v in net.state_dict().items()}
             jobs = [(args.seed + (iteration - 1) * args.games_per_iter + i,
                      (iteration - 1) * args.games_per_iter + i, i % 2, state, args.max_rounds,
-                     bool(args.save_replays), bool(args.quiet_future))
+                     bool(args.save_replays), bool(args.quiet_future), args.future_variant)
                     for i in range(args.games_per_iter)]
             # 采样阶段实时进度（看板读 <run>/live.json 显示"本轮采样 12/32 局"）。
             # 用 imap_unordered 拿"完成一局就回调"，再按 job 下标复位 ⇒ `results` 与
