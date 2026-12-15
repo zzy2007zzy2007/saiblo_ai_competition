@@ -52,23 +52,34 @@ def pack(row, advantage):
                 **{k: m[k] for k in ('base','aux','terminal','cls')})
 
 
+def reverse_returns(rows, gamma):
+    """One discount per same-seat decision, including forced turns."""
+    returns = [0., 0.]
+    for row in reversed(rows):
+        seat = int(row['seat'])
+        returns[seat] = float(row['reward']) + gamma * returns[seat]
+        yield row, returns[seat]
+
+
 def gather(job):
     from my_ai.az_intent.ppo_leaf_collect import collect_game
     idx, seed, args, weights = job
     net = LeafScorer(root_only=args.root_only)
     net.load_state_dict({k: torch.from_numpy(a) for k, a in weights.items()})
-    seat = idx % 2
+    seat = 0 if args.self_play else idx % 2
     t0 = time.perf_counter()
     rows, summary = collect_game(net.eval(), WORKER['actor'], WORKER['critic'], seed, seat,
-                                 max_rounds=args.max_rounds, tau_class=args.tau_class,
+                                 max_rounds=args.max_rounds, self_play=args.self_play, tau_class=args.tau_class,
                                  tau_pos=args.tau_pos, action_seed=seed + 100000000)
     t1 = time.perf_counter()
     active, combos, actions = [], Counter(), Counter()
     timing = Counter(summary.get('timing', {}))
     nforced = fallback = 0
-    g = 0.
-    for r in reversed(rows):
-        g = float(r['reward']) + args.gamma*g
+    seat_counts = [0, 0]
+    rewards = [0., 0.]
+    for r, g in reverse_returns(rows, args.gamma):
+        seat_counts[r['seat']] += 1
+        rewards[r['seat']] += r['reward']
         m = r['menu']
         timing.update(m['timing'])
         fallback += int(m['fallback'])
@@ -79,7 +90,10 @@ def gather(job):
             nforced += 1
             continue
         active.append(pack(r, g - float(r['value'])))
+    if args.self_play and (min(seat_counts) == 0 or rewards != [summary['hp_diff'], -summary['hp_diff']]):
+        raise RuntimeError(f"invalid self-play trajectory {seed=} {seat_counts=} {rewards=}")
     meta = dict(game=idx, seed=seed, seat=seat, win=float(summary['win']),
+                seat_counts=seat_counts, seat_rewards=rewards,
                 hp_diff=float(summary['hp_diff']), decisions=len(rows), forced=nforced,
                 fallback=fallback, combos=dict(combos), actions=dict(actions),
                 winner=summary.get('winner'), terminal=summary['terminal'],
@@ -221,6 +235,7 @@ def main():
     p.add_argument('--out-dir', required=True, type=Path)
     p.add_argument('--resume', type=Path)
     p.add_argument('--root-only', action='store_true')
+    p.add_argument('--self-play', action='store_true', help='train both seats; report wins/HP for P0')
     p.add_argument('--device', default='cuda')
     for name, value in dict(iters=2, games=8, workers=8, seed=20261214, max_rounds=512,
                             epochs=4, minibatch=512, leaf_budget=1536).items():
@@ -249,7 +264,10 @@ def main():
     start = 0
     if args.resume:
         blob = torch.load(args.resume, map_location='cpu', weights_only=False)
-        if blob['format'] != FORMAT or config != blob['config']:
+        previous = blob['config'].copy()
+        # Allow an explicit switch from fixed opponent to self-play, never silently revert.
+        previous['self_play'] = previous.get('self_play', False) or args.self_play
+        if blob['format'] != FORMAT or config != previous:
             raise ValueError('resume recipe or frozen weights mismatch')
         net.load_state_dict(blob['model_state'])
         optimizer.load_state_dict(blob['optimizer'])
@@ -289,6 +307,9 @@ def main():
             (out/f'games{it:04}.json').write_text(json.dumps(meta,indent=1), encoding='utf8')
             t1 = time.perf_counter()
             stats = dict(iter=it, games=args.games, decisions=sum(m['decisions'] for m in meta),
+                         self_play=args.self_play, result_view='p0' if args.self_play else 'training_seat',
+                         seat_counts=[sum(m['seat_counts'][i] for m in meta) for i in (0,1)],
+                         active_by_seat=[sum(r['seat']==i for r in rows) for i in (0,1)],
                          active=len(rows), leaves=int(counts.sum()), mean_candidates=float(counts.mean()),
                          p95_candidates=float(np.percentile(counts,95)), max_candidates=int(counts.max()),
                          board_mib=sum(len(r['blob']) for r in rows)/2**20,

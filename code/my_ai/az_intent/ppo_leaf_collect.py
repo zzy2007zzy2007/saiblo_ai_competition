@@ -125,7 +125,7 @@ def collect_game(net, actor, critic, seed, seat, *, max_rounds=512,
         # Separate streams make each seat's samples independent of the other's
         # decision count while keeping the original fixed-opponent stream intact.
         generators = {player: torch.Generator(device="cpu").manual_seed(
-            int(action_seed) + int(player)) for player in (0, 1)}
+            int(action_seed) + 10000000 * int(player)) for player in (0, 1)}
     rows: list[dict[str, Any]] = []
     replay: list[list[list[list[int]]]] = []
     pending: dict[int, tuple[int, int] | None] = {0: None, 1: None}
