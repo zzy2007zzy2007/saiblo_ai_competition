@@ -348,7 +348,7 @@ wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —`�
 | | |
 |---|---|
 | 判定 | `"leaves" in last and "class_entropy" in last` ⇒ `leaf`（`build_table` / `payload_progress` / `_common.ppo_runs` 三处同一口径） |
-| 数字表 | `iter 局 决策 决策/局 可训练 候选叶 叶/根 胜率% 血差 改动作% 跨类% |f|均值 熵 KL clip% 采样 更新`（**v1.22 加 `决策/局`**） |
+| 数字表 | **v1.24 起：`采样 更新 iter 局 决策 决策/局 可训练 改动作% 跨类% |f|均值 HOLD% 建% 拆% 升级% 闪% 其他%`** —— 时间列挪到最左；去掉 候选叶/叶根/胜率%/血差/熵/KL/clip%；加 6 列**动作类占比**（来源见下）。旧序（v1.21–1.23）：`iter 局 决策 决策/局 可训练 候选叶 叶/根 胜率% 血差 改动作% 跨类% |f|均值 熵 KL clip% 采样 更新` |
 | 卡片 | 进度 · **训练胜率**（wins/games，含采样温度）· **候选叶/根**（均值/p95/max）· ETA · 状态（可训练/回退）· ckpt（**v1.23 删了「决策数」「贪心改动作」两张卡** —— 用户要求；信息仍在数字表/图里） |
 | 图（16 张 + 自定义，**v1.22 加「局长度 (决策/局)」**） | 耗时（总/rollout/update）、候选叶（均值/p95/max）、决策数、候选叶总数、**局长度 = `calc.decisions_per_game`**、联合熵（总/类/位置）、PPO 诊断、采样损失（nll/类内 gap）、贪心改动作（改动作/跨类/二类采样）、修正幅度（\|f\|/grad）、饱和与类差>6、训练胜率、平均血差、行为构成（`actions` 换算，log 轴）、原始优势（seat0/1 均值）、内存（CUDA/叶棋盘） |
 | iter 明细 | 全部 105 列（含 `timing.*` 6 个阶段、`actions.*`、`pairs.*`、`class_changes.*`）都在右侧「iter 明细」的筛选框里 |
@@ -682,7 +682,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 659 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 2028 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/progress_web/app.js` | 2032 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
 | `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 |（v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / 真 NaN run） |
 | `code/test_match/_live_progress_check.py` | 125 |（v1.16/1.17）`live.json` 端到端回归：正常 / 过期 / 100 s 仍显示 / idle / 坏文件 / 心跳 / finish / 真跑递增 |
@@ -693,6 +693,19 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.24（2026-12-15，叶子模式数字表改成看动作类占比）** 用户："好像这个版本没有动作类训练的那个动作比例之类的了？
+  是没显示，还是没记录？…左边表格里 候选叶/叶根/胜率%/血差/熵/KL/clip% 不太想看，更想看动作类比例；
+  以及采样和更新时间能不能调到最左边"。
+  - **答案：有记录、也已经在图里** —— jsonl 的 `actions.{cls}` 是"该 iter 各动作类被选次数"（和 == `decisions`），
+    v1.21 的 `_leaf_pcts()` 已把它换算成 `calc.hold_pct/build_pct/downgrade_pct/upgrade_pct/lightning_pct/other_pct`，
+    图「行为构成 (%) · 对数轴」画的就是这 6 条；只是**数字表没列这几列**。
+  - `LEAF_TABLE_COLS` 重排：`采样 更新` 挪到**最左** → `iter 局 决策 决策/局 可训练 改动作% 跨类% |f|均值` →
+    `HOLD% 建% 拆% 升级% 闪% 其他%`（f1/f2 同动作类模式；六项 = 100%：实测 iter41 = 47.7+25.3+24.2+0.40+2.38+0.05）。
+    去掉了：候选叶、叶/根、胜率%、血差、熵、KL、clip%（这些仍在卡片/图/iter 明细里）。
+  - ⚠️ 动作占比口径：`actions` 计数 **含强制步**（分母 = decisions）；**升级只有合并的 `升级%`**
+    （类 1..15）—— leaf 的 actions 只按 24 类计数，没有 class 模式的"目标塔型"信息，
+    所以拆不出 升L1%/升L2%/类13%。
+  - 实测 `ppo_leaf_top2_h16_selfplay20_to50_64g_20261215`（正在跑，42/50）：16 列、`HOLD 47.7 建 25.3 拆 24.2 升级 0.40 闪 2.38 其他 0.05`。
 * **v1.23（2026-12-14，叶子模式卡片栏瘦身）** 用户："把决策数和该动作从上面这个栏里删掉吧"（截图 = 叶子模式的卡片行）。
   `renderCards` 的 leaf 分支删掉 **「决策数」** 与 **「贪心改动作（vs 零修正）」** 两张卡 ⇒ 卡片行现在是
   `本轮采样 · 进度 · 训练胜率 · 候选叶/根 · ETA · 状态 · ckpt`（7 张；原来 9 张）。

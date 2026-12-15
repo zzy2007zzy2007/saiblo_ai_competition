@@ -414,24 +414,28 @@ const LEAF_PANELS = [
 const asPct = (v) => (isNum(v) ? (v * 100).toFixed(1) : "—");
 
 const LEAF_TABLE_COLS = [
+  // 用户要求（2026-12-15）：采样/更新 挪到最左边；不再显示 候选叶 / 叶÷根 / 胜率% / 血差 / 熵 / KL / clip%，
+  // 换成"动作类比例"—— 这些**有记录**：jsonl 的 `actions.{cls}` 是该 iter 各动作类被选次数（和 == decisions），
+  // 后端 `_leaf_pcts()` 换算成 calc.*_pct（和动作类模式同名）；六项合计 100%。
+  // 注意：leaf 的 actions 只按 24 类计数 ⇒ 升级没能按目标塔型拆成 升L1/升L2/类13（class 模式的 class_hist 才可以）。
+  { k: "rollout_s", h: "采样", f: secText, title: "rollout（打局）的墙钟秒数" },
+  { k: "update_s", h: "更新", f: secText, title: "update 的墙钟秒数" },
   { k: "iter", h: "iter", f: f0 },
   { k: "games", h: "局", f: f0 },
   { k: "decisions", h: "决策", f: f0 },
   { k: "calc.decisions_per_game", h: "决策/局", f: f0, title: "局长度 = decisions / games" },
   { k: "active", h: "可训练", f: f0, title: "参与更新的决策数 = decisions − 强制步（只剩一个候选 / 所有叶都终局）" },
-  { k: "leaves", h: "候选叶", f: f0, title: "该 iter 全部根展开出的候选叶总数（每个候选一次静默 H16）" },
-  { k: "mean_candidates", h: "叶/根", f: (v) => (isNum(v) ? v.toFixed(1) : "—") },
-  { k: "calc.win_rate_pct", h: "胜率%", f: f1, title: "wins / games（训练对局，训练有采样温度）" },
-  { k: "hp_diff", h: "血差", f: f2 },
   { k: "greedy_action_change", h: "改动作%", f: asPct,
     title: "贪心（base+f 的 argmax）与零修正（base 的 argmax）选出的**具体动作**不同的比例" },
   { k: "greedy_class_change", h: "跨类%", f: asPct, title: "上面那些改动里跨了动作类的比例（同根比较）" },
   { k: "mean_abs_correction", h: "|f|均值", f: f3 },
-  { k: "entropy", h: "熵", f: f3 },
-  { k: "approx_kl", h: "KL", f: compact },
-  { k: "clip_frac", h: "clip%", f: asPct },
-  { k: "rollout_s", h: "采样", f: secText },
-  { k: "update_s", h: "更新", f: secText },
+  { k: "calc.hold_pct", h: "HOLD%", f: f1, title: "HOLD（类 23）被选次数 / decisions（含强制步）" },
+  { k: "calc.build_pct", h: "建%", f: f1, title: "建塔（类 0）被选次数 / decisions" },
+  { k: "calc.downgrade_pct", h: "拆%", f: f1, title: "拆塔（类 16）被选次数 / decisions" },
+  { k: "calc.upgrade_pct", h: "升级%", f: f2,
+    title: "升级类 1..15 被选次数 / decisions。leaf 的 actions 只按 24 类计数 ⇒ 没有按目标塔型拆成 升L1/升L2/类13" },
+  { k: "calc.lightning_pct", h: "闪%", f: f2, title: "闪电（类 17）被选次数 / decisions" },
+  { k: "calc.other_pct", h: "其他%", f: f2, title: "其他动作 18..22（EMP/偏转/急避/基地产速/基地产蚁）/ decisions" },
   // 同动作类：有 rollout/update 拆分就不放「每iter」列（总共 210 ≈ 147+63）
 ];
 
