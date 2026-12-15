@@ -91,6 +91,7 @@ def gather(job):
             nforced += 1
             continue
         active.append(pack(r, g - float(r['value'])))
+        active[-1]['game'] = idx
     if args.self_play and (min(seat_counts) == 0 or rewards != [summary['hp_diff'], -summary['hp_diff']]):
         raise RuntimeError(f"invalid self-play trajectory {seed=} {seat_counts=} {rewards=}")
     meta = dict(game=idx, seed=seed, seat=seat, win=float(summary['win']),
@@ -168,6 +169,42 @@ def forward(net, data, args):
     return joint[chosen], hc, hp, correction, scores, lc[chosen], lp[chosen]
 
 
+def position_centers(rows):
+    """Estimate baselines only on other games with a real position choice."""
+    groups = {}
+    for row in rows:
+        row['pos_center'] = 0.
+        cls = int(row['cls'][row['choice']])
+        if np.count_nonzero(row['cls'] == cls) > 1:
+            groups.setdefault((row['seat'], cls), []).append(row)
+    report = {}
+    for (seat, cls), group in groups.items():
+        adv = np.asarray([r['adv'] for r in group], dtype=np.float64)
+        games = np.asarray([r['game'] for r in group], dtype=np.int64)
+        n = np.bincount(games)
+        sums = np.bincount(games, weights=adv)
+        other = len(group) - n[games]
+        center = np.where(other > 0, (adv.sum() - sums[games]) / (other + 32.), 0.)
+        for row, b in zip(group, center):
+            row['pos_center'] = float(b)
+        report[f'{seat}/{cls}'] = dict(n=len(group), games=int((n>0).sum()),
+            mean=float(adv.mean()), baseline=float(center.mean()),
+            ms_before=float(np.mean(adv**2)), ms_after=float(np.mean((adv-center)**2)))
+    return report
+
+
+def policy_loss(ratio, adv, pos_logp, center, clip):
+    """Keep the original joint PPO gate. Modify only the position score gradient."""
+    bounded = ratio.clamp(1-clip, 1+clip)
+    loss = -torch.minimum(ratio*adv, bounded*adv)
+    if center is None:
+        return loss
+    with torch.no_grad():
+        active = torch.where(adv >= 0, ratio <= 1+clip, ratio >= 1-clip)
+        correction = torch.where(active, ratio*center, 0.)
+    return loss + correction * (pos_logp - pos_logp.detach())
+
+
 def update(net, optimizer, rows, args, iteration):
     if getattr(args, 'prefetch', False):
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -188,6 +225,9 @@ def _update(net, optimizer, rows, args, iteration, pool):
         stats[f'adv{seat}_std'] = float(adv.std())
         for r,v in zip(group, (adv-adv.mean())/max(adv.std(),1e-8)):
             r['adv'] = float(v)
+    centered = getattr(args, 'position_center', False)
+    if centered:
+        stats['position_center'] = position_centers(rows)
     err = 0.
     changed = flipped = sampled_second = n_two = 0
     changes = Counter()
@@ -241,11 +281,12 @@ def _update(net, optimizer, rows, args, iteration, pool):
             optimizer.zero_grad(set_to_none=True)
             for batch, prepared in prepared_batches(micros(rows, ids, args.leaf_budget), pool):
                 data = tensors(batch, args.device, prepared)
-                logp, hc, hp, *_ = forward(net, data, args)
+                logp, hc, hp, _, _, _, pos_logp = forward(net, data, args)
                 old, adv = data[-2:]
                 diff = logp-old
                 ratio = diff.exp()
-                pg = -torch.minimum(ratio*adv, ratio.clamp(1-args.clip,1+args.clip)*adv)
+                center = adv.new_tensor([r['pos_center'] for r in batch]) if centered else None
+                pg = policy_loss(ratio, adv, pos_logp, center, args.clip)
                 ((pg-args.ent*(hc+hp)).sum()/len(ids)).backward()
                 with torch.no_grad():
                     totals += torch.stack([pg.sum(),hc.sum(),hp.sum(),(ratio-1-diff).sum(),
@@ -266,6 +307,8 @@ def main():
     p.add_argument('--root-only', action='store_true')
     p.add_argument('--self-play', action='store_true', help='train both seats; report wins/HP for P0')
     p.add_argument('--prefetch', action='store_true', help='decode next microbatch while training')
+    p.add_argument('--position-center', action='store_true',
+                   help='subtract other-game seat/class baseline from position gradients')
     p.add_argument('--device', default='cuda')
     for name, value in dict(iters=2, games=8, workers=8, seed=20261214, max_rounds=512,
                             epochs=4, minibatch=512, leaf_budget=1536).items():
@@ -297,6 +340,7 @@ def main():
         previous = blob['config'].copy()
         # Allow an explicit switch from fixed opponent to self-play, never silently revert.
         previous['self_play'] = previous.get('self_play', False) or args.self_play
+        previous['position_center'] = previous.get('position_center', False) or args.position_center
         if blob['format'] != FORMAT or config != previous:
             raise ValueError('resume recipe or frozen weights mismatch')
         net.load_state_dict(blob['model_state'])
