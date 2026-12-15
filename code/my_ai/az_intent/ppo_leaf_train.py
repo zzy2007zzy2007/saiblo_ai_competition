@@ -1,6 +1,7 @@
 """PPO on the joint distribution over class and concrete quiet leaves."""
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import multiprocessing as mp
@@ -113,7 +114,7 @@ def micros(rows, ids, budget):
         yield [rows[k] for k in ids[start:]]
 
 
-def tensors(rows, device):
+def unpack_boards(rows):
     counts = np.array([r['n'] for r in rows], dtype=np.int64)
     n = int(counts.sum())
     obs = np.empty((len(rows)+n, OBS), dtype=np.float16)
@@ -123,6 +124,27 @@ def tensors(rows, device):
         obs[j] = a[0]
         obs[at:at+r['n']] = a[1:]
         at += r['n']
+    return counts, obs
+
+
+def prepared_batches(batches, pool=None):
+    """Keep at most two future CPU batches in flight, preserving shuffle order."""
+    if pool is None:
+        for batch in batches:
+            yield batch, None
+        return
+    pending = []
+    for batch in batches:
+        pending.append((batch, pool.submit(unpack_boards, batch)))
+        if len(pending) == 2:
+            current, future = pending.pop(0)
+            yield current, future.result()
+    for current, future in pending:
+        yield current, future.result()
+
+
+def tensors(rows, device, prepared=None):
+    counts, obs = unpack_boards(rows) if prepared is None else prepared
     x = torch.from_numpy(obs).to(device).float()
     def cat(k):
         return torch.from_numpy(np.concatenate([r[k] for r in rows])).to(device)
@@ -147,6 +169,13 @@ def forward(net, data, args):
 
 
 def update(net, optimizer, rows, args, iteration):
+    if getattr(args, 'prefetch', False):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return _update(net, optimizer, rows, args, iteration, pool)
+    return _update(net, optimizer, rows, args, iteration, None)
+
+
+def _update(net, optimizer, rows, args, iteration, pool):
     if not rows:
         raise RuntimeError('no trainable decisions')
     stats = {}
@@ -167,8 +196,8 @@ def update(net, optimizer, rows, args, iteration):
     abs_corr = saturated = n_leaves = 0
     net.eval()
     with torch.no_grad():
-        for batch in micros(rows, np.arange(len(rows)), args.leaf_budget):
-            data = tensors(batch, args.device)
+        for batch, prepared in prepared_batches(micros(rows, np.arange(len(rows)), args.leaf_budget), pool):
+            data = tensors(batch, args.device, prepared)
             logp, hc, hp, f, scores, lc, lp = forward(net, data, args)
             err = max(err, (logp-data[-2]).abs().max().item())
             if not torch.isfinite(logp).all() or not torch.isfinite(scores).all():
@@ -210,8 +239,8 @@ def update(net, optimizer, rows, args, iteration):
         for j in range(0,len(rows),args.minibatch):
             ids = order[j:j+args.minibatch]
             optimizer.zero_grad(set_to_none=True)
-            for batch in micros(rows, ids, args.leaf_budget):
-                data = tensors(batch, args.device)
+            for batch, prepared in prepared_batches(micros(rows, ids, args.leaf_budget), pool):
+                data = tensors(batch, args.device, prepared)
                 logp, hc, hp, *_ = forward(net, data, args)
                 old, adv = data[-2:]
                 diff = logp-old
@@ -236,6 +265,7 @@ def main():
     p.add_argument('--resume', type=Path)
     p.add_argument('--root-only', action='store_true')
     p.add_argument('--self-play', action='store_true', help='train both seats; report wins/HP for P0')
+    p.add_argument('--prefetch', action='store_true', help='decode next microbatch while training')
     p.add_argument('--device', default='cuda')
     for name, value in dict(iters=2, games=8, workers=8, seed=20261214, max_rounds=512,
                             epochs=4, minibatch=512, leaf_budget=1536).items():
@@ -256,7 +286,7 @@ def main():
     torch.manual_seed(args.seed)
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=False)
-    config = {k: v for k,v in vars(args).items() if k not in ('iters','out_dir','resume','workers','device')}
+    config = {k: v for k,v in vars(args).items() if k not in ('iters','out_dir','resume','workers','device','prefetch')}
     config.update(actor_sha=hashlib.sha256(ACTOR.read_bytes()).hexdigest(),
                   critic_sha=hashlib.sha256(CRITIC.read_bytes()).hexdigest())
     net = LeafScorer(root_only=args.root_only).to(args.device)
@@ -274,7 +304,7 @@ def main():
         start = blob['iter']
     if start >= args.iters:
         p.error('--iters is the total iteration count')
-    info = dict(config=config, start=start, iters=args.iters, workers=args.workers,
+    info = dict(config=config, start=start, iters=args.iters, workers=args.workers, prefetch=args.prefetch,
                 parameters=sum(p.numel() for p in net.parameters()))
     (out/'config.json').write_text(json.dumps(info,indent=2), encoding='utf8')
     print(info,flush=True)
