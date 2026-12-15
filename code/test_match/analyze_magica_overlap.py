@@ -96,10 +96,12 @@ class Prefix:
         self.best = Counter()
         self.full_paths = self.full_roots = 0
         self.full_eligible_paths = self.full_eligible_roots = 0
+        self.uniform_root_mean = self.uniform_root_full = 0.
 
     def record(self, pairs):
         longest = best = 0
         full = eligible = False
+        count = prefix_sum = n_full = n_eligible = 0
         for length, prefix, complete in pairs:
             if length == 0:
                 continue
@@ -107,12 +109,19 @@ class Prefix:
             best = max(best, prefix)
             self.lengths[length] += 1
             self.hits[prefix] += 1
+            count += 1
+            prefix_sum += prefix
             if complete:
+                n_eligible += 1
+                n_full += prefix == length
                 eligible = True
                 self.full_eligible_paths += 1
                 self.full_paths += prefix == length
                 full |= prefix == length
         if longest:
+            self.uniform_root_mean += prefix_sum / count
+            if n_eligible:
+                self.uniform_root_full += n_full / n_eligible
             self.root_lengths[longest] += 1
             self.best[best] += 1
             self.full_eligible_roots += eligible
@@ -128,6 +137,8 @@ class Prefix:
             depth[h] = dict(paths=p, path_hits=a, path_rate=_rate(a, p),
                             roots=r, root_hits=b, root_rate=_rate(b, r))
         return dict(paths=paths, roots=roots, path_prefix=_distribution(self.hits),
+                    mean_uniform_root=_rate(self.uniform_root_mean, roots),
+                    full_uniform_root=_rate(self.uniform_root_full, self.full_eligible_roots),
                     root_best_prefix=_distribution(self.best), path_length=_distribution(self.lengths),
                     root_max_length=_distribution(self.root_lengths), full_paths=self.full_paths,
                     full_eligible_paths=self.full_eligible_paths, full_eligible_roots=self.full_eligible_roots,
