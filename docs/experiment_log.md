@@ -21914,3 +21914,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261214_215737_c086_vs_c002_64_8754200_20261214/output.log`
 - **result**: C086 对 C002 为 53/64，ΔHP +17.17。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-14 22:26:11 — ppo_leaf_top2_h16_resume20_to50_64g_20261214
+
+- **commit**: `ae2e990` (dirty: 9 files)
+- **exit**: 0，用时 42529s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_leaf_train.py --out-dir training_history/ppo_leaf_top2_h16_resume20_to50_64g_20261214 --workers 10 --games 64 --iters 50 --resume checkpoints/ppo_leaf_e3_top2_h16_iter0020.pt
+  ```
+- **output**: `training_history/runs/20261214_222611_ppo_leaf_top2_h16_resume20_to50_64g_20261214/output.log`
+- **result**: 从第 20 轮续至 50 轮，1,920 局固定 C015，1,859 胜，平均血差 +21.95。含夜间睡眠。[记录](plan_ppo_leaf_scorer_20261214.md)
