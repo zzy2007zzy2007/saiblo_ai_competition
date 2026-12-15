@@ -21980,3 +21980,69 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261215_142515_c088_vs_c002_64_8754200_20261215/output.log`
 - **result**: C088 对 C002 为 46/64，平均血差 +14.59。[记录](plan_leaf_selfplay_20261215.md)
+
+## 2026-12-15 19:53:28 — magica_overlap_smoke_20261215
+
+- **commit**: `e7f64ba` (dirty: 9 files)
+- **exit**: 0，用时 13s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_PPO_LEAF_CKPT=checkpoints/ppo_leaf_e3_top2_h16_iter0020.pt MAGICA_OVERLAP_DIR=training_history/magica_overlap_smoke_20261215 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_magica_overlap_smoke_20261215 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=magica_overlap_smoke_20261215 --jobs=1 --ai0=code/test_match/ppo_leaf_ai.py --ai1=training_history/magica_overlap_20261215/magica_overlap.exe --rounds=40 8754250
+  ```
+- **output**: `training_history/runs/20261215_195328_magica_overlap_smoke_20261215/output.log`
+- **result**: 短测路径错误导致对局 aborted，未计入统计。[记录](plan_magica_overlap_20261215.md)
+
+## 2026-12-15 19:53:56 — magica_overlap_smoke2_20261215
+
+- **commit**: `e7f64ba` (dirty: 9 files)
+- **exit**: 0，用时 62s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_PPO_LEAF_CKPT=checkpoints/ppo_leaf_e3_top2_h16_iter0020.pt MAGICA_OVERLAP_DIR=../magica_overlap_smoke2_20261215 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_magica_overlap_smoke2_20261215 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=magica_overlap_smoke2_20261215 --jobs=1 --ai0=code/test_match/ppo_leaf_ai.py --ai1=training_history/magica_overlap_20261215/magica_overlap.exe --rounds=40 8754250
+  ```
+- **output**: `training_history/runs/20261215_195356_magica_overlap_smoke2_20261215/output.log`
+- **result**: 修正工作目录相对路径，40 轮截断验证通过。[记录](plan_magica_overlap_20261215.md)
+
+## 2026-12-15 16:38:02 — ppo_leaf_top2_h16_poscenter20_to50_64g_20261215
+
+- **commit**: `1cc6b49` (dirty: 9 files)
+- **exit**: 0，用时 12775s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_leaf_train.py --out-dir training_history/ppo_leaf_top2_h16_poscenter20_to50_64g_20261215 --workers 10 --self-play --position-center --games 64 --iters 50 --resume checkpoints/ppo_leaf_e3_top2_h16_iter0020.pt
+  ```
+- **output**: `training_history/runs/20261215_163802_ppo_leaf_top2_h16_poscenter20_to50_64g_20261215/output.log`
+- **result**: C089 双边自对弈 30 轮完成，1,761,405 个有效样本。[记录](plan_leaf_position_center_20261215.md)
+
+## 2026-12-15 20:11:06 — magica_overlap_c086_8_20261215
+
+- **commit**: `2aff6dc` (dirty: 9 files)
+- **exit**: 0，用时 1304s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 AZAI_PPO_LEAF_CKPT=checkpoints/ppo_leaf_e3_top2_h16_iter0020.pt MAGICA_OVERLAP_DIR=../magica_overlap_c086_8_20261215 MVS_STDERR_SUFFIX=1 DSH_PROGRESS_SUFFIX=_magica_overlap_c086_8_20261215 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=magica_overlap_c086_8_20261215 --jobs=8 --ai0=code/test_match/ppo_leaf_ai.py --ai1=training_history/magica_overlap_20261215/magica_overlap.exe --rounds=512 8754251 8754251r 8754252 8754252r 8754253 8754253r 8754254 8754254r
+  ```
+- **output**: `training_history/runs/20261215_201106_magica_overlap_c086_8_20261215/output.log`
+- **result**: 冠军源码插桩对 C086 共 8 局，双方及仅己方未来最长前缀均长 0.446 和 1.428 轮。[记录](plan_magica_overlap_20261215.md)
+
+## 2026-12-15 20:32:59 — c089_vs_c002_64_8754200_20261215
+
+- **commit**: `00fdd30` (dirty: 9 files)
+- **exit**: 0，用时 1868s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c089_vs_c002_64_8754200_20261215 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754200 8754201 8754202 8754203 8754204 8754205 8754206 8754207 8754208 8754209 8754210 8754211 8754212 8754213 8754214 8754215 8754216 8754217 8754218 8754219 8754220 8754221 8754222 8754223 8754224 8754225 8754226 8754227 8754228 8754229 8754230 8754231 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT=checkpoints/ppo_leaf_e3_top2_h16_poscenter_iter0050.pt --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=1;AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c089_vs_c002_64_8754200_20261215
+  ```
+- **output**: `training_history/runs/20261215_203259_c089_vs_c002_64_8754200_20261215/output.log`
+- **result**: C089 对 C002 为 44/64，平均血差 +13.36。[记录](plan_leaf_position_center_20261215.md)
+
+## 2026-12-15 21:04:17 — c089_vs_c088_64_8754300_20261215
+
+- **commit**: `396336b` (dirty: 9 files)
+- **exit**: 0，用时 429s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c089_vs_c088_64_8754300_20261215 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754300 8754301 8754302 8754303 8754304 8754305 8754306 8754307 8754308 8754309 8754310 8754311 8754312 8754313 8754314 8754315 8754316 8754317 8754318 8754319 8754320 8754321 8754322 8754323 8754324 8754325 8754326 8754327 8754328 8754329 8754330 8754331 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT=checkpoints/ppo_leaf_e3_top2_h16_poscenter_iter0050.pt --mcts-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT=checkpoints/ppo_leaf_e3_top2_h16_selfplay_iter0050.pt --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c089_vs_c088_64_8754300_20261215
+  ```
+- **output**: `training_history/runs/20261215_210417_c089_vs_c088_64_8754300_20261215/output.log`
+- **result**: C089 对 C088 为 33/64，平均血差 +1.00。[记录](plan_leaf_position_center_20261215.md)
