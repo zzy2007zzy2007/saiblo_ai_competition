@@ -1211,9 +1211,10 @@ function renderTable() {
     const cells = tableCols.map((c) => {
       const v = val(i, c.k);
       const txt = c.f(v);
-      // 「点数字看桶内每个类」只对**动作类**模式成立（它的 calc.*_pct 来自 24 类 class_hist）。
-      // 位置模式没有类占比；叶子模式的 calc.*_pct 是 `actions` 被选次数换算来的（没有"桶内 24 类"这回事）
-      const bk = state.kind === "class" ? BUCKETS[c.k] : null;
+      // 「点数字看桶内每个类」：动作类模式用 `class_hist`；叶子模式（leaf）用 `actions.<cls>`
+      // （该 iter 各动作类被选次数，jsonl 里有）⇒ 两种模式都能弹（见 `bucketCounts`）。
+      // 位置模式没有类占比（它的 calc.* 是位置样本数）⇒ 不弹。
+      const bk = state.kind !== "position" ? BUCKETS[c.k] : null;
       if (bk) {
         return `<td class="bk" data-i="${i}" data-bk="${esc(c.k)}" title="点一下看「${esc(bk.h)}」桶里每个类各多少">${txt}</td>`;
       }
@@ -1270,8 +1271,26 @@ const BUCKETS = {
   "calc.upgrade_ambig_pct": { h: "类13", cls: [13] },
   "calc.lightning_pct": { h: "闪", cls: [17] },
   "calc.other_pct": { h: "其他", cls: [18, 19, 20, 21, 22] },
+  // 叶子评分 PPO（leaf）：只有合并的 升级% = 类 1..15（它的 actions 只按 24 类计数，
+  // 没有"目标塔型"信息 ⇒ 拆不出 升L1/升L2/类13）。动作类模式不显示这一列，加了不影响它。
+  "calc.upgrade_pct": { h: "升级", cls: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] },
 };
 const pop = { el: null, key: null, iter: -1 };   // 当前打开的那个（key = "i|列名"）
+
+/** 该 iter 的 24 类计数取值函数 `(cls) => n`：
+ *  · 动作类模式 = `class_hist`（24 桶直方图）；
+ *  · 叶子评分 PPO（leaf）= `actions.<cls>` 列（该 iter 各动作类被选次数，和 == decisions）。
+ *    这是 jsonl 里 `actions` 字典展开出来的列（v1.21 起 payload 就有），所以桶内明细也能画。
+ *  没有数据 ⇒ null（浮层显示"没有 …"）。 */
+function bucketCounts(i) {
+  if (state.kind === "leaf") {
+    if (!state.cols.some((k) => k.startsWith("actions."))) return null;
+    return (c) => val(i, "actions." + c) || 0;
+  }
+  const h = (state.classHist || [])[i];
+  if (!h) return null;
+  return (c) => h[c] || 0;
+}
 
 function _popEl() {
   if (!pop.el) {
@@ -1307,26 +1326,37 @@ function _popEl() {
 
 function bucketPopHtml(i, key) {
   const b = BUCKETS[key];
-  const h = (state.classHist || [])[i];
   const d = Math.max(1, Number(val(i, "decisions")) || 0);
   const itv = val(i, "iter");
-  if (!b || !h) return `<div class="bpop-h">iter ${itv} · ${esc(b ? b.h : key)}</div><div class="bpop-r">没有 class_hist</div>`;
-  const tot = b.cls.reduce((a, c) => a + (h[c] || 0), 0);
-  const all = h.reduce((a, x) => a + x, 0);
-  const rowsHtml = b.cls.map((c) => {
-    const n = h[c] || 0;
+  const cnt = bucketCounts(i);          // 动作类 = class_hist；叶子模式 = actions.<cls>
+  if (!b || !cnt) {
+    const what = state.kind === "leaf" ? "actions.* 计数" : "class_hist";
+    return `<div class="bpop-h">iter ${itv} · ${esc(b ? b.h : key)}</div><div class="bpop-r">没有 ${what}</div>`;
+  }
+  let tot = 0;
+  for (const c of b.cls) tot += cnt(c);
+  const rows2 = b.cls.map((c) => {
+    const n = cnt(c);
     const pctD = 100 * n / d;
-    const pctB = tot ? 100 * n / tot : 0;
     return `<tr${n ? "" : ' class="z"'}>` +
       `<td>${c}</td><td class="nm">${esc(CLS_NAME[c] || "?")}</td>` +
       `<td class="num">${n.toLocaleString("en-US")}</td>` +
-      `<td class="num">${pctD.toFixed(pctD < 0.01 && pctD > 0 ? 4 : 3)}%</td>` +
-      `<td class="num">${tot ? pctB.toFixed(1) + "%" : "—"}</td></tr>`;
+      `<td class="num">${pctD.toFixed(pctD < 0.01 && n > 0 ? 4 : 3)}%</td>` +
+      `<td class="num">${tot ? (100 * n / tot).toFixed(1) + "%" : "—"}</td></tr>`;
   }).join("");
+  const src = state.kind === "leaf" ? "leaf · actions 被选次数（含强制步）" : "";
+  // 24 类合计（只有它 ≠ 决策数时才在脚注里额外提一下）
+  let all = 0;
+  if (state.kind === "leaf") {
+    for (const k of state.cols) if (k.startsWith("actions.")) all += val(i, k) || 0;
+  } else {
+    const h = (state.classHist || [])[i];
+    all = h ? h.reduce((a, x) => a + x, 0) : 0;
+  }
   return `<div class="bpop-h">iter ${Math.round(itv)} · <b>${esc(b.h)}</b> 桶内明细` +
-    `<span class="bpop-sub">类 ${b.cls.join("/")}</span></div>` +
+    `<span class="bpop-sub">类 ${b.cls.join("/")}${src ? " · " + src : ""}</span></div>` +
     `<table class="bpop-t"><thead><tr><th>类</th><th>名称</th><th>次数</th><th>占决策</th><th>占桶</th></tr></thead>` +
-    `<tbody>${rowsHtml}</tbody></table>` +
+    `<tbody>${rows2}</tbody></table>` +
     `<div class="bpop-f">合计 <b>${tot.toLocaleString("en-US")}</b> 次 · 占决策 ${(100 * tot / d).toFixed(3)}%` +
     `<span class="dim">（该 iter 共 ${d.toLocaleString("en-US")} 决策${all && all !== d ? `，24 类合计 ${all.toLocaleString("en-US")} 次` : ""}；灰行 = 0 次）</span></div>`;
 }
@@ -1641,7 +1671,122 @@ function classCountsHtml(i) {
     `；Σ N = ${total.toLocaleString("en-US")}。</div>`;
 }
 
+/** 叶子评分 PPO（ppo_leaf）的 iter 详情窗（v1.26 起，点表格行弹出）。
+ *  它**没有**动作类那套 金币/goal-bias/explore/目标类/每类N 通道 ⇒ 换成这个模式**有记录**的东西：
+ *   ① 本 iter 概览（决策/可训练/候选叶/叶根/胜率/血差 …）
+ *   ② 24 类动作分布表（`actions.<cls>` 被选次数 → 次数 / 占决策%，按次数降序）
+ *   ③ 修正网 / 训练（改动作%、跨类%、二类采样%、饱和、|f|、grad、熵、KL、clip、loss …）
+ *   ④ 耗时分解（`timing.*` worker 内累加秒数 + 占比；rollout_s/update_s 是主进程墙钟）
+ *   ⑤ 训练对局（wins/games、血差、两个座位的原始优势均值/std）
+ */
+function leafRowDetailHtml(i) {
+  DET.iter = i;
+  const itv = val(i, "iter");
+  const d = Math.max(1, Number(val(i, "decisions")) || 0);
+  const ent = [];
+  const pct = (v, nd = 1) => (isNum(v) ? (v * 100).toFixed(nd) + "%" : "—");
+  // 小数（0..1）→ 百分比格的版本
+  const pv = (label, k, nd = 1) => {
+    if (!_has(k)) return `<span class="rdet-kv miss" title="该 run 无此字段"><i>${esc(label)}</i><b>—</b></span>`;
+    return `<span class="rdet-kv"><i>${esc(label)}</i><b>${pct(val(DET.iter, k), nd)}</b></span>`;
+  };
+  // ── ① 概览 ──────────────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>① 本 iter 概览</h4><div class="rdet-kvs">` +
+    _cell("决策", "decisions", 0) + _cell("可训练", "active", 0) + _cell("局", "games", 0) +
+    _cell("决策/局", "calc.decisions_per_game", 0) + _cell("候选叶", "leaves", 0) +
+    _cell("叶/根", "mean_candidates", 1) + _cell("p95", "p95_candidates", 0) +
+    _cell("max", "max_candidates", 0) + _cell("胜率", "calc.win_rate_pct", 1, "%") +
+    _cell("血差", "hp_diff", 2) + _cell("回退", "fallback", 0) + `</div>` +
+    `<div class="rdet-note">每 iter ${f0(val(i, "games"))} 局、训练方 ${d.toLocaleString("en-US")} 个决策；` +
+    `可训练 = active（去掉全终局/单候选的强制步）⇒ ${_fmt(val(i, "calc.trainable_pct"), 1)}%</div></section>`);
+  // ── ② 24 类动作分布 ─────────────────────────────────────────────────────
+  const parts = [];
+  let sum = 0;
+  for (let c = 0; c < 24; c++) {
+    const n = val(i, "actions." + c) || 0;
+    sum += n;
+    parts.push([c, n]);
+  }
+  parts.sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+  const arows = parts.map(([c, n]) => `<tr${n ? "" : ' class="z"'}>` +
+    `<td>${c}</td><td class="nm">${esc(CLS_NAME[c] || "?")}</td>` +
+    `<td class="num">${n.toLocaleString("en-US")}</td>` +
+    `<td class="num">${(100 * n / d).toFixed(2)}%</td></tr>`).join("");
+  ent.push(`<section class="rdet-sec"><h4>② 动作分布（该 iter 训练方实际选的动作，按次数降序）</h4>` +
+    `<table class="bpop-t"><thead><tr><th>类</th><th>名称</th><th>次数</th><th>占决策</th></tr></thead>` +
+    `<tbody>${arows}</tbody></table>` +
+    `<div class="rdet-note">合计 ${sum.toLocaleString("en-US")} 次 · 占决策 ${(100 * sum / d).toFixed(2)}%` +
+    `（decisions = ${d.toLocaleString("en-US")}）。来源：jsonl 的 \`actions\`（各动作类被选次数，**含强制步**）。` +
+    `「升级」= 类 1..15 合并 —— leaf 的 actions 只按 24 类计数，不按目标塔型拆，所以没有 升L1/升L2/类13 之分。</div></section>`);
+  // ── ③ 修正网 / 训练 ─────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>③ 修正网 / 训练</h4><div class="rdet-kvs">` +
+    pv("改动作", "greedy_action_change", 1) + pv("跨类", "greedy_class_change", 1) +
+    pv("二类采样", "second_class_rate", 1) + pv("饱和", "saturated_frac", 2) + pv("类差>6", "gap_over6", 2) +
+    _cell("mean|f|", "mean_abs_correction", 3) + _cell("grad_norm", "grad_norm", 3) +
+    _cell("熵", "entropy", 3) + _cell("类熵", "class_entropy", 3) + _cell("位置熵", "pos_entropy", 3) +
+    _cell("nll", "sample_nll", 3) + _cell("KL", "approx_kl", 6) + pv("clip", "clip_frac", 2) +
+    _cell("loss_pi", "loss_pi", 5) + _cell("epoch0 |Δlogp|", "ratio_epoch0_logerr", 6) +
+    _cell("two_class 根数", "two_class", 0) + `</div>` +
+    `<div class="rdet-note">改动作 = 贪心（base+f 的 argmax）与零修正（base 的 argmax）选出的具体动作不同的比例（同根比较）；` +
+    `跨类 = 其中跨了动作类的比例；饱和 = |f|&gt;2.95 的叶占比；类差&gt;6 = 两个最高类的分差 &gt;6 的根占比。</div></section>`);
+  // ── ④ 耗时分解 ───────────────────────────────────────────────────────────
+  // `timing.total_s` = 一次 `score_candidates` 的墙钟累加（菜单阶段之和的包络）；
+  // `timing.decision_s` = 整个决策的累加（= total_s + 采样/合法性检查）。
+  // ⚠️ 别把两者都当"阶段"加起来算占比（v1.26 初版就是这个错：decision_s 显示成 100%、其余全被稀释）。
+  const timingKeys = state.cols.filter((k) => k.startsWith("timing."));
+  if (timingKeys.length) {
+    const tv = (nm) => val(i, "timing." + nm);
+    const stageDefs = [["candidates_s", "候选生成"], ["advance_s", "静默推进 H16"],
+      ["encode_s", "叶编码"], ["critic_s", "冻结 critic"]].filter(([nm]) => _has("timing." + nm));
+    const total = tv("total_s");
+    let ssum = 0;
+    const trs = stageDefs.map(([nm, label]) => {
+      const v = tv(nm) || 0;
+      ssum += v;
+      return `<tr><td class="nm">${label}（${nm}）</td><td class="num">${secText(v)}</td>` +
+        `<td class="num">${total ? (100 * v / total).toFixed(1) + "%" : "—"}</td></tr>`;
+    }).join("");
+    const rest = total ? total - ssum : null;
+    const restRow = (rest !== null && rest > 0.5)
+      ? `<tr><td class="nm">其他（采样 / 合法性检查等）</td><td class="num">${secText(rest)}</td>` +
+        `<td class="num">${(100 * rest / total).toFixed(1)}%</td></tr>` : "";
+    ent.push(`<section class="rdet-sec"><h4>④ 耗时分解（\`timing.*\`，worker 内训练方决策累加）</h4>` +
+      `<table class="bpop-t"><thead><tr><th>阶段</th><th style="text-align:right">秒</th>` +
+      `<th style="text-align:right">占 total_s</th></tr></thead>` +
+      `<tbody>${trs}${restRow}` +
+      (total ? `<tr><td class="nm"><b>total_s</b> 一次 score_candidates</td><td class="num">${secText(total)}</td><td class="num">100.0%</td></tr>` : "") +
+      `</tbody></table>` +
+      `<div class="rdet-note">占比的分母 = \`timing.total_s\`（一次 score_candidates 的墙钟累加）；` +
+      `\`decision_s\` = 整个决策的累加（total_s + 采样/合法性检查等） = ${secText(tv("decision_s"))}。` +
+      `timing.* 都是各 worker 内训练方决策的累加秒数，**不是墙面时间**。<br>` +
+      `主进程墙钟：rollout_s = ${_fmt(val(i, "rollout_s"), 1)}s · update_s = ${_fmt(val(i, "update_s"), 1)}s · ` +
+      `wall_iter_s = ${_fmt(val(i, "wall_iter_s"), 1)}s（含 IPC/等待/存盘）。</div></section>`);
+  }
+  // ── ⑤ 训练对局 ───────────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>⑤ 训练对局</h4><div class="rdet-kvs">` +
+    _cell("胜", "wins", 0) + _cell("局", "games", 0) + _cell("胜率", "calc.win_rate_pct", 1, "%") +
+    _cell("平均血差", "hp_diff", 2) + _cell("adv seat0 均值", "adv0_mean", 3) +
+    _cell("adv seat0 std", "adv0_std", 3) + _cell("adv seat1 均值", "adv1_mean", 3) +
+    _cell("adv seat1 std", "adv1_std", 3) + `</div>` +
+    `<div class="rdet-note">胜/血差 = **训练对局**（有采样温度），不是贪心评测；原始优势在逐座位归一化之前统计。</div></section>`);
+  // ── ⑥ 贪心换类（class_changes.*，jsonl 里的 top 项；没有就算了）────────────
+  const chKeys = state.cols.filter((k) => k.startsWith("class_changes."));
+  if (chKeys.length) {
+    const pairs2 = chKeys.map((k) => [k.slice("class_changes.".length), val(i, k) || 0])
+      .sort((a, b) => b[1] - a[1]);
+    const chips = pairs2.slice(0, 8).map(([p, n]) => `<span class="rdet-chip">${esc(p)} <b>${n.toLocaleString("en-US")}</b></span>`).join("");
+    ent.push(`<section class="rdet-sec"><h4>⑥ 贪心换类 top（零修正的类 → 新分数的类）</h4>` +
+      `<div class="rdet-chips">${chips}</div>` +
+      `<div class="rdet-note">同根比较：base 的 argmax 类 → base+f 的 argmax 类，计数（该 iter 全部根）。</div></section>`);
+  }
+  return `<div class="rdet-h">iter ${Math.round(itv === null ? i : itv)} · 详情（叶子评分 PPO）` +
+    `<span class="rdet-sub">${esc(state.run || "")}</span>` +
+    `<button class="rdet-close" title="关闭（Esc）">×</button></div>` +
+    `<div class="rdet-body">${ent.join("")}</div>`;
+}
+
 function rowDetailHtml(i) {
+  if (state.kind === "leaf") return leafRowDetailHtml(i);   // 叶子模式另一套内容
   DET.iter = i;
   const itv = val(i, "iter");
   const ent = [];
@@ -1776,7 +1921,7 @@ function closeRowDetail() {
 
 function refreshRowDetail() {
   if (!DET.el || DET.el.style.display === "none" || DET.iter < 0) return;
-  if (state.kind !== "class") { closeRowDetail(); return; }   // 详情窗是动作类专用的（见点击处理）
+  if (state.kind === "position") { closeRowDetail(); return; }   // 位置模式没有行详情窗
   if (DET.iter >= state.rows.length) { closeRowDetail(); return; }
   const tr = document.querySelector(`#table tbody tr[data-i="${DET.iter}"]`);
   if (!tr) { closeRowDetail(); return; }          // 那一行不在当前"行数"窗口里了
@@ -2086,9 +2231,10 @@ function bindControls() {
     renderInspect();
     for (const p of panels) updateLegendValues(p);
     drawAll();
-    // 行详情窗（① 金币 ② goal-bias ③ explore ④ 目标类 ⑤ 每类 N）是**动作类专用**的：
-    // 位置模式 / 叶子模式没有这些通道 ⇒ 不弹（它们的 per-iter 全量指标在右侧「iter 明细」里）
-    if (state.kind !== "class") closeRowDetail();
+    // 行详情窗：动作类 = 金币/goal-bias/explore/目标类/每类N；叶子模式（leaf）= 它的
+    // iter 详情（概览 + 24 类动作分布表 + 修正网/训练指标 + 耗时分解，见 `leafRowDetailHtml`）；
+    // 位置模式没有对应的记录 ⇒ 不弹。
+    if (state.kind === "position") closeRowDetail();
     else if (wasDetail) closeRowDetail();
     else openRowDetail(i, document.querySelector(`#table tbody tr[data-i="${i}"]`) || tr);
     // 记下这一次事件：document 上的"点外面关闭"要放行它（否则刚开就被关）

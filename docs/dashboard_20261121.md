@@ -352,6 +352,8 @@ wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —`�
 | 卡片 | 进度 · **训练胜率**（wins/games，含采样温度）· **候选叶/根**（均值/p95/max）· ETA · 状态（可训练/回退）· ckpt（**v1.23 删了「决策数」「贪心改动作」两张卡** —— 用户要求；信息仍在数字表/图里） |
 | 图（16 张 + 自定义，**v1.22 加「局长度 (决策/局)」**） | 耗时（总/rollout/update）、候选叶（均值/p95/max）、决策数、候选叶总数、**局长度 = `calc.decisions_per_game`**、联合熵（总/类/位置）、PPO 诊断、采样损失（nll/类内 gap）、贪心改动作（改动作/跨类/二类采样）、修正幅度（\|f\|/grad）、饱和与类差>6、训练胜率、平均血差、行为构成（`actions` 换算，log 轴）、原始优势（seat0/1 均值）、内存（CUDA/叶棋盘） |
 | iter 明细 | 全部 105 列（含 `timing.*` 6 个阶段、`actions.*`、`pairs.*`、`class_changes.*`）都在右侧「iter 明细」的筛选框里 |
+| **点数字 → 桶内明细**（v1.26） | 叶子模式的 `HOLD% / 建% / 拆% / 升级% / 闪% / 其他%` 数字也能点：弹出 类 / 名称 / 次数 / 占决策 / 占桶 的小表 —— 数据来自 `actions.<cls>`（叶子）或 `class_hist`（动作类），由 `bucketCounts(i)` 取。`升级` 桶 = 类 1..15 合并 |
+| **点行 → iter 详情窗**（v1.26） | 叶子模式自己的详情窗（`leafRowDetailHtml`）：① 本 iter 概览（决策/可训练/候选叶/叶根/胜率/血差/回退）② **24 类动作分布表**（次数 + 占决策%，按次数降序）③ 修正网/训练（改动作%、跨类%、二类采样%、饱和、\|f\|、grad、熵、KL、clip、loss…）④ 耗时分解 `timing.*`（占 `total_s` 的比例 + `decision_s` + 墙钟）⑤ 训练对局（wins/games、血差、seat0/1 原始优势）⑥ 贪心换类 top `class_changes.*` |
 
 **派生列（`check_progress_web._leaf_pcts`）**：
 `calc.win_rate_pct = 100·wins/games`、`calc.trainable_pct = 100·active/decisions`、
@@ -378,6 +380,17 @@ wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —`�
 `_common._leaf_run_stats()` 用 `wall_iter_s` 算速度/ETA（`cp.stats()` 对它算出来速度是 0）。
 
 ![叶子评分 PPO 面板（`ppo_leaf_top2_h16_20x64_20261214`，20 iter 已跑完）](dashboard_leaf_mode_20261214.png)
+
+叶子模式的两种"点一下"（v1.26）：
+
+- 点 `其他%` 的数字 → 桶内明细（`actions.<cls>` 被选次数）：
+
+![叶子模式点数字 → 其他 桶内明细](dashboard_leaf_bucketpop_20261215.png)
+
+- 点一行 → 叶子模式的 iter 详情窗（概览 / 24 类动作分布表 / 修正网 · 训练 / 耗时分解 / 训练对局 / 贪心换类 top）：
+
+![叶子模式点行 → iter 详情窗](dashboard_leaf_detail_20261215.png)
+
 
 **回归**：class run 仍 `kind=class`（48 个 `.bk` 单元格、行详情窗正常弹）；position run 仍 `kind=position`；
 leaf run 点行 `det=null`、`bk=0`；`dash.py --check` 五来源全过（ppo_train: 3 表、14 条 series）。
@@ -682,7 +695,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 659 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 2033 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/progress_web/app.js` | 2177 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
 | `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 |（v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / 真 NaN run） |
 | `code/test_match/_live_progress_check.py` | 125 |（v1.16/1.17）`live.json` 端到端回归：正常 / 过期 / 100 s 仍显示 / idle / 坏文件 / 心跳 / finish / 真跑递增 |
@@ -693,6 +706,18 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.26（2026-12-15，叶子模式也支持「点数字看桶内明细」+「点行看 iter 详情」）** 用户（附两张动作类截图）：
+  "原来动作类训练的这种点一下就显示出来的详细信息表格能不能也给叶子修正网训练里加上"。
+  - **桶内明细**（点数字）：`BUCKETS` 加 `calc.upgrade_pct`（类 1..15，叶子模式只有合并的升级%）；
+    新 `bucketCounts(i)` 统一取数 —— 动作类用 `classHist[i]`，叶子用 `actions.<cls>` 列（jsonl 的 actions 字典）；
+    `bucketPopHtml` 改为两种模式通用（占桶 用桶内合计，先求出 tot 再渲染 —— 初稿边累加边算会错）。
+    叶子：**6 列** `HOLD% / 建% / 拆% / 升级% / 闪% / 其他%` 都可点（实测 iter41 其他 → 19 DEFLECTOR 6 / 20 EVASION 27 …）。
+  - **iter 详情窗**（点行）：新增 `leafRowDetailHtml(i)`（`rowDetailHtml` 开头按 kind 分派）。叶子模式内容：
+    ① 概览 ② 24 类动作分布表 ③ 修正网/训练 ④ 耗时分解 `timing.*`（**占比分母 = total_s**；`decision_s` 单独列为
+    整步累加，v1.26 初版把两者一起求和 ⇒ decision_s 100% 其余被稀释，已修）⑤ 训练对局 ⑥ 贪心换类 top。
+  - `refreshRowDetail` / 点击处理：只有 **position** 不弹详情窗；leaf 走自己的那份。position 行为不变（bk=0，无详情窗）。
+  - 回归：class 模式桶内明细（其他：18 EMP 2 / 19 DEFLECTOR 4 / 20 EVASION 6 / 合计 12 次）与详情窗（金币…）照旧；
+    leaf 桶内明细与详情窗都正常；`node --check` 通过。
 * **v1.25（2026-12-15，微调叶子数字表列序）** 用户：「最左边还是iter吧，然后采样和更新时间在iter右边」。
   `LEAF_TABLE_COLS` 列序 ⇒ `iter 采样 更新 局 决策 决策/局 可训练 改动作% 跨类% |f|均值 HOLD% 建% 拆% 升级% 闪% 其他%`
   （v1.24 把 采样/更新 放到了最左，这次把 `iter` 放回最左、两个时间列紧跟其后）。
