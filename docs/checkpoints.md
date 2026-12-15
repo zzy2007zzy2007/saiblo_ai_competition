@@ -637,3 +637,5 @@ e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
 [ppo_leaf_e3_top2_h16_iter0050.pt](../checkpoints/ppo_leaf_e3_top2_h16_iter0050.pt) 来自 training_history/ppo_leaf_top2_h16_resume20_to50_64g_20261214/iter0050.pt，SHA256 c2b444c500de33db624bcbc2a7da8c97483bdd778c4c79d66a87408cae9ab989 。从 C086 iter20 延续至 iter50，含 Adam，搭配相同 E3 iter150 和 G99 critic iter50。尚未独立对战。[续训记录](plan_ppo_leaf_scorer_20261214.md)
 
 [ppo_leaf_e3_top2_h16_selfplay_iter0050.pt](../checkpoints/ppo_leaf_e3_top2_h16_selfplay_iter0050.pt) 来自 training_history/ppo_leaf_top2_h16_selfplay20_to50_64g_20261215/iter0050.pt，SHA256 f9ea29b8c5901b8813b8c1cc69d1b7c45f143a3b750243ac134ad95cdff730da 。C088 从 C086 第 20 轮起双边自对弈 30 轮，含 Adam。冻结 E3 iter150 和 G99 critic iter50。[记录](plan_leaf_selfplay_20261215.md)
+
+[ppo_leaf_e3_top2_h16_poscenter_iter0050.pt](../checkpoints/ppo_leaf_e3_top2_h16_poscenter_iter0050.pt) 来自 training_history/ppo_leaf_top2_h16_poscenter20_to50_64g_20261215/iter0050.pt，SHA256 acd84397bc3a9c6dd2a8d135f2c7940639a3673140cde3f517a70048717d46dd 。C089 双边续训中只对位置项按类中心化，含 Adam。[记录](plan_leaf_position_center_20261215.md)
