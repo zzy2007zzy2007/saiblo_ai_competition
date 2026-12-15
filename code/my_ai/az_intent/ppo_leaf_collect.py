@@ -107,8 +107,9 @@ def _raw_op(op):
 
 
 def collect_game(net, actor, critic, seed, seat, *, max_rounds=512,
-                 tau_class=1., tau_pos=.5, action_seed=0, record_replay=False):
-    """Collect training-seat decisions against fixed C015; truncate cleanly at max_rounds."""
+                 tau_class=1., tau_pos=.5, action_seed=0, record_replay=False,
+                 self_play=False):
+    """Collect one seat vs C015, or both seats under a shared self-play policy."""
     seat = int(seat)
     if seat not in (0, 1) or int(max_rounds) < 1:
         raise ValueError("seat must be 0/1 and max_rounds positive")
@@ -119,19 +120,24 @@ def collect_game(net, actor, critic, seed, seat, *, max_rounds=512,
     feat = default_feat()
     state = make_facade(int(seed), what="ppo_leaf collection")
     assert_cpp_engine(state, what=f"ppo_leaf start seed={seed}")
-    gen = torch.Generator(device="cpu").manual_seed(int(action_seed))
+    generators = {seat: torch.Generator(device="cpu").manual_seed(int(action_seed))}
+    if self_play:
+        # Separate streams make each seat's samples independent of the other's
+        # decision count while keeping the original fixed-opponent stream intact.
+        generators = {player: torch.Generator(device="cpu").manual_seed(
+            int(action_seed) + int(player)) for player in (0, 1)}
     rows: list[dict[str, Any]] = []
     replay: list[list[list[list[int]]]] = []
-    pending: tuple[int, int] | None = None
+    pending: dict[int, tuple[int, int] | None] = {0: None, 1: None}
     timing = defaultdict(float)
 
-    def settle(done: bool):
-        nonlocal pending
-        if pending is None:
+    def settle(player: int):
+        item = pending[int(player)]
+        if item is None:
             return
-        row_index, diff_before = pending
-        rows[row_index]["reward"] = float(diff_view(state, seat) - diff_before)
-        pending = None
+        row_index, diff_before = item
+        rows[row_index]["reward"] = float(diff_view(state, player) - diff_before)
+        pending[int(player)] = None
 
     for _round in range(int(max_rounds)):
         if state.terminal:
@@ -141,21 +147,21 @@ def collect_game(net, actor, critic, seed, seat, *, max_rounds=512,
         for player in (0, 1):
             if state.terminal:
                 break
-            if player == seat:
-                settle(False)
+            if self_play or player == seat:
+                settle(player)
                 t0 = time.perf_counter()
                 menu, board, stats, value, scores, probs = score_candidates(
                     net, actor, critic, state, player, feat,
                     tau_class=tau_class, tau_pos=tau_pos)
-                choice, logp = _sample_candidate(menu, probs, gen)
+                choice, logp = _sample_candidate(menu, probs, generators[player])
                 op = P._pos_to_operation(menu["ops"][choice])
                 if op is not None and not state.can_apply_operation(player, op):
                     raise RuntimeError(f"selected op failed native legality: {menu['ops'][choice]}")
                 row = {"board": board.copy(), "stats": stats.copy(), "menu": menu,
                        "choice": int(choice), "logp": float(logp), "reward": 0.0,
-                       "value": float(value), "seat": seat}
+                       "value": float(value), "seat": int(player)}
                 rows.append(row)
-                pending = (len(rows) - 1, int(diff_view(state, seat)))
+                pending[player] = (len(rows) - 1, int(diff_view(state, player)))
                 timing["decision_s"] += time.perf_counter() - t0
             else:
                 op = _choose_c015(actor, state, player, feat)
@@ -166,13 +172,16 @@ def collect_game(net, actor, critic, seed, seat, *, max_rounds=512,
             replay.append(round_ops)
         state.advance_round()
     terminal = bool(state.terminal)
-    settle(terminal)
+    settle(0)
+    settle(1)
     hp_diff_final = int(state.bases[seat].hp) - int(state.bases[1 - seat].hp)
     winner = None if state.winner is None else int(state.winner)
     summary = {"seed": int(seed), "seat": seat,
                "win": int(winner == seat), "winner": winner,
                "hp_diff": hp_diff_final, "terminal": terminal,
                "rounds": int(state.round_index), "decisions": len(rows),
+               "decisions_by_seat": {str(p): sum(int(r["seat"]) == p for r in rows)
+                                      for p in (0, 1)},
                "timing": dict(timing)}
     if record_replay:
         summary["replay"] = {"seed": int(seed), "history": replay,
