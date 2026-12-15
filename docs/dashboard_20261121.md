@@ -348,7 +348,7 @@ wall_iter_s），±存盘耗时；第一个 iter 没有前一个 ckpt ⇒ —`�
 | | |
 |---|---|
 | 判定 | `"leaves" in last and "class_entropy" in last` ⇒ `leaf`（`build_table` / `payload_progress` / `_common.ppo_runs` 三处同一口径） |
-| 数字表 | **v1.24 起：`采样 更新 iter 局 决策 决策/局 可训练 改动作% 跨类% |f|均值 HOLD% 建% 拆% 升级% 闪% 其他%`** —— 时间列挪到最左；去掉 候选叶/叶根/胜率%/血差/熵/KL/clip%；加 6 列**动作类占比**（来源见下）。旧序（v1.21–1.23）：`iter 局 决策 决策/局 可训练 候选叶 叶/根 胜率% 血差 改动作% 跨类% |f|均值 熵 KL clip% 采样 更新` |
+| 数字表 | **v1.25 起：`iter 采样 更新 局 决策 决策/局 可训练 改动作% 跨类% |f|均值 HOLD% 建% 拆% 升级% 闪% 其他%`**（最左是 iter，采样/更新紧跟其后）；v1.24 曾把时间列放最左，用户随后改回 iter 打头；去掉 候选叶/叶根/胜率%/血差/熵/KL/clip%；加 6 列**动作类占比**（来源见下）。旧序（v1.21–1.23）：`iter 局 决策 决策/局 可训练 候选叶 叶/根 胜率% 血差 改动作% 跨类% |f|均值 熵 KL clip% 采样 更新` |
 | 卡片 | 进度 · **训练胜率**（wins/games，含采样温度）· **候选叶/根**（均值/p95/max）· ETA · 状态（可训练/回退）· ckpt（**v1.23 删了「决策数」「贪心改动作」两张卡** —— 用户要求；信息仍在数字表/图里） |
 | 图（16 张 + 自定义，**v1.22 加「局长度 (决策/局)」**） | 耗时（总/rollout/update）、候选叶（均值/p95/max）、决策数、候选叶总数、**局长度 = `calc.decisions_per_game`**、联合熵（总/类/位置）、PPO 诊断、采样损失（nll/类内 gap）、贪心改动作（改动作/跨类/二类采样）、修正幅度（\|f\|/grad）、饱和与类差>6、训练胜率、平均血差、行为构成（`actions` 换算，log 轴）、原始优势（seat0/1 均值）、内存（CUDA/叶棋盘） |
 | iter 明细 | 全部 105 列（含 `timing.*` 6 个阶段、`actions.*`、`pairs.*`、`class_changes.*`）都在右侧「iter 明细」的筛选框里 |
@@ -682,7 +682,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 659 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
-| `code/progress_web/app.js` | 2032 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
+| `code/progress_web/app.js` | 2033 | （v1.2–1.13 改）原版面板前端：升级/其他列 + 8 条线 + **点数字弹桶内明细** + **点行弹 iter 详情窗** + 3 张机制图 + 奖励图第 5 条「低频奖励/局」 |
 | `code/progress_web/style.css` | 523 | （v1.6–1.7 改）`.bk` 可点单元格、`#bucketpop` 浮层、`#rowdetail` 详情窗样式 |
 | `code/test_match/_nan_guard_check.py` | 98 |（v1.12）NaN/Inf 防护回归：造带 NaN 的假 run → 9 条断言（payload / dumps / 4 个 HTTP 端点 / 真 NaN run） |
 | `code/test_match/_live_progress_check.py` | 125 |（v1.16/1.17）`live.json` 端到端回归：正常 / 过期 / 100 s 仍显示 / idle / 坏文件 / 心跳 / finish / 真跑递增 |
@@ -693,6 +693,10 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.25（2026-12-15，微调叶子数字表列序）** 用户：「最左边还是iter吧，然后采样和更新时间在iter右边」。
+  `LEAF_TABLE_COLS` 列序 ⇒ `iter 采样 更新 局 决策 决策/局 可训练 改动作% 跨类% |f|均值 HOLD% 建% 拆% 升级% 闪% 其他%`
+  （v1.24 把 采样/更新 放到了最左，这次把 `iter` 放回最左、两个时间列紧跟其后）。
+  实测 `ppo_leaf_top2_h16_selfplay20_to50_64g_20261215` iter41：`41 4m32s 2m29s 64 60,184 940 …`。
 * **v1.24（2026-12-15，叶子模式数字表改成看动作类占比）** 用户："好像这个版本没有动作类训练的那个动作比例之类的了？
   是没显示，还是没记录？…左边表格里 候选叶/叶根/胜率%/血差/熵/KL/clip% 不太想看，更想看动作类比例；
   以及采样和更新时间能不能调到最左边"。

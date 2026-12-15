@@ -418,9 +418,10 @@ const LEAF_TABLE_COLS = [
   // 换成"动作类比例"—— 这些**有记录**：jsonl 的 `actions.{cls}` 是该 iter 各动作类被选次数（和 == decisions），
   // 后端 `_leaf_pcts()` 换算成 calc.*_pct（和动作类模式同名）；六项合计 100%。
   // 注意：leaf 的 actions 只按 24 类计数 ⇒ 升级没能按目标塔型拆成 升L1/升L2/类13（class 模式的 class_hist 才可以）。
+  // 用户要求（2026-12-15 第二轮）：最左边还是 `iter`，采样/更新紧跟在 iter 右边
+  { k: "iter", h: "iter", f: f0 },
   { k: "rollout_s", h: "采样", f: secText, title: "rollout（打局）的墙钟秒数" },
   { k: "update_s", h: "更新", f: secText, title: "update 的墙钟秒数" },
-  { k: "iter", h: "iter", f: f0 },
   { k: "games", h: "局", f: f0 },
   { k: "decisions", h: "决策", f: f0 },
   { k: "calc.decisions_per_game", h: "决策/局", f: f0, title: "局长度 = decisions / games" },
