@@ -422,7 +422,7 @@ const LEAF_TABLE_COLS = [
   { k: "iter", h: "iter", f: f0 },
   { k: "rollout_s", h: "采样", f: secText, title: "rollout（打局）的墙钟秒数" },
   { k: "update_s", h: "更新", f: secText, title: "update 的墙钟秒数" },
-  { k: "games", h: "局", f: f0 },
+  // 用户要求（2026-12-15 第三轮）：删掉「局」列（一直在 64 局，没什么信息量；局数仍在 iter 详情窗里）
   { k: "decisions", h: "决策", f: f0 },
   { k: "calc.decisions_per_game", h: "决策/局", f: f0, title: "局长度 = decisions / games" },
   { k: "active", h: "可训练", f: f0, title: "参与更新的决策数 = decisions − 强制步（只剩一个候选 / 所有叶都终局）" },
