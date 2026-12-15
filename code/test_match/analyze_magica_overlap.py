@@ -150,6 +150,8 @@ class Summary:
         self.metrics = {kind + "_" + side: Prefix()
                         for kind in ("inclusive", "future", "future_hold")
                         for side in ("self", "both")}
+        self.metrics["continuous_both"] = Prefix()
+        self.metrics["next_action_self"] = Prefix()
 
     def add(self, actual, seat, paths, searched):
         c = self.counts
@@ -161,6 +163,9 @@ class Summary:
         c["truncated_paths"] += sum(len(p) > len(actual) for p in paths)
         sims = [p for p in paths if p]
         matched = [s for s in sims if s[0][seat] == actual[0][seat]]
+        c["sim_future_rounds"] += sum(len(s)-1 for s in sims)
+        c["sim_future_opponent_actions"] += sum(bool(pair[1-seat]) for s in sims for pair in s[1:])
+        c["sim_unobserved_root_replies"] += sum(bool(s[0][1]) for s in sims if seat == 0)
         c["complete_root_paths"] += len(sims)
         c["self_match_paths"] += len(matched)
         c["roots_without_complete_path"] += not sims
@@ -182,6 +187,12 @@ class Summary:
                 yield (len(visible) - start, _prefix(visible, actual, seat, both, start=start, hold=hold),
                        len(visible) == len(s))
 
+        # For P0, a wrong reply at t breaks the sequence before t+1.
+        self.metrics["continuous_both"].record(
+            (n, hit if seat or s[0][1] == actual[0][1] else 0, complete)
+            for s, (n, hit, complete) in zip(matched, windows(matched, True, start=1)))
+        if len(actual) > 1 and actual[1][seat]:
+            self.metrics["next_action_self"].record(windows(matched, False, start=1))
         for side, both in (("self", False), ("both", True)):
             self.metrics["inclusive_" + side].record(
                 windows(sims, both))
