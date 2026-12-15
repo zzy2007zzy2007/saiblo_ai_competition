@@ -21936,3 +21936,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261215_101720_c087_vs_c002_64_8754200_20261215/output.log`
 - **result**: C087 对 C002 为 48/64，平均血差 +12.81，同种子较 C086 少赢 5 局。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+## 2026-12-15 13:13:21 — leaf_prefetch_bench_20261215
+
+- **commit**: `b780244` (dirty: 9 files)
+- **exit**: 0，用时 74s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/bench_leaf_prefetch.py training_history/ppo_leaf_top2_h16_selfplay20_to50_64g_20261215/iter0024.pt
+  ```
+- **output**: `training_history/runs/20261215_131321_leaf_prefetch_bench_20261215/output.log`
+- **result**: 单局更新中位数 3.06 → 2.50 秒。[记录](plan_leaf_prefetch_20261215.md)
+
+## 2026-12-15 10:50:48 — ppo_leaf_top2_h16_selfplay20_to50_64g_20261215
+
+- **commit**: `e015af0` (dirty: 9 files)
+- **exit**: 0，用时 12414s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_leaf_train.py --out-dir training_history/ppo_leaf_top2_h16_selfplay20_to50_64g_20261215 --workers 10 --self-play --games 64 --iters 50 --resume checkpoints/ppo_leaf_e3_top2_h16_iter0020.pt
+  ```
+- **output**: `training_history/runs/20261215_105048_ppo_leaf_top2_h16_selfplay20_to50_64g_20261215/output.log`
+- **result**: C088 续训 30 轮完成，双边有效样本 1,754,561。[记录](plan_leaf_selfplay_20261215.md)
+
+## 2026-12-15 14:17:50 — ppo_leaf_selfplay_prefetch_recheck50_64g_20261215
+
+- **commit**: `48d7c5c` (dirty: 9 files)
+- **exit**: 0，用时 427s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_leaf_train.py --out-dir training_history/ppo_leaf_selfplay_prefetch_recheck50_64g_20261215 --workers 10 --self-play --prefetch --games 64 --iters 50 --resume training_history/ppo_leaf_top2_h16_selfplay20_to50_64g_20261215/iter0049.pt
+  ```
+- **output**: `training_history/runs/20261215_141750_ppo_leaf_selfplay_prefetch_recheck50_64g_20261215/output.log`
+- **result**: 同种子复跑第 50 轮，更新 149.92 → 125.38 秒。[记录](plan_leaf_prefetch_20261215.md)
+
+## 2026-12-15 14:25:15 — c088_vs_c002_64_8754200_20261215
+
+- **commit**: `a2bf9a5` (dirty: 9 files)
+- **exit**: 0，用时 1848s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c088_vs_c002_64_8754200_20261215 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754200 8754201 8754202 8754203 8754204 8754205 8754206 8754207 8754208 8754209 8754210 8754211 8754212 8754213 8754214 8754215 8754216 8754217 8754218 8754219 8754220 8754221 8754222 8754223 8754224 8754225 8754226 8754227 8754228 8754229 8754230 8754231 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env AZAI_PPO_LEAF_ACTOR_CKPT=checkpoints/ppo_e3_s1hp_mlp_iter0150.pt;AZAI_PPO_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_PPO_LEAF_CKPT=checkpoints/ppo_leaf_e3_top2_h16_selfplay_iter0050.pt --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=1;AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c088_vs_c002_64_8754200_20261215
+  ```
+- **output**: `training_history/runs/20261215_142515_c088_vs_c002_64_8754200_20261215/output.log`
+- **result**: C088 对 C002 为 46/64，平均血差 +14.59。[记录](plan_leaf_selfplay_20261215.md)
