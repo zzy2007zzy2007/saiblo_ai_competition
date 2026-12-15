@@ -1,5 +1,6 @@
 """Check that candidate-count microbatches weight real decisions equally."""
 from copy import deepcopy
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -8,7 +9,8 @@ import numpy as np
 import torch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from my_ai.az_intent.ppo_leaf_train import LeafScorer, forward, pack, tensors, micros, reverse_returns
+from my_ai.az_intent.ppo_leaf_train import (LeafScorer, forward, pack, tensors, micros,
+                                            prepared_batches, reverse_returns)
 
 
 def test_returns():
@@ -50,6 +52,13 @@ def test_gradient():
         row = dict(menu=menu,seat=0,choice=n-1,logp=-1.,board=menu['leaf_board'][0],
                    stats=menu['leaf_stats'][0])
         rows.append(pack(row,float(rng.normal())))
+
+    batches = list(micros(rows, [1,4,3,2,0], 32))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for expected, (batch, prepared) in zip(batches, prepared_batches(batches, pool), strict=True):
+            assert batch is expected
+            torch.testing.assert_close(tensors(batch,'cpu',prepared), tensors(batch,'cpu'),
+                                       rtol=0, atol=0)
 
     def gradient(budget):
         model=deepcopy(net)
