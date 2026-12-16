@@ -47,7 +47,9 @@ def _decision(net, actor, critic, feat, state, player: int):
         if net is not None:
             raise ValueError("quiet PUCT needs zero-correction C085")
         raw = os.environ["AZAI_QUIET_PUCT"]
-        if raw in ("PQ16", "P16", "Q16", "none16"):
+        if raw == "D5B32":
+            cfg = Config(depth=5, budget=32)
+        elif raw in ("PQ16", "P16", "Q16", "none16"):
             cfg = Config(use_p="P" in raw, use_q="Q" in raw)
         else:
             cfg = Config(**json.loads(raw))
