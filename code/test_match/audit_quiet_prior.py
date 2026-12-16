@@ -17,7 +17,7 @@ from my_ai.az_intent.ppo_leaf_collect import default_feat, greedy_candidate, sco
 from my_ai.az_intent.quiet_prior import Config, search
 
 
-def collect(actor, critic, feat, seed, limit):
+def collect(actor, critic, feat, seed, limit, *, stride=0):
     state = sdk.PPO.GameState.initial(seed=seed, cold_handle_rule_illegal=False)
     pos.assert_cpp_engine(state, what="C085 offline audit")
     groups = defaultdict(list)
@@ -30,9 +30,10 @@ def collect(actor, critic, feat, seed, limit):
             elapsed = perf_counter() - start
             key = player, int(menu["cls"][choice])
             item = state.clone(), player, menu, choice, elapsed
-            if len(groups[key]) < limit:
+            if (state.round_index % stride == 0 if stride else len(groups[key]) < limit):
                 groups[key].append(item)
-            last[player] = item
+            if not stride:
+                last[player] = item
             op = pos._pos_to_operation(menu["ops"][choice])
             state.apply_operation_list(player, [] if op is None else [op])
         state.advance_round()
