@@ -49,12 +49,16 @@ def _decision(net, actor, critic, feat, state, player: int, *, seed=0, counters=
         raw = os.environ["AZAI_QUIET_PUCT"]
         if raw == "D5B32":
             cfg = Config(depth=5, budget=32)
-        elif raw in ("Reply16", "Alt16", "ReplyD5B32", "Sample16"):
+        elif raw in ("Reply16", "Alt16", "ReplyD5B32", "Sample16", "Sample128"):
             from functools import partial
             from my_ai.az_intent.quiet_response import search_response
-            deeper = raw == "ReplyD5B32"
-            cfg = Config(depth=5, budget=32) if deeper else Config()
-            search = partial(search_response, mode="Reply16" if deeper else raw, seed=seed)
+            if raw == "Sample128":
+                cfg, mode = Config(budget=128, limit_ms=2700), "Sample16"
+            elif raw == "ReplyD5B32":
+                cfg, mode = Config(depth=5, budget=32), "Reply16"
+            else:
+                cfg, mode = Config(), raw
+            search = partial(search_response, mode=mode, seed=seed)
         elif raw in ("PQ16", "P16", "Q16", "none16"):
             cfg = Config(use_p="P" in raw, use_q="Q" in raw)
         else:
@@ -65,6 +69,8 @@ def _decision(net, actor, critic, feat, state, player: int, *, seed=0, counters=
                         "reply_draws", "repeat"):
                 counters[key] = counters.get(key, 0) + stats.get(key, 0)
             counters["visits"] = counters.get("visits", 0) + sum(stats["visits"])
+            counters["timeouts"] = counters.get("timeouts", 0) + int(stats["timeout"])
+            counters["forced"] = counters.get("forced", 0) + int(menu["forced"])
         if os.environ.get("AZAI_QUIET_TRACE"):
             PPO._log("quiet=" + json.dumps(stats))
     else:
@@ -180,6 +186,8 @@ def main() -> int:
                    "terminal": bool(state.terminal), "hp": hp, "decisions": n_decisions,
                    "mismatch": mismatch, "actor_ckpt": actor_path, "search": counters,
                    "critic_ckpt": critic_path, "leaf_ckpt": resolved_leaf,
+                   "max_decision_s": max(times, default=0.),
+                   "over_3s": sum(t >= 3. for t in times),
                    "mean_decision_s": (sum(times) / len(times) if times else None)}
         PPO._log("[summary] " + json.dumps(summary, ensure_ascii=False))
     return 0
