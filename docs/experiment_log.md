@@ -22189,3 +22189,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261216_150957_c095_vs_c093_64_8754900_20261216/output.log`
 - **result**: C095 对 C093 为 36/64，ΔHP +6.45。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-16 16:26:53 — quiet_reply_budget_20261216
+
+- **commit**: `3b0737f` (dirty: 9 files)
+- **exit**: 0，用时 586s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_reply_budget.py --out training_history/quiet_reply_budget_20261216/roots.jsonl
+  ```
+- **output**: `training_history/runs/20261216_162653_quiet_reply_budget_20261216/output.log`
+- **result**: 固定 64 根三模式 16/32/64，采样 5 种子。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-16 16:09:36 — c096_vs_c093_64_8754900_20261216
+
+- **commit**: `475e404` (dirty: 9 files)
+- **exit**: 0，用时 2567s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c096_vs_c093_64_8754900_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754900 8754901 8754902 8754903 8754904 8754905 8754906 8754907 8754908 8754909 8754910 8754911 8754912 8754913 8754914 8754915 8754916 8754917 8754918 8754919 8754920 8754921 8754922 8754923 8754924 8754925 8754926 8754927 8754928 8754929 8754930 8754931 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_QUIET_PUCT=Sample16;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_QUIET_PUCT=Reply16;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c096_vs_c093_64_8754900_20261216
+  ```
+- **output**: `training_history/runs/20261216_160936_c096_vs_c093_64_8754900_20261216/output.log`
+- **result**: C096 对 C093 为 33/64，ΔHP −2.97。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-16 16:52:47 — quiet_reply_budget_big_20261216
+
+- **commit**: `3c6e1d7` (dirty: 9 files)
+- **exit**: 0，用时 632s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_reply_budget.py --out training_history/quiet_reply_budget_big_20261216/roots.jsonl --budgets 128 256
+  ```
+- **output**: `training_history/runs/20261216_165247_quiet_reply_budget_big_20261216/output.log`
+- **result**: 采样不截断 128 和 256 分别 3/320、15/320 次达 3 秒。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-16 17:04:39 — c097_vs_c096_64_8755000_20261216
+
+- **commit**: `5add9057` (dirty: 9 files)
+- **exit**: 0，用时 4392s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c097_vs_c096_64_8755000_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8755000 8755001 8755002 8755003 8755004 8755005 8755006 8755007 8755008 8755009 8755010 8755011 8755012 8755013 8755014 8755015 8755016 8755017 8755018 8755019 8755020 8755021 8755022 8755023 8755024 8755025 8755026 8755027 8755028 8755029 8755030 8755031 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_QUIET_PUCT=Sample128;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_QUIET_PUCT=Sample16;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c097_vs_c096_64_8755000_20261216
+  ```
+- **output**: `training_history/runs/20261216_170439_c097_vs_c096_64_8755000_20261216/output.log`
+- **result**: C097 对 C096 为 49/64，ΔHP +14.22。[记录](plan_c090_response_20261216.md)
