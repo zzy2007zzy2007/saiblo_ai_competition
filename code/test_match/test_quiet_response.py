@@ -15,7 +15,7 @@ from my_ai.az_intent.ppo_leaf_collect import _class_logp, default_feat
 from my_ai.az_intent.ppo_leaf_menu import build_menu, root_value
 from my_ai.az_intent.quiet_prior import Config, Node
 
-MODES = ("Reply16", "Alt16")
+MODES = ("Reply16", "Alt16", "Sample16")
 
 
 def apply_reference(state, player, triple):
@@ -58,7 +58,7 @@ class ResponseTests(unittest.TestCase):
         unmodified = state.clone()
         ref = self.menu(state, p)
         result = response.search_response(self.actor, self.critic, self.feat,
-                                          state, p, Config(budget=budget), mode=mode)
+                                          state, p, Config(budget=budget), mode=mode, seed=123)
         menu, idx, info = result
         self.assertEqual(sdk.PPO.state_to_text(state), before)
         after = state.clone()
@@ -149,6 +149,37 @@ class ResponseTests(unittest.TestCase):
             self.assertTrue(forced["forced"])
             self.assertGreater(forced["aux"][0, 28], 0)
 
+    def test_reply_probabilities(self):
+        # Class odds 2:1 and within-build position odds 3:1.
+        menu = dict(cls=np.array([0, 23, 0]),
+                    base=np.array([0., -.5*np.log(2.), -.25*np.log(3.)]),
+                    ops=[(11, 1, 2), None, (11, 2, 3)], forced=False)
+        np.testing.assert_allclose(response._reply_probs(menu), [.5, 1/3, 1/6], atol=1e-7)
+        menu["base"][:] = 1000.
+        np.testing.assert_allclose(response._reply_probs(menu), [.25, .5, .25], atol=1e-7)
+
+    def test_sample_reproducibility_and_cache(self):
+        for p in (0, 1):
+            st = self.first[p]
+            _, choice, a = self.run_search(st, p, "Sample16", 16)
+            _, again, b = self.run_search(st, p, "Sample16", 16)
+            self.assertEqual(choice, again)
+            for key in ("visits", "q", "reply_draws", "opponent_calls", "opponent_moves"):
+                np.testing.assert_array_equal(a[key], b[key])
+            self.assertEqual(a["reply_draws"], 16)
+            self.assertEqual(a["opponent_calls"], np.count_nonzero(a["visits"]))
+            self.assertLessEqual(a["opponent_calls"], a["opponent_moves"])
+            self.assertLessEqual(a["opponent_moves"], 16)
+            # Deterministic draw isolates cache reuse from RNG luck.
+            def first_only(menu):
+                return (np.arange(len(menu["ops"])) == 0).astype(float)
+            with patch.object(response, "_reply_probs", side_effect=first_only):
+                _, _, fixed = self.run_search(st, p, "Sample16", 16)
+            self.assertEqual(fixed["reply_draws"], 16)
+            self.assertEqual(fixed["opponent_calls"], np.count_nonzero(fixed["visits"]))
+            self.assertEqual(fixed["opponent_moves"], fixed["opponent_calls"])
+            self.assertLess(fixed["opponent_moves"], fixed["reply_draws"])
+
     def test_final_seat_no_extra_reply(self):
         # The last C085 root had its P0 action applied before P1 considers a reply.
         st = self.last.clone()
@@ -157,6 +188,8 @@ class ResponseTests(unittest.TestCase):
         for mode in MODES:
             menu, _, stats = self.run_search(st, 1, mode, 16)
             self.assertEqual((stats["opponent_calls"], stats["opponent_moves"]), (0, 0))
+            if mode == 'Sample16':
+                self.assertEqual(stats['reply_draws'], 0)
             for i, n in enumerate(stats["visits"]):
                 if not n:
                     continue
