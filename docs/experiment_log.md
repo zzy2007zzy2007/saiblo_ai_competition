@@ -22090,3 +22090,58 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261216_090838_c090_vs_c091_64_8754700_20261216/output.log`
 - **result**: C090 对 C091 为 36/64，平均血差 +1.28。[记录](plan_quiet_prior_puct_20261215.md)
+
+## 2026-12-16 09:50:17 — quiet_pq_budget_20261216
+
+- **commit**: `315b5d2` (dirty: 9 files)
+- **exit**: 0，用时 63s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_quiet_prior.py --out training_history/quiet_pq_budget_20261216/audit.json --budgets 16 32 64
+  ```
+- **output**: `training_history/runs/20261216_095017_quiet_pq_budget_20261216/output.log`
+- **result**: 21 根 B32、B64 相对 B16 改选 1、0 次。[记录](plan_quiet_prior_puct_20261215.md)
+
+## 2026-12-16 09:53:20 — c090_vs_c002_64_8754200_20261216
+
+- **commit**: `315b5d2` (dirty: 9 files)
+- **exit**: 0，用时 2540s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c090_vs_c002_64_8754200_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754200 8754201 8754202 8754203 8754204 8754205 8754206 8754207 8754208 8754209 8754210 8754211 8754212 8754213 8754214 8754215 8754216 8754217 8754218 8754219 8754220 8754221 8754222 8754223 8754224 8754225 8754226 8754227 8754228 8754229 8754230 8754231 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/az_bridge_ai_m52_criticleaf.py --flat-env AZAI_QUIET_PUCT=PQ16;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_LEAF_CRITIC_CKPT=checkpoints/ppo_e3_vsep_g99_tierandom_iter0050.pt;AZAI_LEAF_CRITIC_GAMMA=0.99;AZAI_LEAF_CRITIC_HP_SCALE=1.0;AZAI_TORCH_THREADS=1;AZAI_FEAT_FAST_BOARD=1;AZAI_M52_ROLLOUTS=64;AZAI_M52_HORIZON=16;AZAI_M52_KPOS=8;AZAI_M52_UCB1_C=0;AZAI_FLAT_SPARSE_UCB=0;AZAI_FLAT_CLASS_LOGP_BONUS_HP=0;AZAI_S1HP_H=32;AZAI_PPO_V3_S1HP_H=32;AZAI_S1HP_TIEBREAK=x;AZAI_S1HP_TOPK=24;AZAI_S1HP_LEAF_SOURCE=hp;AZAI_POSPIN_PPO_HOLD_RUNNERUP_BUILD=0;AZAI_C055_QUIET_REBUILD=0;AZAI_M52_QUIET_UPGRADE=0;AZAI_POSPIN_PPO_HOLD=1;AZAI_M52_ACTOR_CKPT=training_history/ppo_v3_e3_long/iter0150.pt --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c090_vs_c002_64_8754200_20261216
+  ```
+- **output**: `training_history/runs/20261216_095320_c090_vs_c002_64_8754200_20261216/output.log`
+- **result**: C090 对 C002 为 62/64，ΔHP +27.50。[记录](plan_quiet_prior_puct_20261215.md)
+
+## 2026-12-16 10:35:41 — c090_runnerup_7_22_20261216
+
+- **commit**: `315b5d2` (dirty: 9 files)
+- **exit**: 0，用时 4529s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AZAI_QUIET_PUCT=PQ16 AZAI_PPO_LEAF_CKPT= DSH_PROGRESS_SUFFIX=_c090_runnerup_7_22_20261216 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c090_runnerup_7_22_20261216 --jobs=8 --ai0=code/test_match/ppo_leaf_ai.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261216_103541_c090_runnerup_7_22_20261216/output.log`
+- **result**: C090 对亚军为 18/32，ΔHP +5.22。[记录](plan_quiet_prior_puct_20261215.md)
+
+## 2026-12-16 12:09:56 — quiet_sweep_20261216
+
+- **commit**: `a6b2f66` (dirty: 9 files)
+- **exit**: 0，用时 503s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_quiet_sweep.py --out training_history/quiet_sweep_20261216/roots.jsonl
+  ```
+- **output**: `training_history/runs/20261216_120956_quiet_sweep_20261216/output.log`
+- **result**: 两局 85 根。新 64 根 B64 下 D3→5 平均展开 9.80→33.55。[记录](plan_quiet_prior_puct_20261215.md)
+
+## 2026-12-16 11:51:12 — c090_champion_15_30_20261216
+
+- **commit**: `315b5d2` (dirty: 9 files)
+- **exit**: 0，用时 4728s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AZAI_QUIET_PUCT=PQ16 AZAI_PPO_LEAF_CKPT= DSH_PROGRESS_SUFFIX=_c090_champion_15_30_20261216 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 MVS_MAGICA_DLL_DIR=C:/mingw64/bin /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c090_champion_15_30_20261216 --jobs=8 --ai0=code/test_match/ppo_leaf_ai.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r 23 23r 24 24r 25 25r 26 26r 27 27r 28 28r 29 29r 30 30r
+  ```
+- **output**: `training_history/runs/20261216_115112_c090_champion_15_30_20261216/output.log`
+- **result**: C090 对冠军为 11/32，ΔHP −3.94。[记录](plan_quiet_prior_puct_20261215.md)
