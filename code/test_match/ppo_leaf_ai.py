@@ -42,9 +42,18 @@ def _decision(net, actor, critic, feat, state, player: int):
     from my_ai.az_intent.ppo_leaf_collect import greedy_candidate, score_candidates
     from my_ai.az_intent.ppo_v3_pos import _pos_to_operation
 
-    menu, _board, _stats, _value, scores, _probs = score_candidates(
-        net, actor, critic, state, int(player), feat, tau_class=1., tau_pos=.5)
-    choice = greedy_candidate(menu, scores)
+    if os.environ.get("AZAI_QUIET_PUCT"):
+        from my_ai.az_intent.quiet_prior import Config, search
+        if net is not None:
+            raise ValueError("quiet PUCT needs zero-correction C085")
+        cfg = Config(**json.loads(os.environ["AZAI_QUIET_PUCT"]))
+        menu, choice, stats = search(actor, critic, feat, state, player, cfg)
+        if os.environ.get("AZAI_QUIET_TRACE"):
+            PPO._log("quiet=" + json.dumps(stats))
+    else:
+        menu, _board, _stats, _value, scores, _probs = score_candidates(
+            net, actor, critic, state, int(player), feat, tau_class=1., tau_pos=.5)
+        choice = greedy_candidate(menu, scores)
     triple = menu["ops"][choice]
     op = _pos_to_operation(triple)
     if op is not None and not state.can_apply_operation(int(player), op):
@@ -87,7 +96,7 @@ def main() -> int:
              f"actor={actor_path} actor_iter={actor_meta.get('iter')} "
              f"critic={critic_path} leaf_ckpt={resolved_leaf} "
              f"leaf_iter={(torch.load(_path(leaf_path), map_location='cpu', weights_only=False).get('iter') if leaf_path else 'zero')} "
-             f"device={device} load_s={time.perf_counter()-started:.1f}")
+             f"quiet={os.environ.get('AZAI_QUIET_PUCT', 'off')} device={device} load_s={time.perf_counter()-started:.1f}")
     n_decisions = 0
     mismatch = 0
     times = []

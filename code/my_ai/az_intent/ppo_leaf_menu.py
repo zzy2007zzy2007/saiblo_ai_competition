@@ -54,7 +54,7 @@ def root_value(critic, board, stats) -> float:
     return float(_values(critic, np.asarray(board)[None], np.asarray(stats)[None])[0])
 
 
-def build_menu(state, player, class_logp, critic, feat, *, k=2, add_hold=False, horizon=16):
+def build_menu(state, player, class_logp, critic, feat, *, k=2, add_hold=False, horizon=16, root_depth=0):
     """Rank legal classes stably, expand native operations, score H quiet advances.
 
     A forced action needs no policy evaluation. Its leaf arrays are placeholders.
@@ -110,7 +110,7 @@ def build_menu(state, player, class_logp, critic, feat, *, k=2, add_hold=False, 
     timing = dict(candidates_s=t1 - t0, advance_s=0., encode_s=0., critic_s=0.)
     result = dict(cls=ids, ops=triples, aux=aux, fallback=fallback,
                   forced=n == 1, timing=timing)
-    if n == 1:
+    if n == 1 and not root_depth:
         result.update(leaf_board=np.zeros((1, 28, 19, 19), np.float16),
                       leaf_stats=np.zeros((1, 42), np.float16),
                       base=np.zeros(1, np.float32), terminal=np.zeros(1, bool))
@@ -142,10 +142,10 @@ def build_menu(state, player, class_logp, critic, feat, *, k=2, add_hold=False, 
     delta = np.asarray([st.round_index - state.round_index for st in leaves])
     base = np.asarray([hp_diff(st, player) for st in leaves], dtype=np.float64)
     if not terminal.any():
-        base += np.power(critic.gamma, delta) * _values(critic, boards, stats)
+        base += np.power(critic.gamma, root_depth + delta) * _values(critic, boards, stats)
     elif not terminal.all():
         live = ~terminal
-        base[live] += np.power(critic.gamma, delta[live]) * _values(critic, boards[live], stats[live])
+        base[live] += np.power(critic.gamma, root_depth + delta[live]) * _values(critic, boards[live], stats[live])
     t4 = perf_counter()
     if not np.isfinite(base).all():
         raise ValueError("nonfinite critic scores")
