@@ -54,10 +54,12 @@ def root_value(critic, board, stats) -> float:
     return float(_values(critic, np.asarray(board)[None], np.asarray(stats)[None])[0])
 
 
-def build_menu(state, player, class_logp, critic, feat, *, k=2, add_hold=False, horizon=16, root_depth=0):
+def build_menu(state, player, class_logp, critic, feat, *, k=2, add_hold=False, horizon=16,
+               root_depth=0, keep_leaves=False):
     """Rank legal classes stably, expand native operations, score H quiet advances.
 
-    A forced action needs no policy evaluation. Its leaf arrays are placeholders.
+    A forced root action normally skips evaluation. Tree nodes requiring actual
+    values can set keep_leaves even when the opponent acts in the root round.
     Class blocks follow the actor's tie order. HOLD occupies a slot when ranked.
     """
     t0 = perf_counter()
@@ -110,7 +112,7 @@ def build_menu(state, player, class_logp, critic, feat, *, k=2, add_hold=False, 
     timing = dict(candidates_s=t1 - t0, advance_s=0., encode_s=0., critic_s=0.)
     result = dict(cls=ids, ops=triples, aux=aux, fallback=fallback,
                   forced=n == 1, timing=timing)
-    if n == 1 and not root_depth:
+    if n == 1 and not root_depth and not keep_leaves:
         result.update(leaf_board=np.zeros((1, 28, 19, 19), np.float16),
                       leaf_stats=np.zeros((1, 42), np.float16),
                       base=np.zeros(1, np.float32), terminal=np.zeros(1, bool))
@@ -154,6 +156,8 @@ def build_menu(state, player, class_logp, critic, feat, *, k=2, add_hold=False, 
     aux[:, 30] = (base - hp_diff(state, player)) / 10
     result.update(leaf_board=boards.astype(np.float16), leaf_stats=stats.astype(np.float16),
                   base=base.astype(np.float32), terminal=terminal)
+    if keep_leaves:
+        result["states"] = leaves
     timing.update(advance_s=t2 - t1, encode_s=t3 - t2, critic_s=t4 - t3,
                   total_s=perf_counter() - t0)
     return result

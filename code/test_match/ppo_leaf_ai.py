@@ -49,6 +49,11 @@ def _decision(net, actor, critic, feat, state, player: int):
         raw = os.environ["AZAI_QUIET_PUCT"]
         if raw == "D5B32":
             cfg = Config(depth=5, budget=32)
+        elif raw in ("Reply16", "Alt16"):
+            from functools import partial
+            from my_ai.az_intent.quiet_response import search_response
+            cfg = Config()
+            search = partial(search_response, mode=raw)
         elif raw in ("PQ16", "P16", "Q16", "none16"):
             cfg = Config(use_p="P" in raw, use_q="Q" in raw)
         else:
