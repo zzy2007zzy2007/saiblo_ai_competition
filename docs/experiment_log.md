@@ -22233,3 +22233,36 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261216_170439_c097_vs_c096_64_8755000_20261216/output.log`
 - **result**: C097 对 C096 为 49/64，ΔHP +14.22。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-16 18:42:50 — c097_runnerup_7_22_20261216
+
+- **commit**: `455f42a5` (dirty: 9 files)
+- **exit**: 0，用时 5742s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AZAI_QUIET_PUCT=Sample128 AZAI_PPO_LEAF_CKPT= DSH_PROGRESS_SUFFIX=_c097_runnerup_7_22_20261216 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c097_runnerup_7_22_20261216 --jobs=8 --ai0=code/test_match/ppo_leaf_ai.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261216_184250_c097_runnerup_7_22_20261216/output.log`
+- **result**: C097 对亚军 7/32，ΔHP −10.25。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-16 20:18:33 — c097_champion_15_30_20261216
+
+- **commit**: `ff1af58e` (dirty: 9 files)
+- **exit**: 0，用时 6699s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AZAI_QUIET_PUCT=Sample128 AZAI_PPO_LEAF_CKPT= DSH_PROGRESS_SUFFIX=_c097_champion_15_30_20261216 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 MVS_MAGICA_DLL_DIR=C:/mingw64/bin /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c097_champion_15_30_20261216 --jobs=8 --ai0=code/test_match/ppo_leaf_ai.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r 23 23r 24 24r 25 25r 26 26r 27 27r 28 28r 29 29r 30 30r
+  ```
+- **output**: `training_history/runs/20261216_201833_c097_champion_15_30_20261216/output.log`
+- **result**: C097 对冠军 13/32，ΔHP −7.28，41 次合法性分歧均为冠军同格拆建。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-16 22:10:13 — c097_vs_c098_64_8755100_20261216
+
+- **commit**: `ff1af58e` (dirty: 9 files)
+- **exit**: 0，用时 4659s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c097_vs_c098_64_8755100_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8755100 8755101 8755102 8755103 8755104 8755105 8755106 8755107 8755108 8755109 8755110 8755111 8755112 8755113 8755114 8755115 8755116 8755117 8755118 8755119 8755120 8755121 8755122 8755123 8755124 8755125 8755126 8755127 8755128 8755129 8755130 8755131 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_QUIET_PUCT=Sample128;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_QUIET_PUCT=Reply128;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c097_vs_c098_64_8755100_20261216
+  ```
+- **output**: `training_history/runs/20261216_221013_c097_vs_c098_64_8755100_20261216/output.log`
+- **result**: C097 对 C098 为 35/64，ΔHP +3.27。[记录](plan_c090_response_20261216.md)
