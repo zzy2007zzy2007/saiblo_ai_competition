@@ -1,6 +1,7 @@
 """Same C085 roots, nested budgets, one fixed game seed and independent search seeds."""
 import argparse
 import json
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -10,12 +11,12 @@ from audit_quiet_prior import Config, check_root, collect, default_feat, load_cr
 from my_ai.az_intent.quiet_response import search_response
 
 
-def evaluate(actor, critic, feat, item, mode, seed):
+def evaluate(actor, critic, feat, item, mode, seed, budgets):
     state, player, ref, _, _ = item
     before = sdk.PPO.state_to_text(state)
     results = {}
     prev = None
-    for budget in (16, 32, 64):
+    for budget in budgets:
         args = actor, critic, feat, state, player, Config(budget=budget)
         if mode == "PQ16":
             menu, i, stats = search(*args)
@@ -36,7 +37,10 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=8754501)
     parser.add_argument("--samples", type=int, default=5)
+    parser.add_argument("--budgets", type=int, nargs="+", default=[16, 32, 64])
     args = parser.parse_args()
+    if min(args.budgets) < 1 or args.budgets != sorted(set(args.budgets)):
+        parser.error("budgets must be positive and strictly increasing")
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     actor, _ = sdk.PPO.load_policy_from_ckpt(
@@ -52,13 +56,17 @@ def main():
             for seed in range(args.seed, args.seed + (args.samples if mode == "Sample16" else 1)):
                 runs = []
                 for item in roots:
-                    data = evaluate(actor, critic, feat, item, mode, seed)
+                    data = evaluate(actor, critic, feat, item, mode, seed, args.budgets)
                     runs.append(data)
                     row = dict(mode=mode, game=args.seed, seed=seed, player=item[1],
                                round=int(item[0].round_index), ops=item[2]["ops"], runs=data)
                     print(json.dumps(row, allow_nan=False, default=lambda v: v.tolist()),
                           file=f, flush=True)
-                for lo, hi in ((16, 32), (16, 64), (32, 64)):
+                for b in args.budgets:
+                    ms = np.array([d[b]["elapsed_s"] * 1000 for d in runs])
+                    print(mode, seed, b, "ms mean/p50/p95/max, >=3s",
+                          ms.mean(), np.percentile(ms, [50, 95, 100]), sum(ms >= 3000), flush=True)
+                for lo, hi in combinations(args.budgets, 2):
                     counts = [sum(d[lo][k] != d[hi][k] for d in runs) for k in ("choice", "cls")]
                     print(mode, seed, lo, hi, "changed/class", *counts, "roots", len(runs), flush=True)
 
