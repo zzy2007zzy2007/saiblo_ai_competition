@@ -22145,3 +22145,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261216_115112_c090_champion_15_30_20261216/output.log`
 - **result**: C090 对冠军为 11/32，ΔHP −3.94。[记录](plan_quiet_prior_puct_20261215.md)
+
+## 2026-12-16 13:13:03 — c092_vs_c090_64_8754800_20261216
+
+- **commit**: `31d2c67` (dirty: 9 files)
+- **exit**: 0，用时 2759s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c092_vs_c090_64_8754800_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754800 8754801 8754802 8754803 8754804 8754805 8754806 8754807 8754808 8754809 8754810 8754811 8754812 8754813 8754814 8754815 8754816 8754817 8754818 8754819 8754820 8754821 8754822 8754823 8754824 8754825 8754826 8754827 8754828 8754829 8754830 8754831 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_QUIET_PUCT=D5B32;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_QUIET_PUCT=PQ16;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c092_vs_c090_64_8754800_20261216
+  ```
+- **output**: `training_history/runs/20261216_131303_c092_vs_c090_64_8754800_20261216/output.log`
+- **result**: C092 对 C090 为 44/64，ΔHP +7.84。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-16 13:59:10 — c093_vs_c090_64_8754800_20261216
+
+- **commit**: `b3abd3f` (dirty: 9 files)
+- **exit**: 0，用时 1738s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c093_vs_c090_64_8754800_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754800 8754801 8754802 8754803 8754804 8754805 8754806 8754807 8754808 8754809 8754810 8754811 8754812 8754813 8754814 8754815 8754816 8754817 8754818 8754819 8754820 8754821 8754822 8754823 8754824 8754825 8754826 8754827 8754828 8754829 8754830 8754831 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_QUIET_PUCT=Reply16;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_QUIET_PUCT=PQ16;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c093_vs_c090_64_8754800_20261216
+  ```
+- **output**: `training_history/runs/20261216_135910_c093_vs_c090_64_8754800_20261216/output.log`
+- **result**: C093 对 C090 为 55/64，ΔHP +21.88。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-16 14:28:10 — c094_vs_c090_64_8754800_20261216
+
+- **commit**: `b3abd3f` (dirty: 9 files)
+- **exit**: 0，用时 2505s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c094_vs_c090_64_8754800_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754800 8754801 8754802 8754803 8754804 8754805 8754806 8754807 8754808 8754809 8754810 8754811 8754812 8754813 8754814 8754815 8754816 8754817 8754818 8754819 8754820 8754821 8754822 8754823 8754824 8754825 8754826 8754827 8754828 8754829 8754830 8754831 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_QUIET_PUCT=Alt16;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_QUIET_PUCT=PQ16;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c094_vs_c090_64_8754800_20261216
+  ```
+- **output**: `training_history/runs/20261216_142810_c094_vs_c090_64_8754800_20261216/output.log`
+- **result**: C094 对 C090 为 54/64，ΔHP +17.91。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-16 15:09:57 — c095_vs_c093_64_8754900_20261216
+
+- **commit**: `ed14fa3` (dirty: 9 files)
+- **exit**: 0，用时 3197s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c095_vs_c093_64_8754900_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754900 8754901 8754902 8754903 8754904 8754905 8754906 8754907 8754908 8754909 8754910 8754911 8754912 8754913 8754914 8754915 8754916 8754917 8754918 8754919 8754920 8754921 8754922 8754923 8754924 8754925 8754926 8754927 8754928 8754929 8754930 8754931 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_QUIET_PUCT=ReplyD5B32;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_QUIET_PUCT=Reply16;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c095_vs_c093_64_8754900_20261216
+  ```
+- **output**: `training_history/runs/20261216_150957_c095_vs_c093_64_8754900_20261216/output.log`
+- **result**: C095 对 C093 为 36/64，ΔHP +6.45。[记录](plan_c090_response_20261216.md)

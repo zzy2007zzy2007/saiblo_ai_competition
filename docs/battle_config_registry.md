@@ -81,9 +81,9 @@
 | **C089 · E3-QuietTop2-H16-PosCenter50** | 位置梯度中心化 | 同 C088 的前二 H16、冻结 E3 与 G99、双边自对弈 30 轮。仅训练时位置项按座位、所选类减留局均值。 | 对 C002 为 44/64，ΔHP +13.36。对 C088 为 33/64，ΔHP +1.00。[方案与结果](plan_leaf_position_center_20261215.md) |
 | **C090 · Quiet-PUCT-PQ16** | 双先验挑战臂 | C085 前二类，全树对手静默，固定根 H16 叶血差 + G99，K4 D3 B16，τ1 c2 w1，根按访问。 | 对 C085 为 51/64，ΔHP +12.56。对 C091 为 36/64，ΔHP +1.28。对 C002 为 62/64，亚军 18/32，冠军 11/32。[设计与实验](plan_quiet_prior_puct_20261215.md) |
 | **C091 · Quiet-PUCT-P16** | 单先验对照 | 与 C090 一致，仅关闭 Q 先验。未访问边取保留菜单均分，访问后仅用真实回传均值。 | 对 C090 为 28/64，ΔHP −1.28。[实验](plan_quiet_prior_puct_20261215.md) |
-| **C092 · Quiet-PUCT-D5B32** | 加深 | C090 对手静默，己方 D5，32 次回传。 | [实验](plan_c090_response_20261216.md) |
-| **C093 · Quiet-PUCT-Reply16** | 一次回应 | C090 D3 B16，每个访问的根动作模拟对手 C085 回应一次。 | [实验](plan_c090_response_20261216.md) |
-| **C094 · Quiet-PUCT-Alt16** | 交替 | C090 B16，双方交替最多五个动作，己方三步。 | [实验](plan_c090_response_20261216.md) |
-| **C095 · Quiet-PUCT-ReplyD5B32** | 组合验证 | C093 一次回应，己方 D5 B32，其余同 C093。 | [实验](plan_c090_response_20261216.md) |
+| **C092 · Quiet-PUCT-D5B32** | 加深 | C090 对手静默，己方 D5，32 次回传。 | 对 C090 为 44/64，ΔHP +7.84。[实验](plan_c090_response_20261216.md) |
+| **C093 · Quiet-PUCT-Reply16** | 一次回应 | C090 D3 B16，每个访问的根动作模拟对手 C085 回应一次。 | 对 C090 为 55/64，ΔHP +21.88。[实验](plan_c090_response_20261216.md) |
+| **C094 · Quiet-PUCT-Alt16** | 交替 | C090 B16，双方交替最多五个动作，己方三步。 | 对 C090 为 54/64，ΔHP +17.91。[实验](plan_c090_response_20261216.md) |
+| **C095 · Quiet-PUCT-ReplyD5B32** | 组合验证 | C093 一次回应，己方 D5 B32，其余同 C093。 | 对 C093 为 36/64，ΔHP +6.45。[实验](plan_c090_response_20261216.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。
