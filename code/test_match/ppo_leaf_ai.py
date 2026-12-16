@@ -47,7 +47,10 @@ def _decision(net, actor, critic, feat, state, player: int):
         if net is not None:
             raise ValueError("quiet PUCT needs zero-correction C085")
         raw = os.environ["AZAI_QUIET_PUCT"]
-        cfg = Config() if raw == "PQ16" else Config(**json.loads(raw))
+        if raw in ("PQ16", "P16", "Q16", "none16"):
+            cfg = Config(use_p="P" in raw, use_q="Q" in raw)
+        else:
+            cfg = Config(**json.loads(raw))
         menu, choice, stats = search(actor, critic, feat, state, player, cfg)
         if os.environ.get("AZAI_QUIET_TRACE"):
             PPO._log("quiet=" + json.dumps(stats))
