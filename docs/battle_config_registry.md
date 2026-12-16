@@ -84,5 +84,6 @@
 | **C092 · Quiet-PUCT-D5B32** | 加深 | C090 对手静默，己方 D5，32 次回传。 | [实验](plan_c090_response_20261216.md) |
 | **C093 · Quiet-PUCT-Reply16** | 一次回应 | C090 D3 B16，每个访问的根动作模拟对手 C085 回应一次。 | [实验](plan_c090_response_20261216.md) |
 | **C094 · Quiet-PUCT-Alt16** | 交替 | C090 B16，双方交替最多五个动作，己方三步。 | [实验](plan_c090_response_20261216.md) |
+| **C095 · Quiet-PUCT-ReplyD5B32** | 组合验证 | C093 一次回应，己方 D5 B32，其余同 C093。 | [实验](plan_c090_response_20261216.md) |
 
 外部对手在实验记录中用 `RU-CPP` 表示亚军 C++ 本体，具体可执行文件见 [C002 对亚军记录](plan_e3_critic_leaf_vs_runnerup_20261128.md)。若后续配置只在实验局部临时使用，也应在启动正式对战前登记；结果出来后更新相应行。训练 checkpoint 单独继续维护 [checkpoints.md](checkpoints.md)。
