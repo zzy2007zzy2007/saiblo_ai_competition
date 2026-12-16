@@ -22046,3 +22046,47 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261215_210417_c089_vs_c088_64_8754300_20261215/output.log`
 - **result**: C089 对 C088 为 33/64，平均血差 +1.00。[记录](plan_leaf_position_center_20261215.md)
+
+## 2026-12-16 08:50:02 — quiet_pq_audit_20261216
+
+- **commit**: `94570b2` (dirty: 9 files)
+- **exit**: 0，用时 61s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_quiet_pq_audit_20261216=_quiet_pq_audit_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/audit_quiet_prior.py --out training_history/quiet_pq_audit_20261216/audit.json
+  ```
+- **output**: `training_history/runs/20261216_085002_quiet_pq_audit_20261216/output.log`
+- **result**: 21 个固定根通过对齐和四臂测试，PQ16 改选 2 次。[记录](plan_quiet_prior_puct_20261215.md)
+
+## 2026-12-16 08:51:04 — c090_vs_c085_64_8754600_20261216
+
+- **commit**: `94570b2` (dirty: 9 files)
+- **exit**: 1，用时 104s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_c090_vs_c085_64_8754600_20261216=_c090_vs_c085_64_8754600_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754600 8754601 8754602 8754603 8754604 8754605 8754606 8754607 8754608 8754609 8754610 8754611 8754612 8754613 8754614 8754615 8754616 8754617 8754618 8754619 8754620 8754621 8754622 8754623 8754624 8754625 8754626 8754627 8754628 8754629 8754630 8754631 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_QUIET_PUCT=;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_QUIET_PUCT=;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c090_vs_c085_64_8754600_20261216
+  ```
+- **output**: `training_history/runs/20261216_085104_c090_vs_c085_64_8754600_20261216/output.log`
+- **result**: 作废。空 JSON 在命令传递中丢失，双方均 C085，主动停止。[记录](plan_quiet_prior_puct_20261215.md)
+
+## 2026-12-16 08:52:49 — c090_vs_c085_64_fix_8754600_20261216
+
+- **commit**: `da6b659` (dirty: 9 files)
+- **exit**: 0，用时 909s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c090_vs_c085_64_fix_8754600_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754600 8754601 8754602 8754603 8754604 8754605 8754606 8754607 8754608 8754609 8754610 8754611 8754612 8754613 8754614 8754615 8754616 8754617 8754618 8754619 8754620 8754621 8754622 8754623 8754624 8754625 8754626 8754627 8754628 8754629 8754630 8754631 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_QUIET_PUCT=PQ16;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_QUIET_PUCT=;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c090_vs_c085_64_fix_8754600_20261216
+  ```
+- **output**: `training_history/runs/20261216_085249_c090_vs_c085_64_fix_8754600_20261216/output.log`
+- **result**: 显式 PQ16，C090 对 C085 为 51/64，平均血差 +12.56。[记录](plan_quiet_prior_puct_20261215.md)
+
+## 2026-12-16 09:08:38 — c090_vs_c091_64_8754700_20261216
+
+- **commit**: `e21a3b2` (dirty: 9 files)
+- **exit**: 0，用时 1473s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c090_vs_c091_64_8754700_20261216 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 8754700 8754701 8754702 8754703 8754704 8754705 8754706 8754707 8754708 8754709 8754710 8754711 8754712 8754713 8754714 8754715 8754716 8754717 8754718 8754719 8754720 8754721 8754722 8754723 8754724 8754725 8754726 8754727 8754728 8754729 8754730 8754731 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env AZAI_QUIET_PUCT=PQ16;AZAI_PPO_LEAF_CKPT= --mcts-env AZAI_QUIET_PUCT=P16;AZAI_PPO_LEAF_CKPT= --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c090_vs_c091_64_8754700_20261216
+  ```
+- **output**: `training_history/runs/20261216_090838_c090_vs_c091_64_8754700_20261216/output.log`
+- **result**: C090 对 C091 为 36/64，平均血差 +1.28。[记录](plan_quiet_prior_puct_20261215.md)
