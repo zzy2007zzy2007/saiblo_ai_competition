@@ -49,11 +49,12 @@ def _decision(net, actor, critic, feat, state, player: int, *, seed=0, counters=
         raw = os.environ["AZAI_QUIET_PUCT"]
         if raw == "D5B32":
             cfg = Config(depth=5, budget=32)
-        elif raw in ("Reply16", "Alt16", "ReplyD5B32", "Sample16", "Sample128"):
+        elif raw in ("Reply16", "Alt16", "ReplyD5B32", "Sample16", "Sample128", "Reply128"):
             from functools import partial
             from my_ai.az_intent.quiet_response import search_response
-            if raw == "Sample128":
-                cfg, mode = Config(budget=128, limit_ms=2700), "Sample16"
+            if raw in ("Sample128", "Reply128"):
+                cfg = Config(budget=128, limit_ms=2700)
+                mode = "Sample16" if raw == "Sample128" else "Reply16"
             elif raw == "ReplyD5B32":
                 cfg, mode = Config(depth=5, budget=32), "Reply16"
             else:
