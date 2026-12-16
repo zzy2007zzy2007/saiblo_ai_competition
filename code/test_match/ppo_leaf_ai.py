@@ -38,7 +38,7 @@ def _load_leaf(path: str, device: str):
     return net, str(resolved)
 
 
-def _decision(net, actor, critic, feat, state, player: int):
+def _decision(net, actor, critic, feat, state, player: int, *, seed=0, counters=None):
     from my_ai.az_intent.ppo_leaf_collect import greedy_candidate, score_candidates
     from my_ai.az_intent.ppo_v3_pos import _pos_to_operation
 
@@ -49,17 +49,22 @@ def _decision(net, actor, critic, feat, state, player: int):
         raw = os.environ["AZAI_QUIET_PUCT"]
         if raw == "D5B32":
             cfg = Config(depth=5, budget=32)
-        elif raw in ("Reply16", "Alt16", "ReplyD5B32"):
+        elif raw in ("Reply16", "Alt16", "ReplyD5B32", "Sample16"):
             from functools import partial
             from my_ai.az_intent.quiet_response import search_response
             deeper = raw == "ReplyD5B32"
             cfg = Config(depth=5, budget=32) if deeper else Config()
-            search = partial(search_response, mode="Reply16" if deeper else raw)
+            search = partial(search_response, mode="Reply16" if deeper else raw, seed=seed)
         elif raw in ("PQ16", "P16", "Q16", "none16"):
             cfg = Config(use_p="P" in raw, use_q="Q" in raw)
         else:
             cfg = Config(**json.loads(raw))
         menu, choice, stats = search(actor, critic, feat, state, player, cfg)
+        if counters is not None:
+            for key in ("expanded", "rounds", "replay", "opponent_calls", "opponent_moves",
+                        "reply_draws", "repeat"):
+                counters[key] = counters.get(key, 0) + stats.get(key, 0)
+            counters["visits"] = counters.get("visits", 0) + sum(stats["visits"])
         if os.environ.get("AZAI_QUIET_TRACE"):
             PPO._log("quiet=" + json.dumps(stats))
     else:
@@ -110,13 +115,15 @@ def main() -> int:
              f"leaf_iter={(torch.load(_path(leaf_path), map_location='cpu', weights_only=False).get('iter') if leaf_path else 'zero')} "
              f"quiet={os.environ.get('AZAI_QUIET_PUCT', 'off')} device={device} load_s={time.perf_counter()-started:.1f}")
     n_decisions = 0
+    counters = {}
     mismatch = 0
     times = []
     try:
         while not state.terminal:
             if player == 0:
                 t0 = time.perf_counter()
-                ops, cls, choice, nmenu = _decision(net, actor, critic, feat, state, 0)
+                ops, cls, choice, nmenu = _decision(net, actor, critic, feat, state, 0,
+                                                   seed=seed, counters=counters)
                 times.append(time.perf_counter() - t0)
                 io.send_ops(ops)
                 PPO.MVS.check_ops(state, 0, ops, PPO.ILLEGAL_STATS, seed=seed,
@@ -139,7 +146,8 @@ def main() -> int:
                                   log=PPO._log)
                 state.apply_operation_list(0, opp)
                 t0 = time.perf_counter()
-                ops, cls, choice, nmenu = _decision(net, actor, critic, feat, state, 1)
+                ops, cls, choice, nmenu = _decision(net, actor, critic, feat, state, 1,
+                                                   seed=seed, counters=counters)
                 times.append(time.perf_counter() - t0)
                 io.send_ops(ops)
                 PPO.MVS.check_ops(state, 1, ops, PPO.ILLEGAL_STATS, seed=seed,
@@ -170,7 +178,7 @@ def main() -> int:
         hp = [int(b.hp) for b in state.bases]
         summary = {"seed": seed, "player": player, "rounds": int(state.round_index),
                    "terminal": bool(state.terminal), "hp": hp, "decisions": n_decisions,
-                   "mismatch": mismatch, "actor_ckpt": actor_path,
+                   "mismatch": mismatch, "actor_ckpt": actor_path, "search": counters,
                    "critic_ckpt": critic_path, "leaf_ckpt": resolved_leaf,
                    "mean_decision_s": (sum(times) / len(times) if times else None)}
         PPO._log("[summary] " + json.dumps(summary, ensure_ascii=False))

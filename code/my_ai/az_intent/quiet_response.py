@@ -2,10 +2,12 @@
 from time import perf_counter
 
 import numpy as np
+import torch
 
 from .critic_leaf import hp_diff
 from .ppo_leaf_collect import _class_logp
 from .ppo_leaf_menu import _values, build_menu
+from .ppo_leaf_model import joint_logp
 from .ppo_v3_pos import _pos_to_operation, HOLD_CLS
 from .quiet_prior import Config, Node
 
@@ -46,16 +48,28 @@ def _opponent_values(node, leaves, player, critic, feat, root_round):
     node.mean = sum(e.q0 for e in node.edges) / len(node.edges)
 
 
-def search_response(actor, critic, feat, state, player, cfg=Config(), *, mode):
-    if mode not in ("Reply16", "Alt16"):
+def _reply_probs(menu):
+    """Full C085 menu, including positions outside the tree's top K."""
+    cls = torch.as_tensor(menu["cls"], dtype=torch.long)
+    logp = joint_logp(torch.as_tensor(menu["base"]), cls, torch.zeros_like(cls),
+                      1, tau_class=.5, tau_pos=.25)[0]
+    return logp.double().softmax(0).numpy()
+
+
+def search_response(actor, critic, feat, state, player, cfg=Config(), *, mode, seed=0):
+    if mode not in ("Reply16", "Alt16", "Sample16"):
         raise ValueError(mode)
     alternate = mode == "Alt16"
+    sample = mode == "Sample16"
+    rng = np.random.default_rng([int(seed), int(player), int(state.round_index)]) if sample else None
+    distributions = {}
+    branches = {}
     max_actions = 2 * cfg.depth - 1 if alternate else cfg.depth
     start = perf_counter()
     deadline = start + cfg.limit_ms / 1000 if cfg.limit_ms else float("inf")
     stats = dict(expanded=0, scored=0, rounds=0, replay=0, repeat=0, eval_s=0.,
                  max_depth=0, dropped_hold=0, dropped_class=0, timeout=False,
-                 opponent_calls=0, opponent_moves=0)
+                 opponent_calls=0, opponent_moves=0, reply_draws=0)
     longest = 0.
 
     def expand(st, side, *, greedy=False):
@@ -101,6 +115,45 @@ def search_response(actor, critic, feat, state, player, cfg=Config(), *, mode):
                 v = edge.end = sign * edge.q0
                 break
             next_side = 1 - side if alternate else player
+            if sample and depth == 1:
+                # Each root edge owns one chance distribution. Only the root
+                # action accrues PUCT visits, never the sampled response.
+                if edge.index not in distributions:
+                    if perf_counter() + 2 * longest >= deadline:
+                        stats["timeout"] = True
+                        break
+                    pending = _step(state, player, edge.op)
+                    stats["replay"] += pending.round_index - state.round_index
+                    if pending.terminal:
+                        v = edge.end = float(hp_diff(pending, player))
+                        break
+                    _, replies = expand(pending, 1 - player, greedy=True)
+                    distributions[edge.index] = pending, replies["ops"], _reply_probs(replies)
+                pending, ops, probs = distributions[edge.index]
+                index = int(rng.choice(len(ops), p=probs))
+                stats["reply_draws"] += 1
+                key = edge.index, index
+                if key in branches:
+                    cached = branches[key]
+                    if isinstance(cached, Node):
+                        node = cached
+                        continue
+                    stats["repeat"] += 1
+                    v = cached
+                    break
+                if perf_counter() + longest >= deadline:
+                    stats["timeout"] = True
+                    break
+                child = _step(pending, 1 - player, ops[index])
+                stats["opponent_moves"] += 1
+                stats["replay"] += child.round_index - pending.round_index
+                if child.terminal:
+                    v = branches[key] = float(hp_diff(child, player))
+                else:
+                    subtree, _ = expand(child, player)
+                    branches[key] = subtree
+                    v = subtree.edges[0].q0
+                break
             if edge.child is not None:
                 node, side = edge.child, next_side
                 continue
