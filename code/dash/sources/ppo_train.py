@@ -90,6 +90,9 @@ class PpoTrain(BaseSource):
             detail = (f"位置更新 {int(r['n_position'] or 0):,} · "
                       f"每 iter {(r['per_iter_avg_s'] or 0):.0f}s"
                       if r.get("kind") == "position" else
+                      f"树搜索 PPO · 胜 {_f(r.get('wins'), 0)}/{_f(r.get('games'), 0)} · "
+                      f"每 iter {(r['per_iter_avg_s'] or 0):.0f}s"
+                      if r.get("kind") == "tree" else
                       f"叶/根 {_f(r.get('mean_candidates'), 1)} · 改动作 {_f(100 * (r.get('greedy_action_change') or 0), 1)}% · "
                       f"胜 {_f(r.get('wins'), 0)}/{_f(r.get('games'), 0)} · 每 iter {(r['per_iter_avg_s'] or 0):.0f}s"
                       if r.get("kind") == "leaf" else
@@ -106,6 +109,9 @@ class PpoTrain(BaseSource):
                       f"epoch0 logp 误差 {_f(sel['ratio_epoch0_logerr'], 7)} · "
                       f"非法 {sel['illegal']} · ckpt {sel['n_ckpt']} 个"
                       if sel.get("kind") == "position" else
+                      f"树搜索 PPO · 胜 {_f(sel.get('wins'), 0)}/{_f(sel.get('games'), 0)} · "
+                      f"血差 {_f(sel.get('hp_diff'), 2)} · ent {_f(sel['entropy'], 3)} · ckpt {sel['n_ckpt']} 个"
+                      if sel.get("kind") == "tree" else
                       f"叶/根 {_f(sel.get('mean_candidates'), 1)} · 改动作 {_f(100 * (sel.get('greedy_action_change') or 0), 1)}% · "
                       f"胜 {_f(sel.get('wins'), 0)}/{_f(sel.get('games'), 0)} · 血差 {_f(sel.get('hp_diff'), 2)} · "
                       f"ckpt {sel['n_ckpt']} 个"
@@ -133,7 +139,7 @@ class PpoTrain(BaseSource):
         rows = []
         for r in runs:
             rows.append([
-                r["name"], {"position": "位置", "leaf": "叶子"}.get(r.get("kind"), "动作类"),
+                r["name"], {"position": "位置", "leaf": "叶子", "tree": "树搜索"}.get(r.get("kind"), "动作类"),
                 r["iters_done"], r["total"] or "",
                 round(100 * (r["iters_done"] or 0) / r["total"], 1) if r["total"] else "",
                 _ZH.get(r["state"], r["state"]), C.fmt_age(r["age_s"]),
@@ -158,6 +164,8 @@ class PpoTrain(BaseSource):
                 out.extend(self._position_tables(sel))
             elif sel.get("kind") == "leaf":
                 out.extend(self._leaf_tables(sel))
+            elif sel.get("kind") == "tree":
+                out.extend(self._tree_tables(sel))
             else:
                 out.append(self._iter_table(sel))
         return out
@@ -205,6 +213,42 @@ class PpoTrain(BaseSource):
                              note="这些秒数是 **worker 内训练方决策的累加**（不是墙钟）；"
                                   "『占比』分母 = 各阶段之和。rollout_s 才是主进程墙钟（含 IPC/等待）。"))
         return out
+
+    def _tree_tables(self, sel) -> list[Table]:
+        """树搜索 PPO（ppo_tree_train.py，2026-12-17）的逐 iter 表：没有 class_hist / leaves，用 actions + audit。"""
+        rows_all = cache.cached("jsonl", Path(sel["dir"]) / "train.jsonl", cache.load_jsonl) or []
+        cols = ["iter", "局", "决策", "决策/局", "可训练", "采样改%", "Q改%", "强制步%", "来源/根",
+                "HOLD%", "建%", "拆%", "升级%", "闪%", "其他%", "|f|均值", "熵", "KL", "clip%",
+                "采样(s)", "更新(s)"]
+        rows = []
+        for r in rows_all[-100:]:
+            d = _num(r.get("decisions"), 1.0) or 1.0
+            g = _num(r.get("games"), 0.0)
+            au = r.get("audit") or {}
+            act = r.get("actions") or {}
+
+            def cnt(c):
+                return _num(act.get(str(c)), 0.0)
+
+            rows.append([
+                r.get("iter"), int(g), int(_num(r.get("decisions"))),
+                _f(d / g if g else None, 1),
+                int(_num(r.get("active"))),
+                _f(100 * _num(au.get("sample_changed")) / d, 1),
+                _f(100 * _num(au.get("q_changed")) / d, 1),
+                _f(100 * _num(au.get("forced")) / d, 2),
+                _f(r.get("mean_sources"), 1),
+                _f(100 * cnt(23) / d, 1), _f(100 * cnt(0) / d, 1), _f(100 * cnt(16) / d, 1),
+                _f(100 * sum(cnt(c) for c in range(1, 16)) / d, 2),
+                _f(100 * cnt(17) / d, 2), _f(100 * sum(cnt(c) for c in range(18, 23)) / d, 2),
+                _f(r.get("mean_abs_correction"), 3), _f(r.get("entropy"), 3),
+                _f(r.get("approx_kl"), 6), _f(100 * _num(r.get("clip_frac")), 2),
+                _f(r.get("rollout_s"), 1), _f(r.get("update_s"), 1),
+            ])
+        return [Table(cols, rows, title=f"{sel['name']} · 树搜索 PPO（ppo_tree）最近 {len(rows)} iter",
+                      note="quiet-PUCT 整棵树的 PPO：根保留的具体动作按 Q 做温度 1 的 softmax 采样（训练时），部署按访问次数贪心。"
+                           "『采样改%』= 采样动作 ≠ 访问贪心 的决策占比；『Q改%』= 根上 Q argmax ≠ 访问贪心 的占比；"
+                           "『强制步%』= 菜单 forced 的占比。actions 只按 24 类计数 ⇒ 升级% 是类 1..15 合并，不拆 L1/L2。")]
 
     def _position_tables(self, sel) -> list[Table]:
         rows_all = cache.cached("jsonl", Path(sel["dir"]) / "train.jsonl", cache.load_jsonl) or []
@@ -319,6 +363,24 @@ class PpoTrain(BaseSource):
                       ("update_s", "更新耗时", "s"))
             return [Series(name=k, x=x, y=[r.get(k) for r in rows], title=title, unit=unit)
                     for k, title, unit in curves]
+        if sel.get("kind") == "tree":
+            d = [max(1.0, _num(r.get("decisions"), 1.0)) for r in rows]
+            au = [(r.get("audit") or {}) for r in rows]
+            curves = (("entropy", "策略熵", "nats", [r.get("entropy") for r in rows]),
+                      ("approx_kl", "PPO KL", "", [r.get("approx_kl") for r in rows]),
+                      ("clip_frac", "clip 比例", "", [r.get("clip_frac") for r in rows]),
+                      ("mean_abs_correction", "平均 |f|", "", [r.get("mean_abs_correction") for r in rows]),
+                      ("saturated_frac", "饱和比例", "", [r.get("saturated_frac") for r in rows]),
+                      ("sample_changed_pct", "采样改动作 %（Q softmax vs 访问贪心）", "%",
+                       [100 * _num(a.get("sample_changed")) / dd for a, dd in zip(au, d)]),
+                      ("q_changed_pct", "Q argmax 改动作 %", "%",
+                       [100 * _num(a.get("q_changed")) / dd for a, dd in zip(au, d)]),
+                      ("hp_diff", "平均血差", "", [r.get("hp_diff") for r in rows]),
+                      ("mean_sources", "来源 / 根", "", [r.get("mean_sources") for r in rows]),
+                      ("mean_gold", "平均金币", "", [r.get("mean_gold") for r in rows]),
+                      ("rollout_s", "采样耗时", "s", [r.get("rollout_s") for r in rows]),
+                      ("update_s", "更新耗时", "s", [r.get("update_s") for r in rows]))
+            return [Series(name=k, x=x, y=ys, title=title, unit=unit) for k, title, unit, ys in curves]
         out = []
         for name, (get, unit, desc) in CURVES.items():
             ys = [get(r) for r in rows]
@@ -385,6 +447,9 @@ class PpoTrain(BaseSource):
             "『叶子』类型 = 2026-12-14 的 `ppo_leaf_train.py`（根叶共享修正器 / 静默叶子评分 PPO，"
             "见 `docs/plan_ppo_leaf_scorer_20261214.md`）：它没有 `class_hist`，所以 hold%/建%/拆%… 留空；"
             "看它的指标请点 run 名进面板（叶子模式的数字表/图表，或看下面 `_leaf_tables` 的逐 iter 表）。",
+            "『树搜索』类型 = 2026-12-17 的 `ppo_tree_train.py`（quiet-PUCT 整棵树、根上按 Q 温度 1 的 softmax 采样训练，"
+            "部署按访问次数贪心）：也没有 `class_hist` / `leaves` ⇒ 动作占比来自 `actions`（`_tree_tables` 里算），"
+            "『采样改%』/『Q改%』来自 `audit.sample_changed` / `audit.q_changed`。",
         ]
 
 

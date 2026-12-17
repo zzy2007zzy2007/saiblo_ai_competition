@@ -1105,10 +1105,13 @@ def _build_ppo_runs() -> list[dict]:
                 pass
         last = rows[-1] if rows else {}
         kind = ("leaf" if "leaves" in last and "class_entropy" in last
-                else "position" if "n_position" in last and "by_class" in last else "class")
+                else "position" if "n_position" in last and "by_class" in last
+                else "tree" if (isinstance(last.get("audit"), dict)
+                                and "sample_changed" in last["audit"] and "actions" in last)
+                else "class")
         if kind == "position":
             st = _position_run_stats(run, rows, total)
-        elif kind == "leaf":
+        elif kind in ("leaf", "tree"):
             st = _leaf_run_stats(run, rows, total)
         # 动作类专有的百分比（来源 = 24 类 class_hist）；位置/叶子模式没有这个字段 ⇒ 留 None
         # （以前写 `ch = last.get("class_hist") or [0]*24` ⇒ 叶子 run 会显示成 0% 的假数据）

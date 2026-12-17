@@ -753,9 +753,9 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/server.py` | 803 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 + **NaN 防护** |
 | `code/dash/sources/base.py` | 163 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
 | `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
-| `code/dash/sources/_common.py` | 1149 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
+| `code/dash/sources/_common.py` | 1152 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
 | `code/dash/sources/overview.py` | 167 | 总览来源 |
-| `code/dash/sources/ppo_train.py` | 375 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
+| `code/dash/sources/ppo_train.py` | 444 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
 | `code/dash/sources/ladder.py` | 220 | 对局批次来源 |
 | `code/dash/ladder_page.py` | 518 |（v1.29）对局批次详情页 `/ladder?tag=<TAG>` 的整页 HTML 模板（内联 CSS/JS，调 `/api/ladder_detail`） |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
@@ -772,6 +772,35 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.39（2026-12-17，/ppo 面板支持新版「树搜索 PPO」`ppo_tree_train.py` 的 `kind="tree"`）** 用户（截图 `/ppo?run=tree_ppo_c090_20x64_20261217`）：
+  "ppo又更新了一个版本，可视化显示好像有点问题"。
+  - **问题**：`check_progress_web.payload_progress` 只认 leaf / position / class；`tree_ppo` 的行既没有 `leaves`/`class_entropy`（leaf）
+    也没有 `n_position`/`by_class`（position）⇒ 落到 `class`；class 的 `calc.*_pct` 读 `class_hist`（tree 没有，只有 `actions`
+    稀疏字典）⇒ HOLD%/建%/拆%/升L1%/升L2%/类13%/闪%/其他% 全 `—`，行为构成图没线，右侧也是 class 面板 + class 明细。
+  - **`code/check_progress_web.py`**：新 `detect_kind(rows)`（leaf → position → **tree**（`audit` 是 dict 且有 `sample_changed` 且有 `actions`）→ class）；
+    `TREE_ORDER` + `_tree_pcts(row)`（`_leaf_pcts` 打底：actions → 6 个 calc.*_pct / 胜率% / 可训练% / 决策/局；
+    再加 `calc.sample_changed_pct`（Q-softmax 采样 ≠ 访问贪心）、`calc.q_changed_pct`（Q argmax ≠ 访问贪心）、`calc.forced_pct`，
+    分母都 = decisions）；`build_table(kind="tree")` 摊平 `actions.*` / `audit.*`；stats 用 `_leaf_stats`（wall_iter_s 口径）。
+  - **`code/progress_web/app.js`**：`TREE_PANELS`（耗时 / 决策数 / 局长度 / 熵 / PPO 诊断 / 改动作（采样改%、Q改%、强制步%）/ 修正幅度 /
+    饱和 / P0 胜率 / 血差 / 行为构成（actions→calc.*_pct）/ 金币·闪电（mean_gold、lightning_per_1k、short_at_expiry）/
+    优势均值 / 内存（gpu_peak_mib、board_mib）/ 自定义）；`TREE_TABLE_COLS`（iter | 采样 | 更新 | 决策 | 决策/局 | 可训练 |
+    **采样改% | Q改%** | |f|均值 | HOLD% 建% 拆% 升级% 闪% 其他%）；`buildPanels` / `renderCards` / `tableColsFor` / 表脚注 /
+    `bucketCounts`（leaf 和 tree 都用 `actions.<cls>`）/ bucketPop 文案 / `renderTrends` 分支；新 `treeRowDetailHtml(i)`
+    （① 概览（决策/可训练/局/决策/局/来源/根/强制步/平均金币/胜率/血差）② 24 类动作分布 ③ 修正网·训练（采样改%、Q改%、强制步%、
+    饱和、|f|、grad、熵、nll、KL、clip、loss、epoch0 误差、q 最大误差/p99、logp p99）④ 耗时（rollout/update/wall）⑤ 训练对局
+    （胜/局/血差/adv/金币/闪电/短钱率/来源/根）⑥ 搜索·内存（visits/expanded/gold/expiry/short/board_mib/gpu_peak_mib））。
+  - **`code/dash/sources/_common.py`**：`_build_ppo_runs` 的 kind 也认 tree（`audit.sample_changed`）；stats 用 `_leaf_run_stats`；
+    class 专用的 class_hist 百分比仍只给 kind=="class"（tree 不显示假 0）。
+    **`code/dash/sources/ppo_train.py`**：cards 文案 / 类型列 `树搜索` / `series()` tree 分支（entropy、KL、clip、|f|、饱和、
+    sample_changed_pct、q_changed_pct、hp_diff、mean_sources、mean_gold、rollout_s、update_s）/ `_tree_tables(sel)`（逐 iter 表）。
+    （dash 的 PPO 训练 tab 对 tree 仍走 `view()` 的 /ppo iframe，所以主要生效的是上面的原版面板。）
+  - **验证**：`payload_progress(tree_ppo…)` → `kind=tree`，63 列；iter0：hold 28.66% / build 34.90% / downgrade 33.79% /
+    upgrade 0.48% / lightning 2.12% / other 0.05%（合计 100%）；sample_changed 43.57% / q_changed 6.52% / forced 0.52%。
+    Playwright `/ppo?run=tree_ppo_c090_20x64_20261217`：表头 `iter 采样 更新 决策 决策/局 可训练 采样改% Q改% |f|均值 HOLD% 建% 拆% 升级% 闪% 其他%`，
+    4 行数值正常；15 张图（含行为构成）；点 HOLD% 数字 → 桶内明细 `23 HOLD 16,768 28.658%`（来源 `tree · actions 被选次数`）；
+    点行 → 树搜索 PPO 详情窗（①–⑥ 全在）；无 console error。旧 leaf/position/class run 的 kind 不变（各抽 1 个回归）。
+  - `dash.py --check` 五来源通过；node --check app.js 通过；py_compile 通过。
+  - 计划：docs/plan_dash_tree_ppo_20261217.md；截图 docs/dashboard_ppo_tree_20261217.png。
 * **v1.38（2026-12-17，动作分布的「占比」分母改成「决策数 = 回合数」—— 动作组多操作会 >100%，不是统计错）**
   用户："我发现有个问题，有时候会放动作组，动作组你是怎么分类的？理论上每个动作都算的话，总动作比例会超过100%才对，但现在似乎实际就是100%…"
   - **查证**：`az_progress` 的 `P0=[…] P1=[…]` 就是一回合双方各提交的操作**列表**（match_via_sdk 把一方整段 payload 用 `parse_ops_text`

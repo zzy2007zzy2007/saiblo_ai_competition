@@ -203,6 +203,54 @@ def _leaf_pcts(row: dict) -> dict:
     return out
 
 
+#: ── 树搜索 PPO（`ppo_tree_train.py`，2026-12-17：quiet-PUCT 整棵树的 Q-softmax PPO）──────────────────
+#: 行里没有 leaf 的 leaves / mean_candidates / class_entropy / pos_entropy / greedy_* / timing.* …，
+#: 只有 `actions`（24 类被选次数）+ `audit`（采样/Q 改动作、访问、展开、强制步、金币、闪电到期/短钱）。
+TREE_ORDER = [
+    "iter", "games", "decisions", "active", "calc.trainable_pct", "calc.win_rate_pct",
+    "calc.hold_pct", "calc.build_pct", "calc.downgrade_pct", "calc.upgrade_pct",
+    "calc.lightning_pct", "calc.other_pct",
+    "calc.sample_changed_pct", "calc.q_changed_pct", "calc.forced_pct",
+    "mean_sources", "mean_gold", "lightning_per_1k", "short_at_expiry",
+    "hp_diff", "wins", "terminal_games",
+    "entropy", "sample_nll", "approx_kl", "clip_frac", "loss_pi", "grad_norm",
+    "mean_abs_correction", "saturated_frac", "ratio_epoch0_logerr",
+    "q_max_error", "q_error_p99", "logp_error_p99",
+    "adv0_mean", "adv0_std", "adv1_mean", "adv1_std",
+    "rollout_s", "update_s", "wall_iter_s", "gpu_peak_mib", "board_mib",
+    "calc.decisions_per_game",
+]
+
+
+def _tree_pcts(row: dict) -> dict:
+    """树搜索 PPO（tree）的派生列：`actions` → 6 个行为占比（同 leaf 的 `_leaf_pcts`）
+    ＋ `audit.*` → `calc.sample_changed_pct`（Q-softmax 采样 vs 访问贪心 不同）/ `calc.q_changed_pct`
+    （Q argmax vs 访问贪心 不同）/ `calc.forced_pct`（强制步）—— 分母都是 decisions。"""
+    out = _leaf_pcts(row)
+    au = row.get("audit") or {}
+    d = _num(row.get("decisions")) or 0
+
+    def pct(v):
+        return _num(100.0 * (_num(v) or 0.0) / d) if d else None
+
+    out["calc.sample_changed_pct"] = pct(au.get("sample_changed"))
+    out["calc.q_changed_pct"] = pct(au.get("q_changed"))
+    out["calc.forced_pct"] = pct(au.get("forced"))
+    return out
+
+
+def detect_kind(rows: list) -> str:
+    """run 类型：leaf（叶子评分 PPO）/ position（位置 PPO）/ tree（整棵树 quiet-PUCT PPO）/ class（旧动作类）。"""
+    last = rows[-1] if rows else {}
+    if "leaves" in last and "class_entropy" in last:
+        return "leaf"
+    if "n_position" in last and "by_class" in last:
+        return "position"
+    if isinstance(last.get("audit"), dict) and "sample_changed" in last["audit"] and "actions" in last:
+        return "tree"
+    return "class"
+
+
 def build_table(rows: list[dict], *, kind: str = "class") -> tuple[list[str], list[list]]:
     """把 train.jsonl 的每行展平成 (列名, 数值矩阵)，顺手加 calc.* 派生列。"""
     if kind == "leaf":
@@ -240,6 +288,44 @@ def build_table(rows: list[dict], *, kind: str = "class") -> tuple[list[str], li
                     if n is not None:
                         vals[idx[k]] = n
             for k, n in _leaf_pcts(r).items():
+                if k in idx:
+                    vals[idx[k]] = n
+            mat.append(vals)
+        return order, mat
+    if kind == "tree":
+        # 树搜索 PPO：和 leaf 一样摊平（dict → actions.* / audit.*），列序 = TREE_ORDER，再自动追加剩下的数值列。
+        order: list[str] = list(TREE_ORDER)
+        seen = set(order)
+        for r in rows:
+            for k, v in r.items():
+                if k in SKIP_KEYS:
+                    continue
+                if isinstance(v, dict):
+                    for k2, v2 in v.items():
+                        nm = f"{k}.{k2}"
+                        if nm not in seen and _num(v2) is not None:
+                            seen.add(nm)
+                            order.append(nm)
+                elif k not in seen and _num(v) is not None:
+                    seen.add(k)
+                    order.append(k)
+        idx = {name: i for i, name in enumerate(order)}
+        mat = []
+        for r in rows:
+            vals: list = [None] * len(order)
+            for k, v in r.items():
+                if k in SKIP_KEYS:
+                    continue
+                if isinstance(v, dict):
+                    for k2, v2 in v.items():
+                        n = _num(v2)
+                        if n is not None:
+                            vals[idx[f"{k}.{k2}"]] = n
+                else:
+                    n = _num(v)
+                    if n is not None:
+                        vals[idx[k]] = n
+            for k, n in _tree_pcts(r).items():
                 if k in idx:
                     vals[idx[k]] = n
             mat.append(vals)
@@ -512,12 +598,11 @@ def payload_progress(run: Path) -> dict:
                 "run": {"name": run.name, "rel": _rel(run)}}
     total = cp.resolve_total(run)
     st = cp.stats(run, rows, total)
-    kind = ("leaf" if "leaves" in rows[-1] and "class_entropy" in rows[-1]
-            else "position" if "n_position" in rows[-1] and "by_class" in rows[-1] else "class")
+    kind = detect_kind(rows)
     cks = cp.ckpt_list(run)
     if kind == "position":
         st = _position_stats(run, rows, total, cks)
-    elif kind == "leaf":
+    elif kind in ("leaf", "tree"):
         st = _leaf_stats(run, rows, total)
     now = time.time()
     cols, mat = build_table(rows, kind=kind)
