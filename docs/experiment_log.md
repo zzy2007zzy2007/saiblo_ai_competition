@@ -22299,3 +22299,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261217_094021_c099_runnerup_7_22_20261217/output.log`
 - **result**: C099 对亚军 21/32，平均血差 +11.53。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-17 10:59:49 — c099_champion_15_30_20261217
+
+- **commit**: `0c995469` (dirty: 10 files)
+- **exit**: 0，用时 5892s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AZAI_QUIET_PUCT='{"budget":128}' AZAI_PPO_LEAF_CKPT= DSH_PROGRESS_SUFFIX=_c099_champion_15_30_20261217 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 MVS_MAGICA_DLL_DIR=C:/mingw64/bin /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c099_champion_15_30_20261217 --jobs=8 --ai0=code/test_match/ppo_leaf_ai.py --ai1=其他版本ai/ant-war2-magica-v3/magica_v3_O0.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r 23 23r 24 24r 25 25r 26 26r 27 27r 28 28r 29 29r 30 30r
+  ```
+- **output**: `training_history/runs/20261217_105949_c099_champion_15_30_20261217/output.log`
+- **result**: C099 对冠军 19/32，先手 7/16、后手 12/16，平均血差 +2.53。[记录](plan_c090_response_20261216.md)
