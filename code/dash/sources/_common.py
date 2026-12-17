@@ -539,18 +539,22 @@ def _az_op_class(op: str) -> int | None:
     return _AZ_OP_CLASS.get(k)
 
 
-def analyze_az_progress(parsed: dict) -> dict | None:
-    """一局的逐回合日志（`parse_az_progress` 的输出）→ **双方分开**的对局分析（详情页「对局分析」用）。
+def analyze_az_progress(parsed: dict, token: str = "") -> dict | None:
+    """一局的逐回合日志（`parse_az_progress` 的输出）→ **实际测试双方**分开的对局分析（详情页「对局分析」用）。
 
-    P0 / P1 是两个**座位**（不是"我方/对手"）：每回合 P0=[…] P1=[…] 是该回合执行的操作，空 = 没出操作（HOLD）。
-    HP0/HP1 = 两方基地血量，G0/G1 = 两方金币。
+    两方不是座位 P0/P1，而是**实际测试的双方**（座位每局会交换）：
+      * `ai0` = AI0（被测方）：`token` 以 `r` 结尾 ⇒ 坐 p1 位，否则坐 p0 位（`ai0_label_for` 同一约定）；
+      * `opp` = 对手（对面）。
+    日志里仍是座位：`P0=[…] P1=[…]` 是该回合座位 0/1 的操作，空 = 没出操作（HOLD）；
+    `HP0/HP1` = 座位 0/1 的基地血量，`G0/G1` = 座位 0/1 的金币。返回的每个 dict 按 `ai0` / `opp` 归并，
+    `seat_ai0` 记本局 AI0 坐哪（"p0"/"p1"）。
 
     动作统计按**完整 24 类**（和 PPO 叶子面板的「② 动作分布」同一套类号/类名，类 0..23，零次的也列）：
-      * `classes`: 24 条 `{cls, name, p0, p1}`；
+      * `classes`: 24 条 `{cls, name, ai0, opp}`；
       * 空回合记作 **HOLD（类 23）**；`hold` = 该方空回合数；
       * `ops` = 非 HOLD 操作数；`unknown` = 认不出类的操作数（样例里是 0）；
       * `total_actions` = Σ classes = ops − unknown + hold（**占比的分母**）。
-    还带：`n_rounds, round_last, terminal, hp{p0,p1,diff}, hp_max, hp_min, gold, gold_max`。
+    还带：`n_rounds, round_last, terminal, hp{ai0,opp,diff(=ai0−opp)}, hp_max, hp_min, gold, gold_max`。
     没有任何回合 ⇒ None。
     """
     rows = (parsed or {}).get("rows") or []
@@ -580,47 +584,48 @@ def analyze_az_progress(parsed: dict) -> dict | None:
                 "classes": cls, "ops": ops, "hold": hold, "unknown": unknown,
                 "total_actions": sum(cls)}
 
-    a, b = side("0"), side("1")
+    s0, s1 = side("0"), side("1")
+    flip = str(token or "").endswith("r")          # 以 r 结尾 ⇒ AI0 坐 P1（座位交换）
+    a, b = (s1, s0) if flip else (s0, s1)          # a = AI0（被测方）, b = 对手
     return {"n_rounds": len(rows), "round_last": int(rows[-1]["round"]),
+            "seat_ai0": "p1" if flip else "p0",
             "terminal": (parsed or {}).get("terminal"),
-            "hp": {"p0": a["hp_last"], "p1": b["hp_last"], "diff": a["hp_last"] - b["hp_last"]},
-            "hp_max": {"p0": a["hp_max"], "p1": b["hp_max"]},
-            "hp_min": {"p0": a["hp_min"], "p1": b["hp_min"]},
-            "gold": {"p0": a["g_last"], "p1": b["g_last"]},
-            "gold_max": {"p0": a["g_max"], "p1": b["g_max"]},
-            "ops": {"p0": a["ops"], "p1": b["ops"]},
-            "hold": {"p0": a["hold"], "p1": b["hold"]},
-            "unknown": {"p0": a["unknown"], "p1": b["unknown"]},
-            "total_actions": {"p0": a["total_actions"], "p1": b["total_actions"]},
+            "hp": {"ai0": a["hp_last"], "opp": b["hp_last"], "diff": a["hp_last"] - b["hp_last"]},
+            "hp_max": {"ai0": a["hp_max"], "opp": b["hp_max"]},
+            "hp_min": {"ai0": a["hp_min"], "opp": b["hp_min"]},
+            "gold": {"ai0": a["g_last"], "opp": b["g_last"]},
+            "gold_max": {"ai0": a["g_max"], "opp": b["g_max"]},
+            "ops": {"ai0": a["ops"], "opp": b["ops"]},
+            "hold": {"ai0": a["hold"], "opp": b["hold"]},
+            "unknown": {"ai0": a["unknown"], "opp": b["unknown"]},
+            "total_actions": {"ai0": a["total_actions"], "opp": b["total_actions"]},
             "classes": [{"cls": c, "name": _AZ_CLASS_SHORT[c],
-                         "p0": int(a["classes"][c]), "p1": int(b["classes"][c])}
+                         "ai0": int(a["classes"][c]), "opp": int(b["classes"][c])}
                         for c in range(24)]}
 
 
 def analyze_az_batch(items: list) -> dict | None:
-    """**整个批次**的对局分析（详情页右上「对局分析」的默认口径 —— 用户：对局分析是对这个批次的所有对局做）。
+    """**整个批次**的对局分析（详情页右上「对局分析」的默认口径；用户：对局分析对这个批次的所有对局做）。
 
     `items`: `[{"token": "19r", "parsed": parse_az_progress(txt)}, …]`（一批 32 个文件，含进行中的）。
-    只算有回合行的；`analyze_az_progress` 的单局结果做底，逐局累加 / 取平均：
-
-      * `n_games` / `n_terminal`、`winner{p0,p1}`（terminal 的 winner 座位计数）、
-        `ai0{wins,losses}`（token 以 r 结尾 ⇒ AI0 坐 P1，否则 P0；只数有 terminal 的局）；
+    逐局用 `analyze_az_progress(parsed, token)`（**已按实际测试双方归并：AI0 / 对手** —— 座位每局交换），
+    再逐局累加 / 取平均：
+      * `n_games` / `n_terminal`、`winner{ai0,opp}`（terminal 的 winner 按该局 AI0 的座位归到实际方）；
+      * `n_r` = token 以 r 结尾（AI0 坐 P1）的局数，`n_p0` = AI0 坐 P0 的；
       * `rounds_total` / `rounds_avg` / `rounds_max`；
-      * `hp{p0,p1,diff}` = 各局最后一行 HP 的平均（diff = 平均 P0−P1）；`hp_max_avg` = 平均每局 HP 最高；
-      * `gold{p0,p1}` = 平均末金币；
-      * `ops{p0,p1}` / `hold` / `unknown` / `total_actions` = 各局**求和**（类 24 的分布也是求和）；
-      * `classes`: 24 条 `{cls,name,p0,p1}` 求和；
-      * `n_op_games` 等不另列；没有任何局有回合 ⇒ None。
+      * `hp{ai0,opp,diff}` = 各局最后一行 HP 的平均（diff = 逐局 (ai0−opp) 的平均）；`hp_max_avg`；`gold` = 平均末金币；
+      * `ops` / `hold` / `unknown` / `total_actions` = 各局**求和**；`classes` 24 类求和；
+    没有任何局有回合 ⇒ None。
     """
     games = [it for it in (items or []) if (it.get("parsed") or {}).get("rows")]
     if not games:
         return None
     cls0 = [0] * 24
     cls1 = [0] * 24
-    tot = {"p0": 0, "p1": 0}
-    ops = {"p0": 0, "p1": 0}
-    hold = {"p0": 0, "p1": 0}
-    unk = {"p0": 0, "p1": 0}
+    tot = {"ai0": 0, "opp": 0}
+    ops = {"ai0": 0, "opp": 0}
+    hold = {"ai0": 0, "opp": 0}
+    unk = {"ai0": 0, "opp": 0}
     rounds = []
     hp0 = []
     hp1 = []
@@ -629,51 +634,55 @@ def analyze_az_batch(items: list) -> dict | None:
     hpmax1 = []
     gold0 = []
     gold1 = []
-    win = {"p0": 0, "p1": 0}
-    ai0 = {"wins": 0, "losses": 0}
+    win = {"ai0": 0, "opp": 0}
+    n_r = 0
+    n_p0 = 0
     for it in games:
         p = it.get("parsed") or {}
-        a = analyze_az_progress(p)
+        tok = str(it.get("token") or "")
+        a = analyze_az_progress(p, tok)
         if not a:
             continue
+        if a.get("seat_ai0") == "p1":
+            n_r += 1
+        else:
+            n_p0 += 1
         rounds.append(a["n_rounds"])
-        hp0.append(a["hp"]["p0"])
-        hp1.append(a["hp"]["p1"])
+        hp0.append(a["hp"]["ai0"])
+        hp1.append(a["hp"]["opp"])
         diff.append(a["hp"]["diff"])
-        hpmax0.append(a["hp_max"]["p0"])
-        hpmax1.append(a["hp_max"]["p1"])
-        gold0.append(a["gold"]["p0"])
-        gold1.append(a["gold"]["p1"])
-        for s in ("p0", "p1"):
+        hpmax0.append(a["hp_max"]["ai0"])
+        hpmax1.append(a["hp_max"]["opp"])
+        gold0.append(a["gold"]["ai0"])
+        gold1.append(a["gold"]["opp"])
+        for s in ("ai0", "opp"):
             ops[s] += a["ops"][s]
             hold[s] += a["hold"][s]
             unk[s] += a["unknown"][s]
             tot[s] += a["total_actions"][s]
         for k in a["classes"]:
-            cls0[k["cls"]] += k["p0"]
-            cls1[k["cls"]] += k["p1"]
+            cls0[k["cls"]] += k["ai0"]
+            cls1[k["cls"]] += k["opp"]
         t = p.get("terminal") or {}
         w = t.get("winner") if t else None
         if w in (0, 1):
-            win["p0" if w == 0 else "p1"] += 1
-            # token 以 r 结尾 ⇒ AI0 坐 P1（见 README / ladder_games 的约定）
-            seat = 1 if str(it.get("token") or "").endswith("r") else 0
-            if w == seat:
-                ai0["wins"] += 1
+            ai0_seat = 1 if a.get("seat_ai0") == "p1" else 0
+            if w == ai0_seat:
+                win["ai0"] += 1
             else:
-                ai0["losses"] += 1
+                win["opp"] += 1
     n = len(rounds)
     if not n:
         return None
     avg = lambda xs: round(sum(xs) / len(xs), 2)
-    return {"n_games": n, "n_terminal": win["p0"] + win["p1"],
-            "winner": win, "ai0": ai0,
+    return {"n_games": n, "n_terminal": win["ai0"] + win["opp"],
+            "winner": win, "n_r": n_r, "n_p0": n_p0,
             "rounds_total": int(sum(rounds)), "rounds_avg": avg(rounds), "rounds_max": max(rounds),
-            "hp": {"p0": avg(hp0), "p1": avg(hp1), "diff": avg(diff)},
-            "hp_max_avg": {"p0": avg(hpmax0), "p1": avg(hpmax1)},
-            "gold": {"p0": avg(gold0), "p1": avg(gold1)},
+            "hp": {"ai0": avg(hp0), "opp": avg(hp1), "diff": avg(diff)},
+            "hp_max_avg": {"ai0": avg(hpmax0), "opp": avg(hpmax1)},
+            "gold": {"ai0": avg(gold0), "opp": avg(gold1)},
             "ops": ops, "hold": hold, "unknown": unk, "total_actions": tot,
-            "classes": [{"cls": c, "name": _AZ_CLASS_SHORT[c], "p0": int(cls0[c]), "p1": int(cls1[c])}
+            "classes": [{"cls": c, "name": _AZ_CLASS_SHORT[c], "ai0": int(cls0[c]), "opp": int(cls1[c])}
                         for c in range(24)]}
 
 
@@ -775,7 +784,18 @@ def ladder_detail(tag: str, token: str | None = None) -> dict:
     if not token:
         # 整批汇总的「对局分析」（默认口径；用户：对局分析是对这个批次的所有对局做，不是只分析一局）——
         # 只在要清单的那次请求算（带 token 的日志请求不用它，省掉重复解析）。
-        out["batch_analysis"] = analyze_az_batch(parsed_items)
+        ba = analyze_az_batch(parsed_items)
+        # 两方 = 实际测试双方：从 ladder 逐局 RESULT 里拿名字（AI0 昵称 / 对面昵称），只用于显示。
+        try:
+            lg = ladder_games(tag)
+            a_names = [g.get("ai0") for g in lg if g.get("ai0")]
+            o_names = [(g.get("p0") if g.get("seat") == "p1" else g.get("p1")) for g in lg if g.get("seat")]
+            if ba is not None:
+                ba["names"] = {"ai0": a_names[0] if a_names else None,
+                               "opp": o_names[0] if o_names else None}
+        except Exception:                                # noqa: BLE001 —— 名字拿不到就不显示，不影响统计
+            pass
+        out["batch_analysis"] = ba
     if token:
         hit = next((g for g in games if g["token"] == token or g["file"] == token), None)
         if hit is None:
@@ -791,7 +811,7 @@ def ladder_detail(tag: str, token: str | None = None) -> dict:
                           "rounds": hit["rounds"], "round": hit["round"], "hp": hit["hp"],
                           # 结构化版本（详情页画「回合 / HP0 / HP1 / G0 / G1 / P0 / P1」表用）
                           "parsed": parse_az_progress(txt)}
-            out["log"]["analysis"] = analyze_az_progress(out["log"]["parsed"])
+            out["log"]["analysis"] = analyze_az_progress(out["log"]["parsed"], hit["token"])
     return out
 
 
