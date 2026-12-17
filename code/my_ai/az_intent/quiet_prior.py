@@ -3,10 +3,21 @@ from dataclasses import dataclass
 from math import exp, isfinite, sqrt
 from time import perf_counter
 
+from SDK.utils.constants import SUPER_WEAPON_STATS, SuperWeaponType
+
 from .critic_leaf import hp_diff
 from .ppo_leaf_collect import _class_logp
 from .ppo_leaf_menu import build_menu
 from .ppo_v3_pos import _pos_to_operation, HOLD_CLS
+
+
+LIGHTNING = SuperWeaponType.LIGHTNING_STORM
+
+
+def gold_penalty(coins, cooldown, weight):
+    """HP cost of being short of lightning funds at the quiet endpoint."""
+    cost = SUPER_WEAPON_STATS[LIGHTNING].cost
+    return weight * max(0., (cost - coins) / cost) * exp(-cooldown / 5.)
 
 
 @dataclass(frozen=True)
@@ -21,10 +32,12 @@ class Config:
     cpuct: float = 2.
     weight: float = 1.
     limit_ms: float = 0.
+    gold_weight: float = 0.
 
     def __post_init__(self):
         if not (0 < self.depth <= self.horizon and self.width > 0 and self.budget >= 0
                 and self.tau > 0 and self.cpuct >= 0 and self.weight > 0 and self.limit_ms >= 0
+                and self.gold_weight >= 0 and isfinite(self.gold_weight)
                 and all(map(isfinite, (self.tau, self.cpuct, self.weight, self.limit_ms)))):
             raise ValueError(self)
 
@@ -75,7 +88,13 @@ def search(actor, critic, feat, state, player, cfg=Config()):
         t = perf_counter()
         logp = _class_logp(actor, st, player, feat)[0]
         menu = build_menu(st, player, logp, critic, feat, horizon=cfg.horizon-depth,
-                          root_depth=depth)
+                          root_depth=depth, keep_leaves=bool(cfg.gold_weight))
+        if cfg.gold_weight:
+            for i, leaf in enumerate(menu.pop("states")):
+                if not leaf.terminal:
+                    menu["base"][i] -= gold_penalty(
+                        leaf.coins[player], leaf.weapon_cooldowns[player, LIGHTNING],
+                        cfg.gold_weight)
         node = Node(st, menu, cfg)
         elapsed = perf_counter() - t
         longest = max(longest, elapsed)

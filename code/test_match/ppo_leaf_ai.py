@@ -47,7 +47,9 @@ def _decision(net, actor, critic, feat, state, player: int, *, seed=0, counters=
         if net is not None:
             raise ValueError("quiet PUCT needs zero-correction C085")
         raw = os.environ["AZAI_QUIET_PUCT"]
-        if raw == "D5B32":
+        if raw in ("PQ128", "Gold128"):
+            cfg = Config(budget=128, gold_weight=3. if raw == "Gold128" else 0.)
+        elif raw == "D5B32":
             cfg = Config(depth=5, budget=32)
         elif raw in ("Reply16", "Alt16", "ReplyD5B32", "Sample16", "Sample128", "Reply128"):
             from functools import partial
