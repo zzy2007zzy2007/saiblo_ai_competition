@@ -22266,3 +22266,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261216_221013_c097_vs_c098_64_8755100_20261216/output.log`
 - **result**: C097 对 C098 为 35/64，ΔHP +3.27。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-17 08:08:10 — c098_runnerup_7_22_20261217
+
+- **commit**: `8cd50a24` (dirty: 9 files)
+- **exit**: 0，用时 5359s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AZAI_QUIET_PUCT=Reply128 AZAI_PPO_LEAF_CKPT= DSH_PROGRESS_SUFFIX=_c098_runnerup_7_22_20261217 MVS_TIMEOUT_SECONDS=1800 LADDER_TIMEOUT=14400 /d/anaconda3/envs/pytorch-gpu/python.exe -u _tmp_ladder.py --tag=c098_runnerup_7_22_20261217 --jobs=8 --ai0=code/test_match/ppo_leaf_ai.py --ai1=其他版本ai/saiblo-30th-AI/Game1/antgame_ai_cpp/cpp_lure_v4/build/ai_cpp_lure_v4.exe --rounds=512 --retry-invalid 1 --final-sweep --watchdog-stall-min 90 7 7r 8 8r 9 9r 10 10r 11 11r 12 12r 13 13r 14 14r 15 15r 16 16r 17 17r 18 18r 19 19r 20 20r 21 21r 22 22r
+  ```
+- **output**: `training_history/runs/20261217_080810_c098_runnerup_7_22_20261217/output.log`
+- **result**: C098 对亚军 6/32，先手 2/16、后手 4/16，平均血差 −12.44。[记录](plan_c090_response_20261216.md)
