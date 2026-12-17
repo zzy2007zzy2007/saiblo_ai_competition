@@ -757,7 +757,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/overview.py` | 167 | 总览来源 |
 | `code/dash/sources/ppo_train.py` | 375 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
 | `code/dash/sources/ladder.py` | 220 | 对局批次来源 |
-| `code/dash/ladder_page.py` | 487 |（v1.29）对局批次详情页 `/ladder?tag=<TAG>` 的整页 HTML 模板（内联 CSS/JS，调 `/api/ladder_detail`） |
+| `code/dash/ladder_page.py` | 511 |（v1.29）对局批次详情页 `/ladder?tag=<TAG>` 的整页 HTML 模板（内联 CSS/JS，调 `/api/ladder_detail`） |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 659 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
@@ -772,6 +772,24 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.36（2026-12-17，批次详情页布局重做：卡片化 + 「两方概览」「动作分布」横着并排）** 用户："能不能把这两个表格横着并列，竖着并列直接
+  把逐局日志挤到最底下了。以及要不你再全面调整一下页面布局，让布局稍微好看一些？"
+  - `#main` 改成纵向 flex（gap 12）＋ 三张卡 `.card`（#141b24 底 / 1px 边框 / 8px 圆角 / padding 10 12 12）：
+    `status.txt · 总进度`（左，`.statuscol{flex:0 0 auto}` 内容多宽就多宽）｜`对局分析`（右，`.analysiscol flex:1`）｜`逐局进度日志`（整行）。
+    `.sec` 标题（蓝色 + `.hint` 灰色说明）替代原来的 h4；#chips（status done/total …）留在卡片上方一行。
+  - **分析卡内部 `.anacols{display:flex;gap:20px}`：`.anaover`（两方概览表）｜`.anadist`（动作分布 24 类表）横着并排**（原来上下叠，把逐局日志推到很下面）。
+    两个 `.ldsub` 小标题都缩到一行；长脚注移进概览表下面的 `<details>口径说明 / 数据来源</details>`（默认折叠）。
+  - 加 `lastAnaSig`（`anaScope|anaSide|JSON(an)|names|n_games|token`）：签名没变就不重画 `#analysis` ⇒ 5s 自动刷新不会把用户展开的「口径说明」合上。
+  - 实测（1707×876 视口）：`docH` 1459 → **1140**，`逐局日志` 卡的 top 807 → **489**（不滚动就能看到逐局列表 + 回合表）；
+    概览 [486,169,351,203] 与动作分布 [857,169,740,296] 同一 top ⇒ 真的横排；状态卡 379 宽。
+    顺带确认：批次跑完后 status.txt 第一行只有 `tag/total/done/W/L/无效` 6 个字段（没有 在跑/未开始）⇒ kv 表就 6 列，不是被裁掉。
+  - `dash.py --check` 五来源通过；py_compile 通过；截图 docs/dashboard_ladder_page_20261217.png 更新。
+* **v1.37（2026-12-17，动作分布隐藏「占比为 0」的类）** 用户："以及占比为0的动作类我觉得可以不显示了"。
+  - `renderAnalysis`：双方模式 `cls.filter(k => (k.ai0 + k.opp) > 0)`；单方模式 `k[side] > 0`（只看 AI0 时这一方 0 次的类不显示）。
+    合计行保留；表下加一行小字 `显示 11 / 24 类（占比为 0 的类已隐藏）`。`tr.z` 的淡灰样式留着但不再出现零行。
+  - 实测：全批双方 25 行 → **12 行**（11 类 + 合计）：HOLD / DOWNGRADE / BUILD_BASIC / LIGHTNING / UP_HEAVY / UP_MORTAR / UP_QUICK /
+    UP_SNIPER / EVASION / UP_PRODUCER_FAST / DEFLECTOR；`仅 AI0` 10 类（+合计 11 行）；当前局 21 → 7 类（+合计 8 行）。
+  - `dash.py --check` 通过；截图更新。
 * **v1.35（2026-12-17，对局分析两方改成「实际测试双方 AI0 / 对手」，按换座归并）** 用户："也不要按 P0 P1 分吧，而是实际测试的双方
   （会交换座位）分开统计"。
   - 约定同 `ai0_label_for`：token 以 `r` 结尾 ⇒ AI0 坐 P1，否则坐 P0；两方 = **AI0（被测方）/ 对手**。
