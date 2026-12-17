@@ -753,11 +753,11 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/server.py` | 803 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 + **NaN 防护** |
 | `code/dash/sources/base.py` | 163 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
 | `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
-| `code/dash/sources/_common.py` | 948 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
+| `code/dash/sources/_common.py` | 974 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
 | `code/dash/sources/overview.py` | 167 | 总览来源 |
 | `code/dash/sources/ppo_train.py` | 375 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
 | `code/dash/sources/ladder.py` | 220 | 对局批次来源 |
-| `code/dash/ladder_page.py` | 352 |（v1.29）对局批次详情页 `/ladder?tag=<TAG>` 的整页 HTML 模板（内联 CSS/JS，调 `/api/ladder_detail`） |
+| `code/dash/ladder_page.py` | 399 |（v1.29）对局批次详情页 `/ladder?tag=<TAG>` 的整页 HTML 模板（内联 CSS/JS，调 `/api/ladder_detail`） |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 659 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
@@ -772,6 +772,23 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.33（2026-12-17，对局分析的动作分布改成「完整 24 类」+ 双方/仅 P0/仅 P1 切换）** 用户（截图 = PPO 叶子面板的 24 类动作分布表）：
+  "能不能像这样显示完整的所有类的情况？以及如果双方放一起显示不下的话，可以加一个切换的按钮，只看一方的情况"。
+  - 服务端 `_common.analyze_az_progress` 重写：把逐回合的操作串归到 **24 类**（同 `ppo_v3_pos.CLASS_SHORT` 的类号/类名）：
+    * `BUILD`→0、`DOWNGRADE`→16、`LIGHTNING`→17、`EMP`→18、`DEFLECTOR`→19、`EVASION`→20、
+      `UP_SPEED/UP_BASE_SPEED`→21、`UP_ANT/UP_ANT_HP/UP_BASE_ANT`→22、`UPGRADE(id=..,tgt=T)` → `_AZ_TGT_TO_CLASS[T]`
+      （同 `tower_type_to_class()`：tgt=1 HEAVY→1、tgt=23 SNIPER→8、tgt=4 PRODUCER→13 …）；
+    * **空回合（P0=[]）记 HOLD（类 23）**；`hold{p0,p1}` = 空回合数、`ops{p0,p1}` = 非 HOLD 操作数、
+      `unknown{p0,p1}` = 认不出类的操作数（实测 0）、`total_actions{p0,p1}` = Σclasses = ops + hold（**占比分母**）；
+    * `classes`: 24 条 `{cls,name,p0,p1}`（零次的也在，前端灰显）；旧的 `kinds` 列表去掉。
+  - 前端 `renderAnalysis`：动作分布表改为 **24 行 + 合计**（类 | 名称 | P0 次数 | P0 占比 | P1 次数 | P1 占比），按次数降序、零次灰显；
+    表头上方加三颗切换按钮 **`双方` / `仅 P0` / `仅 P1`**（`anaSide`）—— 单方时列变成 `类 | 名称 | 次数 | 占比`；
+    概览表加两行 `HOLD（空回合）` / `总动作数（操作 + HOLD）`，chips 加 HOLD 计数。"操作总数" 标了（不含 HOLD）。
+    脚注：HOLD=空回合；占比分母=该方总动作数（操作+HOLD 回合）；UPGRADE 按 tgt 归到对应类（所以 24 类里有 UP_HEAVY/UP_MORTAR/… 等）。
+  - 实测 iter 21（默认局）：HOLD P0 178 / P1 378；DOWNGRADE 158/104；BUILD_BASIC 156/93；LIGHTNING 10/5；UP_HEAVY 0/14；
+    UP_MORTAR 8/3；合计 P0 512、P1 599（= ops + hold）。点「仅 P1」→ 表头 `类 | 名称 | P1 次数 | 占比`、行按 P1 次数降序；
+    「双方」→ 6 列 25 行。`dash.py --check` 通过。
+  - **样式照 PPO**（用户：你不如直接看一下 ppo 那里是怎么实现的，我感觉 ppo 那里的样式挺好的）：把 `code/progress_web/style.css` 的 `.bpop-t` 规则原样抄到 `ladder_page.py` 的 `.ppotab`（只把 `--text` 换成 `--fg`）：无逐行分割线、padding 1px 5px、font-size 11.5px、类/名称左对齐、数字右对齐、零次行 `color-mix(dim 65%)` 淡灰；动作分布表用 `<table class="ppotab">` + `<td class="nm">名称</td>`。
 * **v1.32（2026-12-17，批次详情页：右边空位加「对局分析」（当前局，P0/P1 分开统计））** 用户：第一张图红框是 status.txt 总进度（左边），
   绿框空着 —— "那里再加一下对局分析，类似 PPO 本 iter 概览的内容和动作分析…数据应该可以从对局进度文件里统计出来。然后两方分开统计"；
   又说"可训练/局/决策局/候选叶/叶根/p95 这些东西对局没有就不用加了"。

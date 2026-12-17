@@ -70,6 +70,23 @@ border-bottom:1px solid var(--line);white-space:nowrap;background:var(--panel)}
 .ldtab td.ops{white-space:normal;min-width:130px}
 .ldtab th.num{text-align:right}
 .ldsub{color:var(--dim);font-size:11.5px;margin:8px 0 2px}
+/* 动作分布的「双方 / 仅 P0 / 仅 P1」切换按钮 */
+.ldtgbox{display:inline-flex;gap:4px}
+.ldtg{font-size:11px;padding:1px 9px;border:1px solid var(--line);border-radius:10px;
+background:var(--panel);color:var(--dim);cursor:pointer;line-height:1.5}
+.ldtg:hover{border-color:var(--acc);color:var(--fg)}
+.ldtg.on{color:#0f1419;background:var(--acc);border-color:var(--acc);font-weight:600}
+.ldtab tr.z td{opacity:.45}
+/* 动作分布表：照抄 PPO 面板的 `.bpop-t`（code/progress_web/style.css）—— 用户觉得那个样式好看。
+   唯一改动：--text → --fg（本页的变量名）。无逐行分割线；类/名称左对齐、数字右对齐；零次行淡灰。 */
+.ppotab{width:100%;border-collapse:collapse;font-size:11.5px}
+.ppotab th{color:var(--dim);font-weight:500;text-align:right;padding:1px 5px;
+border-bottom:1px solid var(--line);background:none}
+.ppotab th:nth-child(1),.ppotab th:nth-child(2){text-align:left}
+.ppotab td{padding:1px 5px;border-bottom:none;text-align:right;white-space:nowrap}
+.ppotab td.nm{text-align:left;color:var(--fg)}
+.ppotab td.num{text-align:right}
+.ppotab tr.z td{color:color-mix(in srgb,var(--dim) 65%,transparent)}
 .ldterm{margin-top:6px;color:var(--dim);font-size:12px}
 .ldterm b{color:var(--fg)}
 details.ldraw{margin-top:6px;color:var(--dim);font-size:11.5px}
@@ -281,7 +298,9 @@ function renderLog(lg){
 }
 
 /* ---------- 对局分析（当前选中那一局；数据 = log.analysis，服务端从逐回合行统计，P0/P1 分开）---------- */
-/* 结构照 PPO 叶子面板的 iter 详情：① 概览（chips）② 动作分布（动作 | 次数 | 占比）。 */
+/* 结构照 PPO 叶子面板的 iter 详情：① 概览（chips）② 动作分布（完整 24 类：类 | 名称 | 次数 | 占比）。
+   双方并排太宽 ⇒ 顶部 [双方] [仅 P0] [仅 P1] 三颗切换按钮（anaSide）。 */
+var anaSide = "both";
 function renderAnalysis(lg){
   var box = $("analysis");
   var an = lg && lg.analysis;
@@ -297,34 +316,64 @@ function renderAnalysis(lg){
   chips.push("AI0 坐 <b>" + ai0 + "</b>");
   chips.push("HP 差 (P0−P1) <b>" + (an.hp.diff > 0 ? "+" : "") + an.hp.diff + "</b>");
   chips.push("末 HP <b>P0 " + an.hp.p0 + " · P1 " + an.hp.p1 + "</b>");
-  chips.push("操作总数 <b>P0 " + an.ops.p0 + " · P1 " + an.ops.p1 + "</b>");
+  chips.push("操作总数 <b>P0 " + an.ops.p0 + " · P1 " + an.ops.p1 + "</b>（不含 HOLD）");
+  chips.push("HOLD（空回合）<b>P0 " + an.hold.p0 + " · P1 " + an.hold.p1 + "</b>");
   var h = '<div class="ldchips" style="margin-top:2px">'
         + chips.map(function(x){ return "<span>" + x + "</span>"; }).join("") + "</div>";
-  h += '<div class="ldsub">两方概览（P0 / P1 是座位；每回合双方各出一次操作）</div>'
+  h += '<div class="ldsub">两方概览（P0 / P1 是座位；每回合双方各出 0~多个操作，空 = HOLD）</div>'
      + '<div class="ldtabwrap"><table class="ldtab"><thead><tr><th>指标</th><th class="num">P0</th><th class="num">P1</th></tr></thead><tbody>'
      + '<tr><td>当前 HP（最后一行）</td><td class="num">' + an.hp.p0 + '</td><td class="num">' + an.hp.p1 + '</td></tr>'
      + '<tr><td>HP 最高 / 最低</td><td class="num">' + an.hp_max.p0 + ' / ' + an.hp_min.p0 + '</td><td class="num">' + an.hp_max.p1 + ' / ' + an.hp_min.p1 + '</td></tr>'
      + '<tr><td>金币（最后一行）</td><td class="num">' + an.gold.p0 + '</td><td class="num">' + an.gold.p1 + '</td></tr>'
      + '<tr><td>金币最高</td><td class="num">' + an.gold_max.p0 + '</td><td class="num">' + an.gold_max.p1 + '</td></tr>'
-     + '<tr><td>操作总数</td><td class="num">' + an.ops.p0 + '</td><td class="num">' + an.ops.p1 + '</td></tr>'
+     + '<tr><td>操作总数（不含 HOLD）</td><td class="num">' + an.ops.p0 + '</td><td class="num">' + an.ops.p1 + '</td></tr>'
+     + '<tr><td>HOLD（空回合）</td><td class="num">' + an.hold.p0 + '</td><td class="num">' + an.hold.p1 + '</td></tr>'
+     + '<tr><td>总动作数（操作 + HOLD）</td><td class="num">' + an.total_actions.p0 + '</td><td class="num">' + an.total_actions.p1 + '</td></tr>'
      + '</tbody></table></div>';
-  h += '<div class="ldsub">动作分布（该局实际执行的操作，按 P0+P1 次数降序；占比 = 占该方全部操作）</div>'
-     + '<div class="ldtabwrap"><table class="ldtab"><thead><tr><th>动作</th><th class="num">P0 次数</th><th class="num">P0 占比</th>'
-     + '<th class="num">P1 次数</th><th class="num">P1 占比</th></tr></thead><tbody>';
-  (an.kinds || []).forEach(function(k){
-    var s0 = an.ops.p0 ? (100 * k.p0 / an.ops.p0) : 0;
-    var s1 = an.ops.p1 ? (100 * k.p1 / an.ops.p1) : 0;
-    h += '<tr><td>' + esc(k.label) + ' <span class="muted">' + esc(k.kind) + '</span></td>'
-       + '<td class="num">' + k.p0 + '</td><td class="num">' + s0.toFixed(1) + '%</td>'
-       + '<td class="num">' + k.p1 + '</td><td class="num">' + s1.toFixed(1) + '%</td></tr>';
-  });
-  h += '<tr><td><b>合计</b></td><td class="num"><b>' + an.ops.p0 + '</b></td><td class="num">100.0%</td>'
-     + '<td class="num"><b>' + an.ops.p1 + '</b></td><td class="num">100.0%</td></tr>';
+  h += '<div class="ldsub" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
+     + '<span>动作分布（完整 24 类，按次数降序；占比 = 占该方总动作数 = 操作 + HOLD 回合）</span>'
+     + '<span class="ldtgbox">'
+     + [["both", "双方"], ["p0", "仅 P0"], ["p1", "仅 P1"]].map(function(o){
+         return '<button class="ldtg' + (anaSide === o[0] ? " on" : "") + '" data-side="' + o[0] + '">' + o[1] + '</button>';
+       }).join("")
+     + '</span></div>';
+  var cls = (an.classes || []).slice();
+  var tot0 = an.total_actions.p0, tot1 = an.total_actions.p1;
+  var pct = function(n, tot){ return tot ? (100 * n / tot).toFixed(2) + "%" : "0.00%"; };
+  // 动作分布表直接用 PPO 面板的 `.bpop-t` 样式（抄成 .ppotab）：无行分割线、padding 1px 5px、零次行淡灰
+  if(anaSide === "both"){
+    cls.sort(function(a, b){ return (b.p0 + b.p1) - (a.p0 + a.p1) || a.cls - b.cls; });
+    h += '<div class="ldtabwrap"><table class="ppotab"><thead><tr><th>类</th><th>名称</th><th>P0 次数</th>'
+       + '<th>P0 占比</th><th>P1 次数</th><th>P1 占比</th></tr></thead><tbody>';
+    cls.forEach(function(k){
+      h += '<tr' + ((k.p0 + k.p1) ? '' : ' class="z"') + '><td>' + k.cls + '</td><td class="nm">' + esc(k.name) + '</td>'
+         + '<td class="num">' + k.p0 + '</td><td class="num">' + pct(k.p0, tot0) + '</td>'
+         + '<td class="num">' + k.p1 + '</td><td class="num">' + pct(k.p1, tot1) + '</td></tr>';
+    });
+    h += '<tr><td></td><td class="nm"><b>合计</b></td><td class="num"><b>' + tot0 + '</b></td><td class="num">100.00%</td>'
+       + '<td class="num"><b>' + tot1 + '</b></td><td class="num">100.00%</td></tr>';
+  } else {
+    var side = anaSide;
+    var tot = side === "p0" ? tot0 : tot1;
+    cls.sort(function(a, b){ return (b[side] - a[side]) || a.cls - b.cls; });
+    h += '<div class="ldtabwrap"><table class="ppotab"><thead><tr><th>类</th><th>名称</th><th>' + side.toUpperCase()
+       + ' 次数</th><th>占该方</th></tr></thead><tbody>';
+    cls.forEach(function(k){
+      h += '<tr' + (k[side] ? '' : ' class="z"') + '><td>' + k.cls + '</td><td class="nm">' + esc(k.name) + '</td>'
+         + '<td class="num">' + k[side] + '</td><td class="num">' + pct(k[side], tot) + '</td></tr>';
+    });
+    h += '<tr><td></td><td class="nm"><b>合计</b></td><td class="num"><b>' + tot + '</b></td><td class="num">100.00%</td></tr>';
+  }
   h += '</tbody></table></div>';
-  h += '<div class="ana-sub">数据：该局 az_progress_seed*.txt 的逐回合行（HP0/HP1 = 两方基地血量，G0/G1 = 两方金币，'
-     + 'P0/P1 = 该回合执行的操作）。「占比」分母 = 该方操作总数；没出操作的回合不计入动作分布。'
-     + 'AI0 的座位 = p1 if token 以 r 结尾 else p0（只做对照，胜负仍以逐局日志的 RESULT 为准）。</div>';
+  h += '<div class="ana-sub">数据：该局 az_progress_seed*.txt 的逐回合行（HP0/HP1 = 两方基地血量，G0/G1 = 两方金币，P0/P1 = 该回合执行的操作）。'
+     + '动作按 24 类（类号/类名同 PPO 叶子面板：0 BUILD_BASIC、1..15 UP_*、16 DOWNGRADE、17 LIGHTNING … 23 HOLD）；'
+     + 'UPGRADE 按 tgt= 目标塔型归到对应类。空回合（P0=[]）记 HOLD（类 23）；占比分母 = 该方总动作数（操作 + HOLD 回合）。'
+     + ((an.unknown && (an.unknown.p0 || an.unknown.p1)) ? ' ⚠ 有认不出类的操作：P0 ' + an.unknown.p0 + ' / P1 ' + an.unknown.p1 + '（未计入）。' : '')
+     + ' AI0 的座位 = p1 if token 以 r 结尾 else p0（只做对照，胜负仍以逐局日志的 RESULT 为准）。</div>';
   box.innerHTML = h;
+  Array.prototype.forEach.call(box.querySelectorAll(".ldtg"), function(b){
+    b.onclick = function(){ anaSide = b.getAttribute("data-side"); renderAnalysis(lg); };
+  });
 }
 
 function syncLog(){

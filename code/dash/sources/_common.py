@@ -500,12 +500,24 @@ def parse_az_progress(text: str) -> dict:
     return {"rows": rows, "terminal": terminal, "n_rows": len(rows), "bad_lines": bad}
 
 
-#: 逐回合日志里操作串的类型 → 中文短名（与面板的动作类名一致：BUILD=建塔、DOWNGRADE=拆塔、LIGHTNING=闪电…）
-_AZ_OP_LABEL = {
-    "BUILD": "建塔", "UPGRADE": "升级", "DOWNGRADE": "拆塔", "LIGHTNING": "闪电",
-    "EVASION": "急避", "DEFLECTOR": "偏转", "EMP": "EMP",
-    "UP_BASE_SPEED": "基地产速", "UP_BASE_ANT": "基地产蚁",
-}
+#: 24 类短名 —— 与 `ppo_v3_pos.CLASS_SHORT` **逐位相同**（0=BUILD_BASIC … 23=HOLD）。
+#: dash 是零依赖服务，不 import ppo_v3_pos（它会拉 numpy/torch）⇒ 这里抄一份；改那边要同步。
+_AZ_CLASS_SHORT = [
+    "BUILD_BASIC", "UP_HEAVY", "UP_HEAVY_PLUS", "UP_ICE", "UP_BEWITCH",
+    "UP_QUICK", "UP_QUICK_PLUS", "UP_DOUBLE", "UP_SNIPER", "UP_MORTAR",
+    "UP_MORTAR_PLUS", "UP_PULSE", "UP_MISSILE", "UP_PRODUCER_FAST",
+    "UP_PRODUCER_SIEGE", "UP_PRODUCER_MEDIC", "DOWNGRADE", "LIGHTNING", "EMP",
+    "DEFLECTOR", "EVASION", "UP_BASE_SPEED", "UP_BASE_ANT", "HOLD",
+]
+#: `UPGRADE(id=..,tgt=T)` 的 tgt（TowerType 值）→ 24 类号。同 `ppo_v3_pos.tower_type_to_class()`
+#: （= `CHANNEL_TO_TOWER_TYPE` 的反表 + PRODUCER(4)→13 的歧义归并）。
+_AZ_TGT_TO_CLASS = {0: 0, 1: 1, 11: 2, 12: 3, 13: 4, 2: 5, 21: 6, 22: 7, 23: 8,
+                    3: 9, 31: 10, 32: 11, 33: 12, 41: 13, 42: 14, 43: 15, 4: 13}
+#: 非 UPGRADE 的操作名 → 24 类号（`test_match/progress.fmt_op` 的名字；`az_selfplay._fmt_op` 把基地升级叫
+#: UP_SPEED / UP_ANT_HP ⇒ 两种写法都收）
+_AZ_OP_CLASS = {"BUILD": 0, "DOWNGRADE": 16, "LIGHTNING": 17, "EMP": 18, "DEFLECTOR": 19,
+                "EVASION": 20, "UP_SPEED": 21, "UP_BASE_SPEED": 21,
+                "UP_ANT": 22, "UP_ANT_HP": 22, "UP_BASE_ANT": 22, "HOLD": 23}
 
 
 def _az_op_kind(op: str) -> str:
@@ -514,14 +526,32 @@ def _az_op_kind(op: str) -> str:
     return m.group(1) if m else (str(op or "?")[:24] or "?")
 
 
+def _az_op_class(op: str) -> int | None:
+    """一条操作串 → 24 类号；认不出 ⇒ None（只计数，不猜）。
+
+    UPGRADE 按 `tgt=`（目标塔型）查 `_AZ_TGT_TO_CLASS` ⇒ 与 PPO 的 24 类空间一致
+    （tgt=1 HEAVY→1 UP_HEAVY、tgt=23 SNIPER→8、tgt=4 PRODUCER→13）。
+    """
+    k = _az_op_kind(op)
+    if k == "UPGRADE":
+        m = re.search(r"tgt=(-?\d+)", op or "")
+        return _AZ_TGT_TO_CLASS.get(int(m.group(1))) if m else None
+    return _AZ_OP_CLASS.get(k)
+
+
 def analyze_az_progress(parsed: dict) -> dict | None:
     """一局的逐回合日志（`parse_az_progress` 的输出）→ **双方分开**的对局分析（详情页「对局分析」用）。
 
-    P0 / P1 是两个**座位**（不是"我方/对手"）：每回合双方各出一次操作（P0=[…] P1=[…]），
+    P0 / P1 是两个**座位**（不是"我方/对手"）：每回合 P0=[…] P1=[…] 是该回合执行的操作，空 = 没出操作（HOLD）。
     HP0/HP1 = 两方基地血量，G0/G1 = 两方金币。
-    返回：`{n_rounds, round_last, terminal, hp:{p0,p1,diff}, hp_max:{…}, hp_min:{…},
-            gold:{p0,p1}, gold_max:{…}, ops:{p0,p1}, kinds:[{kind,label,p0,p1}]}`
-    `kinds` 按（p0+p1）次数降序。没有任何回合 ⇒ None。
+
+    动作统计按**完整 24 类**（和 PPO 叶子面板的「② 动作分布」同一套类号/类名，类 0..23，零次的也列）：
+      * `classes`: 24 条 `{cls, name, p0, p1}`；
+      * 空回合记作 **HOLD（类 23）**；`hold` = 该方空回合数；
+      * `ops` = 非 HOLD 操作数；`unknown` = 认不出类的操作数（样例里是 0）；
+      * `total_actions` = Σ classes = ops − unknown + hold（**占比的分母**）。
+    还带：`n_rounds, round_last, terminal, hp{p0,p1,diff}, hp_max, hp_min, gold, gold_max`。
+    没有任何回合 ⇒ None。
     """
     rows = (parsed or {}).get("rows") or []
     if not rows:
@@ -530,20 +560,27 @@ def analyze_az_progress(parsed: dict) -> dict | None:
     def side(s: str) -> dict:
         hp = [int(r["hp" + s]) for r in rows]
         g = [int(r["g" + s]) for r in rows]
-        kinds: dict = {}
-        total = 0
+        cls = [0] * 24
+        ops = hold = unknown = 0
         for r in rows:
-            for op in r.get("p" + s) or []:
-                total += 1
-                k = _az_op_kind(op)
-                kinds[k] = kinds.get(k, 0) + 1
+            lst = r.get("p" + s) or []
+            if not lst:
+                hold += 1
+                cls[23] += 1                       # 没出操作 = HOLD（类 23）
+                continue
+            for op in lst:
+                ops += 1
+                c = _az_op_class(op)
+                if c is None:
+                    unknown += 1
+                else:
+                    cls[c] += 1
         return {"hp_last": hp[-1], "hp_max": max(hp), "hp_min": min(hp),
                 "g_last": g[-1], "g_max": max(g), "g_min": min(g),
-                "ops": total, "kinds": kinds}
+                "classes": cls, "ops": ops, "hold": hold, "unknown": unknown,
+                "total_actions": sum(cls)}
 
     a, b = side("0"), side("1")
-    allk = sorted(set(a["kinds"]) | set(b["kinds"]),
-                  key=lambda k: (-(a["kinds"].get(k, 0) + b["kinds"].get(k, 0)), k))
     return {"n_rounds": len(rows), "round_last": int(rows[-1]["round"]),
             "terminal": (parsed or {}).get("terminal"),
             "hp": {"p0": a["hp_last"], "p1": b["hp_last"], "diff": a["hp_last"] - b["hp_last"]},
@@ -552,8 +589,12 @@ def analyze_az_progress(parsed: dict) -> dict | None:
             "gold": {"p0": a["g_last"], "p1": b["g_last"]},
             "gold_max": {"p0": a["g_max"], "p1": b["g_max"]},
             "ops": {"p0": a["ops"], "p1": b["ops"]},
-            "kinds": [{"kind": k, "label": _AZ_OP_LABEL.get(k, k),
-                       "p0": int(a["kinds"].get(k, 0)), "p1": int(b["kinds"].get(k, 0))} for k in allk]}
+            "hold": {"p0": a["hold"], "p1": b["hold"]},
+            "unknown": {"p0": a["unknown"], "p1": b["unknown"]},
+            "total_actions": {"p0": a["total_actions"], "p1": b["total_actions"]},
+            "classes": [{"cls": c, "name": _AZ_CLASS_SHORT[c],
+                         "p0": int(a["classes"][c]), "p1": int(b["classes"][c])}
+                        for c in range(24)]}
 
 
 _ST_RECENT = re.compile(
