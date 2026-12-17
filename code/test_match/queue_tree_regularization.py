@@ -1,4 +1,4 @@
-"""Follow the original B16 run, then run two independent regularization arms."""
+"""Follow the original B16 run, then complete the 2 × 2 regularization experiment."""
 import argparse
 import json
 from pathlib import Path
@@ -11,6 +11,7 @@ BASE = "tree_ppo_c090_20x64_20261217"
 ARMS = [
     ("tree_ppo_c090_l2_20x64_20261217", "--correction-l2", "0.01"),
     ("tree_ppo_c090_wd_20x64_20261217", "--weight-decay", "0.1"),
+    ("tree_ppo_c090_l2_wd_20x64_20261217", "--correction-l2", "0.01", "--weight-decay", "0.1"),
 ]
 HISTORY = ROOT / "training_history"
 
@@ -53,21 +54,21 @@ def main():
     reference = completed(BASE)
     exe = Path(sys.executable)
     python = "/" + exe.drive[0].lower() + exe.as_posix()[2:]
-    for name, option, value in ARMS:
+    for name, *options in ARMS:
         if not (HISTORY / name).exists():
-            print("Starting", name, option, value, flush=True)
+            print("Starting", name, *options, flush=True)
             subprocess.run([
                 args.bash, "code/run_logged.sh", name, "env", "PYTHONUTF8=1",
                 "OMP_NUM_THREADS=1", "MKL_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1",
                 "AZAI_FEAT_FAST_BOARD=1", python, "-u", "code/my_ai/az_intent/ppo_tree_train.py",
                 "--out-dir", "training_history/" + name, "--games", "64", "--workers", "10",
-                "--iters", "20", "--budget", "16", "--seed", "51236000", option, value,
+                "--iters", "20", "--budget", "16", "--seed", "51236000", *options,
             ], cwd=ROOT, check=True)
         rows = completed(name)
         for key in ("actions", "decisions", "hp_diff"):
             if rows[0][key] != reference[0][key]:
                 raise RuntimeError(f"{name} initial self-play differed in {key}")
-    print("All three arms complete", flush=True)
+    print("All four arms complete", flush=True)
 
 
 if __name__ == "__main__":
