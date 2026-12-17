@@ -3,6 +3,9 @@ from dataclasses import dataclass
 from math import exp, isfinite, sqrt
 from time import perf_counter
 
+import numpy as np
+import torch
+
 from SDK.utils.constants import SUPER_WEAPON_STATS, SuperWeaponType
 
 from .critic_leaf import hp_diff
@@ -76,7 +79,67 @@ class Node:
                                              + scale * e.prior / (1 + e.n), -e.index))
 
 
-def search(actor, critic, feat, state, player, cfg=Config()):
+@torch.inference_mode()
+def _correct(net, board, features, menu):
+    """Use the same rounded observations as PPO replay, before the top-K cut."""
+    device = next(net.parameters()).device
+    delta = net(
+        torch.as_tensor(board[None], device=device),
+        torch.as_tensor(features[None], device=device),
+        torch.as_tensor(menu["leaf_board"], device=device),
+        torch.as_tensor(menu["leaf_stats"], device=device),
+        torch.as_tensor(menu["aux"], device=device),
+        torch.zeros(len(menu["ops"]), dtype=torch.long, device=device),
+        torch.as_tensor(menu["terminal"], dtype=torch.bool, device=device),
+    )
+    return menu["base"] + delta.cpu().numpy()
+
+
+class _Trace:
+    """One row per distinct source of Q mass, indexed by local node and action."""
+
+    def __init__(self):
+        self.nodes = []
+        self.weights = {}
+
+    def register(self, node, board, features, menu, base):
+        node.trace_id = len(self.nodes)
+        self.nodes.append((board, features, menu, base))
+
+    def init_root(self, root, weight):
+        self.slots = {e.index: j for j, e in enumerate(root.edges)}
+        for e in root.edges:
+            self.weights[self.slots[e.index], 0, e.index] = weight
+
+    def backup(self, root_edge, node, edge):
+        key = self.slots[root_edge.index], node.trace_id, edge.index
+        self.weights[key] = self.weights.get(key, 0.) + 1.
+
+    def export(self):
+        parents = {}
+        arms, parent, weight, base = [], [], [], []
+        rows = {k: [] for k in ("leaf_board", "leaf_stats", "aux", "terminal")}
+        for (slot, node_id, index), count in self.weights.items():
+            _, _, menu, raw = self.nodes[node_id]
+            arms.append(slot)
+            parent.append(parents.setdefault(node_id, len(parents)))
+            weight.append(count)
+            base.append(raw[index])
+            for k, values in rows.items():
+                values.append(menu[k][index])
+        return dict(board=np.stack([self.nodes[i][0] for i in parents]),
+                    stats=np.stack([self.nodes[i][1] for i in parents]),
+                    parent=np.asarray(parent, dtype=np.int64),
+                    arm=np.asarray(arms, dtype=np.int64),
+                    weight=np.asarray(weight, dtype=np.float32),
+                    base=np.asarray(base, dtype=np.float32),
+                    **{k: np.stack(values) for k, values in rows.items()})
+
+
+def search(actor, critic, feat, state, player, cfg=Config(), *, net=None, trace=False):
+    if trace and (not cfg.use_q or cfg.weight <= 0):
+        raise ValueError("PPO trace needs a positive Q prior")
+    record = _Trace() if trace else None
     start = perf_counter()
     deadline = start + cfg.limit_ms / 1000 if cfg.limit_ms else float("inf")
     stats = dict(expanded=0, scored=0, rounds=0, replay=0, repeat=0, eval_s=0.,
@@ -86,7 +149,7 @@ def search(actor, critic, feat, state, player, cfg=Config()):
     def expand(st, depth):
         nonlocal longest
         t = perf_counter()
-        logp = _class_logp(actor, st, player, feat)[0]
+        logp, _, board, features = _class_logp(actor, st, player, feat)
         menu = build_menu(st, player, logp, critic, feat, horizon=cfg.horizon-depth,
                           root_depth=depth, keep_leaves=bool(cfg.gold_weight))
         if cfg.gold_weight:
@@ -95,7 +158,12 @@ def search(actor, critic, feat, state, player, cfg=Config()):
                     menu["base"][i] -= gold_penalty(
                         leaf.coins[player], leaf.weapon_cooldowns[player, LIGHTNING],
                         cfg.gold_weight)
+        raw = menu["base"]
+        if net is not None and (depth or not menu["forced"]):
+            menu["base"] = _correct(net, board, features, menu)
         node = Node(st, menu, cfg)
+        if record is not None:
+            record.register(node, board, features, menu, raw)
         elapsed = perf_counter() - t
         longest = max(longest, elapsed)
         stats["eval_s"] += elapsed
@@ -109,6 +177,8 @@ def search(actor, critic, feat, state, player, cfg=Config()):
         return node, menu
 
     root, menu = expand(state, 0)
+    if record is not None:
+        record.init_root(root, cfg.weight)
     for _ in range(cfg.budget if cfg.depth > 1 and not menu["forced"] else 0):
         path = []
         node = root
@@ -136,15 +206,25 @@ def search(actor, critic, feat, state, player, cfg=Config()):
                 stats["replay"] += 1
                 if child.terminal:
                     v = edge.end = float(hp_diff(child, player))
+                    # The quiet rollout from this edge stopped at this same terminal.
+                    if record is not None and (not record.nodes[node.trace_id][2]["terminal"][edge.index]
+                                               or v != edge.q0):
+                        raise RuntimeError("terminal edge and quiet endpoint disagree")
                 else:
                     edge.child, _menu = expand(child, depth)
-                    v = edge.child.edges[0].q0
+                    # The first expansion backs up its best candidate, not the
+                    # incoming edge. This source remains valid after deeper visits.
+                    node = edge.child
+                    edge = node.edges[0]
+                    v = edge.q0
                 break
             node = edge.child
         if stats["timeout"] or perf_counter() >= deadline:
             stats["timeout"] = True
             break
         stats["max_depth"] = max(stats["max_depth"], len(path))
+        if record is not None:
+            record.backup(path[0], node, edge)
         for edge in path:
             edge.n += 1
             edge.total += v
@@ -155,6 +235,8 @@ def search(actor, critic, feat, state, player, cfg=Config()):
     def rank(e):
         return e.value(cfg, root.mean), e.q0, -e.index
     best = max(root.edges, key=lambda e: (e.n, *rank(e)))
+    if record is not None:
+        menu["trace"] = None if menu["forced"] else record.export()
     stats.update(visits=visits, q_choice=max(root.edges, key=rank).index,
                  elapsed_s=perf_counter()-start, prior=[e.prior for e in root.edges],
                  kept=[e.index for e in root.edges], q=[rank(e)[0] for e in root.edges])

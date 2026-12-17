@@ -30,8 +30,10 @@ def _load_leaf(path: str, device: str):
 
     resolved = _path(path)
     blob = torch.load(resolved, map_location="cpu", weights_only=False)
-    if not isinstance(blob, dict) or blob.get("format") != "ppo_leaf/1":
-        raise ValueError(f"{resolved} is not ppo_leaf/1")
+    if not isinstance(blob, dict) or blob.get("format") not in ("ppo_leaf/1", "ppo_tree_leaf/1"):
+        raise ValueError(f"unrecognized leaf checkpoint: {resolved}")
+    if blob["format"] == "ppo_tree_leaf/1" and os.environ.get("AZAI_QUIET_PUCT") not in ("PQ16", "PQ128"):
+        raise ValueError("tree leaf checkpoints require PQ16 or PQ128")
     net = LeafScorer(root_only=bool(blob.get("root_only", False)))
     net.load_state_dict(blob["model_state"], strict=True)
     net.to(torch.device(device)).eval()
@@ -44,9 +46,9 @@ def _decision(net, actor, critic, feat, state, player: int, *, seed=0, counters=
 
     if os.environ.get("AZAI_QUIET_PUCT"):
         from my_ai.az_intent.quiet_prior import Config, search
-        if net is not None:
-            raise ValueError("quiet PUCT needs zero-correction C085")
         raw = os.environ["AZAI_QUIET_PUCT"]
+        if net is not None and raw not in ("PQ16", "PQ128"):
+            raise ValueError("leaf corrections are supported only for PQ16 and PQ128")
         if raw in ("PQ128", "Gold128"):
             cfg = Config(budget=128, gold_weight=3. if raw == "Gold128" else 0.)
         elif raw == "D5B32":
@@ -66,7 +68,8 @@ def _decision(net, actor, critic, feat, state, player: int, *, seed=0, counters=
             cfg = Config(use_p="P" in raw, use_q="Q" in raw)
         else:
             cfg = Config(**json.loads(raw))
-        menu, choice, stats = search(actor, critic, feat, state, player, cfg)
+        kwargs = {} if net is None else {"net": net}
+        menu, choice, stats = search(actor, critic, feat, state, player, cfg, **kwargs)
         if counters is not None:
             for key in ("expanded", "rounds", "replay", "opponent_calls", "opponent_moves",
                         "reply_draws", "repeat"):
