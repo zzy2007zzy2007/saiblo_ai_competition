@@ -597,6 +597,86 @@ def analyze_az_progress(parsed: dict) -> dict | None:
                         for c in range(24)]}
 
 
+def analyze_az_batch(items: list) -> dict | None:
+    """**整个批次**的对局分析（详情页右上「对局分析」的默认口径 —— 用户：对局分析是对这个批次的所有对局做）。
+
+    `items`: `[{"token": "19r", "parsed": parse_az_progress(txt)}, …]`（一批 32 个文件，含进行中的）。
+    只算有回合行的；`analyze_az_progress` 的单局结果做底，逐局累加 / 取平均：
+
+      * `n_games` / `n_terminal`、`winner{p0,p1}`（terminal 的 winner 座位计数）、
+        `ai0{wins,losses}`（token 以 r 结尾 ⇒ AI0 坐 P1，否则 P0；只数有 terminal 的局）；
+      * `rounds_total` / `rounds_avg` / `rounds_max`；
+      * `hp{p0,p1,diff}` = 各局最后一行 HP 的平均（diff = 平均 P0−P1）；`hp_max_avg` = 平均每局 HP 最高；
+      * `gold{p0,p1}` = 平均末金币；
+      * `ops{p0,p1}` / `hold` / `unknown` / `total_actions` = 各局**求和**（类 24 的分布也是求和）；
+      * `classes`: 24 条 `{cls,name,p0,p1}` 求和；
+      * `n_op_games` 等不另列；没有任何局有回合 ⇒ None。
+    """
+    games = [it for it in (items or []) if (it.get("parsed") or {}).get("rows")]
+    if not games:
+        return None
+    cls0 = [0] * 24
+    cls1 = [0] * 24
+    tot = {"p0": 0, "p1": 0}
+    ops = {"p0": 0, "p1": 0}
+    hold = {"p0": 0, "p1": 0}
+    unk = {"p0": 0, "p1": 0}
+    rounds = []
+    hp0 = []
+    hp1 = []
+    diff = []
+    hpmax0 = []
+    hpmax1 = []
+    gold0 = []
+    gold1 = []
+    win = {"p0": 0, "p1": 0}
+    ai0 = {"wins": 0, "losses": 0}
+    for it in games:
+        p = it.get("parsed") or {}
+        a = analyze_az_progress(p)
+        if not a:
+            continue
+        rounds.append(a["n_rounds"])
+        hp0.append(a["hp"]["p0"])
+        hp1.append(a["hp"]["p1"])
+        diff.append(a["hp"]["diff"])
+        hpmax0.append(a["hp_max"]["p0"])
+        hpmax1.append(a["hp_max"]["p1"])
+        gold0.append(a["gold"]["p0"])
+        gold1.append(a["gold"]["p1"])
+        for s in ("p0", "p1"):
+            ops[s] += a["ops"][s]
+            hold[s] += a["hold"][s]
+            unk[s] += a["unknown"][s]
+            tot[s] += a["total_actions"][s]
+        for k in a["classes"]:
+            cls0[k["cls"]] += k["p0"]
+            cls1[k["cls"]] += k["p1"]
+        t = p.get("terminal") or {}
+        w = t.get("winner") if t else None
+        if w in (0, 1):
+            win["p0" if w == 0 else "p1"] += 1
+            # token 以 r 结尾 ⇒ AI0 坐 P1（见 README / ladder_games 的约定）
+            seat = 1 if str(it.get("token") or "").endswith("r") else 0
+            if w == seat:
+                ai0["wins"] += 1
+            else:
+                ai0["losses"] += 1
+    n = len(rounds)
+    if not n:
+        return None
+    avg = lambda xs: round(sum(xs) / len(xs), 2)
+    return {"n_games": n, "n_terminal": win["p0"] + win["p1"],
+            "winner": win, "ai0": ai0,
+            "rounds_total": int(sum(rounds)), "rounds_avg": avg(rounds), "rounds_max": max(rounds),
+            "hp": {"p0": avg(hp0), "p1": avg(hp1), "diff": avg(diff)},
+            "hp_max_avg": {"p0": avg(hpmax0), "p1": avg(hpmax1)},
+            "gold": {"p0": avg(gold0), "p1": avg(gold1)},
+            "ops": ops, "hold": hold, "unknown": unk, "total_actions": tot,
+            "classes": [{"cls": c, "name": _AZ_CLASS_SHORT[c], "p0": int(cls0[c]), "p1": int(cls1[c])}
+                        for c in range(24)]}
+
+
 _ST_RECENT = re.compile(
     r"^最近完成[:：]\s*(\S+)\s+(\S+)\s+hp=\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)\s*\((\d+)\s*回合\)")
 
@@ -660,6 +740,7 @@ def ladder_detail(tag: str, token: str | None = None) -> dict:
     stext = cache.get_text_cached(sp) if sp.is_file() else None
     st = cache.cached("status", sp, parse_status) if sp.is_file() else None
     games: list[dict] = []
+    parsed_items: list[dict] = []          # 整个批次（所有 az_progress）→ analyze_az_batch 用
     for e in cache.list_files(d, ".txt", ttl=1.0):
         nm = e.get("name") or ""
         if not (nm.startswith("az_progress_seed") and nm.endswith(".txt")):
@@ -672,8 +753,10 @@ def ladder_detail(tag: str, token: str | None = None) -> dict:
         if not hp and tail.get("hp0") is not None:
             hp = [tail.get("hp0"), tail.get("hp1")]
         mt = e.get("mtime")
+        tok = _az_token(nm, tag)
+        parsed_items.append({"token": tok, "parsed": parse_az_progress(txt)})
         games.append({
-            "token": _az_token(nm, tag), "file": nm, "size": e.get("size"),
+            "token": tok, "file": nm, "size": e.get("size"),
             "mtime": mt, "age_s": round(now - mt, 1) if mt else None,
             "lines": len(lines), "terminal": bool(tail.get("terminal")),
             "round": tail.get("round"), "rounds": tail.get("rounds"),
@@ -689,6 +772,10 @@ def ladder_detail(tag: str, token: str | None = None) -> dict:
                  "n_terminal": sum(1 for g in games if g["terminal"]),
                  "n_inflight": sum(1 for g in games if not g["terminal"]),
                  "now": now}
+    if not token:
+        # 整批汇总的「对局分析」（默认口径；用户：对局分析是对这个批次的所有对局做，不是只分析一局）——
+        # 只在要清单的那次请求算（带 token 的日志请求不用它，省掉重复解析）。
+        out["batch_analysis"] = analyze_az_batch(parsed_items)
     if token:
         hit = next((g for g in games if g["token"] == token or g["file"] == token), None)
         if hit is None:

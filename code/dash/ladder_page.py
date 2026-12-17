@@ -137,7 +137,7 @@ margin-bottom:10px;font-size:12px;white-space:pre-wrap}
         <div id="statusbox"><div class="muted">加载中…</div></div>
       </div>
       <div class="analysiscol">
-        <h4>对局分析 · 当前局 <span id="anaTok">—</span>（从这局的 az_progress 逐回合行统计，<b>P0 / P1 两个座位分开</b>）</h4>
+        <h4>对局分析 · <span id="anaTok">—</span>　<span class="muted" style="font-size:11.5px">（默认 = 这个批次<b>所有对局</b>的 az_progress 逐回合行汇总；可切「当前局」；P0 / P1 两个座位分开）</span></h4>
         <div id="analysis"><div class="muted">加载中…</div></div>
       </div>
     </div>
@@ -297,41 +297,100 @@ function renderLog(lg){
   box.innerHTML = h;
 }
 
-/* ---------- 对局分析（当前选中那一局；数据 = log.analysis，服务端从逐回合行统计，P0/P1 分开）---------- */
-/* 结构照 PPO 叶子面板的 iter 详情：① 概览（chips）② 动作分布（完整 24 类：类 | 名称 | 次数 | 占比）。
-   双方并排太宽 ⇒ 顶部 [双方] [仅 P0] [仅 P1] 三颗切换按钮（anaSide）。 */
+/* ---------- 对局分析：默认 = **整个批次的所有对局**汇总；可切「当前局」 ----------
+   数据：D.batch_analysis（analyze_az_batch：整批 az_progress 逐回合行求和/平均）
+        / lastLg.analysis（analyze_az_progress：当前选中那一局）
+   结构照 PPO 叶子面板的 iter 详情：① 概览（chips）② 动作分布（完整 24 类：类 | 名称 | 次数 | 占比）。
+   两组切换：anaScope = batch(全批) / one(当前局)；anaSide = both / p0 / p1。 */
 var anaSide = "both";
+var anaScope = "batch";
+var lastLg = null;
+
+function _bindAna(box){
+  Array.prototype.forEach.call(box.querySelectorAll(".ldtg"), function(b){
+    b.onclick = function(){
+      if(b.hasAttribute("data-side")) anaSide = b.getAttribute("data-side");
+      else anaScope = b.getAttribute("data-scope");
+      renderAnalysis(lastLg);
+    };
+  });
+}
+
 function renderAnalysis(lg){
+  if(lg) lastLg = lg;
   var box = $("analysis");
-  var an = lg && lg.analysis;
-  if(lg) $("anaTok").textContent = lg.token + (lg.terminal ? " · 终局" : " · 进行中");
-  if(!an){ box.innerHTML = '<div class="muted">这局没有可统计的回合（az_progress 还是空的？）</div>'; return; }
-  var t = an.terminal || null;
-  var ai0 = (lg.token && lg.token.slice(-1) === "r") ? "P1" : "P0";
+  var batch = D && D.batch_analysis;
+  var one = lastLg && lastLg.analysis;
+  var an = anaScope === "batch" ? batch : one;
+  var scopeBtns = '<span class="ldtgbox">'
+    + [["batch", "全批 " + (D ? D.n_games : "?") + " 局"], ["one", "当前局" + (lastLg ? " " + lastLg.token : "")]].map(function(o){
+        return '<button class="ldtg' + (anaScope === o[0] ? " on" : "") + '" data-scope="' + o[0] + '">' + o[1] + '</button>';
+      }).join("")
+    + '</span>';
+  if(!an){
+    $("anaTok").textContent = anaScope === "batch" ? "全批" : "当前局";
+    box.innerHTML = '<div class="ldchips" style="margin-top:2px;align-items:center">' + scopeBtns + '</div>'
+      + '<div class="muted">' + (anaScope === "batch" ? "这个批次还没有可统计的回合（az_progress 还是空的？）"
+                                                       : "当前局没有可统计的回合（az_progress 还是空的？）") + '</div>';
+    _bindAna(box);
+    return;
+  }
   var chips = [];
-  chips.push("回合 <b>" + an.n_rounds + "</b>（round 0 – " + an.round_last + "）");
-  if(t) chips.push("终局 · winner <b>" + (t.winner == null ? "?" : t.winner) + "</b> · rounds <b>" + t.rounds
-                   + "</b> · hp [" + ((t.hp || []).join(", ")) + "]");
-  else chips.push("进行中（还没 terminal 行）");
-  chips.push("AI0 坐 <b>" + ai0 + "</b>");
-  chips.push("HP 差 (P0−P1) <b>" + (an.hp.diff > 0 ? "+" : "") + an.hp.diff + "</b>");
-  chips.push("末 HP <b>P0 " + an.hp.p0 + " · P1 " + an.hp.p1 + "</b>");
-  chips.push("操作总数 <b>P0 " + an.ops.p0 + " · P1 " + an.ops.p1 + "</b>（不含 HOLD）");
-  chips.push("HOLD（空回合）<b>P0 " + an.hold.p0 + " · P1 " + an.hold.p1 + "</b>");
-  var h = '<div class="ldchips" style="margin-top:2px">'
-        + chips.map(function(x){ return "<span>" + x + "</span>"; }).join("") + "</div>";
-  h += '<div class="ldsub">两方概览（P0 / P1 是座位；每回合双方各出 0~多个操作，空 = HOLD）</div>'
-     + '<div class="ldtabwrap"><table class="ldtab"><thead><tr><th>指标</th><th class="num">P0</th><th class="num">P1</th></tr></thead><tbody>'
-     + '<tr><td>当前 HP（最后一行）</td><td class="num">' + an.hp.p0 + '</td><td class="num">' + an.hp.p1 + '</td></tr>'
-     + '<tr><td>HP 最高 / 最低</td><td class="num">' + an.hp_max.p0 + ' / ' + an.hp_min.p0 + '</td><td class="num">' + an.hp_max.p1 + ' / ' + an.hp_min.p1 + '</td></tr>'
-     + '<tr><td>金币（最后一行）</td><td class="num">' + an.gold.p0 + '</td><td class="num">' + an.gold.p1 + '</td></tr>'
-     + '<tr><td>金币最高</td><td class="num">' + an.gold_max.p0 + '</td><td class="num">' + an.gold_max.p1 + '</td></tr>'
-     + '<tr><td>操作总数（不含 HOLD）</td><td class="num">' + an.ops.p0 + '</td><td class="num">' + an.ops.p1 + '</td></tr>'
-     + '<tr><td>HOLD（空回合）</td><td class="num">' + an.hold.p0 + '</td><td class="num">' + an.hold.p1 + '</td></tr>'
-     + '<tr><td>总动作数（操作 + HOLD）</td><td class="num">' + an.total_actions.p0 + '</td><td class="num">' + an.total_actions.p1 + '</td></tr>'
-     + '</tbody></table></div>';
+  var h;
+  if(anaScope === "batch"){
+    /* ===== 全批（默认）：所有有 az_progress 的局汇总 ===== */
+    $("anaTok").textContent = "全批 · " + an.n_games + " 局（已终局 " + an.n_terminal + "）";
+    chips.push("局数 <b>" + an.n_games + "</b>（已终局 " + an.n_terminal + "）");
+    chips.push("总回合 <b>" + an.rounds_total + "</b>（平均 " + an.rounds_avg.toFixed(1) + " / 局 · 最长 " + an.rounds_max + "）");
+    chips.push("winner 座位 <b>P0 " + an.winner.p0 + " · P1 " + an.winner.p1 + "</b>");
+    chips.push("AI0 <b>" + an.ai0.wins + " 胜 / " + an.ai0.losses + " 负</b>");
+    chips.push("平均 HP 差 (P0−P1) <b>" + (an.hp.diff > 0 ? "+" : "") + an.hp.diff.toFixed(2) + "</b>");
+    chips.push("平均末 HP <b>P0 " + an.hp.p0.toFixed(1) + " · P1 " + an.hp.p1.toFixed(1) + "</b>");
+    chips.push("操作总数 <b>P0 " + an.ops.p0 + " · P1 " + an.ops.p1 + "</b>（不含 HOLD）");
+    chips.push("HOLD（空回合）<b>P0 " + an.hold.p0 + " · P1 " + an.hold.p1 + "</b>");
+    h = '<div class="ldchips" style="margin-top:2px;align-items:center">' + scopeBtns
+      + chips.map(function(x){ return "<span>" + x + "</span>"; }).join("") + "</div>";
+    h += '<div class="ldsub">两方概览（全批 ' + an.n_games + ' 局汇总；HP / 金币 = 各局最后一行的平均，操作类 = 求和）</div>'
+       + '<div class="ldtabwrap"><table class="ldtab"><thead><tr><th>指标</th><th class="num">P0</th><th class="num">P1</th></tr></thead><tbody>'
+       + '<tr><td>平均末 HP</td><td class="num">' + an.hp.p0.toFixed(2) + '</td><td class="num">' + an.hp.p1.toFixed(2) + '</td></tr>'
+       + '<tr><td>平均每局 HP 最高</td><td class="num">' + an.hp_max_avg.p0.toFixed(2) + '</td><td class="num">' + an.hp_max_avg.p1.toFixed(2) + '</td></tr>'
+       + '<tr><td>平均末金币</td><td class="num">' + an.gold.p0.toFixed(1) + '</td><td class="num">' + an.gold.p1.toFixed(1) + '</td></tr>'
+       + '<tr><td>操作总数（不含 HOLD）</td><td class="num">' + an.ops.p0 + '</td><td class="num">' + an.ops.p1 + '</td></tr>'
+       + '<tr><td>HOLD（空回合）</td><td class="num">' + an.hold.p0 + '</td><td class="num">' + an.hold.p1 + '</td></tr>'
+       + '<tr><td>总动作数（操作 + HOLD）</td><td class="num">' + an.total_actions.p0 + '</td><td class="num">' + an.total_actions.p1 + '</td></tr>'
+       + '</tbody></table></div>';
+  } else {
+    /* ===== 当前局（可选）：只统计选中的这一局 ===== */
+    $("anaTok").textContent = lastLg.token + (lastLg.terminal ? " · 终局" : " · 进行中");
+    var t = an.terminal || null;
+    var ai0 = (lastLg.token && lastLg.token.slice(-1) === "r") ? "P1" : "P0";
+    chips.push("回合 <b>" + an.n_rounds + "</b>（round 0 – " + an.round_last + "）");
+    if(t) chips.push("终局 · winner <b>" + (t.winner == null ? "?" : t.winner) + "</b> · rounds <b>" + t.rounds
+                     + "</b> · hp [" + ((t.hp || []).join(", ")) + "]");
+    else chips.push("进行中（还没 terminal 行）");
+    chips.push("AI0 坐 <b>" + ai0 + "</b>");
+    chips.push("HP 差 (P0−P1) <b>" + (an.hp.diff > 0 ? "+" : "") + an.hp.diff + "</b>");
+    chips.push("末 HP <b>P0 " + an.hp.p0 + " · P1 " + an.hp.p1 + "</b>");
+    chips.push("操作总数 <b>P0 " + an.ops.p0 + " · P1 " + an.ops.p1 + "</b>（不含 HOLD）");
+    chips.push("HOLD（空回合）<b>P0 " + an.hold.p0 + " · P1 " + an.hold.p1 + "</b>");
+    h = '<div class="ldchips" style="margin-top:2px;align-items:center">' + scopeBtns
+      + chips.map(function(x){ return "<span>" + x + "</span>"; }).join("") + "</div>";
+    h += '<div class="ldsub">两方概览（当前局 ' + esc(lastLg.token) + '；P0 / P1 是座位；每回合双方各出 0~多个操作，空 = HOLD）</div>'
+       + '<div class="ldtabwrap"><table class="ldtab"><thead><tr><th>指标</th><th class="num">P0</th><th class="num">P1</th></tr></thead><tbody>'
+       + '<tr><td>当前 HP（最后一行）</td><td class="num">' + an.hp.p0 + '</td><td class="num">' + an.hp.p1 + '</td></tr>'
+       + '<tr><td>HP 最高 / 最低</td><td class="num">' + an.hp_max.p0 + ' / ' + an.hp_min.p0 + '</td><td class="num">' + an.hp_max.p1 + ' / ' + an.hp_min.p1 + '</td></tr>'
+       + '<tr><td>金币（最后一行）</td><td class="num">' + an.gold.p0 + '</td><td class="num">' + an.gold.p1 + '</td></tr>'
+       + '<tr><td>金币最高</td><td class="num">' + an.gold_max.p0 + '</td><td class="num">' + an.gold_max.p1 + '</td></tr>'
+       + '<tr><td>操作总数（不含 HOLD）</td><td class="num">' + an.ops.p0 + '</td><td class="num">' + an.ops.p1 + '</td></tr>'
+       + '<tr><td>HOLD（空回合）</td><td class="num">' + an.hold.p0 + '</td><td class="num">' + an.hold.p1 + '</td></tr>'
+       + '<tr><td>总动作数（操作 + HOLD）</td><td class="num">' + an.total_actions.p0 + '</td><td class="num">' + an.total_actions.p1 + '</td></tr>'
+       + '</tbody></table></div>';
+  }
+  var distTitle = (anaScope === "batch")
+    ? '动作分布（全批 ' + an.n_games + ' 局合计；完整 24 类，按次数降序；占比 = 占该方全批总动作数）'
+    : '动作分布（当前局；完整 24 类，按次数降序；占比 = 占该方总动作数 = 操作 + HOLD 回合）';
   h += '<div class="ldsub" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'
-     + '<span>动作分布（完整 24 类，按次数降序；占比 = 占该方总动作数 = 操作 + HOLD 回合）</span>'
+     + '<span>' + distTitle + '</span>'
      + '<span class="ldtgbox">'
      + [["both", "双方"], ["p0", "仅 P0"], ["p1", "仅 P1"]].map(function(o){
          return '<button class="ldtg' + (anaSide === o[0] ? " on" : "") + '" data-side="' + o[0] + '">' + o[1] + '</button>';
@@ -365,15 +424,24 @@ function renderAnalysis(lg){
     h += '<tr><td></td><td class="nm"><b>合计</b></td><td class="num"><b>' + tot + '</b></td><td class="num">100.00%</td></tr>';
   }
   h += '</tbody></table></div>';
-  h += '<div class="ana-sub">数据：该局 az_progress_seed*.txt 的逐回合行（HP0/HP1 = 两方基地血量，G0/G1 = 两方金币，P0/P1 = 该回合执行的操作）。'
-     + '动作按 24 类（类号/类名同 PPO 叶子面板：0 BUILD_BASIC、1..15 UP_*、16 DOWNGRADE、17 LIGHTNING … 23 HOLD）；'
-     + 'UPGRADE 按 tgt= 目标塔型归到对应类。空回合（P0=[]）记 HOLD（类 23）；占比分母 = 该方总动作数（操作 + HOLD 回合）。'
-     + ((an.unknown && (an.unknown.p0 || an.unknown.p1)) ? ' ⚠ 有认不出类的操作：P0 ' + an.unknown.p0 + ' / P1 ' + an.unknown.p1 + '（未计入）。' : '')
-     + ' AI0 的座位 = p1 if token 以 r 结尾 else p0（只做对照，胜负仍以逐局日志的 RESULT 为准）。</div>';
+  if(anaScope === "batch"){
+    h += '<div class="ana-sub">数据：本批所有有 az_progress 的局（' + an.n_games + ' 局）逐回合行汇总 —— '
+       + 'HP / 金币 = 各局最后一行的平均（HP 差也是逐局差的平均），操作数 / 动作分布 = 逐局求和；'
+       + 'winner 座位、AI0 胜负按各局 terminal 行的 winner 数（AI0 = p1 if token 以 r 结尾 else p0；'
+       + '「全批」数字可以和 status.txt 的 W/L 对照，但 status.txt 是按 ladder 的 RESULT 口径）。'
+       + '动作按 24 类（同 PPO 叶子面板：0 BUILD_BASIC、1..15 UP_*、16 DOWNGRADE、17 LIGHTNING … 23 HOLD）；'
+       + 'UPGRADE 按 tgt= 目标塔型归到对应类。空回合（P0=[]）记 HOLD（类 23）；占比分母 = 该方全批总动作数（操作 + HOLD 回合）。'
+       + ((an.unknown && (an.unknown.p0 || an.unknown.p1)) ? ' ⚠ 有认不出类的操作：P0 ' + an.unknown.p0 + ' / P1 ' + an.unknown.p1 + '（未计入）。' : '')
+       + '</div>';
+  } else {
+    h += '<div class="ana-sub">数据：该局 az_progress_seed*.txt 的逐回合行（HP0/HP1 = 两方基地血量，G0/G1 = 两方金币，P0/P1 = 该回合执行的操作）。'
+       + '动作按 24 类（类号/类名同 PPO 叶子面板：0 BUILD_BASIC、1..15 UP_*、16 DOWNGRADE、17 LIGHTNING … 23 HOLD）；'
+       + 'UPGRADE 按 tgt= 目标塔型归到对应类。空回合（P0=[]）记 HOLD（类 23）；占比分母 = 该方总动作数（操作 + HOLD 回合）。'
+       + ((an.unknown && (an.unknown.p0 || an.unknown.p1)) ? ' ⚠ 有认不出类的操作：P0 ' + an.unknown.p0 + ' / P1 ' + an.unknown.p1 + '（未计入）。' : '')
+       + ' AI0 的座位 = p1 if token 以 r 结尾 else p0（只做对照，胜负仍以逐局日志的 RESULT 为准）。</div>';
+  }
   box.innerHTML = h;
-  Array.prototype.forEach.call(box.querySelectorAll(".ldtg"), function(b){
-    b.onclick = function(){ anaSide = b.getAttribute("data-side"); renderAnalysis(lg); };
-  });
+  _bindAna(box);
 }
 
 function syncLog(){
