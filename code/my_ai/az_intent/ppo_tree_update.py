@@ -101,7 +101,13 @@ def weighted_q(scores, indices, weights, size):
     return sums / counts.masked_fill(counts == 0, 1.)
 
 
-def _forward(net, prepared, device, tau):
+def correction_mse(correction, meta, root_count, width):
+    """Each retained nonterminal source counts once within its decision."""
+    decision = meta[:, 1].long() // width
+    return weighted_q(correction.square(), decision, meta[:, 4] == 0, root_count)
+
+
+def _forward(net, prepared, device, tau, *, regularize=False):
     obs, meta, roots, p = prepared
     x = torch.from_numpy(obs).to(device).float()
     board, stats = x[:, :-42].reshape(-1, 28, 19, 19), x[:, -42:]
@@ -117,7 +123,10 @@ def _forward(net, prepared, device, tau):
     lp = (q / tau).masked_fill(pad, -torch.inf).log_softmax(dim=1)
     entropy = -(lp.exp() * lp.masked_fill(pad, 0.)).sum(dim=1)
     selected = lp.gather(1, chosen.long()[:, None]).squeeze(1)
-    return selected, entropy, old, adv, q, original, correction
+    result = selected, entropy, old, adv, q, original, correction
+    if regularize:
+        return (*result, correction_mse(correction, m, *q.shape))
+    return result
 
 
 def update(net, optimizer, rows, args, iteration):
@@ -166,18 +175,26 @@ def update(net, optimizer, rows, args, iteration):
         rng = np.random.default_rng([args.seed, iteration])
         totals = torch.zeros(5, device=args.device, dtype=torch.float64)
         norms = []
+        coefficient = getattr(args, "correction_l2", 0.)
+        mse_sum = totals.new_zeros(())
         for _ in range(args.epochs):
             order = rng.permutation(len(rows))
             for j in range(0, len(rows), args.minibatch):
                 ids = order[j:j+args.minibatch]
                 optimizer.zero_grad(set_to_none=True)
                 for batch in batches(ids):
-                    lp, entropy, old, adv, *_ = _forward(net, batch, args.device, args.tau)
+                    lp, entropy, old, adv, *extra = _forward(
+                        net, batch, args.device, args.tau, regularize=bool(coefficient))
                     diff = lp-old
                     ratio = diff.exp()
                     bounded = ratio.clamp(1-args.clip, 1+args.clip)
                     loss = -torch.minimum(ratio * adv, bounded * adv)
-                    ((loss-args.ent*entropy).sum()/len(ids)).backward()
+                    objective = loss - args.ent * entropy
+                    if coefficient:
+                        mse = extra[-1]
+                        objective = objective + coefficient * mse
+                        mse_sum += mse.detach().sum()
+                    (objective.sum()/len(ids)).backward()
                     with torch.no_grad():
                         totals += torch.stack((loss.sum(), entropy.sum(), (ratio-1-diff).sum(),
                                                ((ratio-1).abs() > args.clip).sum(), -lp.sum()))
@@ -186,4 +203,7 @@ def update(net, optimizer, rows, args, iteration):
     means = (totals/(args.epochs*len(rows))).tolist()
     stats.update(zip(("loss_pi", "entropy", "approx_kl", "clip_frac", "sample_nll"), means))
     stats["grad_norm"] = float(torch.stack(norms).mean())
+    stats["weight_decay"] = optimizer.param_groups[0].get("weight_decay", 0.)
+    stats["correction_l2"] = coefficient
+    stats["loss_correction_l2"] = coefficient * float(mse_sum) / (args.epochs * len(rows))
     return stats

@@ -152,6 +152,17 @@ def iteration(pool, net, optimizer, args, it):
     return stats
 
 
+def make_optimizer(net, lr, weight_decay):
+    if weight_decay:
+        return torch.optim.AdamW(net.parameters(), lr=lr, betas=(.9,.95), weight_decay=weight_decay)
+    return torch.optim.Adam(net.parameters(), lr=lr, betas=(.9,.95))
+
+
+def resume_config(config):
+    # Checkpoints before the regularization experiments had both coefficients off.
+    return dict({'correction_l2': 0., 'weight_decay': 0.}, **config)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out-dir', required=True, type=Path)
@@ -160,10 +171,11 @@ def main():
     parser.add_argument('--prefetch', action=argparse.BooleanOptionalAction, default=True)
     for key, default in dict(iters=2, games=8, workers=8, seed=20261700, budget=16, max_rounds=512,
                              epochs=4, minibatch=512, leaf_budget=1536, gamma=.99, tau=1.,
-                             clip=.1, ent=.001, lr=1e-4).items():
+                             clip=.1, ent=.001, lr=1e-4, correction_l2=0., weight_decay=0.).items():
         parser.add_argument('--'+key.replace('_','-'), type=type(default), default=default)
     args = parser.parse_args()
     if (not 1 <= args.workers <= 16 or not 0 < args.gamma <= 1 or not 0 < args.clip < 1
+            or not all(0 <= x < float('inf') for x in (args.correction_l2, args.weight_decay))
             or min(args.games,args.budget,args.max_rounds,args.epochs,args.minibatch,
                    args.leaf_budget,args.tau,args.lr) <= 0):
         parser.error('invalid training configuration')
@@ -178,11 +190,11 @@ def main():
                   actor_sha=hashlib.sha256(ACTOR.read_bytes()).hexdigest(),
                   critic_sha=hashlib.sha256(CRITIC.read_bytes()).hexdigest())
     net = LeafScorer().to(args.device)
-    optimizer = torch.optim.Adam(net.parameters(), lr=args.lr, betas=(.9,.95))
+    optimizer = make_optimizer(net, args.lr, args.weight_decay)
     start = 0
     if args.resume:
         saved = torch.load(args.resume, map_location='cpu', weights_only=False)
-        if saved['format'] != FORMAT or saved['config'] != config:
+        if saved['format'] != FORMAT or resume_config(saved['config']) != config:
             raise ValueError('resume recipe mismatch')
         net.load_state_dict(saved['model_state'])
         optimizer.load_state_dict(saved['optimizer'])
