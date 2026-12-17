@@ -50,6 +50,7 @@ def replay(path, seed, a_seat):
     state = GameStateFacade.initial(seed=seed, cold_handle_rule_illegal=False)
     counts = [Counter(), Counter()]
     last = [None, None]
+    short_since = [None, None]
     decisions = 0
     for r, seat, raw in ROW.findall(text):
         r, seat = int(r), int(seat)
@@ -82,11 +83,20 @@ def replay(path, seed, a_seat):
                 c["expiry"] += 1
                 c["short"] += gold < COST
                 c["immediate"] += t == 21
+                if gold < COST:
+                    short_since[seat] = r
+                    c["short_gold"] += gold
+                    c["short_sell"] += t == 13
+                    c["short_build"] += t == 11
             if cd == 0:
                 c["poor"] += gold < COST
                 c["skip"] += legal and t != 21
         if t == 21:
             check(legal, f"illegal cast {r}/{seat}")
+            if short_since[seat] is not None:
+                c["short_complete"] += 1
+                c["short_delay"] += r - short_since[seat]
+                short_since[seat] = None
             c["casts"] += 1
             if last[seat] is not None:
                 c["interval"] += r - last[seat]
@@ -119,6 +129,10 @@ METRICS = [
     ("cast_gap_rounds", "interval", "gaps", 1),
     ("mean_gold", "gold", "decisions", 1),
     ("short_at_expiry_pct", "short", "expiry", 100),
+    ("gold_if_short_at_expiry", "short_gold", "short", 1),
+    ("sell_if_short_at_expiry_pct", "short_sell", "short", 100),
+    ("build_if_short_at_expiry_pct", "short_build", "short", 100),
+    ("delay_if_short_completed", "short_delay", "short_complete", 1),
     ("cast_at_expiry_pct", "immediate", "expiry", 100),
     ("cast_if_legal_pct", "casts", "legal", 100),
     ("post_first_poor_cd0_per_1k", "poor", "decisions", 1000),

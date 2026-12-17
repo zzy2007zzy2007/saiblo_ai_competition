@@ -22332,3 +22332,14 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261217_154259_c099_runnerup_9895300_64_20261217/output.log`
 - **result**: C099 对亚军作者公开 v4 新种子 45/64，先手 18/32、后手 27/32，平均血差 +11.45。[记录](plan_c090_response_20261216.md)
+
+## 2026-12-17 18:01:47 — c100_vs_c099_64_9895400_20261217
+
+- **commit**: `57fe498b` (dirty: 9 files)
+- **exit**: 0，用时 1701s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c100_vs_c099_64_9895400_20261217 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 9895400 9895401 9895402 9895403 9895404 9895405 9895406 9895407 9895408 9895409 9895410 9895411 9895412 9895413 9895414 9895415 9895416 9895417 9895418 9895419 9895420 9895421 9895422 9895423 9895424 9895425 9895426 9895427 9895428 9895429 9895430 9895431 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env 'AZAI_QUIET_PUCT=Gold128;AZAI_PPO_LEAF_CKPT=' --mcts-env 'AZAI_QUIET_PUCT=PQ128;AZAI_PPO_LEAF_CKPT=' --retry-invalid 1 --game-timeout-s 2700 --out-dir training_history/c100_vs_c099_64_9895400_20261217
+  ```
+- **output**: `training_history/runs/20261217_180147_c100_vs_c099_64_9895400_20261217/output.log`
+- **result**: C100 对 C099 为 36/64，平均血差 +4.25。闪电 649 比 610，冷却结束缺金率均约 60.7%。[记录](plan_c100_gold_20261217.md)
