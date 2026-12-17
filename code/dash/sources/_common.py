@@ -566,12 +566,16 @@ def analyze_az_progress(parsed: dict, token: str = "") -> dict | None:
         g = [int(r["g" + s]) for r in rows]
         cls = [0] * 24
         ops = hold = unknown = 0
+        multi = extra = 0                    # 动作组：一回合出 ≥2 个操作的回合数 / 多出来的操作数
         for r in rows:
             lst = r.get("p" + s) or []
             if not lst:
                 hold += 1
                 cls[23] += 1                       # 没出操作 = HOLD（类 23）
                 continue
+            if len(lst) >= 2:
+                multi += 1
+                extra += len(lst) - 1
             for op in lst:
                 ops += 1
                 c = _az_op_class(op)
@@ -582,6 +586,7 @@ def analyze_az_progress(parsed: dict, token: str = "") -> dict | None:
         return {"hp_last": hp[-1], "hp_max": max(hp), "hp_min": min(hp),
                 "g_last": g[-1], "g_max": max(g), "g_min": min(g),
                 "classes": cls, "ops": ops, "hold": hold, "unknown": unknown,
+                "multi": multi, "extra": extra,
                 "total_actions": sum(cls)}
 
     s0, s1 = side("0"), side("1")
@@ -599,6 +604,8 @@ def analyze_az_progress(parsed: dict, token: str = "") -> dict | None:
             "hold": {"ai0": a["hold"], "opp": b["hold"]},
             "unknown": {"ai0": a["unknown"], "opp": b["unknown"]},
             "total_actions": {"ai0": a["total_actions"], "opp": b["total_actions"]},
+            "multi_rounds": {"ai0": a["multi"], "opp": b["multi"]},   # 动作组（≥2 操作/回合）的回合数
+            "extra_ops": {"ai0": a["extra"], "opp": b["extra"]},      # 动作组多出来的操作数
             "classes": [{"cls": c, "name": _AZ_CLASS_SHORT[c],
                          "ai0": int(a["classes"][c]), "opp": int(b["classes"][c])}
                         for c in range(24)]}
@@ -635,6 +642,8 @@ def analyze_az_batch(items: list) -> dict | None:
     gold0 = []
     gold1 = []
     win = {"ai0": 0, "opp": 0}
+    multi = {"ai0": 0, "opp": 0}
+    extra = {"ai0": 0, "opp": 0}
     n_r = 0
     n_p0 = 0
     for it in games:
@@ -660,6 +669,8 @@ def analyze_az_batch(items: list) -> dict | None:
             hold[s] += a["hold"][s]
             unk[s] += a["unknown"][s]
             tot[s] += a["total_actions"][s]
+            multi[s] += a["multi_rounds"][s]
+            extra[s] += a["extra_ops"][s]
         for k in a["classes"]:
             cls0[k["cls"]] += k["ai0"]
             cls1[k["cls"]] += k["opp"]
@@ -682,6 +693,7 @@ def analyze_az_batch(items: list) -> dict | None:
             "hp_max_avg": {"ai0": avg(hpmax0), "opp": avg(hpmax1)},
             "gold": {"ai0": avg(gold0), "opp": avg(gold1)},
             "ops": ops, "hold": hold, "unknown": unk, "total_actions": tot,
+            "multi_rounds": multi, "extra_ops": extra,
             "classes": [{"cls": c, "name": _AZ_CLASS_SHORT[c], "ai0": int(cls0[c]), "opp": int(cls1[c])}
                         for c in range(24)]}
 

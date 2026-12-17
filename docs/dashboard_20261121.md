@@ -753,11 +753,11 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/server.py` | 803 | `http.server` 路由 + JSON API + **内联单页前端**（CSS/JS/SVG）+ `/ppo` 原版面板转发 + **NaN 防护** |
 | `code/dash/sources/base.py` | 163 | `Card/Table/Series/Text/Param` + `Source` 协议 + `@register` |
 | `code/dash/sources/__init__.py` | 7 | 说明"加一个文件就多一个来源" |
-| `code/dash/sources/_common.py` | 1137 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
+| `code/dash/sources/_common.py` | 1149 | 公共解析器（status.txt / RESULT / az_progress / H2H json / train.jsonl / experiment_log.md）+ 三档状态 + az 推断 + 升级/其他动作口径 |
 | `code/dash/sources/overview.py` | 167 | 总览来源 |
 | `code/dash/sources/ppo_train.py` | 375 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
 | `code/dash/sources/ladder.py` | 220 | 对局批次来源 |
-| `code/dash/ladder_page.py` | 511 |（v1.29）对局批次详情页 `/ladder?tag=<TAG>` 的整页 HTML 模板（内联 CSS/JS，调 `/api/ladder_detail`） |
+| `code/dash/ladder_page.py` | 518 |（v1.29）对局批次详情页 `/ladder?tag=<TAG>` 的整页 HTML 模板（内联 CSS/JS，调 `/api/ladder_detail`） |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 659 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
@@ -772,6 +772,23 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.38（2026-12-17，动作分布的「占比」分母改成「决策数 = 回合数」—— 动作组多操作会 >100%，不是统计错）**
+  用户："我发现有个问题，有时候会放动作组，动作组你是怎么分类的？理论上每个动作都算的话，总动作比例会超过100%才对，但现在似乎实际就是100%…"
+  - **查证**：`az_progress` 的 `P0=[…] P1=[…]` 就是一回合双方各提交的操作**列表**（match_via_sdk 把一方整段 payload 用 `parse_ops_text`
+    解析成 ops 列表），一回合可以有多个操作（动作组）。`_split_ops` 按 `, `+字母切 → 每个操作单独归类、各自计一次；
+    **没有**把整组当一类。例 `DOWNGRADE(id=4), BUILD(11,4)` → 类 16 + 类 0。`sum(classes) == total_actions == ops + hold`
+    （unknown=0）⇒ 动作组的 op 一个都没漏。
+  - **为什么原来恒 100%**：旧「占比」分母是 `total_actions`（逐 op 次数 + HOLD 回合数），分子是各类次数，合计按定义就是 100%。
+    这不是错，但看不出动作组。改用 PPO 的「占决策」口径：**分母 = 该方决策数 = 回合数**（双方同分母，batch=rounds_total，单局=n_rounds）。
+  - 后端 `analyze_az_progress` 新增 `multi_rounds{ai0,opp}`（一回合 ≥2 个操作的回合数）、`extra_ops{…}`（多出来的操作数）；
+    `analyze_az_batch` 对应求和。实测 `c099_runnerup_7_22_20261217`（32 局 15645 回合）：
+    **AI0 0 回合动作组（每回合最多 1 个操作）· 对手 1693 回合**（2 个操作 1466 回合、3 个 227 回合；多出 1920 个操作）
+    ⇒ 占决策合计 **AI0 100.00% · 对手 112.27%**（= 17565/15645）；单局 21：对手 116.99%（599/512）、19r：对手 112.80%（555/492）。
+  - 页面：列名 `AI0 次数 | AI0 占决策 | 对手 次数 | 对手 占决策`（单方 `次数 | 占决策`）；合计行的百分比跟着算（不再写死 100.00%）；
+    chips 加一行 `动作组（单回合 ≥2 个操作）：AI0 0 回合 · 对手 1693 回合（多出的操作：AI0 0 · 对手 1920）`；
+    sub2 提示改成 `占决策 = 次数 ÷ 回合数（动作组的每个 op 各计一次）`；表下小字加 `占决策分母 = 15645 回合`；
+    口径折叠里加了动作组的分类说明 + 超额百分比。
+  - `dash.py --check` 五来源通过；py_compile 通过；截图更新。
 * **v1.36（2026-12-17，批次详情页布局重做：卡片化 + 「两方概览」「动作分布」横着并排）** 用户："能不能把这两个表格横着并列，竖着并列直接
   把逐局日志挤到最底下了。以及要不你再全面调整一下页面布局，让布局稍微好看一些？"
   - `#main` 改成纵向 flex（gap 12）＋ 三张卡 `.card`（#141b24 底 / 1px 边框 / 8px 圆角 / padding 10 12 12）：
