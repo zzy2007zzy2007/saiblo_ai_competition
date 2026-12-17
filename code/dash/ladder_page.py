@@ -56,8 +56,12 @@ h4{margin:12px 0 4px;font-size:12.5px;color:var(--acc)}
 .ldchips b{color:var(--fg)}
 .ldpre{background:#0b1016;border:1px solid var(--line);border-radius:5px;margin:0;padding:8px 10px;
 font-size:11.5px;line-height:1.45;color:#a8bccd;white-space:pre;overflow:auto}
-.ldtabwrap{border:1px solid var(--line);border-radius:5px;background:var(--panel);overflow:auto}
-.ldtab{border-collapse:collapse;font-size:11.5px;width:100%}
+/* status 的两张表（总进度 kv / 最近完成）：**按内容宽度收缩**，不要撑满整页（v1.31 用户：太稀疏了） */
+.ldtabwrap{display:inline-block;max-width:100%;vertical-align:top;border:1px solid var(--line);border-radius:5px;
+background:var(--panel);overflow:auto}
+.ldtab{border-collapse:collapse;font-size:11.5px;width:auto}
+/* 逐局回合表（在 #logbox 里）仍撑满右栏 */
+.ldtab.ldlogtab{width:100%}
 .ldtab th{color:var(--dim);font-weight:500;text-align:left;padding:3px 8px;
 border-bottom:1px solid var(--line);white-space:nowrap;background:var(--panel)}
 .ldtab td{padding:2px 8px;border-bottom:1px solid #1a222c;white-space:nowrap}

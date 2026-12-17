@@ -756,7 +756,7 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 | `code/dash/sources/overview.py` | 167 | 总览来源 |
 | `code/dash/sources/ppo_train.py` | 375 | PPO 训练来源（`view()` = 原版面板 iframe；`--list` 用 升L1/升L2/类13/其他） |
 | `code/dash/sources/ladder.py` | 220 | 对局批次来源 |
-| `code/dash/ladder_page.py` | 287 |（v1.29）对局批次详情页 `/ladder?tag=<TAG>` 的整页 HTML 模板（内联 CSS/JS，调 `/api/ladder_detail`） |
+| `code/dash/ladder_page.py` | 291 |（v1.29）对局批次详情页 `/ladder?tag=<TAG>` 的整页 HTML 模板（内联 CSS/JS，调 `/api/ladder_detail`） |
 | `code/dash/sources/h2h_eval.py` | 122 | H2H 评估来源 |
 | `code/dash/sources/docs_log.py` | 97 | 实验日志/文档来源 |
 | `code/check_progress_web.py` | 659 | （v1.2–1.12 改）原版面板的数据层：`UPGRADE1/2/AMBIG/OTHER` + `calc.*_pct` + `class_hist` / `coins_hist` / `explore_counts` / `goal_games` / `meta_rows` + **`json_safe()`** |
@@ -771,6 +771,11 @@ docs_log   0.011 s 581.5 KB      ← 最大的一页（60k 字符文档原文 + 
 
 ## 10. 变更记录
 
+* **v1.31（2026-12-17，批次详情页：总进度表 / 最近完成表 改紧凑）** 用户："总进度和最近完成那两个表格能不能别那么宽，
+  紧凑一点，现在看起来有点太稀疏了"。原来是 `.ldtab{width:100%}` + `.ldtabwrap` 块级撑满 1560px。
+  改成 `.ldtabwrap{display:inline-block;max-width:100%}` + `.ldtab{width:auto}`（按内容收缩），
+  逐局回合表单独 `.ldtab.ldlogtab{width:100%}` 保持撑满右栏。
+  实测：总进度 kv 表 1560 → **443px**、最近完成表 → **183px**，逐局回合表仍 1161px（= 右栏宽）。
 * **v1.30（2026-12-17，对局批次详情页：status.txt / 每局进度文件 解析成表格，不再直接显示原文）** 用户："status.txt和每局
   进度文件能不能不要直接显示txt原文，能不能稍微解析一下做成表格，这要好看一点？"
   - 服务端 `_common` 新增两个解析器（结果挂在 `ladder_detail` 里）：
