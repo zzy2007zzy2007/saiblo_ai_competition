@@ -22343,3 +22343,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261217_180147_c100_vs_c099_64_9895400_20261217/output.log`
 - **result**: C100 对 C099 为 36/64，平均血差 +4.25。闪电 649 比 610，冷却结束缺金率均约 60.7%。[记录](plan_c100_gold_20261217.md)
+
+## 2026-12-17 18:49:14 — tree_b16_smoke_20261217
+
+- **commit**: `dc8475ea` (dirty: 11 files)
+- **exit**: 0，用时 33s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_tree_train.py --out-dir training_history/tree_b16_smoke_20261217 --games 2 --workers 2 --iters 2 --max-rounds 48 --seed 51235000
+  ```
+- **output**: `training_history/runs/20261217_184914_tree_b16_smoke_20261217/output.log`
+- **result**: B16 两轮截断测试通过，首轮最大 Q 误差 2.38e-7。[记录](plan_ppo_quiet_puct_leaf_20261217.md)
+
+## 2026-12-17 18:49:54 — tree_b16_fullcheck_20261217
+
+- **commit**: `3ab0e378` (dirty: 9 files)
+- **exit**: 0，用时 380s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_tree_train.py --out-dir training_history/tree_b16_fullcheck_20261217 --games 8 --workers 8 --iters 2 --seed 51235100
+  ```
+- **output**: `training_history/runs/20261217_184954_tree_b16_fullcheck_20261217/output.log`
+- **result**: 两轮各 8 局全部终局，最大 Q 误差 1.91e-6，最大 logp 误差 1.48e-6 以内。[记录](plan_ppo_quiet_puct_leaf_20261217.md)
