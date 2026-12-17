@@ -450,6 +450,96 @@ def _az_natkey(s: str):
     return (0, int(m.group(1)), m.group(2)) if m else (1, 0, s or "")
 
 
+#: `az_progress_seed*.txt` 的逐回合行：`round=14 HP0=50 HP1=50 G0=56 G1=56 P0=[DOWNGRADE(id=1), BUILD(8,2)]    P1=[]`
+_AZ_ROUND = re.compile(r"^round=(\d+)\s+HP0=(-?\d+)\s+HP1=(-?\d+)\s+G0=(-?\d+)\s+G1=(-?\d+)\s+"
+                       r"P0=\[(.*?)\]\s+P1=\[(.*?)\]\s*$")
+
+
+def _split_ops(s: str) -> list:
+    """`DOWNGRADE(id=1), BUILD(8,2)` → ['DOWNGRADE(id=1)', 'BUILD(8,2)']。
+    括号内的逗号没有空格（`UPGRADE(id=8,tgt=1)`）⇒ 只在 `, ` 后跟字母处切。
+    """
+    s = (s or "").strip()
+    if not s:
+        return []
+    return [x.strip() for x in re.split(r",\s*(?=[A-Za-z_])", s) if x.strip()]
+
+
+def parse_az_progress(text: str) -> dict:
+    """`az_progress_seed*.txt` 的逐回合日志 → 结构化的表（「对局批次详情页」画表用；不再直接显示原文）。
+
+    行：`round=14 HP0=50 HP1=50 G0=56 G1=56 P0=[DOWNGRADE(id=1), BUILD(8,2)]    P1=[]`
+    末行（有的话）：`terminal winner=1 hp=[5, 27] rounds=512`
+    ⇒ `{rows: [{round, hp0, hp1, g0, g1, p0:[…], p1:[…]}], terminal: {winner, hp, rounds}|None,
+        n_rows, bad_lines}`（认不出的行只计数，不丢原文 —— 页面上有「原文」折叠块）。
+    """
+    rows: list = []
+    terminal = None
+    bad = 0
+    for ln in (text or "").splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        if ln.startswith("terminal"):
+            hp = re.search(r"hp=\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]", ln)
+            wr = re.search(r"winner=(-?\d+)", ln)
+            rr = re.search(r"rounds=(\d+)", ln)
+            terminal = {"winner": int(wr.group(1)) if wr else None,
+                        "hp": [int(hp.group(1)), int(hp.group(2))] if hp else None,
+                        "rounds": int(rr.group(1)) if rr else None}
+            continue
+        m = _AZ_ROUND.match(ln)
+        if not m:
+            bad += 1
+            continue
+        rows.append({"round": int(m.group(1)), "hp0": int(m.group(2)), "hp1": int(m.group(3)),
+                     "g0": int(m.group(4)), "g1": int(m.group(5)),
+                     "p0": _split_ops(m.group(6)), "p1": _split_ops(m.group(7))})
+    return {"rows": rows, "terminal": terminal, "n_rows": len(rows), "bad_lines": bad}
+
+
+_ST_RECENT = re.compile(
+    r"^最近完成[:：]\s*(\S+)\s+(\S+)\s+hp=\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)\s*\((\d+)\s*回合\)")
+
+
+def parse_status_detail(text: str) -> dict:
+    """`status.txt` → 结构化的「总进度 / in-flight 回合 / 最近完成表」（详情页画表用）。
+
+        tag=c099_…  total=32  done=26  W=17 L=9  无效=0  在跑=6 未开始=0
+        now=10:44:41  elapsed=64.3m  eta=14.8m
+        inflight: 6 局（回合 308, 299, 262, 250, 231, 165）
+        最近完成: 19r 胜 hp=(0, 39) (492 回合)
+
+    ⇒ `{pairs: [[k, v(int|str)], …]（第一行，按原顺序）, now, elapsed_s, eta_s,
+        inflight_rounds: [int], recent: [{token,result,hp:[p0,p1],rounds}]}`
+    """
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    out: dict = {"pairs": [], "now": None, "elapsed_s": None, "eta_s": None,
+                 "inflight_rounds": [], "recent": []}
+    if not lines:
+        return out
+    for k, v in _KV.findall(lines[0]):
+        out["pairs"].append([k, int(v) if re.fullmatch(r"-?\d+", v) else v])
+    if len(lines) > 1:
+        for k, v in _KV.findall(lines[1]):
+            if k == "now":
+                out["now"] = v
+            elif k == "elapsed":
+                out["elapsed_s"] = _parse_dur(v)
+            elif k == "eta":
+                out["eta_s"] = _parse_dur(v)
+    for ln in lines[2:]:
+        if ln.startswith("最近完成"):
+            m = _ST_RECENT.match(ln)
+            if m:
+                out["recent"].append({"token": m.group(1), "result": m.group(2),
+                                      "hp": [int(m.group(3)), int(m.group(4))],
+                                      "rounds": int(m.group(5))})
+        elif "inflight" in ln.lower() and "回合" in ln:
+            out["inflight_rounds"] = [int(x) for x in re.findall(r"\d+", ln.split("回合", 1)[1])]
+    return out
+
+
 def ladder_detail(tag: str, token: str | None = None) -> dict:
     """对局批次的详情（dash「点批次行 → 详情」浮层的数据）。
 
@@ -493,7 +583,9 @@ def ladder_detail(tag: str, token: str | None = None) -> dict:
         })
     games.sort(key=lambda g: _az_natkey(g["token"]))
     out: dict = {"ok": True, "tag": tag, "dir": rel(d),
-                 "status": {"exists": bool(stext is not None), "text": stext or "", "parsed": st},
+                 "status": {"exists": bool(stext is not None), "text": stext or "", "parsed": st,
+                            # 结构化版本（详情页画表用）：第一行 kv → 一行表 + in-flight 回合 + 最近完成表
+                            "detail": parse_status_detail(stext or "") if stext else None},
                  "games": games, "n_games": len(games),
                  "n_terminal": sum(1 for g in games if g["terminal"]),
                  "n_inflight": sum(1 for g in games if not g["terminal"]),
@@ -510,7 +602,9 @@ def ladder_detail(tag: str, token: str | None = None) -> dict:
             out["log"] = {"token": hit["token"], "file": hit["file"], "text": txt,
                           "lines": hit["lines"], "size": hit["size"], "mtime": hit["mtime"],
                           "age_s": hit["age_s"], "terminal": hit["terminal"],
-                          "rounds": hit["rounds"], "round": hit["round"], "hp": hit["hp"]}
+                          "rounds": hit["rounds"], "round": hit["round"], "hp": hit["hp"],
+                          # 结构化版本（详情页画「回合 / HP0 / HP1 / G0 / G1 / P0 / P1」表用）
+                          "parsed": parse_az_progress(txt)}
     return out
 
 

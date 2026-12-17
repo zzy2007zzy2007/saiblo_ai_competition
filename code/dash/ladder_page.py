@@ -1,15 +1,21 @@
 """对局批次详情页（`GET /ladder?tag=<TAG>`）。
 
-v1.28 的对局批次详情原来是 dash 主页里的一个浮层；v1.29 起改成**独立页面**：
 从主页「对局批次」的批次 TAG 表点一行 → `location.href = "/ladder?tag=<TAG>"`。
-页面上另有一个像 PPO 面板那样的**批次下拉框**（选别的批次 → 换 URL 重新加载）。
+页面上还有一个像 PPO 面板那样的**批次下拉框**（选别的批次 → 换 URL 重新加载）。
 
-内容（数据来自同一个 `/api/ladder_detail?tag=..[&token=..]`）：
+内容（数据来自 `/api/ladder_detail?tag=..[&token=..]`）：
   * 顶部：← 返回看板 · 批次下拉框 · 刷新 · 自动刷新 5s · 最后更新时间
   * 概览 chips：status done/total · 进度文件 N 局（已终局 / 进行中）· elapsed · ETA · status W/L（仅对照）
-  * `status.txt` 原文
-  * 逐局进度日志 `az_progress_seed*.txt`：左列一局一行（终局/进行中 · 回合 · HP · 行数），
-    点一局 → 右栏逐回合全文（默认选 mtime 最新的一局，滚到最新回合）
+  * **status.txt 解析后的表**（v1.30 起不再直接显示原文）：
+      - 第一行 kv → 一行表（tag / total / done / W / L / 无效 / 在跑 / 未开始）
+      - now / elapsed / ETA / in-flight 回合
+      - 「最近完成」→ 表：局 | 结果 | hp (P0, P1) | 回合
+      - 原文放在 `<details>` 里（想看才展开）
+  * **逐局进度日志 `az_progress_seed*.txt` 解析成表**（第二行起每回合一行）：
+      | 回合 | HP0 | HP1 | G0 | G1 | P0 操作 | P1 操作 |，末行 terminal 单独一行；
+      左列一局一行（点一局换右栏），原文同样在 `<details>` 里。
+  解析在服务端 `_common.parse_status_detail` / `_common.parse_az_progress`（`ladder_detail` 里带
+  `status.detail` / `log.parsed`）；认不出的行只计数，不丢数据（原文还能展开）。
 """
 from __future__ import annotations
 
@@ -50,6 +56,24 @@ h4{margin:12px 0 4px;font-size:12.5px;color:var(--acc)}
 .ldchips b{color:var(--fg)}
 .ldpre{background:#0b1016;border:1px solid var(--line);border-radius:5px;margin:0;padding:8px 10px;
 font-size:11.5px;line-height:1.45;color:#a8bccd;white-space:pre;overflow:auto}
+.ldtabwrap{border:1px solid var(--line);border-radius:5px;background:var(--panel);overflow:auto}
+.ldtab{border-collapse:collapse;font-size:11.5px;width:100%}
+.ldtab th{color:var(--dim);font-weight:500;text-align:left;padding:3px 8px;
+border-bottom:1px solid var(--line);white-space:nowrap;background:var(--panel)}
+.ldtab td{padding:2px 8px;border-bottom:1px solid #1a222c;white-space:nowrap}
+.ldtab tr:last-child td{border-bottom:none}
+.ldtab td.num{text-align:right;font-variant-numeric:tabular-nums}
+.ldtab td.ops{white-space:normal;min-width:130px}
+.ldtab th.num{text-align:right}
+.ldsub{color:var(--dim);font-size:11.5px;margin:8px 0 2px}
+.ldterm{margin-top:6px;color:var(--dim);font-size:12px}
+.ldterm b{color:var(--fg)}
+details.ldraw{margin-top:6px;color:var(--dim);font-size:11.5px}
+details.ldraw summary{cursor:pointer}
+details.ldraw .ldpre{margin-top:4px;max-height:220px}
+#logbox{max-height:62vh;overflow:auto;border:1px solid var(--line);border-radius:5px;background:var(--panel)}
+#logbox .ldtab th{position:sticky;top:0;z-index:1}
+#logbox details.ldraw{padding:0 8px 8px}
 .ldcols{display:flex;gap:10px;align-items:flex-start;min-height:0}
 .ldlist{flex:0 0 340px;max-height:62vh;overflow:auto;border:1px solid var(--line);border-radius:5px;
 background:var(--panel)}
@@ -63,7 +87,6 @@ align-items:baseline;white-space:nowrap}
 .ldg .term{color:var(--dim)}
 .ldlogwrap{flex:1;min-width:0;display:flex;flex-direction:column}
 .ldloghead{color:var(--dim);font-size:11.5px;margin-bottom:3px}
-.ldlog{max-height:62vh;white-space:pre}
 .err{background:#3a1d1d;border:1px solid #6b2f2f;color:#ffb4b4;border-radius:6px;padding:8px 12px;
 margin-bottom:10px;font-size:12px;white-space:pre-wrap}
 .muted{color:#5b6b7c}
@@ -80,21 +103,21 @@ margin-bottom:10px;font-size:12px;white-space:pre-wrap}
   <div id="err"></div>
   <div class="ldchips" id="chips"></div>
   <div id="main">
-    <h4>status.txt · 总进度（原文）</h4>
-    <pre class="ldpre" id="status">加载中…</pre>
-    <h4>逐局进度日志 · az_progress_seed*.txt（每局一个文件；点左边一局看它的逐回合记录）</h4>
+    <h4>status.txt · 总进度（解析成表；原文可展开）</h4>
+    <div id="statusbox"><div class="muted">加载中…</div></div>
+    <h4>逐局进度日志 · az_progress_seed*.txt（每局一个文件；点左边一局看右栏的逐回合表）</h4>
     <div class="ldcols">
       <div class="ldlist" id="list"></div>
       <div class="ldlogwrap">
         <div class="ldloghead" id="loghead"></div>
-        <pre class="ldpre ldlog" id="log"></pre>
+        <div id="logbox"></div>
       </div>
     </div>
   </div>
 </div>
 <script>
 var TAG = __TAGJSON__;
-var sel = "", D = null, lastText = "", scrolledFor = "";
+var sel = "", D = null, lastText = "", lastStatus = "", lastTok = "", scrolledFor = "";
 
 function $(id){ return document.getElementById(id); }
 function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
@@ -145,7 +168,9 @@ function renderAll(){
   if(st.eta_s != null) chips.push("ETA <b>" + ldDur(st.eta_s) + "</b>");
   if(st.status_w != null) chips.push("status W/L <b>" + st.status_w + "/" + st.status_l + "</b>（仅对照，别当 AI0 胜率）");
   $("chips").innerHTML = chips.map(function(x){ return "<span>" + x + "</span>"; }).join("");
-  $("status").textContent = d.status.exists ? d.status.text : "该批次没有 status.txt（进度只能从 az_progress 推断）";
+  // status 区（解析成表）：只在 status.txt 原文变了才重建，免得 5s 刷新把展开的 <details> 合上
+  var s = d.status || {};
+  if((s.text || "") !== lastStatus){ renderStatus(s); lastStatus = s.text || ""; }
   var list = $("list"), top = list.scrollTop;
   var h = "";
   d.games.forEach(function(g){
@@ -167,26 +192,98 @@ function renderAll(){
     };
   });
   var on = list.querySelector(".ldg.on");
-  if(on && on.scrollIntoView && scrolledFor !== sel){
-    on.scrollIntoView({block: "nearest"});
+  if(on && scrolledFor !== sel){
+    // 只滚 #list 自己（不用 scrollIntoView —— 它会把整页也带着往下滚，把 chips/h4 顶出视口）
+    var lr = list.getBoundingClientRect(), er = on.getBoundingClientRect();
+    if(er.top < lr.top) list.scrollTop -= (lr.top - er.top);
+    else if(er.bottom > lr.bottom) list.scrollTop += (er.bottom - lr.bottom);
     scrolledFor = sel;
   }
 }
 
+/* ---------- status.txt → 表 ---------- */
+function renderStatus(s){
+  var box = $("statusbox");
+  if(!s || !s.exists){ box.innerHTML = '<div class="muted">该批次没有 status.txt（进度只能从 az_progress 推断）</div>'; return; }
+  var det = s.detail || {};
+  var h = "";
+  var pairs = det.pairs || [];
+  if(pairs.length){
+    var th = pairs.map(function(kv){ return "<th>" + esc(kv[0]) + "</th>"; }).join("");
+    var td = pairs.map(function(kv){ return "<td>" + esc(kv[1]) + "</td>"; }).join("");
+    h += '<div class="ldtabwrap"><table class="ldtab"><thead><tr>' + th + '</tr></thead><tbody><tr>' + td
+       + '</tr></tbody></table></div>';
+  }
+  var meta = [];
+  if(det.now != null) meta.push("now <b>" + esc(det.now) + "</b>");
+  if(isNum(det.elapsed_s)) meta.push("elapsed <b>" + ldDur(det.elapsed_s) + "</b>");
+  if(isNum(det.eta_s)) meta.push("ETA <b>" + ldDur(det.eta_s) + "</b>");
+  if(det.inflight_rounds && det.inflight_rounds.length)
+    meta.push("in-flight 局当前回合 <b>" + det.inflight_rounds.join(" · ") + "</b>");
+  if(meta.length) h += '<div class="ldchips" style="margin-top:6px">'
+    + meta.map(function(x){ return "<span>" + x + "</span>"; }).join("") + "</div>";
+  if(det.recent && det.recent.length){
+    h += '<div class="ldsub">最近完成（status.txt 的「最近完成」行）</div>'
+       + '<div class="ldtabwrap"><table class="ldtab"><thead><tr><th>局</th><th>结果</th>'
+       + '<th>hp (P0, P1)</th><th class="num">回合</th></tr></thead><tbody>';
+    det.recent.forEach(function(r){
+      h += "<tr><td>" + esc(r.token) + "</td><td>" + esc(r.result) + "</td><td>"
+        + esc(r.hp ? r.hp.join(", ") : "—") + "</td><td class='num'>" + esc(r.rounds) + "</td></tr>";
+    });
+    h += "</tbody></table></div>";
+  }
+  h += '<details class="ldraw"><summary>看 status.txt 原文</summary><pre class="ldpre">' + esc(s.text || "") + "</pre></details>";
+  box.innerHTML = h;
+}
+
+/* ---------- az_progress_seed*.txt → 表（回合 | HP0 | HP1 | G0 | G1 | P0 操作 | P1 操作）---------- */
+function renderLog(lg){
+  var pd = lg.parsed || {};
+  var box = $("logbox");
+  var h = '<table class="ldtab ldlogtab"><thead><tr><th>回合</th><th class="num">HP0</th><th class="num">HP1</th>'
+        + '<th class="num">G0</th><th class="num">G1</th><th>P0 操作</th><th>P1 操作</th></tr></thead><tbody>';
+  var rows = pd.rows || [];
+  for(var i = 0; i < rows.length; i++){
+    var r = rows[i];
+    h += "<tr><td class='num'>" + r.round + "</td><td class='num'>" + r.hp0 + "</td><td class='num'>" + r.hp1
+       + "</td><td class='num'>" + r.g0 + "</td><td class='num'>" + r.g1 + "</td><td class='ops'>"
+       + esc((r.p0 || []).join(", ")) + "</td><td class='ops'>" + esc((r.p1 || []).join(", ")) + "</td></tr>";
+  }
+  h += "</tbody></table>";
+  if(pd.terminal){
+    var tm = pd.terminal;
+    h += '<div class="ldterm" style="padding:0 8px">terminal · winner <b>' + esc(tm.winner) + "</b> · rounds <b>"
+       + esc(tm.rounds) + "</b> · hp [" + esc((tm.hp || []).join(", ")) + "]</div>";
+  }
+  if(pd.bad_lines) h += '<div class="muted" style="padding:0 8px">（有 ' + pd.bad_lines + " 行没认出来，可展开下面原文看）</div>";
+  h += '<details class="ldraw"><summary>看这个文件的原文（az_progress_seed*.txt）</summary><pre class="ldpre">'
+     + esc(lg.text || "") + "</pre></details>";
+  box.innerHTML = h;
+}
+
 function syncLog(){
-  if(!sel || !D){ $("log").textContent = "（没有可选的局）"; $("loghead").textContent = ""; return; }
+  if(!sel || !D){ $("logbox").innerHTML = ""; $("loghead").textContent = ""; return; }
   var tok = sel;
-  var log = $("log");
+  var box = $("logbox");
   fetch("/api/ladder_detail?tag=" + encodeURIComponent(TAG) + "&token=" + encodeURIComponent(tok), {cache: "no-store"})
     .then(function(r){ return r.json(); })
     .then(function(d){
       if(tok !== sel) return;                 // 期间又点了别的局
       if(!d.ok || !d.log){ $("loghead").textContent = "读不了：" + ((d && d.error) || "?"); return; }
-      var atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 40;
-      $("loghead").textContent = d.log.file + " · " + d.log.lines + " 行 · " + (d.log.size/1024).toFixed(1)
-        + " KB · 最后写入 " + ldAge(d.log.age_s);
-      if(d.log.text !== lastText){ log.textContent = d.log.text; lastText = d.log.text; }
-      if(atBottom) log.scrollTop = log.scrollHeight;   // 跟着最新回合走（用户往上翻看时不动）
+      var lg = d.log;
+      $("loghead").textContent = lg.file + " · " + lg.lines + " 行 · " + (lg.size/1024).toFixed(1)
+        + " KB · 最后写入 " + ldAge(lg.age_s)
+        + (lg.rounds != null ? " · 终局 " + lg.rounds + " 回合" : (lg.round != null ? " · 进行到第 " + lg.round + " 回合" : ""));
+      if(lg.text !== lastText){
+        var atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
+        renderLog(lg);
+        lastText = lg.text;
+        // 换了局 ⇒ 直接滚到最新回合；同一局刷新 ⇒ 只有原来贴着底部才跟着滚
+        if(tok !== lastTok || atBottom) box.scrollTop = box.scrollHeight;
+        lastTok = tok;
+      } else if(tok !== lastTok){
+        box.scrollTop = box.scrollHeight; lastTok = tok;
+      }
     })
     .catch(function(e){ $("loghead").textContent = "读不了：" + e; });
 }
