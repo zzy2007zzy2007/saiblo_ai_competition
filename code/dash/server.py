@@ -123,6 +123,38 @@ iframe.dashframe{width:100%;height:calc(100vh - 172px);min-height:560px;border:1
 border-radius:6px;background:#12161c;display:block}
 body.viewmode #refreshlbl, body.viewmode #refreshsel, body.viewmode #reloadbtn{display:none}
 body.viewmode #viewhint{display:inline !important}
+/* ---- 对局批次详情浮层（点 ladder 批次表的行 → openLadderDetail）---- */
+tr.rowlink{cursor:pointer}
+tr.rowlink:hover td{background:var(--panel2)}
+#ldet{position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.62);display:none;align-items:flex-start;
+justify-content:center;padding:3vh 16px}
+#ldet.on{display:flex}
+#ldet .ldbox{width:min(1480px,97vw);max-height:94vh;display:flex;flex-direction:column;background:var(--bg);
+border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.6);overflow:hidden}
+#ldet .ldhead{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line);
+background:var(--panel);flex-wrap:wrap}
+#ldet .ldhead b{font-size:14px}
+#ldet .ldhead #ldreload{margin-left:auto}
+#ldet .ldbody{overflow:auto;padding:10px 14px 16px}
+#ldet h4{margin:12px 0 4px;font-size:12.5px;color:var(--acc)}
+#ldet .ldchips{display:flex;flex-wrap:wrap;gap:6px 16px;margin:2px 0 4px;color:var(--dim);font-size:12px}
+#ldet .ldchips b{color:var(--fg)}
+.ldpre{background:#0b1016;border:1px solid var(--line);border-radius:5px;margin:0;padding:8px 10px;
+font-size:11.5px;line-height:1.45;color:#a8bccd;white-space:pre;overflow:auto}
+.ldcols{display:flex;gap:10px;align-items:flex-start;min-height:0}
+.ldlist{flex:0 0 330px;max-height:54vh;overflow:auto;border:1px solid var(--line);border-radius:5px;
+background:var(--panel)}
+.ldg{padding:4px 8px;border-bottom:1px solid #1a222c;cursor:pointer;font-size:12px;display:flex;gap:8px;
+align-items:baseline;white-space:nowrap}
+.ldg:hover{background:var(--panel2)}
+.ldg.on{background:var(--panel2);outline:1px solid var(--acc)}
+.ldg .t{font-weight:600;min-width:54px}
+.ldg .s{color:var(--dim);font-size:11px;overflow:hidden;text-overflow:ellipsis}
+.ldg .run{color:var(--run)}
+.ldg .term{color:var(--dim)}
+.ldlogwrap{flex:1;min-width:0;display:flex;flex-direction:column}
+.ldloghead{color:var(--dim);font-size:11.5px;margin-bottom:3px}
+.ldlog{max-height:54vh;white-space:pre}
 </style></head><body>
 <div id="app">
   <aside id="side">
@@ -451,7 +483,10 @@ function renderTables(tables){
     });
     h += '</tr></thead><tbody>';
     page.forEach(function(o){
-      h += '<tr>';
+      // `detail==="ladder"` 的行（批次 TAG 表）可点 → `openLadderDetail(tag)` 看该批次详情
+      h += (t.detail==="ladder")
+         ? '<tr class="rowlink" data-ltag="'+esc(o.r[0])+'" title="点一下看这个批次的详情（status.txt + 每局进度日志）">'
+         : '<tr>';
       for(var ci=0; ci<cols.length; ci++){
         var v = o.r[ci];
         var txt = (typeof v==="number") ? fmtNum(v) : esc(v);
@@ -467,6 +502,9 @@ function renderTables(tables){
        + '<button data-pg="'+ti+':1"'+(st.page>=npages-1?" disabled":"")+'>下一页 ›</button></div></div>';
   });
   host.innerHTML = h;
+  Array.prototype.forEach.call(host.querySelectorAll("tr[data-ltag]"), function(tr){
+    tr.onclick = function(){ openLadderDetail(tr.getAttribute("data-ltag")); };
+  });
   Array.prototype.forEach.call(host.querySelectorAll("th[data-sort]"), function(th){
     th.onclick = function(){
       var p = th.getAttribute("data-sort").split(":"), ti=+p[0], ci=+p[1];
@@ -555,6 +593,125 @@ function renderNotes(notes){
   $("#notes").innerHTML = h;
 }
 
+/* ---------------------------------------------------------------- 对局批次详情浮层 */
+/* 点 ladder 页面「批次 TAG」表的一行 → 浮层：status.txt 原文 + 逐局 az_progress_seed*.txt 进度日志。
+   数据：GET api/ladder_detail?tag=<TAG>（清单 + status.txt） / &token=<tok>（那一局的逐回合正文）。 */
+var LD = {tag: "", sel: "", d: null};
+function ldDur(s){
+  if(!isNum(s)) return "—";
+  s = Math.round(s);
+  if(s < 60) return s + "s";
+  if(s < 3600) return Math.floor(s/60) + "m" + String(s%60).padStart(2, "0") + "s";
+  return Math.floor(s/3600) + "h" + String(Math.floor((s%3600)/60)).padStart(2, "0") + "m";
+}
+function ldAge(s){
+  if(!isNum(s)) return "—";
+  if(s < 60) return Math.round(s) + "s 前";
+  if(s < 3600) return (s/60).toFixed(1) + "m 前";
+  return (s/3600).toFixed(1) + "h 前";
+}
+function _ldetEl(){
+  var el = document.getElementById("ldet");
+  if(el) return el;
+  el = document.createElement("div"); el.id = "ldet";
+  el.innerHTML = '<div class="ldbox"><div class="ldhead"><b id="ldtitle"></b>'
+    + '<button id="ldreload">刷新</button><button id="ldclose">× 关闭（Esc）</button></div>'
+    + '<div class="ldbody" id="ldbody"></div></div>';
+  document.body.appendChild(el);
+  el.addEventListener("click", function(e){ if(e.target === el) closeLadderDetail(); });
+  document.getElementById("ldclose").onclick = closeLadderDetail;
+  document.getElementById("ldreload").onclick = function(){ if(LD.tag) openLadderDetail(LD.tag, true); };
+  document.addEventListener("keydown", function(e){ if(e.key === "Escape") closeLadderDetail(); });
+  return el;
+}
+function closeLadderDetail(){
+  var el = document.getElementById("ldet");
+  if(el) el.classList.remove("on");
+}
+function openLadderDetail(tag, keepSel){
+  tag = String(tag || "");
+  var el = _ldetEl();
+  if(!keepSel || LD.tag !== tag) LD.sel = "";
+  LD.tag = tag;
+  el.classList.add("on");
+  document.getElementById("ldtitle").textContent = "批次详情 · " + tag;
+  if(!LD.d || LD.d.tag !== tag) document.getElementById("ldbody").innerHTML = '<div class="muted">加载中…</div>';
+  fetch("api/ladder_detail?tag=" + encodeURIComponent(tag), {cache: "no-store"})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if(LD.tag !== tag) return;              // 期间又点了别的批次
+      LD.d = d; renderLadderDetail();
+    })
+    .catch(function(e){ document.getElementById("ldbody").textContent = "读不了：" + e; });
+}
+function renderLadderDetail(){
+  var d = LD.d, body = document.getElementById("ldbody");
+  if(!d || !d.ok){ body.innerHTML = '<div class="err">' + esc((d && d.error) || "没有数据") + '</div>'; return; }
+  var st = (d.status && d.status.parsed) || {};
+  var chips = [];
+  if(st.total != null) chips.push("status done <b>" + (st.done == null ? "?" : st.done) + "</b> / total <b>" + st.total + "</b>");
+  chips.push("进度文件 <b>" + d.n_games + "</b> 局：已终局 <b>" + d.n_terminal + "</b> · 进行中 <b class='run'>" + d.n_inflight + "</b>");
+  if(st.elapsed_s != null) chips.push("elapsed <b>" + ldDur(st.elapsed_s) + "</b>");
+  if(st.eta_s != null) chips.push("ETA <b>" + ldDur(st.eta_s) + "</b>");
+  if(st.status_w != null) chips.push("status W/L <b>" + st.status_w + "/" + st.status_l + "</b>（仅对照，别当 AI0 胜率）");
+  var h = '<div class="ldchips">' + chips.map(function(x){ return "<span>" + x + "</span>"; }).join("") + "</div>";
+  h += '<h4>status.txt · 总进度（原文）</h4>';
+  h += d.status.exists
+     ? '<pre class="ldpre">' + esc(d.status.text) + '</pre>'
+     : '<div class="muted">该批次没有 status.txt（进度只能从 az_progress 推断）</div>';
+  h += '<h4>逐局进度日志 · az_progress_seed*.txt（每局一个文件；点左边一局看它的逐回合记录）</h4>';
+  h += '<div class="ldcols"><div class="ldlist" id="ldlist">';
+  d.games.forEach(function(g){
+    var meta = g.terminal
+      ? ("终局 " + (g.rounds != null ? g.rounds + " 回合" : "") + " · winner " + (g.winner == null ? "?" : g.winner))
+      : ("进行中 · 第 " + (g.round == null ? "?" : g.round) + " 回合");
+    var hp = g.hp ? ("HP " + g.hp[0] + "," + g.hp[1]) : "";
+    h += '<div class="ldg' + (g.token === LD.sel ? " on" : "") + '" data-tok="' + esc(g.token) + '">'
+       + '<span class="t">' + esc(g.token) + '</span>'
+       + '<span class="' + (g.terminal ? "term" : "run") + '">' + esc(meta) + '</span>'
+       + '<span class="s">' + esc(hp + " · " + g.lines + " 行") + '</span></div>';
+  });
+  h += '</div><div class="ldlogwrap"><div class="ldloghead" id="ldloghead">（点左边一局）</div>'
+     + '<pre class="ldpre ldlog" id="ldlog"></pre></div></div>';
+  body.innerHTML = h;
+  Array.prototype.forEach.call(body.querySelectorAll(".ldg"), function(el){
+    el.onclick = function(){ selectLadderLog(el.getAttribute("data-tok")); };
+  });
+  var pick = LD.sel;
+  if(!pick){
+    var best = null;
+    d.games.forEach(function(g){ if(!best || (g.mtime || 0) > (best.mtime || 0)) best = g; });
+    pick = best ? best.token : "";
+  }
+  if(pick) selectLadderLog(pick);
+  else document.getElementById("ldlog").textContent = "（没有 az_progress 文件）";
+}
+function selectLadderLog(tok){
+  LD.sel = tok;
+  var body = document.getElementById("ldbody");
+  if(!body) return;
+  Array.prototype.forEach.call(body.querySelectorAll(".ldg"), function(el){
+    el.classList.toggle("on", el.getAttribute("data-tok") === tok);
+  });
+  var on = body.querySelector(".ldg.on");
+  if(on && on.scrollIntoView) on.scrollIntoView({block: "nearest"});
+  var log = document.getElementById("ldlog"), head = document.getElementById("ldloghead");
+  if(!log) return;
+  log.textContent = "加载中…";
+  if(head) head.textContent = "az_progress · " + tok;
+  fetch("api/ladder_detail?tag=" + encodeURIComponent(LD.tag) + "&token=" + encodeURIComponent(tok), {cache: "no-store"})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if(LD.sel !== tok) return;
+      if(!d.ok || !d.log){ log.textContent = "读不了：" + ((d && d.error) || "?"); return; }
+      if(head) head.textContent = d.log.file + " · " + d.log.lines + " 行 · " + (d.log.size/1024).toFixed(1)
+        + " KB · 最后写入 " + ldAge(d.log.age_s);
+      log.textContent = d.log.text;
+      log.scrollTop = log.scrollHeight;       // 最新回合在最后一行
+    })
+    .catch(function(e){ log.textContent = "读不了：" + e; });
+}
+
 /* ---------------------------------------------------------------- 启动 */
 (function init(){
   var sel = $("#refreshsel");
@@ -630,6 +787,12 @@ class Handler(BaseHTTPRequestHandler):
                 params = {k[2:]: v[0] for k, v in qs.items() if k.startswith("p_") and v}
                 light = (qs.get("light") or ["0"])[0] not in ("0", "", "false")
                 self._json(registry.payload(name, params, light=light))
+            elif u.path == "/api/ladder_detail":
+                # 对局批次详情：tag → status.txt 原文 + az_progress 清单；再给 token → 那一局的逐回合日志正文
+                from .sources import _common as _CM           # noqa: PLC0415
+                tag = (qs.get("tag") or [""])[0].strip()
+                token = (qs.get("token") or [""])[0].strip() or None
+                self._json(_CM.ladder_detail(tag, token))
             elif u.path == "/api/raw":
                 self._json(_read_raw((qs.get("path") or [""])[0],
                                      int((qs.get("n") or ["120"])[0] or 120)))

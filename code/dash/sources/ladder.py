@@ -131,7 +131,8 @@ class Ladder(BaseSource):
                              "『数据源』= status.txt 是真读数；az_progress（推断）表示该批次没有 status.txt，"
                              "done/in-flight/ETA/回合 都是从 `az_progress_seed*.txt` 反推的"
                              "（total 优先取 `_run.log` 的 tokens，没有就按已启动的局数）。",
-                        raw=[str(C.PROGRESS / st["dir"] / "status.txt") for st in idx])]
+                        raw=[str(C.PROGRESS / st["dir"] / "status.txt") for st in idx],
+                        detail="ladder")]   # 行可点 → 前端 openLadderDetail(tag) 看 status.txt + 逐局进度日志
 
         tag = self._sel_tag()
         if tag:
@@ -142,12 +143,16 @@ class Ladder(BaseSource):
         games = C.ladder_games(tag, limit=TOP_LOGS * 4)
         agg = C.ladder_agg(games)
         dirp = self._progress_dir_for(tag)
-        prog: dict[str, Path] = {}          # token -> az_progress_seed<tok>.txt
+        prog: dict[str, Path] = {}          # token -> az_progress_seed<tok>_<tag>.txt
         if dirp and dirp.is_dir():
             for e in cache.list_files(dirp, ".txt", ttl=5.0):
                 name = e["name"]
                 if name.startswith("az_progress_seed") and name.endswith(".txt"):
-                    prog[name[len("az_progress_seed"):-len(".txt")]] = Path(e["path"])
+                    # ⚠️ token 归一化：文件名是 `az_progress_seed<tok>_<tag>.txt`（镜像批还有 `_p0/_p1`），
+                    # 直接取 `az_progress_seed` 与 `.txt` 之间那段会得到 `10_<tag>`，
+                    # 和 `ladder_games()` 的 token（`10`）**对不上** ⇒ in-flight 局的回合/HP 读不到，
+                    # 还会在表尾多出一堆 `az_progress（无 log）` 的假行。用 `C._az_token` 对齐。
+                    prog[C._az_token(name, tag)] = Path(e["path"])
         cols = ["token", "座位", "AI0", "对手", "结果(AI0)", "verdict", "回合",
                 "base_hp(P0,P1)", "AI0 HP", "对手 HP", "AI0-对手", "日志"]
         rows, raw = [], []

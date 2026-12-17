@@ -397,6 +397,123 @@ def az_summary(progress_dir: Path | str, tag: str = "") -> dict:
     }
 
 
+# --------------------------------------------------------------------------- 批次详情（点批次行）
+def progress_dir_for_tag(tag: str) -> Path | None:
+    """TAG → `training_history/progress/<dir>`。
+
+    先按 `status_index(40)` 里 status.txt 的 `tag=` 找（和页面上的批次表同口径）；
+    找不到再退回目录名 == `<tag>` 或以 `<tag>_` 开头的（同名批次的目录名会带 `_YYYYMMDD_HHMMSS` 后缀），
+    取 mtime 最新的那个。
+    """
+    tag = (tag or "").strip()
+    if not tag:
+        return None
+    try:
+        for st in status_index(40):
+            if (st.get("tag") or st["dir"]) == tag:
+                return PROGRESS / st["dir"]
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        cands = [p for p in PROGRESS.iterdir()
+                 if p.is_dir() and (p.name == tag or p.name.startswith(tag + "_"))]
+    except OSError:
+        return None
+    if not cands:
+        return None
+    cands.sort(key=lambda p: mtime_of(p) or 0, reverse=True)
+    return cands[0]
+
+
+def _az_token(name: str, tag: str = "") -> str:
+    """`az_progress_seed<..>.txt` 文件名 → 逐局 token（与 `ladder_logs/<tag>/<token>.log` 对齐）。
+
+    例：`az_progress_seed10_c099_runnerup_7_22_20261217.txt` + tag=`c099_…` ⇒ `10`；
+        `az_progress_seed8755100_c097_vs_c098_64_8755100_20261216_p0.txt` ⇒ `8755100_p0`。
+    """
+    tok = name or ""
+    if tok.startswith("az_progress_seed"):
+        tok = tok[len("az_progress_seed"):]
+    if tok.endswith(".txt"):
+        tok = tok[:-len(".txt")]
+    if tag:
+        if tok.endswith("_" + tag):
+            tok = tok[: -(len(tag) + 1)]
+        elif ("_" + tag + "_") in tok:
+            tok = tok.replace("_" + tag + "_", "_", 1)
+    return tok
+
+
+def _az_natkey(s: str):
+    """`10` < `10r` < `11` < `8755100_p0` —— 数字前缀按数值排。"""
+    m = re.match(r"(\d+)(.*)", s or "")
+    return (0, int(m.group(1)), m.group(2)) if m else (1, 0, s or "")
+
+
+def ladder_detail(tag: str, token: str | None = None) -> dict:
+    """对局批次的详情（dash「点批次行 → 详情」浮层的数据）。
+
+    * `status`：`status.txt` 原文（`text`）+ `parse_status` 的解析结果（`parsed`；没有 status.txt ⇒ exists=False）
+    * `games`：`az_progress_seed*.txt` 的**清单**（每局：token / 行数 / 大小 / mtime / 是否终局 /
+      round / rounds / hp / winner / 最后一行）—— 不在这里传正文（26 个文件 ~900 KB 太大）
+    * 给了 `token` ⇒ 多带 `log`：那一局进度日志的**全文**（`az_progress_seed*.txt` 的逐回合行）。
+
+    只读；不改任何文件。改动中的文件按 (mtime,size) 缓存，所以跟页面上的数字一致。
+    """
+    tag = (tag or "").strip()
+    if not tag:
+        return {"ok": False, "error": "缺少 tag"}
+    d = progress_dir_for_tag(tag)
+    if d is None or not d.is_dir():
+        return {"ok": False, "error": f"找不到批次 {tag} 的 progress 目录（training_history/progress/）"}
+    now = time.time()
+    sp = d / "status.txt"
+    stext = cache.get_text_cached(sp) if sp.is_file() else None
+    st = cache.cached("status", sp, parse_status) if sp.is_file() else None
+    games: list[dict] = []
+    for e in cache.list_files(d, ".txt", ttl=1.0):
+        nm = e.get("name") or ""
+        if not (nm.startswith("az_progress_seed") and nm.endswith(".txt")):
+            continue
+        p = Path(e["path"])
+        txt = cache.get_text_cached(p) or ""
+        lines = [ln for ln in txt.splitlines() if ln.strip()]
+        tail = az_progress_tail(p) or {}
+        hp = tail.get("hp")
+        if not hp and tail.get("hp0") is not None:
+            hp = [tail.get("hp0"), tail.get("hp1")]
+        mt = e.get("mtime")
+        games.append({
+            "token": _az_token(nm, tag), "file": nm, "size": e.get("size"),
+            "mtime": mt, "age_s": round(now - mt, 1) if mt else None,
+            "lines": len(lines), "terminal": bool(tail.get("terminal")),
+            "round": tail.get("round"), "rounds": tail.get("rounds"),
+            "hp": hp, "winner": tail.get("winner"),
+            "last": short(lines[-1], 160) if lines else "",
+        })
+    games.sort(key=lambda g: _az_natkey(g["token"]))
+    out: dict = {"ok": True, "tag": tag, "dir": rel(d),
+                 "status": {"exists": bool(stext is not None), "text": stext or "", "parsed": st},
+                 "games": games, "n_games": len(games),
+                 "n_terminal": sum(1 for g in games if g["terminal"]),
+                 "n_inflight": sum(1 for g in games if not g["terminal"]),
+                 "now": now}
+    if token:
+        hit = next((g for g in games if g["token"] == token or g["file"] == token), None)
+        if hit is None:
+            out["ok"] = False
+            out["error"] = f"没有这一局的进度文件：{token}"
+        else:
+            txt = cache.get_text_cached(d / hit["file"]) or ""
+            if len(txt) > 1_000_000:                       # 正常一份 ~45 KB，防病态文件
+                txt = txt[:1_000_000] + "\n…（已截断到 1 MB）"
+            out["log"] = {"token": hit["token"], "file": hit["file"], "text": txt,
+                          "lines": hit["lines"], "size": hit["size"], "mtime": hit["mtime"],
+                          "age_s": hit["age_s"], "terminal": hit["terminal"],
+                          "rounds": hit["rounds"], "round": hit["round"], "hp": hit["hp"]}
+    return out
+
+
 def ladder_games(tag: str, limit: int | None = None) -> list[dict]:
     """一个 TAG 的逐局结果（token 从文件名来，胜负按 AI0 口径重算）。"""
     d = LADDER / tag
