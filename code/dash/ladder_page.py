@@ -91,6 +91,13 @@ align-items:baseline;white-space:nowrap}
 .ldg .term{color:var(--dim)}
 .ldlogwrap{flex:1;min-width:0;display:flex;flex-direction:column}
 .ldloghead{color:var(--dim);font-size:11.5px;margin-bottom:3px}
+/* 顶部一行：左 = status.txt 总进度（窄）｜右 = 对局分析（宽）—— 用掉原来空着的右边 */
+.toprow{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;margin-bottom:2px}
+.statuscol{flex:0 0 auto;max-width:100%}
+.analysiscol{flex:1 1 520px;min-width:360px}
+#anaTok{color:var(--fg)}
+.ana-sub{color:var(--dim);font-size:11.5px;margin:2px 0 0}
+.ana-sides{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start;margin-top:4px}
 .err{background:#3a1d1d;border:1px solid #6b2f2f;color:#ffb4b4;border-radius:6px;padding:8px 12px;
 margin-bottom:10px;font-size:12px;white-space:pre-wrap}
 .muted{color:#5b6b7c}
@@ -107,9 +114,17 @@ margin-bottom:10px;font-size:12px;white-space:pre-wrap}
   <div id="err"></div>
   <div class="ldchips" id="chips"></div>
   <div id="main">
-    <h4>status.txt · 总进度（解析成表；原文可展开）</h4>
-    <div id="statusbox"><div class="muted">加载中…</div></div>
-    <h4>逐局进度日志 · az_progress_seed*.txt（每局一个文件；点左边一局看右栏的逐回合表）</h4>
+    <div class="toprow">
+      <div class="statuscol">
+        <h4>status.txt · 总进度（解析成表；原文可展开）</h4>
+        <div id="statusbox"><div class="muted">加载中…</div></div>
+      </div>
+      <div class="analysiscol">
+        <h4>对局分析 · 当前局 <span id="anaTok">—</span>（从这局的 az_progress 逐回合行统计，<b>P0 / P1 两个座位分开</b>）</h4>
+        <div id="analysis"><div class="muted">加载中…</div></div>
+      </div>
+    </div>
+    <h4>逐局进度日志 · az_progress_seed*.txt（每局一个文件；点左边一局看右栏的逐回合表 + 上面的对局分析）</h4>
     <div class="ldcols">
       <div class="ldlist" id="list"></div>
       <div class="ldlogwrap">
@@ -265,6 +280,53 @@ function renderLog(lg){
   box.innerHTML = h;
 }
 
+/* ---------- 对局分析（当前选中那一局；数据 = log.analysis，服务端从逐回合行统计，P0/P1 分开）---------- */
+/* 结构照 PPO 叶子面板的 iter 详情：① 概览（chips）② 动作分布（动作 | 次数 | 占比）。 */
+function renderAnalysis(lg){
+  var box = $("analysis");
+  var an = lg && lg.analysis;
+  if(lg) $("anaTok").textContent = lg.token + (lg.terminal ? " · 终局" : " · 进行中");
+  if(!an){ box.innerHTML = '<div class="muted">这局没有可统计的回合（az_progress 还是空的？）</div>'; return; }
+  var t = an.terminal || null;
+  var ai0 = (lg.token && lg.token.slice(-1) === "r") ? "P1" : "P0";
+  var chips = [];
+  chips.push("回合 <b>" + an.n_rounds + "</b>（round 0 – " + an.round_last + "）");
+  if(t) chips.push("终局 · winner <b>" + (t.winner == null ? "?" : t.winner) + "</b> · rounds <b>" + t.rounds
+                   + "</b> · hp [" + ((t.hp || []).join(", ")) + "]");
+  else chips.push("进行中（还没 terminal 行）");
+  chips.push("AI0 坐 <b>" + ai0 + "</b>");
+  chips.push("HP 差 (P0−P1) <b>" + (an.hp.diff > 0 ? "+" : "") + an.hp.diff + "</b>");
+  chips.push("末 HP <b>P0 " + an.hp.p0 + " · P1 " + an.hp.p1 + "</b>");
+  chips.push("操作总数 <b>P0 " + an.ops.p0 + " · P1 " + an.ops.p1 + "</b>");
+  var h = '<div class="ldchips" style="margin-top:2px">'
+        + chips.map(function(x){ return "<span>" + x + "</span>"; }).join("") + "</div>";
+  h += '<div class="ldsub">两方概览（P0 / P1 是座位；每回合双方各出一次操作）</div>'
+     + '<div class="ldtabwrap"><table class="ldtab"><thead><tr><th>指标</th><th class="num">P0</th><th class="num">P1</th></tr></thead><tbody>'
+     + '<tr><td>当前 HP（最后一行）</td><td class="num">' + an.hp.p0 + '</td><td class="num">' + an.hp.p1 + '</td></tr>'
+     + '<tr><td>HP 最高 / 最低</td><td class="num">' + an.hp_max.p0 + ' / ' + an.hp_min.p0 + '</td><td class="num">' + an.hp_max.p1 + ' / ' + an.hp_min.p1 + '</td></tr>'
+     + '<tr><td>金币（最后一行）</td><td class="num">' + an.gold.p0 + '</td><td class="num">' + an.gold.p1 + '</td></tr>'
+     + '<tr><td>金币最高</td><td class="num">' + an.gold_max.p0 + '</td><td class="num">' + an.gold_max.p1 + '</td></tr>'
+     + '<tr><td>操作总数</td><td class="num">' + an.ops.p0 + '</td><td class="num">' + an.ops.p1 + '</td></tr>'
+     + '</tbody></table></div>';
+  h += '<div class="ldsub">动作分布（该局实际执行的操作，按 P0+P1 次数降序；占比 = 占该方全部操作）</div>'
+     + '<div class="ldtabwrap"><table class="ldtab"><thead><tr><th>动作</th><th class="num">P0 次数</th><th class="num">P0 占比</th>'
+     + '<th class="num">P1 次数</th><th class="num">P1 占比</th></tr></thead><tbody>';
+  (an.kinds || []).forEach(function(k){
+    var s0 = an.ops.p0 ? (100 * k.p0 / an.ops.p0) : 0;
+    var s1 = an.ops.p1 ? (100 * k.p1 / an.ops.p1) : 0;
+    h += '<tr><td>' + esc(k.label) + ' <span class="muted">' + esc(k.kind) + '</span></td>'
+       + '<td class="num">' + k.p0 + '</td><td class="num">' + s0.toFixed(1) + '%</td>'
+       + '<td class="num">' + k.p1 + '</td><td class="num">' + s1.toFixed(1) + '%</td></tr>';
+  });
+  h += '<tr><td><b>合计</b></td><td class="num"><b>' + an.ops.p0 + '</b></td><td class="num">100.0%</td>'
+     + '<td class="num"><b>' + an.ops.p1 + '</b></td><td class="num">100.0%</td></tr>';
+  h += '</tbody></table></div>';
+  h += '<div class="ana-sub">数据：该局 az_progress_seed*.txt 的逐回合行（HP0/HP1 = 两方基地血量，G0/G1 = 两方金币，'
+     + 'P0/P1 = 该回合执行的操作）。「占比」分母 = 该方操作总数；没出操作的回合不计入动作分布。'
+     + 'AI0 的座位 = p1 if token 以 r 结尾 else p0（只做对照，胜负仍以逐局日志的 RESULT 为准）。</div>';
+  box.innerHTML = h;
+}
+
 function syncLog(){
   if(!sel || !D){ $("logbox").innerHTML = ""; $("loghead").textContent = ""; return; }
   var tok = sel;
@@ -278,6 +340,7 @@ function syncLog(){
       $("loghead").textContent = lg.file + " · " + lg.lines + " 行 · " + (lg.size/1024).toFixed(1)
         + " KB · 最后写入 " + ldAge(lg.age_s)
         + (lg.rounds != null ? " · 终局 " + lg.rounds + " 回合" : (lg.round != null ? " · 进行到第 " + lg.round + " 回合" : ""));
+      renderAnalysis(lg);                     // 右上「对局分析」跟着当前局走（P0 / P1 分开）
       if(lg.text !== lastText){
         var atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
         renderLog(lg);

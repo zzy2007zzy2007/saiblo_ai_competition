@@ -457,12 +457,14 @@ _AZ_ROUND = re.compile(r"^round=(\d+)\s+HP0=(-?\d+)\s+HP1=(-?\d+)\s+G0=(-?\d+)\s
 
 def _split_ops(s: str) -> list:
     """`DOWNGRADE(id=1), BUILD(8,2)` → ['DOWNGRADE(id=1)', 'BUILD(8,2)']。
-    括号内的逗号没有空格（`UPGRADE(id=8,tgt=1)`）⇒ 只在 `, ` 后跟字母处切。
+    括号内的逗号**没有空格**（`UPGRADE(id=8,tgt=1)`）⇒ 只在 `, `（**至少一个空格**）后跟字母处切。
+    ⚠️ 别写成 `,\\s*`：那会让 `UPGRADE(id=8,tgt=1)` 被切成 `UPGRADE(id=8` + `tgt=1)`（v1.30 的 bug，
+    `analyze_az_progress` 数出多余的动作类型 `tgt` 才发现的）。
     """
     s = (s or "").strip()
     if not s:
         return []
-    return [x.strip() for x in re.split(r",\s*(?=[A-Za-z_])", s) if x.strip()]
+    return [x.strip() for x in re.split(r",\s+(?=[A-Za-z_])", s) if x.strip()]
 
 
 def parse_az_progress(text: str) -> dict:
@@ -496,6 +498,62 @@ def parse_az_progress(text: str) -> dict:
                      "g0": int(m.group(4)), "g1": int(m.group(5)),
                      "p0": _split_ops(m.group(6)), "p1": _split_ops(m.group(7))})
     return {"rows": rows, "terminal": terminal, "n_rows": len(rows), "bad_lines": bad}
+
+
+#: 逐回合日志里操作串的类型 → 中文短名（与面板的动作类名一致：BUILD=建塔、DOWNGRADE=拆塔、LIGHTNING=闪电…）
+_AZ_OP_LABEL = {
+    "BUILD": "建塔", "UPGRADE": "升级", "DOWNGRADE": "拆塔", "LIGHTNING": "闪电",
+    "EVASION": "急避", "DEFLECTOR": "偏转", "EMP": "EMP",
+    "UP_BASE_SPEED": "基地产速", "UP_BASE_ANT": "基地产蚁",
+}
+
+
+def _az_op_kind(op: str) -> str:
+    """`BUILD(7,8)` → `BUILD`；`UPGRADE(id=8,tgt=1)` → `UPGRADE`。"""
+    m = re.match(r"([A-Za-z_]+)", op or "")
+    return m.group(1) if m else (str(op or "?")[:24] or "?")
+
+
+def analyze_az_progress(parsed: dict) -> dict | None:
+    """一局的逐回合日志（`parse_az_progress` 的输出）→ **双方分开**的对局分析（详情页「对局分析」用）。
+
+    P0 / P1 是两个**座位**（不是"我方/对手"）：每回合双方各出一次操作（P0=[…] P1=[…]），
+    HP0/HP1 = 两方基地血量，G0/G1 = 两方金币。
+    返回：`{n_rounds, round_last, terminal, hp:{p0,p1,diff}, hp_max:{…}, hp_min:{…},
+            gold:{p0,p1}, gold_max:{…}, ops:{p0,p1}, kinds:[{kind,label,p0,p1}]}`
+    `kinds` 按（p0+p1）次数降序。没有任何回合 ⇒ None。
+    """
+    rows = (parsed or {}).get("rows") or []
+    if not rows:
+        return None
+
+    def side(s: str) -> dict:
+        hp = [int(r["hp" + s]) for r in rows]
+        g = [int(r["g" + s]) for r in rows]
+        kinds: dict = {}
+        total = 0
+        for r in rows:
+            for op in r.get("p" + s) or []:
+                total += 1
+                k = _az_op_kind(op)
+                kinds[k] = kinds.get(k, 0) + 1
+        return {"hp_last": hp[-1], "hp_max": max(hp), "hp_min": min(hp),
+                "g_last": g[-1], "g_max": max(g), "g_min": min(g),
+                "ops": total, "kinds": kinds}
+
+    a, b = side("0"), side("1")
+    allk = sorted(set(a["kinds"]) | set(b["kinds"]),
+                  key=lambda k: (-(a["kinds"].get(k, 0) + b["kinds"].get(k, 0)), k))
+    return {"n_rounds": len(rows), "round_last": int(rows[-1]["round"]),
+            "terminal": (parsed or {}).get("terminal"),
+            "hp": {"p0": a["hp_last"], "p1": b["hp_last"], "diff": a["hp_last"] - b["hp_last"]},
+            "hp_max": {"p0": a["hp_max"], "p1": b["hp_max"]},
+            "hp_min": {"p0": a["hp_min"], "p1": b["hp_min"]},
+            "gold": {"p0": a["g_last"], "p1": b["g_last"]},
+            "gold_max": {"p0": a["g_max"], "p1": b["g_max"]},
+            "ops": {"p0": a["ops"], "p1": b["ops"]},
+            "kinds": [{"kind": k, "label": _AZ_OP_LABEL.get(k, k),
+                       "p0": int(a["kinds"].get(k, 0)), "p1": int(b["kinds"].get(k, 0))} for k in allk]}
 
 
 _ST_RECENT = re.compile(
@@ -605,6 +663,7 @@ def ladder_detail(tag: str, token: str | None = None) -> dict:
                           "rounds": hit["rounds"], "round": hit["round"], "hp": hit["hp"],
                           # 结构化版本（详情页画「回合 / HP0 / HP1 / G0 / G1 / P0 / P1」表用）
                           "parsed": parse_az_progress(txt)}
+            out["log"]["analysis"] = analyze_az_progress(out["log"]["parsed"])
     return out
 
 
