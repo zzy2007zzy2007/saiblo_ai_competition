@@ -123,6 +123,9 @@ iframe.dashframe{width:100%;height:calc(100vh - 172px);min-height:560px;border:1
 border-radius:6px;background:#12161c;display:block}
 body.viewmode #refreshlbl, body.viewmode #refreshsel, body.viewmode #reloadbtn{display:none}
 body.viewmode #viewhint{display:inline !important}
+/* ---- ladder 批次表：行可点 → 跳独立详情页 /ladder?tag=<TAG>（v1.29 起不再是浮层）---- */
+tr.rowlink{cursor:pointer}
+tr.rowlink:hover td{background:var(--panel2)}
 </style></head><body>
 <div id="app">
   <aside id="side">
@@ -451,7 +454,10 @@ function renderTables(tables){
     });
     h += '</tr></thead><tbody>';
     page.forEach(function(o){
-      h += '<tr>';
+      // `detail==="ladder"` 的行（批次 TAG 表）可点 → 跳到独立详情页 `/ladder?tag=<TAG>`
+      h += (t.detail==="ladder")
+         ? '<tr class="rowlink" data-ltag="'+esc(o.r[0])+'" title="点一下打开这个批次的详情页（status.txt + 每局进度日志）">'
+         : '<tr>';
       for(var ci=0; ci<cols.length; ci++){
         var v = o.r[ci];
         var txt = (typeof v==="number") ? fmtNum(v) : esc(v);
@@ -467,6 +473,9 @@ function renderTables(tables){
        + '<button data-pg="'+ti+':1"'+(st.page>=npages-1?" disabled":"")+'>下一页 ›</button></div></div>';
   });
   host.innerHTML = h;
+  Array.prototype.forEach.call(host.querySelectorAll("tr[data-ltag]"), function(tr){
+    tr.onclick = function(){ gotoLadderDetail(tr.getAttribute("data-ltag")); };
+  });
   Array.prototype.forEach.call(host.querySelectorAll("th[data-sort]"), function(th){
     th.onclick = function(){
       var p = th.getAttribute("data-sort").split(":"), ti=+p[0], ci=+p[1];
@@ -555,6 +564,11 @@ function renderNotes(notes){
   $("#notes").innerHTML = h;
 }
 
+/* 对局批次详情页（独立页面）：点 ladder 批次表的一行 → /ladder?tag=<TAG>（v1.29 起不再是浮层） */
+function gotoLadderDetail(tag){
+  location.href = "/ladder?tag=" + encodeURIComponent(tag);
+}
+
 /* ---------------------------------------------------------------- 启动 */
 (function init(){
   var sel = $("#refreshsel");
@@ -630,6 +644,15 @@ class Handler(BaseHTTPRequestHandler):
                 params = {k[2:]: v[0] for k, v in qs.items() if k.startswith("p_") and v}
                 light = (qs.get("light") or ["0"])[0] not in ("0", "", "false")
                 self._json(registry.payload(name, params, light=light))
+            elif u.path in ("/ladder", "/ladder/"):
+                # 对局批次详情页（独立页面，v1.29）：从主页 ladder 的批次表点行跳来；页内还有批次下拉框
+                self._send(200, _ladder_page(qs).encode("utf-8"), "text/html; charset=utf-8")
+            elif u.path == "/api/ladder_detail":
+                # 对局批次详情：tag → status.txt 原文 + az_progress 清单；再给 token → 那一局的逐回合日志正文
+                from .sources import _common as _CM           # noqa: PLC0415
+                tag = (qs.get("tag") or [""])[0].strip()
+                token = (qs.get("token") or [""])[0].strip() or None
+                self._json(_CM.ladder_detail(tag, token))
             elif u.path == "/api/raw":
                 self._json(_read_raw((qs.get("path") or [""])[0],
                                      int((qs.get("n") or ["120"])[0] or 120)))
@@ -664,6 +687,28 @@ class Handler(BaseHTTPRequestHandler):
 
 def _num_repr(v: float) -> str:
     return (f"{v:g}" if isinstance(v, float) else str(v))
+
+
+def _ladder_page(qs: dict) -> str:
+    """`GET /ladder?tag=<TAG>` → 对局批次详情页 HTML（独立页面；`dash/ladder_page.py` 里是模板）。
+
+    下拉框的 options 直接取 ladder 来源的 `params()`（和主页「选批次 TAG」同一个列表：
+    `tag · done/total · age`）；传进来的 tag 不在最近 40 个里也认 —— 补在第一个 option。
+    """
+    from . import ladder_page as LP                         # noqa: PLC0415
+    from .sources import _common as CM                      # noqa: PLC0415,F401
+    from .sources.ladder import Ladder                      # noqa: PLC0415
+    opts: list = []
+    try:
+        opts = list(Ladder().params()[0].options)
+    except Exception:                                       # noqa: BLE001
+        opts = []
+    want = (qs.get("tag") or [""])[0].strip()
+    if not want:
+        want = opts[0][0] if opts else ""
+    if want and all(str(v) != want for v, _ in opts):
+        opts = [(want, want)] + opts
+    return LP.render(want, opts)
 
 
 #: 原版 PPO 面板的静态文件（`code/progress_web/`）—— 直接复用，不复制一份

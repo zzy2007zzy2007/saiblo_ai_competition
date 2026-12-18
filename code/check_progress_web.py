@@ -156,8 +156,180 @@ def _class_pcts(row: dict) -> dict:
     }
 
 
+#: ── 叶子评分 PPO（`ppo_leaf_train.py`，2026-12-14）专用 ───────────────────────────────
+#: 一行的字段和动作类/位置模式都不一样（没有 class_hist / wall_rollout_s …），
+#: 所以**单独一份列序 + 单独的派生列**，不去套 `_class_pcts()`（class_hist 缺失时它会算出一堆 0）。
+LEAF_ORDER = [
+    "iter", "games", "decisions", "active", "leaves", "mean_candidates", "p95_candidates",
+    "max_candidates", "calc.trainable_pct", "calc.win_rate_pct",
+    "calc.hold_pct", "calc.build_pct", "calc.downgrade_pct", "calc.upgrade_pct",
+    "calc.lightning_pct", "calc.other_pct", "calc.leaves_per_active",
+    "calc.decisions_per_game",
+    "entropy", "class_entropy", "pos_entropy", "sample_nll",
+    "approx_kl", "clip_frac", "ratio_epoch0_logerr", "loss_pi", "grad_norm",
+    "mean_abs_correction", "saturated_frac", "gap_over6",
+    "greedy_action_change", "greedy_class_change", "second_class_rate",
+    "median_class_gap", "sampled_position_gap", "two_class",
+    "rollout_s", "update_s", "wall_iter_s", "cuda_mib", "board_mib",
+    "adv0_mean", "adv0_std", "adv1_mean", "adv1_std", "hp_diff", "wins", "fallback",
+]
+
+#: `actions.{cls}` 是"该 iter 各动作类被选次数"（和 == decisions）⇒ 可直接换算占比。
+#: 类号：0 建塔、1..15 升级、16 拆塔、17 闪电、18..22 其他、23 HOLD（见 `ppo_v3_pos`）。
+_LEAF_ACT_CLASSES = {"calc.build_pct": (0,), "calc.downgrade_pct": (16,), "calc.lightning_pct": (17,),
+                     "calc.upgrade_pct": tuple(range(1, 16)),
+                     "calc.other_pct": (18, 19, 20, 21, 22), "calc.hold_pct": (23,)}
+
+
+def _leaf_pcts(row: dict) -> dict:
+    """叶子模式的派生列：`actions` 计数 → 行为占比；`active/decisions`、`wins/games` 同理。"""
+    d = _num(row.get("decisions")) or 0
+    g = _num(row.get("games")) or 0
+    act = row.get("actions") or {}
+
+    def cnt(cls: int) -> float:
+        return _num(act.get(str(cls))) or 0.0
+
+    out: dict = {}
+    for name, classes in _LEAF_ACT_CLASSES.items():
+        out[name] = _num(100.0 * sum(cnt(c) for c in classes) / d) if d else None
+    a = _num(row.get("active"))
+    lv = _num(row.get("leaves"))
+    out["calc.trainable_pct"] = _num(100.0 * a / d) if d and a is not None else None
+    out["calc.win_rate_pct"] = _num(100.0 * (_num(row.get("wins")) or 0) / g) if g else None
+    out["calc.leaves_per_active"] = _num(lv / a) if a and lv is not None else None
+    # 局长度 = 决策/局（与动作类模式同一个列名 `calc.decisions_per_game`）
+    out["calc.decisions_per_game"] = _num(d / g) if d and g else None
+    return out
+
+
+#: ── 树搜索 PPO（`ppo_tree_train.py`，2026-12-17：quiet-PUCT 整棵树的 Q-softmax PPO）──────────────────
+#: 行里没有 leaf 的 leaves / mean_candidates / class_entropy / pos_entropy / greedy_* / timing.* …，
+#: 只有 `actions`（24 类被选次数）+ `audit`（采样/Q 改动作、访问、展开、强制步、金币、闪电到期/短钱）。
+TREE_ORDER = [
+    "iter", "games", "decisions", "active", "calc.trainable_pct", "calc.win_rate_pct",
+    "calc.hold_pct", "calc.build_pct", "calc.downgrade_pct", "calc.upgrade_pct",
+    "calc.lightning_pct", "calc.other_pct",
+    "calc.sample_changed_pct", "calc.q_changed_pct", "calc.forced_pct",
+    "mean_sources", "mean_gold", "lightning_per_1k", "short_at_expiry",
+    "hp_diff", "wins", "terminal_games",
+    "entropy", "sample_nll", "approx_kl", "clip_frac", "loss_pi", "grad_norm",
+    "mean_abs_correction", "saturated_frac", "ratio_epoch0_logerr",
+    "q_max_error", "q_error_p99", "logp_error_p99",
+    "adv0_mean", "adv0_std", "adv1_mean", "adv1_std",
+    "rollout_s", "update_s", "wall_iter_s", "gpu_peak_mib", "board_mib",
+    "calc.decisions_per_game",
+]
+
+
+def _tree_pcts(row: dict) -> dict:
+    """树搜索 PPO（tree）的派生列：`actions` → 6 个行为占比（同 leaf 的 `_leaf_pcts`）
+    ＋ `audit.*` → `calc.sample_changed_pct`（Q-softmax 采样 vs 访问贪心 不同）/ `calc.q_changed_pct`
+    （Q argmax vs 访问贪心 不同）/ `calc.forced_pct`（强制步）—— 分母都是 decisions。"""
+    out = _leaf_pcts(row)
+    au = row.get("audit") or {}
+    d = _num(row.get("decisions")) or 0
+
+    def pct(v):
+        return _num(100.0 * (_num(v) or 0.0) / d) if d else None
+
+    out["calc.sample_changed_pct"] = pct(au.get("sample_changed"))
+    out["calc.q_changed_pct"] = pct(au.get("q_changed"))
+    out["calc.forced_pct"] = pct(au.get("forced"))
+    return out
+
+
+def detect_kind(rows: list) -> str:
+    """run 类型：leaf（叶子评分 PPO）/ position（位置 PPO）/ tree（整棵树 quiet-PUCT PPO）/ class（旧动作类）。"""
+    last = rows[-1] if rows else {}
+    if "leaves" in last and "class_entropy" in last:
+        return "leaf"
+    if "n_position" in last and "by_class" in last:
+        return "position"
+    if isinstance(last.get("audit"), dict) and "sample_changed" in last["audit"] and "actions" in last:
+        return "tree"
+    return "class"
+
+
 def build_table(rows: list[dict], *, kind: str = "class") -> tuple[list[str], list[list]]:
     """把 train.jsonl 的每行展平成 (列名, 数值矩阵)，顺手加 calc.* 派生列。"""
+    if kind == "leaf":
+        # 叶子评分 PPO：先按 LEAF_ORDER 定序（缺的列也保留 ⇒ 老/新 run 的列位置稳定），
+        # 再把剩下的数值列（`timing.*` / `actions.*` / `pairs.*` / `class_changes.*` 及将来的新字段）按首次出现追加。
+        order: list[str] = list(LEAF_ORDER)
+        seen = set(order)
+        for r in rows:
+            for k, v in r.items():
+                if k in SKIP_KEYS:
+                    continue
+                if isinstance(v, dict):
+                    for k2, v2 in v.items():
+                        nm = f"{k}.{k2}"
+                        if nm not in seen and _num(v2) is not None:
+                            seen.add(nm)
+                            order.append(nm)
+                elif k not in seen and _num(v) is not None:
+                    seen.add(k)
+                    order.append(k)
+        idx = {name: i for i, name in enumerate(order)}
+        mat = []
+        for r in rows:
+            vals: list = [None] * len(order)
+            for k, v in r.items():
+                if k in SKIP_KEYS:
+                    continue
+                if isinstance(v, dict):
+                    for k2, v2 in v.items():
+                        n = _num(v2)
+                        if n is not None:
+                            vals[idx[f"{k}.{k2}"]] = n
+                else:
+                    n = _num(v)
+                    if n is not None:
+                        vals[idx[k]] = n
+            for k, n in _leaf_pcts(r).items():
+                if k in idx:
+                    vals[idx[k]] = n
+            mat.append(vals)
+        return order, mat
+    if kind == "tree":
+        # 树搜索 PPO：和 leaf 一样摊平（dict → actions.* / audit.*），列序 = TREE_ORDER，再自动追加剩下的数值列。
+        order: list[str] = list(TREE_ORDER)
+        seen = set(order)
+        for r in rows:
+            for k, v in r.items():
+                if k in SKIP_KEYS:
+                    continue
+                if isinstance(v, dict):
+                    for k2, v2 in v.items():
+                        nm = f"{k}.{k2}"
+                        if nm not in seen and _num(v2) is not None:
+                            seen.add(nm)
+                            order.append(nm)
+                elif k not in seen and _num(v) is not None:
+                    seen.add(k)
+                    order.append(k)
+        idx = {name: i for i, name in enumerate(order)}
+        mat = []
+        for r in rows:
+            vals: list = [None] * len(order)
+            for k, v in r.items():
+                if k in SKIP_KEYS:
+                    continue
+                if isinstance(v, dict):
+                    for k2, v2 in v.items():
+                        n = _num(v2)
+                        if n is not None:
+                            vals[idx[f"{k}.{k2}"]] = n
+                else:
+                    n = _num(v)
+                    if n is not None:
+                        vals[idx[k]] = n
+            for k, n in _tree_pcts(r).items():
+                if k in idx:
+                    vals[idx[k]] = n
+            mat.append(vals)
+        return order, mat
     if kind == "position":
         order = ["iter", "games", "decisions", "n_position", "calc.position_pct",
                  "entropy", "approx_kl", "clip_frac", "ratio_epoch0_logerr",
@@ -426,10 +598,12 @@ def payload_progress(run: Path) -> dict:
                 "run": {"name": run.name, "rel": _rel(run)}}
     total = cp.resolve_total(run)
     st = cp.stats(run, rows, total)
-    kind = "position" if "n_position" in rows[-1] and "by_class" in rows[-1] else "class"
+    kind = detect_kind(rows)
     cks = cp.ckpt_list(run)
     if kind == "position":
         st = _position_stats(run, rows, total, cks)
+    elif kind in ("leaf", "tree"):
+        st = _leaf_stats(run, rows, total)
     now = time.time()
     cols, mat = build_table(rows, kind=kind)
     # 每 iter 耗时：`train.jsonl` 的 `wall_iter_s` 优先，没有就用相邻 ckpt 的 mtime 差值（`_iter_wall`）。
@@ -456,7 +630,9 @@ def payload_progress(run: Path) -> dict:
     # 单独一个字段而不是 24 个 `calc.*` 列：既不撑宽表格，也不污染"自定义指标"下拉。
     hist24 = []
     for r in rows:
-        hist24.append(None if kind == "position" else (_ints(r.get("class_hist"), 24) or [0] * 24))
+        # 只有**动作类**模式才有 class_hist（24 类计数）；位置模式没有，叶子模式也没有
+        # （它的动作构成在 `actions.<类>` 里，是"被选次数"不是"24 类直方图"）
+        hist24.append(None if kind != "class" else (_ints(r.get("class_hist"), 24) or [0] * 24))
     # 金币直方图（**桶数不固定**：新 run 6 桶 ‹<50/50-100/100-150/150-200/200-260/260+›，
     # 老 run 5 桶、最右是 200+；见 `ppo_v3_collect` 的 coins_hist）。老 run 没这个字段 ⇒ None
     coins_hist = [_ints_any(r.get("coins_hist"), 5) for r in rows]
@@ -515,6 +691,34 @@ def _position_stats(run: Path, rows: list[dict], total: int | None,
             "eta_s": avg * max(0, total - done) if avg and total else None,
             "age_s": time.time() - mtime, "last_write_ts": mtime,
             "started_ts": recent[0].stat().st_mtime - avg if recent and avg else None}
+
+
+def _leaf_stats(run: Path, rows: list[dict], total: int | None) -> dict:
+    """叶子评分 PPO（`ppo_leaf_train.py`）的 ETA / 速度。
+
+    它的 jsonl 没有 `decisions_per_s` / `wall_rollout_s` 这类旧字段，`cp.stats()` 会把 `speed_*`
+    算成 0（看着像"训练停了"）。这里用 `wall_iter_s`（它自己记的，精确）算：
+    速度 = decisions / wall_iter_s；每 iter 均速 = 最近 10 个 `wall_iter_s` 的均值。
+    """
+    f = run / "train.jsonl"
+    last = rows[-1]
+    done = int(last.get("iter", len(rows) - 1)) + 1
+    walls = [_num(r.get("wall_iter_s")) for r in rows]
+    walls = [w for w in walls if w and w > 0]
+    recent = walls[-10:]
+    avg = sum(recent) / len(recent) if recent else None
+    dts = [_num(r.get("decisions")) or 0 for r in rows]
+    last_dec = dts[-1] if dts else 0
+    last_wall = _num(last.get("wall_iter_s"))
+    mtime = f.stat().st_mtime
+    return {"iters_done": done, "n_rows": len(rows),
+            "decisions_total": int(sum(dts)),
+            "speed_last": (last_dec / last_wall) if last_wall else None,
+            "speed_avg": (sum(dts) / sum(walls)) if walls and sum(walls) > 0 else None,
+            "per_iter_avg_s": avg,
+            "eta_s": avg * max(0, total - done) if avg and total else None,
+            "age_s": time.time() - mtime, "last_write_ts": mtime,
+            "started_ts": (mtime - sum(walls)) if walls else None}
 
 
 def payload_runs() -> dict:

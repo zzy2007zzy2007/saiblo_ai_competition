@@ -272,6 +272,24 @@ def ai0_label_for(token: str, p0: str | None, p1: str | None) -> str | None:
     return p0
 
 
+def ai0_seat_for(token: str) -> int:
+    """token → **被测方（AI0）** 的座位 0/1。两套 token 约定都要认：
+
+    * ladder 批次：token 以 `r` 结尾 ⇒ AI0 坐 P1，否则坐 P0（同 `ai0_label_for`）；
+    * 换座 A/B 批次（`ab_search_modes.py --paired-sides`，进度文件带 `DSH_PROGRESS_SUFFIX=_p0/_p1`）：
+      后缀就是 **flat = A 臂（被测试/挑战臂）** 的座位，AI0 也按 A 臂算 ⇒ `_p1` 坐 P1、`_p0` 坐 P0。
+      （文件名 e.g. `az_progress_seed9895500_<tag>_p1.txt` → token `9895500_p1`）
+
+    只认 `_p1` / `_p0` 结尾；其它 token 退回到 ladder 的 `r` 规则。
+    """
+    t = str(token or "")
+    if t.endswith("_p1"):
+        return 1
+    if t.endswith("_p0"):
+        return 0
+    return 1 if t.endswith("r") else 0
+
+
 def verdict_bucket(verdict: str | None) -> str:
     if verdict in VALID_VERDICTS:
         return "有效"
@@ -395,6 +413,450 @@ def az_summary(progress_dir: Path | str, tag: str = "") -> dict:
         "last_mtime": max([g["mtime"] for g in games], default=None),
         "games": games,
     }
+
+
+# --------------------------------------------------------------------------- 批次详情（点批次行）
+def progress_dir_for_tag(tag: str) -> Path | None:
+    """TAG → `training_history/progress/<dir>`。
+
+    先按 `status_index(40)` 里 status.txt 的 `tag=` 找（和页面上的批次表同口径）；
+    找不到再退回目录名 == `<tag>` 或以 `<tag>_` 开头的（同名批次的目录名会带 `_YYYYMMDD_HHMMSS` 后缀），
+    取 mtime 最新的那个。
+    """
+    tag = (tag or "").strip()
+    if not tag:
+        return None
+    try:
+        for st in status_index(40):
+            if (st.get("tag") or st["dir"]) == tag:
+                return PROGRESS / st["dir"]
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        cands = [p for p in PROGRESS.iterdir()
+                 if p.is_dir() and (p.name == tag or p.name.startswith(tag + "_"))]
+    except OSError:
+        return None
+    if not cands:
+        return None
+    cands.sort(key=lambda p: mtime_of(p) or 0, reverse=True)
+    return cands[0]
+
+
+def _az_token(name: str, tag: str = "") -> str:
+    """`az_progress_seed<..>.txt` 文件名 → 逐局 token（与 `ladder_logs/<tag>/<token>.log` 对齐）。
+
+    例：`az_progress_seed10_c099_runnerup_7_22_20261217.txt` + tag=`c099_…` ⇒ `10`；
+        `az_progress_seed8755100_c097_vs_c098_64_8755100_20261216_p0.txt` ⇒ `8755100_p0`。
+    """
+    tok = name or ""
+    if tok.startswith("az_progress_seed"):
+        tok = tok[len("az_progress_seed"):]
+    if tok.endswith(".txt"):
+        tok = tok[:-len(".txt")]
+    if tag:
+        if tok.endswith("_" + tag):
+            tok = tok[: -(len(tag) + 1)]
+        elif ("_" + tag + "_") in tok:
+            tok = tok.replace("_" + tag + "_", "_", 1)
+    return tok
+
+
+def _az_natkey(s: str):
+    """`10` < `10r` < `11` < `8755100_p0` —— 数字前缀按数值排。"""
+    m = re.match(r"(\d+)(.*)", s or "")
+    return (0, int(m.group(1)), m.group(2)) if m else (1, 0, s or "")
+
+
+#: `az_progress_seed*.txt` 的逐回合行：`round=14 HP0=50 HP1=50 G0=56 G1=56 P0=[DOWNGRADE(id=1), BUILD(8,2)]    P1=[]`
+_AZ_ROUND = re.compile(r"^round=(\d+)\s+HP0=(-?\d+)\s+HP1=(-?\d+)\s+G0=(-?\d+)\s+G1=(-?\d+)\s+"
+                       r"P0=\[(.*?)\]\s+P1=\[(.*?)\]\s*$")
+
+
+def _split_ops(s: str) -> list:
+    """`DOWNGRADE(id=1), BUILD(8,2)` → ['DOWNGRADE(id=1)', 'BUILD(8,2)']。
+    括号内的逗号**没有空格**（`UPGRADE(id=8,tgt=1)`）⇒ 只在 `, `（**至少一个空格**）后跟字母处切。
+    ⚠️ 别写成 `,\\s*`：那会让 `UPGRADE(id=8,tgt=1)` 被切成 `UPGRADE(id=8` + `tgt=1)`（v1.30 的 bug，
+    `analyze_az_progress` 数出多余的动作类型 `tgt` 才发现的）。
+    """
+    s = (s or "").strip()
+    if not s:
+        return []
+    return [x.strip() for x in re.split(r",\s+(?=[A-Za-z_])", s) if x.strip()]
+
+
+def parse_az_progress(text: str) -> dict:
+    """`az_progress_seed*.txt` 的逐回合日志 → 结构化的表（「对局批次详情页」画表用；不再直接显示原文）。
+
+    行：`round=14 HP0=50 HP1=50 G0=56 G1=56 P0=[DOWNGRADE(id=1), BUILD(8,2)]    P1=[]`
+    末行（有的话）：`terminal winner=1 hp=[5, 27] rounds=512`
+    ⇒ `{rows: [{round, hp0, hp1, g0, g1, p0:[…], p1:[…]}], terminal: {winner, hp, rounds}|None,
+        n_rows, bad_lines}`（认不出的行只计数，不丢原文 —— 页面上有「原文」折叠块）。
+    """
+    rows: list = []
+    terminal = None
+    bad = 0
+    for ln in (text or "").splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        if ln.startswith("terminal"):
+            hp = re.search(r"hp=\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]", ln)
+            wr = re.search(r"winner=(-?\d+)", ln)
+            rr = re.search(r"rounds=(\d+)", ln)
+            terminal = {"winner": int(wr.group(1)) if wr else None,
+                        "hp": [int(hp.group(1)), int(hp.group(2))] if hp else None,
+                        "rounds": int(rr.group(1)) if rr else None}
+            continue
+        m = _AZ_ROUND.match(ln)
+        if not m:
+            bad += 1
+            continue
+        rows.append({"round": int(m.group(1)), "hp0": int(m.group(2)), "hp1": int(m.group(3)),
+                     "g0": int(m.group(4)), "g1": int(m.group(5)),
+                     "p0": _split_ops(m.group(6)), "p1": _split_ops(m.group(7))})
+    return {"rows": rows, "terminal": terminal, "n_rows": len(rows), "bad_lines": bad}
+
+
+#: 24 类短名 —— 与 `ppo_v3_pos.CLASS_SHORT` **逐位相同**（0=BUILD_BASIC … 23=HOLD）。
+#: dash 是零依赖服务，不 import ppo_v3_pos（它会拉 numpy/torch）⇒ 这里抄一份；改那边要同步。
+_AZ_CLASS_SHORT = [
+    "BUILD_BASIC", "UP_HEAVY", "UP_HEAVY_PLUS", "UP_ICE", "UP_BEWITCH",
+    "UP_QUICK", "UP_QUICK_PLUS", "UP_DOUBLE", "UP_SNIPER", "UP_MORTAR",
+    "UP_MORTAR_PLUS", "UP_PULSE", "UP_MISSILE", "UP_PRODUCER_FAST",
+    "UP_PRODUCER_SIEGE", "UP_PRODUCER_MEDIC", "DOWNGRADE", "LIGHTNING", "EMP",
+    "DEFLECTOR", "EVASION", "UP_BASE_SPEED", "UP_BASE_ANT", "HOLD",
+]
+#: `UPGRADE(id=..,tgt=T)` 的 tgt（TowerType 值）→ 24 类号。同 `ppo_v3_pos.tower_type_to_class()`
+#: （= `CHANNEL_TO_TOWER_TYPE` 的反表 + PRODUCER(4)→13 的歧义归并）。
+_AZ_TGT_TO_CLASS = {0: 0, 1: 1, 11: 2, 12: 3, 13: 4, 2: 5, 21: 6, 22: 7, 23: 8,
+                    3: 9, 31: 10, 32: 11, 33: 12, 41: 13, 42: 14, 43: 15, 4: 13}
+#: 非 UPGRADE 的操作名 → 24 类号（`test_match/progress.fmt_op` 的名字；`az_selfplay._fmt_op` 把基地升级叫
+#: UP_SPEED / UP_ANT_HP ⇒ 两种写法都收）
+_AZ_OP_CLASS = {"BUILD": 0, "DOWNGRADE": 16, "LIGHTNING": 17, "EMP": 18, "DEFLECTOR": 19,
+                "EVASION": 20, "UP_SPEED": 21, "UP_BASE_SPEED": 21,
+                "UP_ANT": 22, "UP_ANT_HP": 22, "UP_BASE_ANT": 22, "HOLD": 23}
+
+
+def _az_op_kind(op: str) -> str:
+    """`BUILD(7,8)` → `BUILD`；`UPGRADE(id=8,tgt=1)` → `UPGRADE`。"""
+    m = re.match(r"([A-Za-z_]+)", op or "")
+    return m.group(1) if m else (str(op or "?")[:24] or "?")
+
+
+def _az_op_class(op: str) -> int | None:
+    """一条操作串 → 24 类号；认不出 ⇒ None（只计数，不猜）。
+
+    UPGRADE 按 `tgt=`（目标塔型）查 `_AZ_TGT_TO_CLASS` ⇒ 与 PPO 的 24 类空间一致
+    （tgt=1 HEAVY→1 UP_HEAVY、tgt=23 SNIPER→8、tgt=4 PRODUCER→13）。
+    """
+    k = _az_op_kind(op)
+    if k == "UPGRADE":
+        m = re.search(r"tgt=(-?\d+)", op or "")
+        return _AZ_TGT_TO_CLASS.get(int(m.group(1))) if m else None
+    return _AZ_OP_CLASS.get(k)
+
+
+def analyze_az_progress(parsed: dict, token: str = "") -> dict | None:
+    """一局的逐回合日志（`parse_az_progress` 的输出）→ **实际测试双方**分开的对局分析（详情页「对局分析」用）。
+
+    两方不是座位 P0/P1，而是**实际测试的双方**（座位每局会交换）：
+      * `ai0` = AI0（被测方）：座位见 `ai0_seat_for(token)` —— ladder 的 token 以 `r` 结尾 ⇒ 坐 p1，否则 p0；
+      换座 A/B 的 token 以 `_p1`/`_p0` 结尾 ⇒ 坐 p1/p0（后缀就是 flat = A 臂 = 被测方的座位）；
+      * `opp` = 对手（对面）。
+    日志里仍是座位：`P0=[…] P1=[…]` 是该回合座位 0/1 的操作，空 = 没出操作（HOLD）；
+    `HP0/HP1` = 座位 0/1 的基地血量，`G0/G1` = 座位 0/1 的金币。返回的每个 dict 按 `ai0` / `opp` 归并，
+    `seat_ai0` 记本局 AI0 坐哪（"p0"/"p1"）。
+
+    动作统计按**完整 24 类**（和 PPO 叶子面板的「② 动作分布」同一套类号/类名，类 0..23，零次的也列）：
+      * `classes`: 24 条 `{cls, name, ai0, opp}`；
+      * 空回合记作 **HOLD（类 23）**；`hold` = 该方空回合数；
+      * `ops` = 非 HOLD 操作数；`unknown` = 认不出类的操作数（样例里是 0）；
+      * `total_actions` = Σ classes = ops − unknown + hold（**占比的分母**）。
+    还带：`n_rounds, round_last, terminal, hp{ai0,opp,diff(=ai0−opp)}, hp_max, hp_min, gold, gold_max`。
+    没有任何回合 ⇒ None。
+    """
+    rows = (parsed or {}).get("rows") or []
+    if not rows:
+        return None
+
+    def side(s: str) -> dict:
+        hp = [int(r["hp" + s]) for r in rows]
+        g = [int(r["g" + s]) for r in rows]
+        cls = [0] * 24
+        ops = hold = unknown = 0
+        multi = extra = 0                    # 动作组：一回合出 ≥2 个操作的回合数 / 多出来的操作数
+        for r in rows:
+            lst = r.get("p" + s) or []
+            if not lst:
+                hold += 1
+                cls[23] += 1                       # 没出操作 = HOLD（类 23）
+                continue
+            if len(lst) >= 2:
+                multi += 1
+                extra += len(lst) - 1
+            for op in lst:
+                ops += 1
+                c = _az_op_class(op)
+                if c is None:
+                    unknown += 1
+                else:
+                    cls[c] += 1
+        return {"hp_last": hp[-1], "hp_max": max(hp), "hp_min": min(hp),
+                "g_last": g[-1], "g_max": max(g), "g_min": min(g),
+                "classes": cls, "ops": ops, "hold": hold, "unknown": unknown,
+                "multi": multi, "extra": extra,
+                "total_actions": sum(cls)}
+
+    s0, s1 = side("0"), side("1")
+    flip = ai0_seat_for(token) == 1                  # ladder: r 结尾 / 换座 A/B: _p1 结尾 ⇒ AI0 坐 P1
+    a, b = (s1, s0) if flip else (s0, s1)          # a = AI0（被测方）, b = 对手
+    return {"n_rounds": len(rows), "round_last": int(rows[-1]["round"]),
+            "seat_ai0": "p1" if flip else "p0",
+            "terminal": (parsed or {}).get("terminal"),
+            "hp": {"ai0": a["hp_last"], "opp": b["hp_last"], "diff": a["hp_last"] - b["hp_last"]},
+            "hp_max": {"ai0": a["hp_max"], "opp": b["hp_max"]},
+            "hp_min": {"ai0": a["hp_min"], "opp": b["hp_min"]},
+            "gold": {"ai0": a["g_last"], "opp": b["g_last"]},
+            "gold_max": {"ai0": a["g_max"], "opp": b["g_max"]},
+            "ops": {"ai0": a["ops"], "opp": b["ops"]},
+            "hold": {"ai0": a["hold"], "opp": b["hold"]},
+            "unknown": {"ai0": a["unknown"], "opp": b["unknown"]},
+            "total_actions": {"ai0": a["total_actions"], "opp": b["total_actions"]},
+            "multi_rounds": {"ai0": a["multi"], "opp": b["multi"]},   # 动作组（≥2 操作/回合）的回合数
+            "extra_ops": {"ai0": a["extra"], "opp": b["extra"]},      # 动作组多出来的操作数
+            "classes": [{"cls": c, "name": _AZ_CLASS_SHORT[c],
+                         "ai0": int(a["classes"][c]), "opp": int(b["classes"][c])}
+                        for c in range(24)]}
+
+
+def analyze_az_batch(items: list) -> dict | None:
+    """**整个批次**的对局分析（详情页右上「对局分析」的默认口径；用户：对局分析对这个批次的所有对局做）。
+
+    `items`: `[{"token": "19r", "parsed": parse_az_progress(txt)}, …]`（一批 32 个文件，含进行中的）。
+    逐局用 `analyze_az_progress(parsed, token)`（**已按实际测试双方归并：AI0 / 对手** —— 座位每局交换），
+    再逐局累加 / 取平均：
+      * `n_games` / `n_terminal`、`winner{ai0,opp}`（terminal 的 winner 按该局 AI0 的座位归到实际方）；
+      * `n_r` = AI0 坐 P1 的局数（ladder: token 以 r 结尾；换座 A/B: `_p1` 结尾），`n_p0` = AI0 坐 P0 的；
+      * `rounds_total` / `rounds_avg` / `rounds_max`；
+      * `hp{ai0,opp,diff}` = 各局最后一行 HP 的平均（diff = 逐局 (ai0−opp) 的平均）；`hp_max_avg`；`gold` = 平均末金币；
+      * `ops` / `hold` / `unknown` / `total_actions` = 各局**求和**；`classes` 24 类求和；
+    没有任何局有回合 ⇒ None。
+    """
+    games = [it for it in (items or []) if (it.get("parsed") or {}).get("rows")]
+    if not games:
+        return None
+    cls0 = [0] * 24
+    cls1 = [0] * 24
+    tot = {"ai0": 0, "opp": 0}
+    ops = {"ai0": 0, "opp": 0}
+    hold = {"ai0": 0, "opp": 0}
+    unk = {"ai0": 0, "opp": 0}
+    rounds = []
+    hp0 = []
+    hp1 = []
+    diff = []
+    hpmax0 = []
+    hpmax1 = []
+    gold0 = []
+    gold1 = []
+    win = {"ai0": 0, "opp": 0}
+    multi = {"ai0": 0, "opp": 0}
+    extra = {"ai0": 0, "opp": 0}
+    n_r = 0
+    n_p0 = 0
+    for it in games:
+        p = it.get("parsed") or {}
+        tok = str(it.get("token") or "")
+        a = analyze_az_progress(p, tok)
+        if not a:
+            continue
+        if a.get("seat_ai0") == "p1":
+            n_r += 1
+        else:
+            n_p0 += 1
+        rounds.append(a["n_rounds"])
+        hp0.append(a["hp"]["ai0"])
+        hp1.append(a["hp"]["opp"])
+        diff.append(a["hp"]["diff"])
+        hpmax0.append(a["hp_max"]["ai0"])
+        hpmax1.append(a["hp_max"]["opp"])
+        gold0.append(a["gold"]["ai0"])
+        gold1.append(a["gold"]["opp"])
+        for s in ("ai0", "opp"):
+            ops[s] += a["ops"][s]
+            hold[s] += a["hold"][s]
+            unk[s] += a["unknown"][s]
+            tot[s] += a["total_actions"][s]
+            multi[s] += a["multi_rounds"][s]
+            extra[s] += a["extra_ops"][s]
+        for k in a["classes"]:
+            cls0[k["cls"]] += k["ai0"]
+            cls1[k["cls"]] += k["opp"]
+        t = p.get("terminal") or {}
+        w = t.get("winner") if t else None
+        if w in (0, 1):
+            ai0_seat = 1 if a.get("seat_ai0") == "p1" else 0
+            if w == ai0_seat:
+                win["ai0"] += 1
+            else:
+                win["opp"] += 1
+    n = len(rounds)
+    if not n:
+        return None
+    avg = lambda xs: round(sum(xs) / len(xs), 2)
+    return {"n_games": n, "n_terminal": win["ai0"] + win["opp"],
+            "winner": win, "n_r": n_r, "n_p0": n_p0,
+            "rounds_total": int(sum(rounds)), "rounds_avg": avg(rounds), "rounds_max": max(rounds),
+            "hp": {"ai0": avg(hp0), "opp": avg(hp1), "diff": avg(diff)},
+            "hp_max_avg": {"ai0": avg(hpmax0), "opp": avg(hpmax1)},
+            "gold": {"ai0": avg(gold0), "opp": avg(gold1)},
+            "ops": ops, "hold": hold, "unknown": unk, "total_actions": tot,
+            "multi_rounds": multi, "extra_ops": extra,
+            "classes": [{"cls": c, "name": _AZ_CLASS_SHORT[c], "ai0": int(cls0[c]), "opp": int(cls1[c])}
+                        for c in range(24)]}
+
+
+_ST_RECENT = re.compile(
+    r"^最近完成[:：]\s*(\S+)\s+(\S+)\s+hp=\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)\s*\((\d+)\s*回合\)")
+#: 换座 A/B（`ab_search_modes --paired-sides`）的「最近完成」写法：
+#:   `最近完成: seed(9895528, 1) P1 胜 hp=(0, 8) (500 回合)` —— 括号里第 2 个数 = flat(A 臂) 的座位；
+#:   P1/胜/负 也是 flat(A=被测方) 视角；hp 仍是 (P0, P1) 座位顺序。
+_ST_RECENT_P = re.compile(
+    r"^最近完成[:：]\s*seed\(\s*(-?\d+)\s*,\s*(\d+)\s*\)\s+P([01])\s*(胜|负|平)\s+"
+    r"hp=\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)\s*\((\d+)\s*回合\)")
+
+
+def parse_status_detail(text: str) -> dict:
+    """`status.txt` → 结构化的「总进度 / in-flight 回合 / 最近完成表」（详情页画表用）。
+
+        tag=c099_…  total=32  done=26  W=17 L=9  无效=0  在跑=6 未开始=0
+        now=10:44:41  elapsed=64.3m  eta=14.8m
+        inflight: 6 局（回合 308, 299, 262, 250, 231, 165）
+        最近完成: 19r 胜 hp=(0, 39) (492 回合)
+
+    ⇒ `{pairs: [[k, v(int|str)], …]（第一行，按原顺序）, now, elapsed_s, eta_s,
+        inflight_rounds: [int], recent: [{token,result,hp:[p0,p1],rounds}]}`
+    """
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    out: dict = {"pairs": [], "now": None, "elapsed_s": None, "eta_s": None,
+                 "inflight_rounds": [], "recent": []}
+    if not lines:
+        return out
+    for k, v in _KV.findall(lines[0]):
+        out["pairs"].append([k, int(v) if re.fullmatch(r"-?\d+", v) else v])
+    if len(lines) > 1:
+        for k, v in _KV.findall(lines[1]):
+            if k == "now":
+                out["now"] = v
+            elif k == "elapsed":
+                out["elapsed_s"] = _parse_dur(v)
+            elif k == "eta":
+                out["eta_s"] = _parse_dur(v)
+    for ln in lines[2:]:
+        if ln.startswith("最近完成"):
+            m = _ST_RECENT.match(ln)
+            if m:
+                out["recent"].append({"token": m.group(1), "result": m.group(2),
+                                      "hp": [int(m.group(3)), int(m.group(4))],
+                                      "rounds": int(m.group(5))})
+            else:
+                mp = _ST_RECENT_P.match(ln)
+                if mp:                      # 换座 A/B 的 seed(…, side) P1 胜 … 写法
+                    out["recent"].append({"token": f"{mp.group(1)}_p{mp.group(2)}",
+                                          "result": mp.group(4),
+                                          "hp": [int(mp.group(5)), int(mp.group(6))],
+                                          "rounds": int(mp.group(7))})
+        elif "inflight" in ln.lower() and "回合" in ln:
+            out["inflight_rounds"] = [int(x) for x in re.findall(r"\d+", ln.split("回合", 1)[1])]
+    return out
+
+
+def ladder_detail(tag: str, token: str | None = None) -> dict:
+    """对局批次的详情（dash「点批次行 → 详情」浮层的数据）。
+
+    * `status`：`status.txt` 原文（`text`）+ `parse_status` 的解析结果（`parsed`；没有 status.txt ⇒ exists=False）
+    * `games`：`az_progress_seed*.txt` 的**清单**（每局：token / 行数 / 大小 / mtime / 是否终局 /
+      round / rounds / hp / winner / 最后一行）—— 不在这里传正文（26 个文件 ~900 KB 太大）
+    * 给了 `token` ⇒ 多带 `log`：那一局进度日志的**全文**（`az_progress_seed*.txt` 的逐回合行）。
+
+    只读；不改任何文件。改动中的文件按 (mtime,size) 缓存，所以跟页面上的数字一致。
+    """
+    tag = (tag or "").strip()
+    if not tag:
+        return {"ok": False, "error": "缺少 tag"}
+    d = progress_dir_for_tag(tag)
+    if d is None or not d.is_dir():
+        return {"ok": False, "error": f"找不到批次 {tag} 的 progress 目录（training_history/progress/）"}
+    now = time.time()
+    sp = d / "status.txt"
+    stext = cache.get_text_cached(sp) if sp.is_file() else None
+    st = cache.cached("status", sp, parse_status) if sp.is_file() else None
+    games: list[dict] = []
+    parsed_items: list[dict] = []          # 整个批次（所有 az_progress）→ analyze_az_batch 用
+    for e in cache.list_files(d, ".txt", ttl=1.0):
+        nm = e.get("name") or ""
+        if not (nm.startswith("az_progress_seed") and nm.endswith(".txt")):
+            continue
+        p = Path(e["path"])
+        txt = cache.get_text_cached(p) or ""
+        lines = [ln for ln in txt.splitlines() if ln.strip()]
+        tail = az_progress_tail(p) or {}
+        hp = tail.get("hp")
+        if not hp and tail.get("hp0") is not None:
+            hp = [tail.get("hp0"), tail.get("hp1")]
+        mt = e.get("mtime")
+        tok = _az_token(nm, tag)
+        parsed_items.append({"token": tok, "parsed": parse_az_progress(txt)})
+        games.append({
+            "token": tok, "file": nm, "size": e.get("size"),
+            "mtime": mt, "age_s": round(now - mt, 1) if mt else None,
+            "lines": len(lines), "terminal": bool(tail.get("terminal")),
+            "round": tail.get("round"), "rounds": tail.get("rounds"),
+            "hp": hp, "winner": tail.get("winner"),
+            "last": short(lines[-1], 160) if lines else "",
+        })
+    games.sort(key=lambda g: _az_natkey(g["token"]))
+    out: dict = {"ok": True, "tag": tag, "dir": rel(d),
+                 "status": {"exists": bool(stext is not None), "text": stext or "", "parsed": st,
+                            # 结构化版本（详情页画表用）：第一行 kv → 一行表 + in-flight 回合 + 最近完成表
+                            "detail": parse_status_detail(stext or "") if stext else None},
+                 "games": games, "n_games": len(games),
+                 "n_terminal": sum(1 for g in games if g["terminal"]),
+                 "n_inflight": sum(1 for g in games if not g["terminal"]),
+                 "now": now}
+    if not token:
+        # 整批汇总的「对局分析」（默认口径；用户：对局分析是对这个批次的所有对局做，不是只分析一局）——
+        # 只在要清单的那次请求算（带 token 的日志请求不用它，省掉重复解析）。
+        ba = analyze_az_batch(parsed_items)
+        # 两方 = 实际测试双方：从 ladder 逐局 RESULT 里拿名字（AI0 昵称 / 对面昵称），只用于显示。
+        try:
+            lg = ladder_games(tag)
+            a_names = [g.get("ai0") for g in lg if g.get("ai0")]
+            o_names = [(g.get("p0") if g.get("seat") == "p1" else g.get("p1")) for g in lg if g.get("seat")]
+            if ba is not None:
+                ba["names"] = {"ai0": a_names[0] if a_names else None,
+                               "opp": o_names[0] if o_names else None}
+        except Exception:                                # noqa: BLE001 —— 名字拿不到就不显示，不影响统计
+            pass
+        out["batch_analysis"] = ba
+    if token:
+        hit = next((g for g in games if g["token"] == token or g["file"] == token), None)
+        if hit is None:
+            out["ok"] = False
+            out["error"] = f"没有这一局的进度文件：{token}"
+        else:
+            txt = cache.get_text_cached(d / hit["file"]) or ""
+            if len(txt) > 1_000_000:                       # 正常一份 ~45 KB，防病态文件
+                txt = txt[:1_000_000] + "\n…（已截断到 1 MB）"
+            out["log"] = {"token": hit["token"], "file": hit["file"], "text": txt,
+                          "lines": hit["lines"], "size": hit["size"], "mtime": hit["mtime"],
+                          "age_s": hit["age_s"], "terminal": hit["terminal"],
+                          "rounds": hit["rounds"], "round": hit["round"], "hp": hit["hp"],
+                          # 结构化版本（详情页画「回合 / HP0 / HP1 / G0 / G1 / P0 / P1」表用）
+                          "parsed": parse_az_progress(txt)}
+            out["log"]["analysis"] = analyze_az_progress(out["log"]["parsed"], hit["token"])
+    return out
 
 
 def ladder_games(tag: str, limit: int | None = None) -> list[dict]:
@@ -674,10 +1136,18 @@ def _build_ppo_runs() -> list[dict]:
             except Exception:                 # noqa: BLE001
                 pass
         last = rows[-1] if rows else {}
-        kind = "position" if "n_position" in last and "by_class" in last else "class"
+        kind = ("leaf" if "leaves" in last and "class_entropy" in last
+                else "position" if "n_position" in last and "by_class" in last
+                else "tree" if (isinstance(last.get("audit"), dict)
+                                and "sample_changed" in last["audit"] and "actions" in last)
+                else "class")
         if kind == "position":
             st = _position_run_stats(run, rows, total)
-        ch = last.get("class_hist") or [0] * 24
+        elif kind in ("leaf", "tree"):
+            st = _leaf_run_stats(run, rows, total)
+        # 动作类专有的百分比（来源 = 24 类 class_hist）；位置/叶子模式没有这个字段 ⇒ 留 None
+        # （以前写 `ch = last.get("class_hist") or [0]*24` ⇒ 叶子 run 会显示成 0% 的假数据）
+        ch = last.get("class_hist") if kind == "class" else None
         d = max(1, int(last.get("decisions", 1) or 1))
         n_ckpt = _ckpt_count(run)
         out.append({
@@ -695,22 +1165,57 @@ def _build_ppo_runs() -> list[dict]:
             "loss_pi": last.get("loss_pi"), "clip_frac": last.get("clip_frac"),
             "approx_kl": last.get("approx_kl"),
             "build_pct": (100.0 * ch[0] / d) if ch else None,
-            "downgrade_pct": (100.0 * ch[16] / d) if len(ch) > 16 else None,
-            "upgrade_pct": (100.0 * sum(ch[1:16]) / d) if len(ch) > 16 else None,
+            "downgrade_pct": (100.0 * ch[16] / d) if ch and len(ch) > 16 else None,
+            "upgrade_pct": (100.0 * sum(ch[1:16]) / d) if ch and len(ch) > 16 else None,
             # 升级% 按目标塔型拆：< 10 = L1（1/5/9）；≥ 10 = L2；类 13 = 歧义（一/二级混合）
-            "upgrade_l1_pct": (100.0 * sum(ch[i] for i in UPG1_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
-            "upgrade_l2_pct": (100.0 * sum(ch[i] for i in UPG2_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
-            "upgrade_ambig_pct": (100.0 * sum(ch[i] for i in AMBIG_CLASSES if i < len(ch)) / d) if len(ch) > 16 else None,
-            "lightning_pct": (100.0 * ch[17] / d) if len(ch) > 17 else None,
+            "upgrade_l1_pct": (100.0 * sum(ch[i] for i in UPG1_CLASSES if i < len(ch)) / d) if ch and len(ch) > 16 else None,
+            "upgrade_l2_pct": (100.0 * sum(ch[i] for i in UPG2_CLASSES if i < len(ch)) / d) if ch and len(ch) > 16 else None,
+            "upgrade_ambig_pct": (100.0 * sum(ch[i] for i in AMBIG_CLASSES if i < len(ch)) / d) if ch and len(ch) > 16 else None,
+            "lightning_pct": (100.0 * ch[17] / d) if ch and len(ch) > 17 else None,
             # 其他动作（18 EMP / 19 偏转 / 20 急避 / 21 基地产速 / 22 基地产蚁）
-            "other_pct": (100.0 * sum(ch[i] for i in OTHER_CLASSES if i < len(ch)) / d) if len(ch) > 22 else None,
+            "other_pct": (100.0 * sum(ch[i] for i in OTHER_CLASSES if i < len(ch)) / d) if ch and len(ch) > 22 else None,
             "games": last.get("games"), "decisions": last.get("decisions"),
             "gates_pass": last.get("gates_pass"),
+            # ── 叶子评分 PPO（ppo_leaf）专有（其它 kind 为 None；只用于 run 列表的类型列/卡片）──
+            "leaves": last.get("leaves"), "mean_candidates": last.get("mean_candidates"),
+            "greedy_action_change": last.get("greedy_action_change"),
+            "hp_diff": last.get("hp_diff"), "wins": last.get("wins"),
             "n_ckpt": n_ckpt, "size_mb": (f.stat().st_size / 1e6) if f.exists() else None,
             "state": state_from_age(st.get("age_s"),
                                     done=bool(total and (st.get("iters_done") or 0) >= int(total))),
         })
     return out
+
+
+def _leaf_run_stats(run: Path, rows: list[dict], total: int | None) -> dict:
+    """叶子评分 PPO（`ppo_leaf_train.py`，2026-12-14）：日志里没有 `decisions_per_s`，
+    用 `wall_iter_s`（它自己记的，精确）算速度与 ETA；其余口径同 `cp.stats()`。"""
+    f = run / "train.jsonl"
+    last = rows[-1]
+    done = int(last.get("iter", len(rows) - 1)) + 1
+    walls = [_fnum(r.get("wall_iter_s")) for r in rows]
+    walls = [w for w in walls if w and w > 0]
+    recent = walls[-10:]
+    avg = sum(recent) / len(recent) if recent else None
+    dts = [_fnum(r.get("decisions")) for r in rows]
+    lw = _fnum(last.get("wall_iter_s"))
+    age = age_of(f)
+    started = (time.time() - age - sum(walls)) if (age is not None and walls) else None
+    return {"iters_done": done,
+            "eta_s": avg * max(0, total - done) if avg and total else None,
+            "speed_last": (dts[-1] / lw) if lw and dts else None,
+            "speed_avg": (sum(dts) / sum(walls)) if walls and sum(walls) > 0 else None,
+            "per_iter_avg_s": avg,
+            "age_s": age, "started_ts": started,
+            "decisions_total": int(sum(dts))}
+
+
+def _fnum(v) -> float:
+    """宽松转 float（None/坏值 ⇒ 0.0）。"""
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _position_run_stats(run: Path, rows: list[dict], total: int | None) -> dict:
