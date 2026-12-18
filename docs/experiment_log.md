@@ -22365,3 +22365,25 @@ bridge 的 dump 也加上 `visits_raw`（**不覆盖旧字段** ⇒ 任何既有
   ```
 - **output**: `training_history/runs/20261217_184954_tree_b16_fullcheck_20261217/output.log`
 - **result**: 两轮各 8 局全部终局，最大 Q 误差 1.91e-6，最大 logp 误差 1.48e-6 以内。[记录](plan_ppo_quiet_puct_leaf_20261217.md)
+
+## 2026-12-17 18:57:55 — tree_ppo_c090_20x64_20261217
+
+- **commit**: `c780ebd8` (dirty: 9 files)
+- **exit**: 0，用时 60807s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/my_ai/az_intent/ppo_tree_train.py --out-dir training_history/tree_ppo_c090_20x64_20261217 --games 64 --workers 10 --iters 20 --budget 16 --seed 51236000
+  ```
+- **output**: `training_history/runs/20261217_185755_tree_ppo_c090_20x64_20261217/output.log`
+- **result**: 20×64 完成，1184324 次决策，最大 Q 和 logp 对齐误差均小于 6e-6。[记录](plan_ppo_quiet_puct_leaf_20261217.md)
+
+## 2026-12-18 11:51:29 — c101_vs_c090_64_9895500_20261218
+
+- **commit**: `2e64b13c` (dirty: 9 files)
+- **exit**: 0，用时 1582s
+- **cmd**:
+  ```bash
+  env PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 AZAI_FEAT_FAST_BOARD=1 MVS_STDERR_SUFFIX=1 AB_SEARCH_SUFFIX_TAG=_c101_vs_c090_64_9895500_20261218 /d/anaconda3/envs/pytorch-gpu/python.exe -u code/test_match/ab_search_modes.py --paired-sides --seeds 9895500 9895501 9895502 9895503 9895504 9895505 9895506 9895507 9895508 9895509 9895510 9895511 9895512 9895513 9895514 9895515 9895516 9895517 9895518 9895519 9895520 9895521 9895522 9895523 9895524 9895525 9895526 9895527 9895528 9895529 9895530 9895531 --jobs 8 --ai-script code/test_match/ppo_leaf_ai.py --mcts-ai-script code/test_match/ppo_leaf_ai.py --flat-env 'AZAI_QUIET_PUCT=PQ16;AZAI_PPO_LEAF_CKPT=training_history/tree_ppo_c090_20x64_20261217/iter0020.pt' --mcts-env 'AZAI_QUIET_PUCT=PQ16;AZAI_PPO_LEAF_CKPT=' --retry-invalid 1 --game-timeout-s 3600 --out-dir training_history/c101_vs_c090_64_9895500_20261218
+  ```
+- **output**: `training_history/runs/20261218_115128_c101_vs_c090_64_9895500_20261218/output.log`
+- **result**: C101 对 C090 为 32 胜 32 负，平均血差 +2.00，闪电每千次决策多 1.74 次。[记录](plan_ppo_quiet_puct_leaf_20261217.md)
