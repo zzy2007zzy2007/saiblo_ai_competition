@@ -90,6 +90,9 @@ class Table:
     title: str = ""
     note: str | None = None
     raw: list[str] | None = None
+    #: 行可点的"详情"钩子（可选）。目前只有 `"ladder"`：点一行 → 前端 `openLadderDetail(row[0])`
+    #: 调 `/api/ladder_detail?tag=…` 看该批次的 status.txt + 逐局进度日志。空 = 行不可点。
+    detail: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -98,6 +101,7 @@ class Table:
             "rows": [[_clean(c) for c in row] for row in self.rows],
             "note": None if self.note is None else str(self.note),
             "raw": None if self.raw is None else [str(r) for r in self.raw],
+            "detail": str(self.detail or ""),
         }
 
 

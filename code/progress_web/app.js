@@ -354,6 +354,160 @@ const POSITION_PANELS = [
   { id: "custom", title: "自定义指标", custom: true, series: [] },
 ];
 
+/* ══════════ 叶子评分 PPO（ppo_leaf_train.py，2026-12-14 新版）══════════════════════════
+ * 每个决策根：冻结动作网给合法 Top-2 类 → 展开全部候选落点 → 每个候选做一次静默 H16 →
+ * 冻结 critic 打底 b + 可训练修正 fθ → 联合概率 P(类)·P(位置|类) 采样。
+ * 字段和动作类/位置模式完全不同（见 `check_progress_web.LEAF_ORDER`）：
+ *   decisions 全部训练方决策 / active 参与更新的决策（去掉全终局·单候选的强制步）/ leaves 候选叶总数
+ *   greedy_* 是"新分数 argmax vs 零修正 base argmax"的差异比例（0..1）；*_change 是**小数**，画图要 ×100
+ */
+const LEAF_PANELS = [
+  { id: "time", title: "耗时 / iter (s)", trend: true,
+    series: [{ k: "wall_iter_s", l: "总" }, { k: "rollout_s", l: "rollout/采样" },
+             { k: "update_s", l: "update" }] },
+  { id: "cand", title: "候选叶（每个根）", trend: true,
+    series: [{ k: "mean_candidates", l: "均值" }, { k: "p95_candidates", l: "p95" },
+             { k: "max_candidates", l: "max" }] },
+  { id: "decisions", title: "决策数 / iter",
+    series: [{ k: "decisions", l: "全部决策" }, { k: "active", l: "可训练（active）" }] },
+  { id: "leaves", title: "候选叶总数 / iter", trend: true,
+    series: [{ k: "leaves", l: "叶数" }] },
+  // 局长度 = decisions / games（和动作类模式同一张图、同一个派生列名）
+  { id: "len", title: "局长度 (决策/局)", trend: true,
+    series: [{ k: "calc.decisions_per_game", l: "决策/局" }] },
+  { id: "entropy", title: "联合策略熵（nats）", trend: true,
+    series: [{ k: "entropy", l: "总" }, { k: "class_entropy", l: "类 H" },
+             { k: "pos_entropy", l: "位置 H" }] },
+  { id: "ppo", title: "PPO 诊断",
+    series: [{ k: "clip_frac", l: "clip_frac%", s: 100 },
+             { k: "approx_kl", l: "approx_kl×1000", s: 1000 }] },
+  { id: "nll", title: "采样损失 nll / 类内采样损失",
+    series: [{ k: "sample_nll", l: "nll" }, { k: "sampled_position_gap", l: "类内 gap" }] },
+  { id: "change", title: "贪心改动作（新分数 vs 零修正）",
+    series: [{ k: "greedy_action_change", l: "改动作%", s: 100 },
+             { k: "greedy_class_change", l: "跨类%", s: 100 },
+             { k: "second_class_rate", l: "二类采样%", s: 100 }] },
+  { id: "corr", title: "修正幅度 |f| 与梯度",
+    series: [{ k: "mean_abs_correction", l: "mean|f|" }, { k: "grad_norm", l: "grad_norm" }] },
+  { id: "satur", title: "修正饱和 / 两个最高类的分差",
+    series: [{ k: "saturated_frac", l: "饱和率%", s: 100 },
+             { k: "gap_over6", l: "类差>6 占比%", s: 100 }] },
+  { id: "win", title: "训练对局胜率（vs C015，含采样温度）", trend: true,
+    series: [{ k: "calc.win_rate_pct", l: "胜率%" }] },
+  { id: "hp", title: "平均血差 hp_diff（训练方视角）", trend: true,
+    series: [{ k: "hp_diff", l: "血差" }] },
+  { id: "behav", title: "行为构成 (%) · 对数轴（由 actions 计数换算）",
+    ylog: true, yMin: 0.01, yMax: 100, floor: 0.01,
+    series: [
+      { k: "calc.hold_pct", l: "HOLD" }, { k: "calc.build_pct", l: "建" },
+      { k: "calc.downgrade_pct", l: "拆" }, { k: "calc.upgrade_pct", l: "升级(1-15)" },
+      { k: "calc.lightning_pct", l: "闪" }, { k: "calc.other_pct", l: "其他" },
+    ] },
+  { id: "adv", title: "原始优势均值（两个座位）",
+    series: [{ k: "adv0_mean", l: "seat0" }, { k: "adv1_mean", l: "seat1" }] },
+  { id: "mem", title: "内存 (MB)",
+    series: [{ k: "cuda_mib", l: "CUDA 峰值" }, { k: "board_mib", l: "叶棋盘(压缩)" }] },
+  { id: "custom", title: "自定义指标", custom: true, series: [] },
+];
+
+/** 树搜索 PPO（ppo_tree_train.py，2026-12-17：quiet-PUCT 整棵树的 Q-softmax PPO）。
+ *  行里没有 leaf 的 候选叶 / 贪心改动作 / class_entropy / pos_entropy / timing.* …；
+ *  "改动作"看 audit 口径：sample_changed = Q softmax 采样 ≠ 访问次数贪心；q_changed = Q argmax ≠ 访问次数贪心。 */
+const TREE_PANELS = [
+  { id: "time", title: "耗时 / iter (s)", trend: true,
+    series: [{ k: "wall_iter_s", l: "总" }, { k: "rollout_s", l: "rollout/采样" },
+             { k: "update_s", l: "update" }] },
+  { id: "decisions", title: "决策数 / iter",
+    series: [{ k: "decisions", l: "全部决策" }, { k: "active", l: "可训练（active）" }] },
+  { id: "len", title: "局长度 (决策/局)", trend: true,
+    series: [{ k: "calc.decisions_per_game", l: "决策/局" }] },
+  { id: "entropy", title: "策略熵（nats）", trend: true,
+    series: [{ k: "entropy", l: "熵" }] },
+  { id: "ppo", title: "PPO 诊断",
+    series: [{ k: "clip_frac", l: "clip_frac%", s: 100 },
+             { k: "approx_kl", l: "approx_kl×1000", s: 1000 }] },
+  { id: "change", title: "改动作（vs 访问次数贪心）",
+    series: [{ k: "calc.sample_changed_pct", l: "采样(Q softmax)改%" },
+             { k: "calc.q_changed_pct", l: "Q argmax 改%" },
+             { k: "calc.forced_pct", l: "强制步%" }] },
+  { id: "corr", title: "修正幅度 |f| 与梯度",
+    series: [{ k: "mean_abs_correction", l: "mean|f|" }, { k: "grad_norm", l: "grad_norm" }] },
+  { id: "satur", title: "修正饱和", trend: true,
+    series: [{ k: "saturated_frac", l: "饱和率%", s: 100 }] },
+  { id: "win", title: "训练对局：P0 胜率（自对弈，含采样温度）", trend: true,
+    series: [{ k: "calc.win_rate_pct", l: "胜率%" }] },
+  { id: "hp", title: "平均血差 hp_diff（P0 视角）", trend: true,
+    series: [{ k: "hp_diff", l: "血差" }] },
+  { id: "behav", title: "行为构成 (%) · 对数轴（由 actions 计数换算）",
+    ylog: true, yMin: 0.01, yMax: 100, floor: 0.01,
+    series: [
+      { k: "calc.hold_pct", l: "HOLD" }, { k: "calc.build_pct", l: "建" },
+      { k: "calc.downgrade_pct", l: "拆" }, { k: "calc.upgrade_pct", l: "升级(1-15)" },
+      { k: "calc.lightning_pct", l: "闪" }, { k: "calc.other_pct", l: "其他" },
+    ] },
+  { id: "gold", title: "金币 / 闪电",
+    series: [{ k: "mean_gold", l: "平均金币" }, { k: "lightning_per_1k", l: "闪电/1000 决策" },
+             { k: "short_at_expiry", l: "到期时短钱率", s: 100 }] },
+  { id: "adv", title: "原始优势均值（两个座位）",
+    series: [{ k: "adv0_mean", l: "seat0" }, { k: "adv1_mean", l: "seat1" }] },
+  { id: "mem", title: "内存 (MB)",
+    series: [{ k: "gpu_peak_mib", l: "CUDA 峰值" }, { k: "board_mib", l: "叶棋盘(压缩)" }] },
+  { id: "custom", title: "自定义指标", custom: true, series: [] },
+];
+
+/** 小数 → 百分比文本（0.2268 ⇒ "22.7"）；缺失 ⇒ "—" */
+const asPct = (v) => (isNum(v) ? (v * 100).toFixed(1) : "—");
+
+const LEAF_TABLE_COLS = [
+  // 用户要求（2026-12-15）：采样/更新 挪到最左边；不再显示 候选叶 / 叶÷根 / 胜率% / 血差 / 熵 / KL / clip%，
+  // 换成"动作类比例"—— 这些**有记录**：jsonl 的 `actions.{cls}` 是该 iter 各动作类被选次数（和 == decisions），
+  // 后端 `_leaf_pcts()` 换算成 calc.*_pct（和动作类模式同名）；六项合计 100%。
+  // 注意：leaf 的 actions 只按 24 类计数 ⇒ 升级没能按目标塔型拆成 升L1/升L2/类13（class 模式的 class_hist 才可以）。
+  // 用户要求（2026-12-15 第二轮）：最左边还是 `iter`，采样/更新紧跟在 iter 右边
+  { k: "iter", h: "iter", f: f0 },
+  { k: "rollout_s", h: "采样", f: secText, title: "rollout（打局）的墙钟秒数" },
+  { k: "update_s", h: "更新", f: secText, title: "update 的墙钟秒数" },
+  // 用户要求（2026-12-15 第三轮）：删掉「局」列（一直在 64 局，没什么信息量；局数仍在 iter 详情窗里）
+  { k: "decisions", h: "决策", f: f0 },
+  { k: "calc.decisions_per_game", h: "决策/局", f: f0, title: "局长度 = decisions / games" },
+  { k: "active", h: "可训练", f: f0, title: "参与更新的决策数 = decisions − 强制步（只剩一个候选 / 所有叶都终局）" },
+  { k: "greedy_action_change", h: "改动作%", f: asPct,
+    title: "贪心（base+f 的 argmax）与零修正（base 的 argmax）选出的**具体动作**不同的比例" },
+  { k: "greedy_class_change", h: "跨类%", f: asPct, title: "上面那些改动里跨了动作类的比例（同根比较）" },
+  { k: "mean_abs_correction", h: "|f|均值", f: f3 },
+  { k: "calc.hold_pct", h: "HOLD%", f: f1, title: "HOLD（类 23）被选次数 / decisions（含强制步）" },
+  { k: "calc.build_pct", h: "建%", f: f1, title: "建塔（类 0）被选次数 / decisions" },
+  { k: "calc.downgrade_pct", h: "拆%", f: f1, title: "拆塔（类 16）被选次数 / decisions" },
+  { k: "calc.upgrade_pct", h: "升级%", f: f2,
+    title: "升级类 1..15 被选次数 / decisions。leaf 的 actions 只按 24 类计数 ⇒ 没有按目标塔型拆成 升L1/升L2/类13" },
+  { k: "calc.lightning_pct", h: "闪%", f: f2, title: "闪电（类 17）被选次数 / decisions" },
+  { k: "calc.other_pct", h: "其他%", f: f2, title: "其他动作 18..22（EMP/偏转/急避/基地产速/基地产蚁）/ decisions" },
+  // 同动作类：有 rollout/update 拆分就不放「每iter」列（总共 210 ≈ 147+63）
+];
+
+/** 树搜索 PPO（tree）的数字表列：沿用 leaf 的偏好（iter / 采样 / 更新 / 决策 / 可训练 …），
+ *  "改动作%" 换成 tree 自己 audit 口径：采样改%（sample_changed/decisions）、Q改%（q_changed/decisions）。 */
+const TREE_TABLE_COLS = [
+  { k: "iter", h: "iter", f: f0 },
+  { k: "rollout_s", h: "采样", f: secText, title: "rollout（打局）的墙钟秒数" },
+  { k: "update_s", h: "更新", f: secText, title: "update 的墙钟秒数" },
+  { k: "decisions", h: "决策", f: f0 },
+  { k: "calc.decisions_per_game", h: "决策/局", f: f0, title: "局长度 = decisions / games" },
+  { k: "active", h: "可训练", f: f0, title: "有可训练根的决策数（active）" },
+  { k: "calc.sample_changed_pct", h: "采样改%", f: f1,
+    title: "按 Q softmax（温度 1）采样出的动作 ≠ 按访问次数贪心 的决策数 / decisions" },
+  { k: "calc.q_changed_pct", h: "Q改%", f: f1,
+    title: "根上 Q 的 argmax 动作 ≠ 按访问次数贪心 的决策数 / decisions" },
+  { k: "mean_abs_correction", h: "|f|均值", f: f3 },
+  { k: "calc.hold_pct", h: "HOLD%", f: f1, title: "HOLD（类 23）被选次数 / decisions" },
+  { k: "calc.build_pct", h: "建%", f: f1, title: "建塔（类 0）被选次数 / decisions" },
+  { k: "calc.downgrade_pct", h: "拆%", f: f1, title: "拆塔（类 16）被选次数 / decisions" },
+  { k: "calc.upgrade_pct", h: "升级%", f: f2,
+    title: "升级类 1..15 被选次数 / decisions。actions 只按 24 类计数 ⇒ 没有按目标塔型拆的 升L1/升L2/类13" },
+  { k: "calc.lightning_pct", h: "闪%", f: f2, title: "闪电（类 17）被选次数 / decisions" },
+  { k: "calc.other_pct", h: "其他%", f: f2, title: "其他动作 18..22（EMP/偏转/急避/基地产速/基地产蚁）/ decisions" },
+];
+
 function seriesOf(p) {
   if (p.def.custom) return currentCustomSeries();
   // `need`：派生线（如「低频奖励/局」）要求本 run 至少有一个相关键，否则连图例一起不显示
@@ -415,7 +569,9 @@ function currentCustomSeries() {
 function buildPanels() {
   const host = $("#charts");
   host.innerHTML = "";
-  panels = (state.kind === "position" ? POSITION_PANELS : PANELS).map((def) => {
+  panels = (state.kind === "position" ? POSITION_PANELS
+    : state.kind === "leaf" ? LEAF_PANELS
+      : state.kind === "tree" ? TREE_PANELS : PANELS).map((def) => {
     const sec = document.createElement("section");
     sec.className = "panel";
     sec.dataset.id = def.id;
@@ -935,6 +1091,52 @@ function renderCards() {
     return;
   }
 
+  if (state.kind === "leaf") {
+    // ── 叶子评分 PPO（ppo_leaf_train.py，2026-12-14）──
+    const i = state.rows.length - 1;
+    const ck = state.ckpts[state.ckpts.length - 1];
+    cards.push(`<div class="card good"><div class="k">训练胜率（最新 iter）</div>
+      <div class="v">${f1(val(i, "calc.win_rate_pct"))}% <small>${f0(val(i, "wins"))}/${f0(val(i, "games"))} 胜</small></div>
+      <div class="k">血差 ${f2(val(i, "hp_diff"))} · 含采样温度，非贪心评测</div></div>`);
+    cards.push(`<div class="card"><div class="k">候选叶 / 根</div>
+      <div class="v">${f1(val(i, "mean_candidates"))}</div>
+      <div class="k">p95 ${f0(val(i, "p95_candidates"))} · max ${f0(val(i, "max_candidates"))} · ${f0(val(i, "leaves"))} 叶</div></div>`);
+    // 用户要求（2026-12-14）：「决策数」和「贪心改动作」两张卡从顶部卡片栏删掉
+    // （信息没丢：决策/局在数字表 col，改动作% / 跨类% 在数字表 + 「贪心改动作」那张图里）
+    cards.push(`<div class="card"><div class="k">ETA</div>
+      <div class="v">${st.eta_s ? dur(st.eta_s) : "—"}</div>
+      <div class="k">每 iter ≈ ${dur(st.per_iter_avg_s)}</div></div>`);
+    cards.push(`<div class="card ${total && it >= total ? "good" : ""}"><div class="k">状态${total && it >= total ? "（已跑完）" : ""}</div>
+      <div class="v">${ago(age)}</div>
+      <div class="k">可训练 ${f0(val(i, "active"))}/${f0(val(i, "decisions"))} · 回退 ${f0(val(i, "fallback"))}</div></div>`);
+    cards.push(`<div class="card"><div class="k">ckpt</div><div class="v">${state.ckptCount} 个</div>
+      <div class="k">${ck ? `${esc(ck.name)} · ${ck.mb} MB · ${ago(ck.age_s)}` : "还没有"}</div></div>`);
+    host.innerHTML = cards.join("");
+    return;
+  }
+
+  if (state.kind === "tree") {
+    // ── 树搜索 PPO（ppo_tree_train.py，2026-12-17）──
+    const i = state.rows.length - 1;
+    const ck = state.ckpts[state.ckpts.length - 1];
+    cards.push(`<div class="card"><div class="k">P0 胜率（最新 iter）</div>
+      <div class="v">${f1(val(i, "calc.win_rate_pct"))}% <small>${f0(val(i, "wins"))}/${f0(val(i, "games"))} 胜</small></div>
+      <div class="k">血差 ${f2(val(i, "hp_diff"))} · 自对弈，含采样温度</div></div>`);
+    cards.push(`<div class="card"><div class="k">改动作（vs 访问次数贪心）</div>
+      <div class="v">${f1(val(i, "calc.sample_changed_pct"))}% <small>采样</small></div>
+      <div class="k">Q argmax ${f1(val(i, "calc.q_changed_pct"))}% · 强制步 ${f1(val(i, "calc.forced_pct"))}%</div></div>`);
+    cards.push(`<div class="card"><div class="k">ETA</div>
+      <div class="v">${st.eta_s ? dur(st.eta_s) : "—"}</div>
+      <div class="k">每 iter ≈ ${dur(st.per_iter_avg_s)}</div></div>`);
+    cards.push(`<div class="card ${total && it >= total ? "good" : ""}"><div class="k">状态${total && it >= total ? "（已跑完）" : ""}</div>
+      <div class="v">${ago(age)}</div>
+      <div class="k">可训练 ${f0(val(i, "active"))}/${f0(val(i, "decisions"))} · 平均金币 ${f1(val(i, "mean_gold"))}</div></div>`);
+    cards.push(`<div class="card"><div class="k">ckpt</div><div class="v">${state.ckptCount} 个</div>
+      <div class="k">${ck ? `${esc(ck.name)} · ${ck.mb} MB · ${ago(ck.age_s)}` : "还没有"}</div></div>`);
+    host.innerHTML = cards.join("");
+    return;
+  }
+
   cards.push(`
     <div class="card">
       <div class="k">决策数</div>
@@ -1046,11 +1248,14 @@ const POSITION_TABLE_COLS = [
 
 /** 这次显示哪些列：
  *  · 位置模式 ⇒ 固定 `POSITION_TABLE_COLS`（那张表本来就没有 rollout/update）；
+ *  · 叶子模式（ppo_leaf）⇒ `LEAF_TABLE_COLS`；
  *  · 动作类模式 ⇒ `TABLE_COLS`；**只有当这个 run 没有 rollout/update 拆分时**才补一列 `每iter`
  *    （有拆分就不补 —— 用户要求：`每iter` ≈ rollout+update，三列并排是冗余）。
  */
 function tableColsFor() {
   if (state.kind === "position") return POSITION_TABLE_COLS;
+  if (state.kind === "leaf") return LEAF_TABLE_COLS;
+  if (state.kind === "tree") return TREE_TABLE_COLS;
   const hasSplit = state.IX["wall_rollout_s"] !== undefined && state.IX["wall_train_s"] !== undefined;
   if (hasSplit) return TABLE_COLS;
   const cols = TABLE_COLS.slice();
@@ -1098,7 +1303,10 @@ function renderTable() {
     const cells = tableCols.map((c) => {
       const v = val(i, c.k);
       const txt = c.f(v);
-      const bk = state.kind === "position" ? null : BUCKETS[c.k];
+      // 「点数字看桶内每个类」：动作类模式用 `class_hist`；叶子模式（leaf）用 `actions.<cls>`
+      // （该 iter 各动作类被选次数，jsonl 里有）⇒ 两种模式都能弹（见 `bucketCounts`）。
+      // 位置模式没有类占比（它的 calc.* 是位置样本数）⇒ 不弹。
+      const bk = state.kind !== "position" ? BUCKETS[c.k] : null;
       if (bk) {
         return `<td class="bk" data-i="${i}" data-bk="${esc(c.k)}" title="点一下看「${esc(bk.h)}」桶里每个类各多少">${txt}</td>`;
       }
@@ -1124,9 +1332,16 @@ function renderTable() {
         : "『每iter』该 run 拿不到（既没 wall_iter_s 也没 ckpt 序列）");
   const base = state.kind === "position"
     ? `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter；位置更新只来自轮换的训练座位；建塔/降级/闪电是位置样本数，不是动作类占比`
-    : `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；点**数字**看这个桶里每个类各多少；图表里有 ${state.cols.length} 个指标可选）`
-      + "；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2"
-      + "；HOLD+建+拆+升L1+升L2+类13+闪+其他 = 100%";
+    : state.kind === "tree"
+      ? `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter · 树搜索 PPO（ppo_tree，quiet-PUCT）：根保留的具体动作按 Q 做温度 1 的 softmax 采样，部署按访问次数贪心`
+        + "；『采样改%』= 按 Q softmax 采到的动作 ≠ 访问贪心 的决策占比；『Q改%』= 根上 Q 的 argmax ≠ 访问贪心 的占比；"
+        + "『可训练』= active（有可训练根的决策）；『升级%』= 类 1..15 合并（actions 只按 24 类计数，不分目标塔型）；行为构成六项合计 100%"
+      : state.kind === "leaf"
+      ? `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter · 叶子评分 PPO（ppo_leaf）：冻结动作网给合法 Top-2 类 → 全部候选落点各做一次静默 H16 → 冻结 critic 打底 b + 可训练修正 fθ → 联合概率 P(类)·P(位置|类) 采样`
+        + "；『可训练』= active（去掉全终局/单候选的强制步）；『叶/根』= 每个根平均候选叶数；『改动作%』= 新分数 argmax 与零修正 argmax 不同的比例（同根比较）；『行为构成』由 actions 被选次数换算，合计 100%"
+      : `第 ${start + 1}–${rows.length} 行 / 共 ${rows.length} iter（点行看右侧明细；点**数字**看这个桶里每个类各多少；图表里有 ${state.cols.length} 个指标可选）`
+        + "；升L1%/升L2% 按目标塔型判等级（<10 / ≥10）；类13% 是歧义类（basic→Producer 与 Producer→Producer+ 共用一个类号），不计入 L1/L2"
+        + "；HOLD+建+拆+升L1+升L2+类13+闪+其他 = 100%";
   $("#table-note").textContent = wallNote ? `${base}；${wallNote}` : base;
 
   if (pop.el && pop.key) refreshBucketPop();      // 弹着的时候刷新一下数字（不重建 DOM 骨架）
@@ -1152,8 +1367,26 @@ const BUCKETS = {
   "calc.upgrade_ambig_pct": { h: "类13", cls: [13] },
   "calc.lightning_pct": { h: "闪", cls: [17] },
   "calc.other_pct": { h: "其他", cls: [18, 19, 20, 21, 22] },
+  // 叶子评分 PPO（leaf）：只有合并的 升级% = 类 1..15（它的 actions 只按 24 类计数，
+  // 没有"目标塔型"信息 ⇒ 拆不出 升L1/升L2/类13）。动作类模式不显示这一列，加了不影响它。
+  "calc.upgrade_pct": { h: "升级", cls: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] },
 };
 const pop = { el: null, key: null, iter: -1 };   // 当前打开的那个（key = "i|列名"）
+
+/** 该 iter 的 24 类计数取值函数 `(cls) => n`：
+ *  · 动作类模式 = `class_hist`（24 桶直方图）；
+ *  · 叶子评分 PPO（leaf）= `actions.<cls>` 列（该 iter 各动作类被选次数，和 == decisions）。
+ *    这是 jsonl 里 `actions` 字典展开出来的列（v1.21 起 payload 就有），所以桶内明细也能画。
+ *  没有数据 ⇒ null（浮层显示"没有 …"）。 */
+function bucketCounts(i) {
+  if (state.kind === "leaf" || state.kind === "tree") {
+    if (!state.cols.some((k) => k.startsWith("actions."))) return null;
+    return (c) => val(i, "actions." + c) || 0;
+  }
+  const h = (state.classHist || [])[i];
+  if (!h) return null;
+  return (c) => h[c] || 0;
+}
 
 function _popEl() {
   if (!pop.el) {
@@ -1189,26 +1422,38 @@ function _popEl() {
 
 function bucketPopHtml(i, key) {
   const b = BUCKETS[key];
-  const h = (state.classHist || [])[i];
   const d = Math.max(1, Number(val(i, "decisions")) || 0);
   const itv = val(i, "iter");
-  if (!b || !h) return `<div class="bpop-h">iter ${itv} · ${esc(b ? b.h : key)}</div><div class="bpop-r">没有 class_hist</div>`;
-  const tot = b.cls.reduce((a, c) => a + (h[c] || 0), 0);
-  const all = h.reduce((a, x) => a + x, 0);
-  const rowsHtml = b.cls.map((c) => {
-    const n = h[c] || 0;
+  const cnt = bucketCounts(i);          // 动作类 = class_hist；叶子模式 = actions.<cls>
+  if (!b || !cnt) {
+    const what = (state.kind === "leaf" || state.kind === "tree") ? "actions.* 计数" : "class_hist";
+    return `<div class="bpop-h">iter ${itv} · ${esc(b ? b.h : key)}</div><div class="bpop-r">没有 ${what}</div>`;
+  }
+  let tot = 0;
+  for (const c of b.cls) tot += cnt(c);
+  const rows2 = b.cls.map((c) => {
+    const n = cnt(c);
     const pctD = 100 * n / d;
-    const pctB = tot ? 100 * n / tot : 0;
     return `<tr${n ? "" : ' class="z"'}>` +
       `<td>${c}</td><td class="nm">${esc(CLS_NAME[c] || "?")}</td>` +
       `<td class="num">${n.toLocaleString("en-US")}</td>` +
-      `<td class="num">${pctD.toFixed(pctD < 0.01 && pctD > 0 ? 4 : 3)}%</td>` +
-      `<td class="num">${tot ? pctB.toFixed(1) + "%" : "—"}</td></tr>`;
+      `<td class="num">${pctD.toFixed(pctD < 0.01 && n > 0 ? 4 : 3)}%</td>` +
+      `<td class="num">${tot ? (100 * n / tot).toFixed(1) + "%" : "—"}</td></tr>`;
   }).join("");
+  const src = state.kind === "leaf" ? "leaf · actions 被选次数（含强制步）"
+    : state.kind === "tree" ? "tree · actions 被选次数" : "";
+  // 24 类合计（只有它 ≠ 决策数时才在脚注里额外提一下）
+  let all = 0;
+  if (state.kind === "leaf" || state.kind === "tree") {
+    for (const k of state.cols) if (k.startsWith("actions.")) all += val(i, k) || 0;
+  } else {
+    const h = (state.classHist || [])[i];
+    all = h ? h.reduce((a, x) => a + x, 0) : 0;
+  }
   return `<div class="bpop-h">iter ${Math.round(itv)} · <b>${esc(b.h)}</b> 桶内明细` +
-    `<span class="bpop-sub">类 ${b.cls.join("/")}</span></div>` +
+    `<span class="bpop-sub">类 ${b.cls.join("/")}${src ? " · " + src : ""}</span></div>` +
     `<table class="bpop-t"><thead><tr><th>类</th><th>名称</th><th>次数</th><th>占决策</th><th>占桶</th></tr></thead>` +
-    `<tbody>${rowsHtml}</tbody></table>` +
+    `<tbody>${rows2}</tbody></table>` +
     `<div class="bpop-f">合计 <b>${tot.toLocaleString("en-US")}</b> 次 · 占决策 ${(100 * tot / d).toFixed(3)}%` +
     `<span class="dim">（该 iter 共 ${d.toLocaleString("en-US")} 决策${all && all !== d ? `，24 类合计 ${all.toLocaleString("en-US")} 次` : ""}；灰行 = 0 次）</span></div>`;
 }
@@ -1523,7 +1768,212 @@ function classCountsHtml(i) {
     `；Σ N = ${total.toLocaleString("en-US")}。</div>`;
 }
 
+/** 叶子评分 PPO（ppo_leaf）的 iter 详情窗（v1.26 起，点表格行弹出）。
+ *  它**没有**动作类那套 金币/goal-bias/explore/目标类/每类N 通道 ⇒ 换成这个模式**有记录**的东西：
+ *   ① 本 iter 概览（决策/可训练/候选叶/叶根/胜率/血差 …）
+ *   ② 24 类动作分布表（`actions.<cls>` 被选次数 → 次数 / 占决策%，按次数降序）
+ *   ③ 修正网 / 训练（改动作%、跨类%、二类采样%、饱和、|f|、grad、熵、KL、clip、loss …）
+ *   ④ 耗时分解（`timing.*` worker 内累加秒数 + 占比；rollout_s/update_s 是主进程墙钟）
+ *   ⑤ 训练对局（wins/games、血差、两个座位的原始优势均值/std）
+ */
+function leafRowDetailHtml(i) {
+  DET.iter = i;
+  const itv = val(i, "iter");
+  const d = Math.max(1, Number(val(i, "decisions")) || 0);
+  const ent = [];
+  const pct = (v, nd = 1) => (isNum(v) ? (v * 100).toFixed(nd) + "%" : "—");
+  // 小数（0..1）→ 百分比格的版本
+  const pv = (label, k, nd = 1) => {
+    if (!_has(k)) return `<span class="rdet-kv miss" title="该 run 无此字段"><i>${esc(label)}</i><b>—</b></span>`;
+    return `<span class="rdet-kv"><i>${esc(label)}</i><b>${pct(val(DET.iter, k), nd)}</b></span>`;
+  };
+  // ── ① 概览 ──────────────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>① 本 iter 概览</h4><div class="rdet-kvs">` +
+    _cell("决策", "decisions", 0) + _cell("可训练", "active", 0) + _cell("局", "games", 0) +
+    _cell("决策/局", "calc.decisions_per_game", 0) + _cell("候选叶", "leaves", 0) +
+    _cell("叶/根", "mean_candidates", 1) + _cell("p95", "p95_candidates", 0) +
+    _cell("max", "max_candidates", 0) + _cell("胜率", "calc.win_rate_pct", 1, "%") +
+    _cell("血差", "hp_diff", 2) + _cell("回退", "fallback", 0) + `</div>` +
+    `<div class="rdet-note">每 iter ${f0(val(i, "games"))} 局、训练方 ${d.toLocaleString("en-US")} 个决策；` +
+    `可训练 = active（去掉全终局/单候选的强制步）⇒ ${_fmt(val(i, "calc.trainable_pct"), 1)}%</div></section>`);
+  // ── ② 24 类动作分布 ─────────────────────────────────────────────────────
+  const parts = [];
+  let sum = 0;
+  for (let c = 0; c < 24; c++) {
+    const n = val(i, "actions." + c) || 0;
+    sum += n;
+    parts.push([c, n]);
+  }
+  parts.sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+  const arows = parts.map(([c, n]) => `<tr${n ? "" : ' class="z"'}>` +
+    `<td>${c}</td><td class="nm">${esc(CLS_NAME[c] || "?")}</td>` +
+    `<td class="num">${n.toLocaleString("en-US")}</td>` +
+    `<td class="num">${(100 * n / d).toFixed(2)}%</td></tr>`).join("");
+  ent.push(`<section class="rdet-sec"><h4>② 动作分布（该 iter 训练方实际选的动作，按次数降序）</h4>` +
+    `<table class="bpop-t"><thead><tr><th>类</th><th>名称</th><th>次数</th><th>占决策</th></tr></thead>` +
+    `<tbody>${arows}</tbody></table>` +
+    `<div class="rdet-note">合计 ${sum.toLocaleString("en-US")} 次 · 占决策 ${(100 * sum / d).toFixed(2)}%` +
+    `（decisions = ${d.toLocaleString("en-US")}）。来源：jsonl 的 \`actions\`（各动作类被选次数，**含强制步**）。` +
+    `「升级」= 类 1..15 合并 —— leaf 的 actions 只按 24 类计数，不按目标塔型拆，所以没有 升L1/升L2/类13 之分。</div></section>`);
+  // ── ③ 修正网 / 训练 ─────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>③ 修正网 / 训练</h4><div class="rdet-kvs">` +
+    pv("改动作", "greedy_action_change", 1) + pv("跨类", "greedy_class_change", 1) +
+    pv("二类采样", "second_class_rate", 1) + pv("饱和", "saturated_frac", 2) + pv("类差>6", "gap_over6", 2) +
+    _cell("mean|f|", "mean_abs_correction", 3) + _cell("grad_norm", "grad_norm", 3) +
+    _cell("熵", "entropy", 3) + _cell("类熵", "class_entropy", 3) + _cell("位置熵", "pos_entropy", 3) +
+    _cell("nll", "sample_nll", 3) + _cell("KL", "approx_kl", 6) + pv("clip", "clip_frac", 2) +
+    _cell("loss_pi", "loss_pi", 5) + _cell("epoch0 |Δlogp|", "ratio_epoch0_logerr", 6) +
+    _cell("two_class 根数", "two_class", 0) + `</div>` +
+    `<div class="rdet-note">改动作 = 贪心（base+f 的 argmax）与零修正（base 的 argmax）选出的具体动作不同的比例（同根比较）；` +
+    `跨类 = 其中跨了动作类的比例；饱和 = |f|&gt;2.95 的叶占比；类差&gt;6 = 两个最高类的分差 &gt;6 的根占比。</div></section>`);
+  // ── ④ 耗时分解 ───────────────────────────────────────────────────────────
+  // `timing.total_s` = 一次 `score_candidates` 的墙钟累加（菜单阶段之和的包络）；
+  // `timing.decision_s` = 整个决策的累加（= total_s + 采样/合法性检查）。
+  // ⚠️ 别把两者都当"阶段"加起来算占比（v1.26 初版就是这个错：decision_s 显示成 100%、其余全被稀释）。
+  const timingKeys = state.cols.filter((k) => k.startsWith("timing."));
+  if (timingKeys.length) {
+    const tv = (nm) => val(i, "timing." + nm);
+    const stageDefs = [["candidates_s", "候选生成"], ["advance_s", "静默推进 H16"],
+      ["encode_s", "叶编码"], ["critic_s", "冻结 critic"]].filter(([nm]) => _has("timing." + nm));
+    const total = tv("total_s");
+    let ssum = 0;
+    const trs = stageDefs.map(([nm, label]) => {
+      const v = tv(nm) || 0;
+      ssum += v;
+      return `<tr><td class="nm">${label}（${nm}）</td><td class="num">${secText(v)}</td>` +
+        `<td class="num">${total ? (100 * v / total).toFixed(1) + "%" : "—"}</td></tr>`;
+    }).join("");
+    const rest = total ? total - ssum : null;
+    const restRow = (rest !== null && rest > 0.5)
+      ? `<tr><td class="nm">其他（采样 / 合法性检查等）</td><td class="num">${secText(rest)}</td>` +
+        `<td class="num">${(100 * rest / total).toFixed(1)}%</td></tr>` : "";
+    ent.push(`<section class="rdet-sec"><h4>④ 耗时分解（\`timing.*\`，worker 内训练方决策累加）</h4>` +
+      `<table class="bpop-t"><thead><tr><th>阶段</th><th style="text-align:right">秒</th>` +
+      `<th style="text-align:right">占 total_s</th></tr></thead>` +
+      `<tbody>${trs}${restRow}` +
+      (total ? `<tr><td class="nm"><b>total_s</b> 一次 score_candidates</td><td class="num">${secText(total)}</td><td class="num">100.0%</td></tr>` : "") +
+      `</tbody></table>` +
+      `<div class="rdet-note">占比的分母 = \`timing.total_s\`（一次 score_candidates 的墙钟累加）；` +
+      `\`decision_s\` = 整个决策的累加（total_s + 采样/合法性检查等） = ${secText(tv("decision_s"))}。` +
+      `timing.* 都是各 worker 内训练方决策的累加秒数，**不是墙面时间**。<br>` +
+      `主进程墙钟：rollout_s = ${_fmt(val(i, "rollout_s"), 1)}s · update_s = ${_fmt(val(i, "update_s"), 1)}s · ` +
+      `wall_iter_s = ${_fmt(val(i, "wall_iter_s"), 1)}s（含 IPC/等待/存盘）。</div></section>`);
+  }
+  // ── ⑤ 训练对局 ───────────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>⑤ 训练对局</h4><div class="rdet-kvs">` +
+    _cell("胜", "wins", 0) + _cell("局", "games", 0) + _cell("胜率", "calc.win_rate_pct", 1, "%") +
+    _cell("平均血差", "hp_diff", 2) + _cell("adv seat0 均值", "adv0_mean", 3) +
+    _cell("adv seat0 std", "adv0_std", 3) + _cell("adv seat1 均值", "adv1_mean", 3) +
+    _cell("adv seat1 std", "adv1_std", 3) + `</div>` +
+    `<div class="rdet-note">胜/血差 = **训练对局**（有采样温度），不是贪心评测；原始优势在逐座位归一化之前统计。</div></section>`);
+  // ── ⑥ 贪心换类（class_changes.*，jsonl 里的 top 项；没有就算了）────────────
+  const chKeys = state.cols.filter((k) => k.startsWith("class_changes."));
+  if (chKeys.length) {
+    const pairs2 = chKeys.map((k) => [k.slice("class_changes.".length), val(i, k) || 0])
+      .sort((a, b) => b[1] - a[1]);
+    const chips = pairs2.slice(0, 8).map(([p, n]) => `<span class="rdet-chip">${esc(p)} <b>${n.toLocaleString("en-US")}</b></span>`).join("");
+    ent.push(`<section class="rdet-sec"><h4>⑥ 贪心换类 top（零修正的类 → 新分数的类）</h4>` +
+      `<div class="rdet-chips">${chips}</div>` +
+      `<div class="rdet-note">同根比较：base 的 argmax 类 → base+f 的 argmax 类，计数（该 iter 全部根）。</div></section>`);
+  }
+  return `<div class="rdet-h">iter ${Math.round(itv === null ? i : itv)} · 详情（叶子评分 PPO）` +
+    `<span class="rdet-sub">${esc(state.run || "")}</span>` +
+    `<button class="rdet-close" title="关闭（Esc）">×</button></div>` +
+    `<div class="rdet-body">${ent.join("")}</div>`;
+}
+
+/** 树搜索 PPO（ppo_tree_train.py，2026-12-17）的 iter 详情窗（点表格行弹出）。
+ *  它没有动作类那套 金币/goal-bias/explore/目标类 通道，也没有 leaf 的 leaves/mean_candidates/greedy_* …
+ *  换成 tree 有记录的东西：
+ *   ① 本 iter 概览（决策/可训练/局/决策/局/来源/根/胜率/血差/强制步 …）
+ *   ② 24 类动作分布表（`actions.<cls>` 被选次数 → 次数 / 占决策%，按次数降序）
+ *   ③ 修正网 / 训练（采样改动作%、Q 改动作%、强制步%、饱和、|f|、grad、熵、KL、clip、loss、q/logp 误差 …）
+ *   ④ 耗时（rollout_s / update_s / wall_iter_s）
+ *   ⑤ 训练对局（wins/games、血差、adv、金币、闪电、短钱率、内存）
+ */
+function treeRowDetailHtml(i) {
+  DET.iter = i;
+  const itv = val(i, "iter");
+  const d = Math.max(1, Number(val(i, "decisions")) || 0);
+  const ent = [];
+  const pct = (v, nd = 1) => (isNum(v) ? (v * 100).toFixed(nd) + "%" : "—");
+  // 小数（0..1）→ 百分比格的版本
+  const pv = (label, k, nd = 1) => {
+    if (!_has(k)) return `<span class="rdet-kv miss" title="该 run 无此字段"><i>${esc(label)}</i><b>—</b></span>`;
+    return `<span class="rdet-kv"><i>${esc(label)}</i><b>${pct(val(DET.iter, k), nd)}</b></span>`;
+  };
+  // ── ① 概览 ──────────────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>① 本 iter 概览</h4><div class="rdet-kvs">` +
+    _cell("决策", "decisions", 0) + _cell("可训练", "active", 0) + _cell("局", "games", 0) +
+    _cell("决策/局", "calc.decisions_per_game", 0) + _cell("来源/根", "mean_sources", 1) +
+    _cell("强制步", "audit.forced", 0) + _cell("平均金币", "mean_gold", 1) +
+    _cell("胜率", "calc.win_rate_pct", 1, "%") + _cell("血差", "hp_diff", 2) + `</div>` +
+    `<div class="rdet-note">每 iter ${f0(val(i, "games"))} 局、训练方 ${d.toLocaleString("en-US")} 个决策；` +
+    `可训练 = active（有可训练根的决策）⇒ ${_fmt(val(i, "calc.trainable_pct"), 1)}%；` +
+    `来源/根 = 每个根平均的评分来源数；平均金币 ${_fmt(val(i, "mean_gold"), 1)} · 闪电/1000 决策 ${_fmt(val(i, "lightning_per_1k"), 1)} · ` +
+    `闪电到期时短钱率 ${_fmt(val(i, "short_at_expiry"), 3)}（${f0(val(i, "audit.expiry"))} 次到期 / ${f0(val(i, "audit.short"))} 次钱不够）</div></section>`);
+  // ── ② 24 类动作分布 ─────────────────────────────────────────────────────
+  const parts = [];
+  let sum = 0;
+  for (let c = 0; c < 24; c++) {
+    const n = val(i, "actions." + c) || 0;
+    sum += n;
+    parts.push([c, n]);
+  }
+  parts.sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+  const arows = parts.map(([c, n]) => `<tr${n ? "" : ' class="z"'}>` +
+    `<td>${c}</td><td class="nm">${esc(CLS_NAME[c] || "?")}</td>` +
+    `<td class="num">${n.toLocaleString("en-US")}</td>` +
+    `<td class="num">${(100 * n / d).toFixed(2)}%</td></tr>`).join("");
+  ent.push(`<section class="rdet-sec"><h4>② 动作分布（该 iter 训练方实际选的动作，按次数降序）</h4>` +
+    `<table class="bpop-t"><thead><tr><th>类</th><th>名称</th><th>次数</th><th>占决策</th></tr></thead>` +
+    `<tbody>${arows}</tbody></table>` +
+    `<div class="rdet-note">合计 ${sum.toLocaleString("en-US")} 次 · 占决策 ${(100 * sum / d).toFixed(2)}%` +
+    `（decisions = ${d.toLocaleString("en-US")}）。来源：jsonl 的 \`actions\`（各动作类被选次数，和 == decisions）。` +
+    `「升级」= 类 1..15 合并 —— actions 只按 24 类计数，不按目标塔型拆。</div></section>`);
+  // ── ③ 修正网 / 训练 ─────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>③ 修正网 / 训练</h4><div class="rdet-kvs">` +
+    _cell("采样改%", "calc.sample_changed_pct", 1, "%") + _cell("Q改%", "calc.q_changed_pct", 1, "%") +
+    _cell("强制步%", "calc.forced_pct", 1, "%") +
+    pv("饱和", "saturated_frac", 2) + _cell("mean|f|", "mean_abs_correction", 3) +
+    _cell("grad_norm", "grad_norm", 3) + _cell("熵", "entropy", 3) + _cell("nll", "sample_nll", 3) +
+    _cell("KL", "approx_kl", 6) + pv("clip", "clip_frac", 2) + _cell("loss_pi", "loss_pi", 5) +
+    _cell("epoch0 |Δlogp|", "ratio_epoch0_logerr", 6) + _cell("q 最大误差", "q_max_error", 8) +
+    _cell("q 误差 p99", "q_error_p99", 8) + _cell("logp 误差 p99", "logp_error_p99", 8) + `</div>` +
+    `<div class="rdet-note">采样改% = 按 Q softmax（温度 1）采到的动作 ≠ 按访问次数贪心 的决策占比；` +
+    `Q改% = 根上 Q 的 argmax ≠ 访问次数贪心 的占比；强制步% = 菜单 forced 的占比；` +
+    `饱和 = |f|&gt;2.95 的叶占比；q/logp 误差 = 更新前用同一批轨迹重算的最大误差（ppo_tree_update 的 q_max_error / logp_error_p99）。</div></section>`);
+  // ── ④ 耗时 ──────────────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>④ 耗时（主进程墙钟）</h4><div class="rdet-kvs">` +
+    _cell("rollout", "rollout_s", 1, "s") + _cell("update", "update_s", 1, "s") +
+    _cell("wall_iter", "wall_iter_s", 1, "s") + `</div>` +
+    `<div class="rdet-note">tree 的 jsonl 没有 \`timing.*\` 的分阶段累加秒数；rollout_s = 打局墙钟，update_s = 更新墙钟，wall_iter_s 含 IPC/等待/存盘。</div></section>`);
+  // ── ⑤ 训练对局 ───────────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>⑤ 训练对局</h4><div class="rdet-kvs">` +
+    _cell("胜", "wins", 0) + _cell("局", "games", 0) + _cell("胜率", "calc.win_rate_pct", 1, "%") +
+    _cell("平均血差", "hp_diff", 2) + _cell("终局局数", "terminal_games", 0) +
+    _cell("adv seat0 均值", "adv0_mean", 3) + _cell("adv seat0 std", "adv0_std", 3) +
+    _cell("adv seat1 均值", "adv1_mean", 3) + _cell("adv seat1 std", "adv1_std", 3) +
+    _cell("平均金币", "mean_gold", 1) + _cell("闪电/1000 决策", "lightning_per_1k", 1) +
+    _cell("到期短钱率", "short_at_expiry", 3) + _cell("来源/根", "mean_sources", 1) + `</div>` +
+    `<div class="rdet-note">胜/血差 = 训练对局（P0 视角，self_play；有采样温度），不是贪心评测；原始优势在逐座位归一化之前统计。</div></section>`);
+  // ── ⑥ 搜索 / 内存 ────────────────────────────────────────────────────────
+  ent.push(`<section class="rdet-sec"><h4>⑥ 搜索 / 内存</h4><div class="rdet-kvs">` +
+    _cell("visits", "audit.visits", 0) + _cell("expanded", "audit.expanded", 0) +
+    _cell("金币和", "audit.gold", 0) + _cell("到期次数", "audit.expiry", 0) +
+    _cell("短钱次数", "audit.short", 0) + _cell("board MiB", "board_mib", 1) +
+    _cell("GPU 峰值 MiB", "gpu_peak_mib", 1) + `</div>` +
+    `<div class="rdet-note">visits = Σ 根上访问数（校验：visits == budget × (decisions − forced)）；expanded = 展开次数；` +
+    `gold = 决策时金币之和（mean_gold = gold / decisions）。</div></section>`);
+  return `<div class="rdet-h">iter ${Math.round(itv === null ? i : itv)} · 详情（树搜索 PPO · quiet-PUCT）` +
+    `<span class="rdet-sub">${esc(state.run || "")}</span>` +
+    `<button class="rdet-close" title="关闭（Esc）">×</button></div>` +
+    `<div class="rdet-body">${ent.join("")}</div>`;
+}
+
 function rowDetailHtml(i) {
+  if (state.kind === "leaf") return leafRowDetailHtml(i);   // 叶子模式另一套内容
+  if (state.kind === "tree") return treeRowDetailHtml(i);   // 树搜索 PPO 另一套内容
   DET.iter = i;
   const itv = val(i, "iter");
   const ent = [];
@@ -1658,6 +2108,7 @@ function closeRowDetail() {
 
 function refreshRowDetail() {
   if (!DET.el || DET.el.style.display === "none" || DET.iter < 0) return;
+  if (state.kind === "position") { closeRowDetail(); return; }   // 位置模式没有行详情窗
   if (DET.iter >= state.rows.length) { closeRowDetail(); return; }
   const tr = document.querySelector(`#table tbody tr[data-i="${DET.iter}"]`);
   if (!tr) { closeRowDetail(); return; }          // 那一行不在当前"行数"窗口里了
@@ -1716,6 +2167,32 @@ function renderTrends() {
     host.textContent = i < 0 ? "" :
       `位置更新 ${f0(val(i, "n_position"))} · 建塔 ${f0(val(i, "pos.0.n"))} · 降级 ${f0(val(i, "pos.16.n"))} · 闪电 ${f0(val(i, "pos.17.n"))}\n` +
       `零样本通道正常：固定 E3 类网主要选择少数类。`;
+    return;
+  }
+  if (state.kind === "leaf") {
+    // 叶子评分 PPO：一行摘要（最新 iter）
+    const i = rows.length - 1;
+    if (i < 0) { host.textContent = ""; return; }
+    const tot = state.total;
+    host.textContent =
+      `候选叶/根 ${f1(val(i, "mean_candidates"))}（p95 ${f0(val(i, "p95_candidates"))}） · 可训练 ${f0(val(i, "active"))}/${f0(val(i, "decisions"))} 决策\n` +
+      `训练胜率 ${f1(val(i, "calc.win_rate_pct"))}%（${f0(val(i, "wins"))}/${f0(val(i, "games"))}） · 血差 ${f2(val(i, "hp_diff"))} · ` +
+      `改动作 ${asPct(val(i, "greedy_action_change"))}%（跨类 ${asPct(val(i, "greedy_class_change"))}%）\n` +
+      `每 iter ${dur(val(i, "wall_iter_s"))} = 采样 ${dur(val(i, "rollout_s"))} + 更新 ${dur(val(i, "update_s"))}` +
+      (tot ? ` · 进度 ${Math.round(val(i, "iter") ?? i) + 1} / ${tot}` : "");
+    return;
+  }
+  if (state.kind === "tree") {
+    // 树搜索 PPO（ppo_tree）：一行摘要（最新 iter）
+    const i = rows.length - 1;
+    if (i < 0) { host.textContent = ""; return; }
+    const tot = state.total;
+    host.textContent =
+      `树搜索 PPO（quiet-PUCT）· 可训练 ${f0(val(i, "active"))}/${f0(val(i, "decisions"))} 决策 · 来源/根 ${f1(val(i, "mean_sources"))} · 强制步 ${f0(val(i, "audit.forced"))}\n` +
+      `P0 胜率 ${f1(val(i, "calc.win_rate_pct"))}%（${f0(val(i, "wins"))}/${f0(val(i, "games"))}） · 血差 ${f2(val(i, "hp_diff"))} · ` +
+      `采样改动作 ${f1(val(i, "calc.sample_changed_pct"))}%（Q argmax 改 ${f1(val(i, "calc.q_changed_pct"))}%）\n` +
+      `每 iter ${dur(val(i, "wall_iter_s"))} = 采样 ${dur(val(i, "rollout_s"))} + 更新 ${dur(val(i, "update_s"))}` +
+      (tot ? ` · 进度 ${Math.round(val(i, "iter") ?? i) + 1} / ${tot}` : "");
     return;
   }
   if (rows.length < 4) {
@@ -1954,6 +2431,9 @@ function bindControls() {
     renderInspect();
     for (const p of panels) updateLegendValues(p);
     drawAll();
+    // 行详情窗：动作类 = 金币/goal-bias/explore/目标类/每类N；叶子模式（leaf）= 它的
+    // iter 详情（概览 + 24 类动作分布表 + 修正网/训练指标 + 耗时分解，见 `leafRowDetailHtml`）；
+    // 位置模式没有对应的记录 ⇒ 不弹。
     if (state.kind === "position") closeRowDetail();
     else if (wasDetail) closeRowDetail();
     else openRowDetail(i, document.querySelector(`#table tbody tr[data-i="${i}"]`) || tr);

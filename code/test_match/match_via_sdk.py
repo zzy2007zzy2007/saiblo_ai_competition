@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import ExitStack
 import json
 import os
 import shlex
@@ -34,6 +35,7 @@ from SDK.utils.constants import (  # noqa: E402
 )
 from SDK.backend.model import Operation  # noqa: E402
 from freeze_guard import is_freeze_gap  # noqa: E402  休眠冻结检测
+from champion_stderr import ChampionLog
 
 CHAMPION_EXE = (REPO_ROOT / "其他版本ai" / "ant-war2-magica-v3" / "magica_v3_O0.exe")
 RUNNERUP_EXE = (REPO_ROOT / "其他版本ai" / "saiblo-30th-AI" / "Game1"
@@ -614,8 +616,25 @@ def state_to_text(state: GameState) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _stop_ai(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def _finish_log(log):
+    path = log.finish()
+    if path:
+        _log_stderr(f"champion stderr -> {path}")
+
+
 def start_ai(exe: Path, player: int, seed: int, stderr_path: Path, extra_env: dict | None = None,
              strip_cr: bool = False, argv: tuple[str, ...] = (), cwd: Path | None = None,
+             *, match_stack: ExitStack | None = None,
              ) -> tuple[subprocess.Popen, ProcIO]:
     """启动一个 AI。
 
@@ -645,14 +664,23 @@ def start_ai(exe: Path, player: int, seed: int, stderr_path: Path, extra_env: di
         cmd = [sys.executable, *_xflags, str(exe), *argv]
     else:
         cmd = [str(exe), *argv]
+    compressed = None
+    if (match_stack is not None and exe == CHAMPION_EXE
+            and os.environ.get("MVS_CHAMPION_GZIP", "1") != "0"):
+        compressed = ChampionLog(stderr_path)
+        match_stack.callback(_finish_log, compressed)
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd) if cwd else str(exe.parent),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=stderr_path.open("wb"),
+        stderr=subprocess.PIPE if compressed else stderr_path.open("wb"),
         env=env,
     )
+    if match_stack is not None:
+        match_stack.callback(_stop_ai, proc)
+    if compressed:
+        compressed.start(proc.stderr)
     io = ProcIO(proc, exe.stem, strip_cr=strip_cr)
     send_line(io, f"{player} {seed}\n")
     return proc, io
@@ -723,6 +751,11 @@ def run_match(seed: int, keep_dir: Path, max_rounds: int = MAX_ROUND,
     默认 AI0 = 冠军 magica_v3_O0、AI1 = 亚军 ai_cpp_lure_v4；可用 --ai0=/--ai1= 覆盖
     （A1 的 rule_v4 打自己、A2 的 rule_v4 打冠军/亚军都靠这个）。
     """
+    with ExitStack() as stack:
+        return _run_match(seed, keep_dir, max_rounds, runnerup_first, stack)
+
+
+def _run_match(seed, keep_dir, max_rounds, runnerup_first, stack):
     global DUMPED
     keep_dir.mkdir(parents=True, exist_ok=True)
     recovery = _load_recovery_schedule(seed)
@@ -788,9 +821,9 @@ def run_match(seed: int, keep_dir: Path, max_rounds: int = MAX_ROUND,
         print(f"[recovery] champion seat={'p0' if p0_magica else 'p1'} "
               f"ANTWAR_POLICY_RECOVER_ROUNDS={len(recovery)}", flush=True)
     proc0, io0 = start_ai(p0_exe, 0, seed, stderr0, extra_env=env0,
-                          strip_cr=not p0_magica, argv=s0["args"], cwd=s0["cwd"])
+                          strip_cr=not p0_magica, argv=s0["args"], cwd=s0["cwd"], match_stack=stack)
     proc1, io1 = start_ai(p1_exe, 1, seed, stderr1, extra_env=env1,
-                          strip_cr=not p1_magica, argv=s1["args"], cwd=s1["cwd"])
+                          strip_cr=not p1_magica, argv=s1["args"], cwd=s1["cwd"], match_stack=stack)
 
     # 严格/冷模式见文件头那段注释：默认 False = **官方平台判题口径**（非法操作 ⇒ 判负）。
     # ⚠️ 该 flag 在 pybind 路径上是**惰性**的（binding 恒走冷路径），严格语义由下面的
@@ -1014,13 +1047,6 @@ def run_match(seed: int, keep_dir: Path, max_rounds: int = MAX_ROUND,
                 raw_fh.close()
             except Exception:  # noqa: BLE001
                 pass
-        for proc in (proc0, proc1):
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
 
 
 def parse_ops_text(text: str) -> list[Operation]:

@@ -619,3 +619,23 @@ e1_s1hp_linear/iter0040 ──(s1hp+MLP64, 40iter)──► e2_s1hp_mlp/iter0040
 
 - [c074_e3_quiet_balanced_frozen96.pt](../checkpoints/c074_e3_quiet_balanced_frozen96.pt) 来自 training_history/ppo_quiet_future_frozen96_48g_mb512_main_20261213/iter0096.pt，SHA256 1885691d9c516486550177d554e25aa978dd11437e2083246f9dced3dc8fa85b。
 - 从 C066 载入 actor 和 vsep，重置 Adam，续 48 轮，每轮 48 局，仍冻结 E3。直接用 top-1 + S1HP 对 C066 得 86/128，收益主要在后手。[训练与对战](plan_ppo_quiet_future_20261213.md)
+
+## 2026-12-14 C081 静默未来位置网试验
+
+[c081_position_future_iter0050.pt](../checkpoints/c081_position_future_iter0050.pt) 来自 training_history/ppo_position_future_e3_total50x32_20261214/iter0050.pt，SHA256 5CB00D7DA2081008D2ADEAE633E6AB945C87487C8F2DF5EEDD7E220927FBCAC2 。此文件为位置网，搭配固定 ppo_e3_s1hp_mlp_iter0150.pt 动作类网。保留旧位置 iter150 网络，训练 H16 未来分支 50×32 局。用 AZAI_PPO_POSITION_CKPT 加载，非 M52 叶值。对旧位置网 38/64，作为后续研究起点。[结果](plan_position_future_20261214.md)
+
+## 2026-12-14 静默未来位置网的 Q 蒸馏
+
+[position_q_conv3d_h16_ep05_20261214.pt](../checkpoints/position_q_conv3d_h16_ep05_20261214.pt) 来自 training_history/conv3d_q_distill_12ep_20261214/position_q.pt，SHA256 A31B916EB6AEC8F8014C3E7BB25915DFBFFD0B53610DA095FD4B38CB7E1B03FE 。使用 ppo_position_future.load_position_checkpoint，未来分支与当前棋盘 CNN 一同从头训练，H16 双层时空卷积。仅建塔与类 17–20 有监督，不能直接部署到拆塔和升级。第 5 epoch 闪电 Q Recall@24 为 55.11%，尚未实战。[记录](plan_conv3d_q_distill_20261214.md)
+
+[position_q_linear_h16_ep05_20261214.pt](../checkpoints/position_q_linear_h16_ep05_20261214.pt) 来自 training_history/linear_q_distill_12ep_20261214/position_q.pt，SHA256 EB020A66A6621D619DF0917473A535FE1C44EAE40F062D4323C2C3E5D594D8DD 。使用 ppo_position_future.load_position_checkpoint，普通 H16 时间压缩与当前 CNN 联合训练，第 5 轮。建塔 Q@8 44.59%，闪电 Q@24 53.24%。仅建塔与类 17–20 有监督，未实战。[记录](plan_conv3d_q_distill_20261214.md)
+
+[position_quiet_conv3d_h16_ep05_20261214.pt](../checkpoints/position_quiet_conv3d_h16_ep05_20261214.pt) 来自 training_history/conv3d_quiet_distill_12ep_20261214/position_quiet.pt，SHA256 7285AA1D6D2CF35EDCAB1DB8105347456300FE46B3E5E99356B2BC1519C59058 。用 ppo_position_future.load_position_checkpoint 加载。3D H16 蒸馏候选静默评分，第 5 轮。按原 rollout Q 评测，建塔 @8 44.21%，闪电 @24 54.10%。仅建塔与类 17–20 有监督，未测实战。[记录](plan_quiet_distill_20261214.md)
+
+[ppo_leaf_e3_top2_h16_iter0020.pt](../checkpoints/ppo_leaf_e3_top2_h16_iter0020.pt) 来自 training_history/ppo_leaf_top2_h16_20x64_20261214/iter0020.pt，SHA256 C9E3FB6FDC6AE8975E84F0D560C07654798872A5283183900523E2E993B34624 。C086 使用的 30,961 参数 PPO 叶评分修正网，含 Adam。配合冻结 E3 iter150 和 G99 critic iter50 使用。SDK 入口为 code/test_match/ppo_leaf_ai.py，设置 AZAI_PPO_LEAF_CKPT 指向此文件。[记录](plan_ppo_leaf_scorer_20261214.md)
+
+[ppo_leaf_e3_top2_h16_iter0050.pt](../checkpoints/ppo_leaf_e3_top2_h16_iter0050.pt) 来自 training_history/ppo_leaf_top2_h16_resume20_to50_64g_20261214/iter0050.pt，SHA256 c2b444c500de33db624bcbc2a7da8c97483bdd778c4c79d66a87408cae9ab989 。从 C086 iter20 延续至 iter50，含 Adam，搭配相同 E3 iter150 和 G99 critic iter50。尚未独立对战。[续训记录](plan_ppo_leaf_scorer_20261214.md)
+
+[ppo_leaf_e3_top2_h16_selfplay_iter0050.pt](../checkpoints/ppo_leaf_e3_top2_h16_selfplay_iter0050.pt) 来自 training_history/ppo_leaf_top2_h16_selfplay20_to50_64g_20261215/iter0050.pt，SHA256 f9ea29b8c5901b8813b8c1cc69d1b7c45f143a3b750243ac134ad95cdff730da 。C088 从 C086 第 20 轮起双边自对弈 30 轮，含 Adam。冻结 E3 iter150 和 G99 critic iter50。[记录](plan_leaf_selfplay_20261215.md)
+
+[ppo_leaf_e3_top2_h16_poscenter_iter0050.pt](../checkpoints/ppo_leaf_e3_top2_h16_poscenter_iter0050.pt) 来自 training_history/ppo_leaf_top2_h16_poscenter20_to50_64g_20261215/iter0050.pt，SHA256 acd84397bc3a9c6dd2a8d135f2c7940639a3673140cde3f517a70048717d46dd 。C089 双边续训中只对位置项按类中心化，含 Adam。[记录](plan_leaf_position_center_20261215.md)
