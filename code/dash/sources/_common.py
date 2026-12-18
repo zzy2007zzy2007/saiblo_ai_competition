@@ -272,6 +272,24 @@ def ai0_label_for(token: str, p0: str | None, p1: str | None) -> str | None:
     return p0
 
 
+def ai0_seat_for(token: str) -> int:
+    """token → **被测方（AI0）** 的座位 0/1。两套 token 约定都要认：
+
+    * ladder 批次：token 以 `r` 结尾 ⇒ AI0 坐 P1，否则坐 P0（同 `ai0_label_for`）；
+    * 换座 A/B 批次（`ab_search_modes.py --paired-sides`，进度文件带 `DSH_PROGRESS_SUFFIX=_p0/_p1`）：
+      后缀就是 **flat = A 臂（被测试/挑战臂）** 的座位，AI0 也按 A 臂算 ⇒ `_p1` 坐 P1、`_p0` 坐 P0。
+      （文件名 e.g. `az_progress_seed9895500_<tag>_p1.txt` → token `9895500_p1`）
+
+    只认 `_p1` / `_p0` 结尾；其它 token 退回到 ladder 的 `r` 规则。
+    """
+    t = str(token or "")
+    if t.endswith("_p1"):
+        return 1
+    if t.endswith("_p0"):
+        return 0
+    return 1 if t.endswith("r") else 0
+
+
 def verdict_bucket(verdict: str | None) -> str:
     if verdict in VALID_VERDICTS:
         return "有效"
@@ -543,7 +561,8 @@ def analyze_az_progress(parsed: dict, token: str = "") -> dict | None:
     """一局的逐回合日志（`parse_az_progress` 的输出）→ **实际测试双方**分开的对局分析（详情页「对局分析」用）。
 
     两方不是座位 P0/P1，而是**实际测试的双方**（座位每局会交换）：
-      * `ai0` = AI0（被测方）：`token` 以 `r` 结尾 ⇒ 坐 p1 位，否则坐 p0 位（`ai0_label_for` 同一约定）；
+      * `ai0` = AI0（被测方）：座位见 `ai0_seat_for(token)` —— ladder 的 token 以 `r` 结尾 ⇒ 坐 p1，否则 p0；
+      换座 A/B 的 token 以 `_p1`/`_p0` 结尾 ⇒ 坐 p1/p0（后缀就是 flat = A 臂 = 被测方的座位）；
       * `opp` = 对手（对面）。
     日志里仍是座位：`P0=[…] P1=[…]` 是该回合座位 0/1 的操作，空 = 没出操作（HOLD）；
     `HP0/HP1` = 座位 0/1 的基地血量，`G0/G1` = 座位 0/1 的金币。返回的每个 dict 按 `ai0` / `opp` 归并，
@@ -590,7 +609,7 @@ def analyze_az_progress(parsed: dict, token: str = "") -> dict | None:
                 "total_actions": sum(cls)}
 
     s0, s1 = side("0"), side("1")
-    flip = str(token or "").endswith("r")          # 以 r 结尾 ⇒ AI0 坐 P1（座位交换）
+    flip = ai0_seat_for(token) == 1                  # ladder: r 结尾 / 换座 A/B: _p1 结尾 ⇒ AI0 坐 P1
     a, b = (s1, s0) if flip else (s0, s1)          # a = AI0（被测方）, b = 对手
     return {"n_rounds": len(rows), "round_last": int(rows[-1]["round"]),
             "seat_ai0": "p1" if flip else "p0",
@@ -618,7 +637,7 @@ def analyze_az_batch(items: list) -> dict | None:
     逐局用 `analyze_az_progress(parsed, token)`（**已按实际测试双方归并：AI0 / 对手** —— 座位每局交换），
     再逐局累加 / 取平均：
       * `n_games` / `n_terminal`、`winner{ai0,opp}`（terminal 的 winner 按该局 AI0 的座位归到实际方）；
-      * `n_r` = token 以 r 结尾（AI0 坐 P1）的局数，`n_p0` = AI0 坐 P0 的；
+      * `n_r` = AI0 坐 P1 的局数（ladder: token 以 r 结尾；换座 A/B: `_p1` 结尾），`n_p0` = AI0 坐 P0 的；
       * `rounds_total` / `rounds_avg` / `rounds_max`；
       * `hp{ai0,opp,diff}` = 各局最后一行 HP 的平均（diff = 逐局 (ai0−opp) 的平均）；`hp_max_avg`；`gold` = 平均末金币；
       * `ops` / `hold` / `unknown` / `total_actions` = 各局**求和**；`classes` 24 类求和；
@@ -700,6 +719,12 @@ def analyze_az_batch(items: list) -> dict | None:
 
 _ST_RECENT = re.compile(
     r"^最近完成[:：]\s*(\S+)\s+(\S+)\s+hp=\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)\s*\((\d+)\s*回合\)")
+#: 换座 A/B（`ab_search_modes --paired-sides`）的「最近完成」写法：
+#:   `最近完成: seed(9895528, 1) P1 胜 hp=(0, 8) (500 回合)` —— 括号里第 2 个数 = flat(A 臂) 的座位；
+#:   P1/胜/负 也是 flat(A=被测方) 视角；hp 仍是 (P0, P1) 座位顺序。
+_ST_RECENT_P = re.compile(
+    r"^最近完成[:：]\s*seed\(\s*(-?\d+)\s*,\s*(\d+)\s*\)\s+P([01])\s*(胜|负|平)\s+"
+    r"hp=\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)\s*\((\d+)\s*回合\)")
 
 
 def parse_status_detail(text: str) -> dict:
@@ -735,6 +760,13 @@ def parse_status_detail(text: str) -> dict:
                 out["recent"].append({"token": m.group(1), "result": m.group(2),
                                       "hp": [int(m.group(3)), int(m.group(4))],
                                       "rounds": int(m.group(5))})
+            else:
+                mp = _ST_RECENT_P.match(ln)
+                if mp:                      # 换座 A/B 的 seed(…, side) P1 胜 … 写法
+                    out["recent"].append({"token": f"{mp.group(1)}_p{mp.group(2)}",
+                                          "result": mp.group(4),
+                                          "hp": [int(mp.group(5)), int(mp.group(6))],
+                                          "rounds": int(mp.group(7))})
         elif "inflight" in ln.lower() and "回合" in ln:
             out["inflight_rounds"] = [int(x) for x in re.findall(r"\d+", ln.split("回合", 1)[1])]
     return out

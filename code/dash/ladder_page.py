@@ -309,7 +309,8 @@ function renderLog(lg){
 }
 
 /* ---------- 对局分析：默认 = **整个批次的所有对局**汇总；可切「当前局」 ----------
-   两方按**实际测试的双方**：AI0（被测方） / 对手。座位每局会交换（token 以 r 结尾 ⇒ AI0 坐 P1，否则 P0），
+   两方按**实际测试的双方**：AI0（被测方） / 对手。座位每局会交换（ladder token 以 r 结尾 ⇒ AI0 坐 P1；
+ 换座 A/B 的 token 以 _p1/_p0 结尾 ⇒ AI0 坐 P1/P0 —— 见 `_common.ai0_seat_for`），
    服务端 analyze_az_progress(parsed, token) / analyze_az_batch 已把座位 P0/P1 归并成 ai0 / opp。
    数据：D.batch_analysis / lastLg.analysis。
    两组切换：anaScope = batch(全批) / one(当前局)；anaSide = both / ai0 / opp。 */
@@ -459,7 +460,8 @@ function renderAnalysis(lg){
     note = '数据：本批所有有 az_progress 的局（' + an.n_games + ' 局）逐回合行汇总 —— '
        + 'HP / 金币 = 各局最后一行的平均（HP 差 = 逐局 (AI0−对手) 的平均），操作数 / 动作分布 = 逐局求和。'
        + '两方 = 实际测试的双方：<b>AI0（被测方）</b> = ' + esc(nm.ai0 || "?") + '，<b>对手</b> = ' + esc(nm.opp || "?") + '。'
-       + '座位每局交换 —— token 以 r 结尾 ⇒ AI0 坐 P1（本批 ' + an.n_r + ' 局），否则坐 P0（' + an.n_p0 + ' 局）；'
+       + '座位每局交换 —— 座次口径：ladder 的 token 以 r 结尾 ⇒ AI0 坐 P1，否则 P0；换座 A/B 的 token 以 _p1/_p0 结尾 ⇒ AI0 坐 P1/P0（后缀 = A 臂席位）。'
+       + '本批 AI0 坐 P1 ' + an.n_r + ' 局 · 坐 P0 ' + an.n_p0 + ' 局；'
        + '以上数字已把日志里的座位 P0/P1 按实际方归并（逐局表的 HP0/P0 仍是座位）。'
        + '动作按 24 类（同 PPO 叶子面板：0 BUILD_BASIC、1..15 UP_*、16 DOWNGRADE、17 LIGHTNING … 23 HOLD）；'
        + 'UPGRADE 按 tgt= 目标塔型归到对应类。空回合（P0=[]）记 HOLD（类 23）。'
