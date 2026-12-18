@@ -16,6 +16,26 @@ ARMS = [
 HISTORY = ROOT / "training_history"
 
 
+def evaluate_baseline(bash, python):
+    tag = "c101_vs_c090_64_9895500_20261218"
+    if (HISTORY / tag).exists():
+        raise FileExistsError(tag)
+    print("Starting", tag, flush=True)
+    subprocess.run([
+        bash, "code/run_logged.sh", tag, "env", "PYTHONUTF8=1", "OMP_NUM_THREADS=1",
+        "MKL_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1", "AZAI_FEAT_FAST_BOARD=1",
+        "MVS_STDERR_SUFFIX=1", f"AB_SEARCH_SUFFIX_TAG=_{tag}",
+        python, "-u", "code/test_match/ab_search_modes.py", "--paired-sides",
+        "--seeds", *map(str, range(9895500, 9895532)), "--jobs", "8",
+        "--ai-script", "code/test_match/ppo_leaf_ai.py",
+        "--mcts-ai-script", "code/test_match/ppo_leaf_ai.py",
+        "--flat-env", f"AZAI_QUIET_PUCT=PQ16;AZAI_PPO_LEAF_CKPT=training_history/{BASE}/iter0020.pt",
+        "--mcts-env", "AZAI_QUIET_PUCT=PQ16;AZAI_PPO_LEAF_CKPT=",
+        "--retry-invalid", "1", "--game-timeout-s", "3600",
+        "--out-dir", "training_history/" + tag,
+    ], cwd=ROOT, check=True)
+
+
 def completed(name):
     run, = (HISTORY / "runs").glob("*_" + name)
     for _ in range(120):
@@ -43,6 +63,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bash", required=True)
     parser.add_argument("--base-pid", required=True, type=int)
+    parser.add_argument("--evaluate-baseline", action="store_true")
     args = parser.parse_args()
     import psutil
     if psutil.pid_exists(args.base_pid):
@@ -54,6 +75,8 @@ def main():
     reference = completed(BASE)
     exe = Path(sys.executable)
     python = "/" + exe.drive[0].lower() + exe.as_posix()[2:]
+    if args.evaluate_baseline:
+        evaluate_baseline(args.bash, python)
     for name, *options in ARMS:
         if not (HISTORY / name).exists():
             print("Starting", name, *options, flush=True)
